@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 import threading
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,24 @@ from parrot.skills.file_registry import SkillFileRegistry
 from parrot.skills.routing import RoutedSkill, SkillRouter, SkillRoutingIndex, render_routed_skills
 from parrot.skills.store import SkillRegistry
 from parrot.skills.tenancy import SkillView, bind_skill_tenant, reset_skill_tenant, set_active_skill
+
+
+def test_probe_threshold_matches_measured_calibration() -> None:
+    """Committed measured scores separate labels at the configured default."""
+    calibration_path = Path(__file__).resolve().parents[4] / "examples/skills/routing_calibration.json"
+    calibration = json.loads(calibration_path.read_text(encoding="utf-8"))
+
+    assert calibration["schema_version"] == 1
+    assert calibration["model"] == "sentence-transformers/all-mpnet-base-v2"
+    assert calibration["threshold"] == SkillRegistryMixin.skill_routing_threshold
+
+    pairs = calibration["pairs"]
+    assert pairs
+    assert {pair["related"] for pair in pairs} == {True, False}
+    assert all(isinstance(pair["cosine"], (int, float)) and math.isfinite(pair["cosine"]) for pair in pairs)
+    assert all(pair["cosine"] >= calibration["threshold"] for pair in pairs if pair["related"])
+    assert all(pair["cosine"] < calibration["threshold"] for pair in pairs if not pair["related"])
+
 
 def _file_skill(
     tmp_path: Path,
