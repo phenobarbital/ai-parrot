@@ -36,7 +36,7 @@
       "feature_id": "FEAT-914",
       "feature": "test-scope-report-fixes-3",
       "spec": "sdd/specs/test-scope-report-fixes-3.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -44,7 +44,8 @@
       "parallelism_notes": "single task; files: test_scope/report.py, test_scope/test_report.py; no shared resources",
       "assigned_to": "claude-code:sdd-fix",
       "discovered_from": "issue:dee91130fa06",
-      "file": "sdd/tasks/active/TASK-5772-zero-test-gate.md"
+      "file": "sdd/tasks/active/TASK-5772-zero-test-gate.md",
+      "started_at": "2026-11-30T22:44:49+00:00"
     }
   ]
 }
