@@ -173,7 +173,7 @@
       "feature_id": "FEAT-910",
       "feature": "skill-token-limit-and-trigger-caching",
       "spec": "sdd/specs/skill-token-limit-and-trigger-caching.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -183,8 +183,9 @@
       "parallelism_notes": "Calls _resolve_skill_turn supplied by TASK-5762 and tests its real mixin wiring; owns bots/base.py and bots/data.py.",
       "assigned_to": null,
       "started_at": "2026-11-30T21:37:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5764-skill-request-path-wiring.md"
+      "completed_at": "2026-11-30T22:32:52+00:00",
+      "file": "sdd/tasks/completed/TASK-5764-skill-request-path-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5765",
