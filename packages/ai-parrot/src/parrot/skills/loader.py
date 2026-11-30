@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import List, Optional
 
 from .file_registry import SkillFileRegistry
-from .models import SkillDefinition
-from .parsers import discover_skills_in_dir
+from .models import SkillDefinition, SkillLoadReject
+from .parsers import discover_skills_in_dir, resolve_skill_max_tokens
 
 
 class SkillsDirectoryLoader:
@@ -55,9 +55,13 @@ class SkillsDirectoryLoader:
         self,
         paths: List[Path],
         logger: Optional[Logger] = None,
+        *,
+        max_tokens: Optional[int] = None,
     ) -> None:
         self._paths = [Path(p).expanduser().resolve() for p in paths]
         self._logger = logger or logging.getLogger(__name__)
+        self._max_tokens = resolve_skill_max_tokens(max_tokens)
+        self._rejects: List[SkillLoadReject] = []
 
     async def discover(self) -> List[SkillDefinition]:
         """Scan all configured paths and return discovered SkillDefinitions.
@@ -69,12 +73,20 @@ class SkillsDirectoryLoader:
             List of successfully parsed :class:`~parrot.skills.models.SkillDefinition`
             instances. Empty list if no skills are found or all paths are invalid.
         """
+        self._rejects = []
         skills: List[SkillDefinition] = []
         for base in self._paths:
             if not base.exists() or not base.is_dir():
                 self._logger.debug("Skills path not found or not a directory: %s", base)
                 continue
-            skills.extend(discover_skills_in_dir(base, logger=self._logger))
+            skills.extend(
+                discover_skills_in_dir(
+                    base,
+                    logger=self._logger,
+                    max_tokens=self._max_tokens,
+                    rejects=self._rejects,
+                )
+            )
         return skills
 
     async def load_into(self, registry: SkillFileRegistry) -> int:
@@ -92,6 +104,7 @@ class SkillsDirectoryLoader:
             Count of successfully loaded (registered) skills.
         """
         skills = await self.discover()
+        registry.record_rejects(self._rejects)
         loaded = 0
         for skill in skills:
             try:
