@@ -22,7 +22,6 @@ from .file_registry import SkillFileRegistry
 from .models import SkillDefinition, SkillLoadReject
 from .parsers import discover_skills_in_dir, resolve_skill_max_tokens
 
-
 class SkillsDirectoryLoader:
     """Discover and load skills from one or more filesystem directories.
 

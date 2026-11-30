@@ -13,7 +13,6 @@ from typing import Dict, Iterable, List, Optional
 from .models import SkillDefinition, SkillLoadReject
 from .parsers import discover_skills_in_dir, resolve_skill_max_tokens
 
-
 class SkillFileRegistry:
     """Filesystem-based skill registry with eager loading.
 
@@ -72,9 +71,7 @@ class SkillFileRegistry:
         if collisions:
             for name in sorted(collisions):
                 detail = f"Skill name collision between authored and learned: '{name}' — both skipped"
-                self.logger.error(
-                    "%s", detail
-                )
+                self.logger.error("%s", detail)
                 for skill in authored + learned:
                     if skill.name == name:
                         self._record_reject(skill, detail)
@@ -128,9 +125,7 @@ class SkillFileRegistry:
         """Register a skill by name and all its triggers."""
         if skill.name in self._by_name:
             detail = f"Duplicate skill name '{skill.name}' — skipping duplicate"
-            self.logger.error(
-                "%s", detail
-            )
+            self.logger.error("%s", detail)
             self._record_reject(skill, detail)
             return
 
@@ -141,9 +136,7 @@ class SkillFileRegistry:
                     f"Trigger collision: '{trigger}' already registered by "
                     f"'{self._skills[trigger].name}' — skipping for '{skill.name}'"
                 )
-                self.logger.error(
-                    "%s", detail
-                )
+                self.logger.error("%s", detail)
                 self._record_reject(skill, detail)
                 continue
             self._skills[trigger] = skill

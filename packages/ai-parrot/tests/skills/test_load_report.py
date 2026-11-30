@@ -13,14 +13,7 @@ from parrot.skills.parsers import discover_skills_in_dir
 def _write_skill(path: Path, name: str, triggers: str | None, body: str) -> None:
     """Write one minimal skill file for discovery tests."""
     trigger_block = "" if triggers is None else f"triggers:\n  - {triggers}\n"
-    path.write_text(
-        "---\n"
-        f"name: {name}\n"
-        "description: Test skill\n"
-        f"{trigger_block}"
-        "---\n\n"
-        f"{body}\n"
-    )
+    path.write_text("---\n" f"name: {name}\n" "description: Test skill\n" f"{trigger_block}" "---\n\n" f"{body}\n")
 
 
 def test_discover_collects_rejects(
@@ -59,10 +52,7 @@ def test_discover_collects_rejects(
     ]
     assert len(warnings) == 2
     assert "malformed.md: invalid (Skill file missing 'triggers' field" in warnings[0]
-    assert warnings[1] == (
-        "Skill rejected: oversized: token_limit "
-        "(Skill body exceeds 2 token limit (3 tokens))"
-    )
+    assert warnings[1] == ("Skill rejected: oversized: token_limit " "(Skill body exceeds 2 token limit (3 tokens))")
 
 
 @pytest.mark.asyncio
