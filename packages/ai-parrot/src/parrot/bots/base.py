@@ -5,7 +5,7 @@ This module provides BaseBot, a concrete implementation of the AbstractBot
 abstract base class. It implements all required abstract methods.
 """
 
-from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple
+from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Tuple
 from collections.abc import Callable
 from contextvars import Token
 from datetime import UTC, datetime
@@ -1072,6 +1072,18 @@ class BaseBot(AbstractBot):
         """
         return ""
 
+    async def _skill_turn_for(self, question: str) -> Tuple[str, str]:
+        """Return model-facing text and routing tail, failing open without a resolver."""
+        resolver = getattr(self, "_resolve_skill_turn", None)
+        if resolver is None:
+            return question, ""
+        try:
+            turn = await resolver(question)
+            return turn.question, turn.routed_context
+        except Exception as exc:
+            self.logger.debug("Skill resolution failed: %s", exc)
+            return question, ""
+
     async def _on_post_ask(
         self,
         question: str,
@@ -1332,6 +1344,7 @@ class BaseBot(AbstractBot):
             _enter = getattr(self, "_enter_skill_tenant", None)
             if _enter is not None:
                 _tenant_token = _enter(tenant, ctx)
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             # FEAT-224: pre-LLM output-mode routing. Runs once, and only when the
             # caller did not specify a mode (precedence: explicit > router > default).
             # No-op unless a routing mixin (IntentRouterMixin) is present.
@@ -1380,7 +1393,7 @@ class BaseBot(AbstractBot):
             # keep ``question`` clean so events, conversation memory, vector
             # retrieval and downstream agents see the canonical input.
             _input_outcome = await self._run_input_pipeline(
-                question=question,
+                question=_skill_question,
                 user_id=user_id,
                 session_id=session_id,
                 method="ask",
@@ -1550,6 +1563,10 @@ class BaseBot(AbstractBot):
 
             if episodic_context:
                 memory_context = f"{memory_context}\n\n{episodic_context}" if memory_context else episodic_context
+            if _routed_skill_context:
+                memory_context = (
+                    f"{memory_context}\n\n{_routed_skill_context}" if memory_context else _routed_skill_context
+                )
             self.logger.debug(
                 "[%s] ask timing: pre_ask_hook_ms=%.1f episodic_chars=%d",
                 self.name,
@@ -2134,6 +2151,7 @@ class BaseBot(AbstractBot):
             _enter = getattr(self, "_enter_skill_tenant", None)
             if _enter is not None:
                 _tenant_token = _enter(tenant, ctx)
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             # Agent-level default output mode (constructor output_mode=...)
             # applies when the caller did not specify one. ask_stream has no
             # router pass, so the agent default is the only fallback here.
@@ -2190,7 +2208,7 @@ class BaseBot(AbstractBot):
             # transforms). The wrap/transform is for the LLM call ONLY;
             # keep ``question`` clean.
             _input_outcome = await self._run_input_pipeline(
-                question=question,
+                question=_skill_question,
                 user_id=user_id,
                 session_id=session_id,
                 method="ask_stream",
@@ -2287,6 +2305,7 @@ class BaseBot(AbstractBot):
                 vector_context=vector_context,
                 metadata=vector_metadata,
                 user_context=user_context,
+                memory_context=_routed_skill_context or None,
                 tools_enabled=use_tools,
                 **kwargs,
             ) + (system_prompt_addition or "")
@@ -2299,6 +2318,7 @@ class BaseBot(AbstractBot):
                 vector_context=vector_context,
                 kb_context=kb_context,
                 user_context=user_context,
+                memory_context=_routed_skill_context,
                 vector_metadata=vector_metadata,
             )
 
