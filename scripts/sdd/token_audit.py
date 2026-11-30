@@ -45,10 +45,9 @@ import collections
 import datetime as dt
 import json
 import re
-import statistics
 import sys
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 PROJECTS = Path.home() / ".claude" / "projects"
 REPO = Path(__file__).resolve().parents[2]

@@ -22,7 +22,6 @@ from parrot.clients.amazon.models import (
     translate,
 )
 
-
 class TestBedrockModelTranslateNova:
     def test_nova_sonic_v1(self):
         assert translate("nova-sonic") == "amazon.nova-sonic-v1:0"

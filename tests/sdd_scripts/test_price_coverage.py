@@ -107,20 +107,24 @@ def test_fable_5_2_token_audit_prices() -> None:
     }
 
     calc = CostCalculator()
-    assert calc.cost_usd(
-        provider="anthropic", model="claude-fable-5-2", input_tokens=1000, output_tokens=1000
-    ) == 0.048
-    assert calc.cost_usd(
-        provider="anthropic",
-        model="claude-fable-5-2",
-        input_tokens=0,
-        output_tokens=0,
-        cached_input_tokens=1000,
-    ) == 0.0002
-    assert calc.cost_usd(
-        provider="anthropic",
-        model="claude-fable-5-2",
-        input_tokens=0,
-        output_tokens=0,
-        cache_creation_tokens=1000,
-    ) == 0.01
+    assert calc.cost_usd(provider="anthropic", model="claude-fable-5-2", input_tokens=1000, output_tokens=1000) == 0.048
+    assert (
+        calc.cost_usd(
+            provider="anthropic",
+            model="claude-fable-5-2",
+            input_tokens=0,
+            output_tokens=0,
+            cached_input_tokens=1000,
+        )
+        == 0.0002
+    )
+    assert (
+        calc.cost_usd(
+            provider="anthropic",
+            model="claude-fable-5-2",
+            input_tokens=0,
+            output_tokens=0,
+            cache_creation_tokens=1000,
+        )
+        == 0.01
+    )
