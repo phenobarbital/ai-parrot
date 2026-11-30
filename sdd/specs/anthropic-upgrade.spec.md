@@ -68,12 +68,14 @@ Beyond the version bump, adding Fable 5.2 exposes four gaps in the client:
 - Model-capability guards also match Bedrock-shaped model ids, and a fixed thinking budget is
   rewritten to adaptive thinking for models that reject it.
 - `MODEL_WINDOWS` reports 1M for every current 1M-context Claude model.
+- `AnthropicClient._fallback_model` is a valid model id (`claude-sonnet-4-5`), so the
+  capacity-error retry can succeed instead of failing on an unknown model.
 
 ### Non-Goals (explicitly out of scope)
 
-- Changing `_default_model`, `_lightweight_model` or `_fallback_model`. (Observed, not fixed
-  here: `_fallback_model = "claude-sonnet-4.5"` at `client.py:108` uses a dot and is not a
-  valid model id — the capacity-fallback retry would 404.)
+- Changing `_default_model` or `_lightweight_model`, or choosing a *different* fallback model.
+  `_fallback_model` only has its id corrected (`claude-sonnet-4.5` → `claude-sonnet-4-5`); the
+  fallback stays Sonnet 4.5.
 - Claude Mythos 5.2 (`claude-mythos-5-2`, verified organizations only).
 - Refusal fallbacks on the `bedrock` / `aws` backends (the server-side parameter is not
   available on Bedrock; the SDK's client-side `BetaRefusalFallbackMiddleware` is a separate
@@ -90,7 +92,7 @@ Beyond the version bump, adding Fable 5.2 exposes four gaps in the client:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:dc5e70673df15e55e532ccd3cbb2ca8561d3048b4724c956c3c6f766565aced2 evaluation_digest=sha256:f48a6af56748c466741db8912b431c7841648b45fd2ca3d6de020934a48b206f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8626e5f03cba742f0f5a10eb276133808527f21a189fea9ba460ac0e67f0b50e evaluation_digest=sha256:51ed670584da1a8a919082a32df7846051d9b88ca84e8ea10a2933fa35e3db1d rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -202,7 +204,7 @@ AnthropicClient(..., refusal_fallbacks: Union[None, Literal["default"], Sequence
 |---|---|---|---|
 | M1: Dependency upgrade | no | version strings fixed below | needs a lockfile relock run by an operator shell, not a writer |
 | M2: Fable 5.2 model wiring | yes | every new literal and its neighbour line is fixed in §6 Edit Sites | — |
-| M3: Model-capability guards | yes | patterns and the rewrite rule are fixed below | — |
+| M3: Model-capability guards | yes | patterns, the rewrite rule and the corrected `_fallback_model` literal are fixed below | — |
 | M4: Beta-aware dispatch | yes | routing rule and fallback-to-stable rule fixed below | — |
 | M5: Refusal surfacing | yes | error class, metadata keys and per-call behaviour table fixed in §2 | — |
 | M6: Opt-in refusal fallbacks | yes | kwarg type, beta flag, eligibility prefixes fixed below | — |
@@ -268,11 +270,15 @@ AnthropicClient(..., refusal_fallbacks: Union[None, Literal["default"], Sequence
 - **Path**: `packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py`
 - **Responsibility**: Make the guards match Bedrock-shaped ids and rewrite a fixed thinking
   budget to adaptive thinking where budgets were removed. Update the two docstrings that say
-  "Fable 5/5.1" to "Fable 5/5.1/5.2".
+  "Fable 5/5.1" to "Fable 5/5.1/5.2". Correct the `_fallback_model` class attribute from the
+  invalid `claude-sonnet-4.5` to `claude-sonnet-4-5` (one-literal change; the retry logic at
+  `client.py:620-627` and `AbstractClient._should_use_fallback` are not touched).
 - **Depends on**: nothing
 - **Interface Skeleton**:
   ```python
-  # client.py  (modifies :332-345, :347-385)
+  # client.py  (modifies :108, :332-345, :347-385)
+  _fallback_model: str = "claude-sonnet-4-5"            # verified: client.py:108 (was "claude-sonnet-4.5")
+
   _REJECTS_THINKING_DISABLED_PATTERN = re.compile(      # verified: client.py:332
       r"(?:^|\.)claude-(?:fable-|mythos-|opus-5-5|sonnet-5-5)"
   )
@@ -441,6 +447,7 @@ AnthropicClient(..., refusal_fallbacks: Union[None, Literal["default"], Sequence
 | `test_thinking_disabled_guard_matches_bedrock_ids` | M3 | `global.anthropic.claude-fable-5-2` → True; `us.anthropic.claude-opus-4-8` → False |
 | `test_rejects_thinking_budget` (parametrized) | M3 | True for fable-5-2, opus-5-5, opus-4-7, sonnet-5, haiku-5-5; False for opus-4-6, sonnet-4-6, haiku-4-5 |
 | `test_sanitize_rewrites_budget_to_adaptive` | M3 | budget dropped, `display` kept, untouched on sonnet-4-6 |
+| `test_fallback_model_is_a_valid_model_id` | M3 | `AnthropicClient._fallback_model == "claude-sonnet-4-5"`; the id is a key of the Bedrock public→Bedrock map and of `anthropic.json` pricing |
 | `test_sdk_create_uses_stable_resource_by_default` | M4 | no `betas` → `client.messages.create` |
 | `test_sdk_create_routes_betas_to_beta_resource` | M4 | `betas` present → `client.beta.messages.create(betas=…)` |
 | `test_sdk_stream_routes_betas_to_beta_resource` | M4 | same for `stream` |
@@ -510,6 +517,7 @@ REFUSED = {
 - [ ] `claude-fable-5-2` is listed in the dev-loop `claude-code` backend models and in `scripts/sdd/token_audit.py` `PRICES`.
 - [ ] `_rejects_explicit_thinking_disabled("global.anthropic.claude-fable-5-2")` is `True`.
 - [ ] A payload with `thinking={"type": "enabled", "budget_tokens": 2048}` for `claude-fable-5-2` leaves the sanitizer as `thinking={"type": "adaptive"}`.
+- [ ] `AnthropicClient._fallback_model == "claude-sonnet-4-5"`; the string `claude-sonnet-4.5` no longer appears in `packages/ai-parrot-client-anthropic/src/`.
 - [ ] `ask(context_1m=True)` reaches `client.beta.messages.create` with `betas=["context-1m-2025-08-07"]` and no longer raises `TypeError`.
 - [ ] A payload without `betas` / `fallbacks` still goes to `client.messages.create` / `client.messages.stream`.
 - [ ] `ask()` on a refused response returns an `AIMessage` with `stop_reason == "refusal"` and `metadata["refusal"]`; with `structured_output` it raises `ResponseRefusedError`.
@@ -553,7 +561,7 @@ from anthropic.types.beta import BetaFallbackBlock            # fields: from_ (a
 class AnthropicClient(AbstractClient):                       # line 90
     version: str = "2026-10-21"                              # line 95
     _default_model: str = "claude-sonnet-4-5"                # line 107
-    _fallback_model: str = "claude-sonnet-4.5"               # line 108
+    _fallback_model: str = "claude-sonnet-4.5"               # line 108 — invalid id (dot); M3 corrects it to "claude-sonnet-4-5"
     _lightweight_model: str = "claude-haiku-4-5-20251001"    # line 109
     _default_max_tokens: int = 21333                         # line 131
     def __init__(self, api_key: str = None, base_url: str = "https://api.anthropic.com",
@@ -649,6 +657,7 @@ Verified against: `227ca41b13`
 | `packages/ai-parrot/src/parrot/observability/cost/pricing/anthropic.json` | MODIFY | `"claude-fable-5-1": {` | `anthropic.json:141` | 1 |
 | `packages/ai-parrot/src/parrot/observability/cost/pricing/anthropic.json` | MODIFY | `"last_updated": "2026-11-01",` | `anthropic.json:3` | 1 |
 | `scripts/sdd/token_audit.py` | MODIFY | `"claude-fable-5-1": (10.00, 50.00, 12.50, 20.00, 0.25),` | `token_audit.py:65` | 1 |
+| `packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py` | MODIFY | `_fallback_model: str = "claude-sonnet-4.5"` | `client.py:108` | 1 |
 | `packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py` | MODIFY | `_REJECTS_THINKING_DISABLED_PATTERN = re.compile(` | `client.py:332` | 1 |
 | `packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py` | MODIFY | `def _sanitize_payload_for_model(self, payload: dict) -> dict:` | `client.py:347` | 1 |
 | `packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py` | MODIFY | `async def _sdk_create(self, payload: dict):` | `client.py:387` | 1 |
@@ -686,6 +695,17 @@ Verified against: `227ca41b13`
   every other stop reason.
 
 ### Known Risks / Gotchas
+- **The corrected fallback equals `_default_model`.** Both are `claude-sonnet-4-5`, and
+  `AbstractClient._should_use_fallback` (`base.py:1298`) skips the retry when the failing
+  model is the fallback. So a capacity error on the default model now surfaces as the original
+  error (today it is masked by a second failure on the invalid id), and the retry only runs
+  for other models (Fable, Opus, …). Callers override it with `fallback_model=`.
+- **The fallback retry reuses the already-sanitized payload.** `client.py:627` swaps
+  `payload["model"]` only. A caller-supplied fixed thinking budget that M3 rewrote to
+  `{"type": "adaptive"}` for a Fable/Opus 5 call is then sent to Sonnet 4.5, which may reject
+  it. Not handled here; the test for the corrected id does not cover this path.
+- **Bedrock backend.** The `pyproject.toml` comment says the 2.x Bedrock backend needs
+  Claude 4.7+; a retry on Sonnet 4.5 through `BedrockBackend` may still fail. Unverified.
 - **`uv.lock` may already be stale on `dev`.** Run `uv lock --check` first. If it fails,
   `uv lock --upgrade-package …` also absorbs unrelated pending declarations and widens the
   diff — stop and report rather than commit a wide relock. Relock with the repository's pinned
@@ -749,7 +769,7 @@ Verified against: `227ca41b13`
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:dc5e70673df15e55e532ccd3cbb2ca8561d3048b4724c956c3c6f766565aced2 evaluation_digest=sha256:f48a6af56748c466741db8912b431c7841648b45fd2ca3d6de020934a48b206f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8626e5f03cba742f0f5a10eb276133808527f21a189fea9ba460ac0e67f0b50e evaluation_digest=sha256:51ed670584da1a8a919082a32df7846051d9b88ca84e8ea10a2933fa35e3db1d rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -803,10 +823,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/anthropic-upgrade.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:f48a6af56748c466741db8912b431c7841648b45fd2ca3d6de020934a48b206f",
+  "evaluation_digest": "sha256:51ed670584da1a8a919082a32df7846051d9b88ca84e8ea10a2933fa35e3db1d",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:dc5e70673df15e55e532ccd3cbb2ca8561d3048b4724c956c3c6f766565aced2",
+  "input_digest": "sha256:8626e5f03cba742f0f5a10eb276133808527f21a189fea9ba460ac0e67f0b50e",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -838,8 +858,9 @@ Coverage:
 - [ ] Does the `aws` backend (Claude Platform on AWS, `AsyncAnthropicAWS`) accept server-side
   `fallbacks`? This spec honours the option on `direct` only; extending it is a follow-up once
   verified against a workspace. — *Owner: Jesus Lara*
-- [ ] Should `_fallback_model = "claude-sonnet-4.5"` (`client.py:108`, invalid id) be fixed
-  under this feature or through the ledger? Left out of scope here. — *Owner: Jesus Lara*
+- [x] Should `_fallback_model = "claude-sonnet-4.5"` (`client.py:108`, invalid id) be fixed
+  under this feature or through the ledger? — *Resolved by Jesus Lara (2026-11-30)*: fix it in
+  this feature. Landed in M3 (literal corrected to `claude-sonnet-4-5`), §4 and §5.
 
 ---
 
