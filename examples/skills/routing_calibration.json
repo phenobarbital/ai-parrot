@@ -39,5 +39,18 @@
       "related": false,
       "cosine": 0.40998125076293945
     }
+  ],
+  "separates_labelled_pairs": true,
+  "separates_all_pairs": false,
+  "known_misroutes": [
+    "Necesito una síntesis breve de este informe -> factura scores above the expected skill resumen"
+  ],
+  "cross_skill_pairs": [
+    {"question": "Resume este documento en sus ideas principales", "skill": "factura", "related": false, "cosine": 0.4261},
+    {"question": "Necesito una síntesis breve de este informe", "skill": "factura", "related": false, "cosine": 0.5409},
+    {"question": "Revisa los impuestos y el total de esta factura", "skill": "resumen", "related": false, "cosine": 0.352},
+    {"question": "Comprueba los importes de esta factura", "skill": "resumen", "related": false, "cosine": 0.3694},
+    {"question": "Qué tiempo hará mañana", "skill": "factura", "related": false, "cosine": 0.4282},
+    {"question": "Explícame cómo cultivar tomates", "skill": "resumen", "related": false, "cosine": 0.3156}
   ]
 }

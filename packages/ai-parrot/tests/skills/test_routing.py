@@ -22,7 +22,7 @@ from parrot.skills.tenancy import SkillView, bind_skill_tenant, reset_skill_tena
 
 
 def test_probe_threshold_matches_measured_calibration() -> None:
-    """Committed measured scores separate labels at the configured default."""
+    """The default separates the labelled pairs, and cross-skill misroutes are reported."""
     calibration_path = Path(__file__).resolve().parents[4] / "examples/skills/routing_calibration.json"
     calibration = json.loads(calibration_path.read_text(encoding="utf-8"))
 
@@ -36,6 +36,18 @@ def test_probe_threshold_matches_measured_calibration() -> None:
     assert all(isinstance(pair["cosine"], (int, float)) and math.isfinite(pair["cosine"]) for pair in pairs)
     assert all(pair["cosine"] >= calibration["threshold"] for pair in pairs if pair["related"])
     assert all(pair["cosine"] < calibration["threshold"] for pair in pairs if not pair["related"])
+
+    # The full question x skill matrix does not separate; the artifact must say so.
+    cross_pairs = calibration["cross_skill_pairs"]
+    assert {(pair["question"], pair["skill"]) for pair in cross_pairs} == {
+        (pair["question"], other) for pair in pairs for other in {item["skill"] for item in pairs} - {pair["skill"]}
+    }
+    assert all(math.isfinite(pair["cosine"]) and not pair["related"] for pair in cross_pairs)
+    lowest_related = min(pair["cosine"] for pair in pairs if pair["related"])
+    highest_unrelated = max(pair["cosine"] for pair in [*pairs, *cross_pairs] if not pair["related"])
+    assert calibration["separates_all_pairs"] is (highest_unrelated < lowest_related)
+    false_matches = [pair for pair in cross_pairs if pair["cosine"] >= calibration["threshold"]]
+    assert len(false_matches) == len(calibration["known_misroutes"])
 
 
 def _file_skill(
