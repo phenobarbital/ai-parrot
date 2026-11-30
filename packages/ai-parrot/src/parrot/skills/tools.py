@@ -615,7 +615,7 @@ category: {category}
 
         # Validate via parser
         try:
-            skill = parse_skill_file(file_path)
+            skill = parse_skill_file(file_path, max_tokens=self._file_registry.max_tokens)
         except Exception as e:
             file_path.unlink(missing_ok=True)
             return ToolResult(

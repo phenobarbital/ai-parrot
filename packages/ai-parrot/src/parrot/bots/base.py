@@ -24,6 +24,7 @@ from ..models.outputs import OutputMode
 from ..outputs.a2ui.emission import _wrap_create_surface, finalize_a2ui_response  # FEAT-273 (TASK-1738), FEAT-611 M5
 from ..utils.helpers import RequestContext, _current_ctx
 from .prompts import OUTPUT_SYSTEM_PROMPT
+from .prompts.segments import CacheableSegment
 from .abstract import AbstractBot
 from ..models.status import AgentStatus
 from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope
@@ -604,7 +605,8 @@ class BaseBot(AbstractBot):
                 session_id=session_id,
                 tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -1071,6 +1073,15 @@ class BaseBot(AbstractBot):
             or empty string.
         """
         return ""
+
+    @staticmethod
+    def _with_prompt_addition(system_prompt: Any, addition: Optional[str]) -> Any:
+        """Append caller text to a string prompt or to a list of cache segments."""
+        if not addition:
+            return system_prompt
+        if isinstance(system_prompt, list):
+            return [*system_prompt, CacheableSegment(text=addition, cacheable=False)]
+        return system_prompt + addition
 
     async def _skill_turn_for(self, question: str) -> Tuple[str, str]:
         """Return model-facing text and routing tail, failing open without a resolver."""
@@ -1601,7 +1612,8 @@ class BaseBot(AbstractBot):
                 session_id=session_id,
                 tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
             self.logger.debug(
                 "[%s] ask timing: create_system_prompt_ms=%.1f system_prompt_chars=%d",
                 self.name,
@@ -2308,7 +2320,8 @@ class BaseBot(AbstractBot):
                 memory_context=_routed_skill_context or None,
                 tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(

@@ -374,6 +374,12 @@ async def test_routing_respects_tenant_view(tmp_path: Path) -> None:
         "---\nname: tenant-b-only\ndescription: tenant-b-only\ntriggers:\n  - /tenant-b-only\n---\n\n" "TENANT-B-MARKER"
     )
 
+    own_skills = tmp_path / "skill-probe" / "tenants" / "a" / "skills"
+    own_skills.mkdir(parents=True)
+    (own_skills / "tenant_a_only.md").write_text(
+        "---\nname: tenant-a-only\ndescription: resumen\ntriggers:\n  - /tenant-a-only\n---\n\nTENANT-A-MARKER"
+    )
+
     async with _configured_probe(
         tmp_path,
         use_tools=False,
@@ -443,3 +449,59 @@ async def test_canonical_question_untouched(tmp_path: Path, monkeypatch: pytest.
 
         assert stored_questions == ["/resumen conserva el comando"]
         assert _last_call(client)["prompt"] == "conserva el comando"
+
+
+@pytest.mark.asyncio
+async def test_unknown_tenant_routes_global_skills(tmp_path: Path) -> None:
+    """A tenant without a skill tree is routed over the global view."""
+    async with _configured_probe(
+        tmp_path,
+        use_tools=False,
+        tenant_based=True,
+        skill_registry_inject_context=True,
+        skill_registry_max_context_skills=1,
+        skill_registry_max_context_tokens=200,
+    ) as (module, agent, _embedder, client):
+        await agent.ask("factura", tenant="nobody", use_vector_context=False, use_conversation_history=False)
+
+        assert module.MARK_FACTURA in _system_text(_last_call(client)["system_prompt"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["ask", "ask_stream"])
+async def test_trigger_cacheable_through_request_path(tmp_path: Path, method: str) -> None:
+    """With prompt caching on, a real request keeps segments and a prompt addition."""
+    async with _configured_probe(
+        tmp_path, use_tools=False, prompt_caching=True, skill_trigger_cacheable=True
+    ) as (module, agent, _embedder, client):
+        call = getattr(agent, method)(
+            "/resumen cachea",
+            system_prompt="EXTRA-ADDITION",
+            use_vector_context=False,
+            use_conversation_history=False,
+        )
+        if method == "ask":
+            await call
+        else:
+            assert [chunk async for chunk in call]
+
+        system_prompt = _last_call(client)["system_prompt"]
+        assert isinstance(system_prompt, list)
+        assert any(module.MARK_RESUMEN in seg.text and seg.cacheable for seg in system_prompt)
+        assert system_prompt[-1].text == "EXTRA-ADDITION"
+        assert system_prompt[-1].cacheable is False
+
+
+@pytest.mark.asyncio
+async def test_trigger_with_custom_system_prompt(tmp_path: Path) -> None:
+    """An agent without a prompt builder still receives the triggered body, once."""
+    async with _configured_probe(tmp_path, use_tools=False) as (module, agent, _embedder, client):
+        agent._prompt_builder = None
+        options = {"use_vector_context": False, "use_conversation_history": False}
+        await agent.ask("/resumen texto", **options)
+
+        assert _last_call(client)["prompt"] == "texto"
+        assert module.MARK_RESUMEN in _system_text(_last_call(client)["system_prompt"])
+
+        await agent.ask("segundo", **options)
+        assert module.MARK_RESUMEN not in _system_text(_last_call(client)["system_prompt"])

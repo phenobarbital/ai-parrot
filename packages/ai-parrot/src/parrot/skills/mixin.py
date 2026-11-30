@@ -239,6 +239,13 @@ class SkillRegistryMixin:
 
         self.__dict__["_skill_routing_indexes"] = indexes
 
+    def _current_routing_index(self) -> Optional[SkillRoutingIndex]:
+        """Index of the current tenant; unknown tenants use the global one, as the view does."""
+        indexes = self.__dict__.get("_skill_routing_indexes", {})
+        index = indexes.get(self._resolve_tenant())
+        # An empty index is falsy (``__len__``), so test for None explicitly.
+        return indexes.get(None) if index is None else index
+
     async def _resolve_skill_turn(self, question: str) -> SkillTurn:
         """Resolve triggers and, when enabled, routing for one request."""
         resolver = self.__dict__.get("_skill_turn_resolver")
@@ -254,7 +261,7 @@ class SkillRegistryMixin:
             ):
                 router = SkillRouter(
                     embed=registry.embed_text,
-                    index_provider=lambda: self.__dict__.get("_skill_routing_indexes", {}).get(self._resolve_tenant()),
+                    index_provider=self._current_routing_index,
                     registry_provider=lambda: self._current_store_registry(),
                     max_skills=self.skill_registry_max_context_skills,
                     max_tokens=self.skill_registry_max_context_tokens,
