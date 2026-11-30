@@ -16,7 +16,6 @@ from parrot.models.responses import AIMessage
 from parrot.skills.parsers import parse_skill_file
 from parrot.skills.tenancy import set_active_skill
 
-
 def _load_probe_module() -> ModuleType:
     """Load the tracked example by path; examples is not a Python package."""
     path = Path(__file__).resolve().parents[4] / "examples/skills/probe_agent.py"
@@ -296,8 +295,7 @@ async def test_load_report_lists_over_limit_skill(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skill-probe" / "skills"
     skills_dir.mkdir(parents=True)
     (skills_dir / "over_limit.md").write_text(
-        "---\nname: over_limit\ndescription: Too large\ntriggers:\n  - /over-limit\n---\n\n"
-        + "token " * 1600
+        "---\nname: over_limit\ndescription: Too large\ntriggers:\n  - /over-limit\n---\n\n" + "token " * 1600
     )
 
     async with _configured_probe(tmp_path) as (_module, agent, _embedder, _client):
@@ -320,8 +318,7 @@ async def test_agent_limit_override(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skill-probe" / "skills"
     skills_dir.mkdir(parents=True)
     (skills_dir / "over_limit.md").write_text(
-        "---\nname: over_limit\ndescription: Large but permitted\ntriggers:\n  - /over-limit\n---\n\n"
-        + "token " * 1600
+        "---\nname: over_limit\ndescription: Large but permitted\ntriggers:\n  - /over-limit\n---\n\n" + "token " * 1600
     )
 
     async with _configured_probe(tmp_path, skill_max_tokens=2000) as (_module, agent, _embedder, _client):
@@ -374,8 +371,7 @@ async def test_routing_respects_tenant_view(tmp_path: Path) -> None:
     tenant_skills = tmp_path / "skill-probe" / "tenants" / "b" / "skills"
     tenant_skills.mkdir(parents=True)
     (tenant_skills / "tenant_b_only.md").write_text(
-        "---\nname: tenant-b-only\ndescription: tenant-b-only\ntriggers:\n  - /tenant-b-only\n---\n\n"
-        "TENANT-B-MARKER"
+        "---\nname: tenant-b-only\ndescription: tenant-b-only\ntriggers:\n  - /tenant-b-only\n---\n\n" "TENANT-B-MARKER"
     )
 
     async with _configured_probe(
