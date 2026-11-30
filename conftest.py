@@ -31,6 +31,34 @@ import pytest
 _WORKTREE_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
+def _load_tests_helper(repo_root: str, filename: str, module_name: str):
+    """Import ``tests/<filename>`` by absolute path under a fixed ``sys.modules`` key.
+
+    See ``_load_fspath_guard`` for why helpers under ``tests/`` are never
+    imported by module name. The fixed key means every caller shares ONE
+    module instance.
+
+    Args:
+        repo_root: Absolute path of the repository/worktree root.
+        filename: File name of the helper inside ``<repo_root>/tests``.
+        module_name: The ``sys.modules`` key to register the helper under.
+
+    Returns:
+        The loaded helper module.
+    """
+    cached = sys.modules.get(module_name)
+    if cached is not None:
+        return cached
+    path = os.path.join(repo_root, "tests", filename)
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError(f"cannot load the test helper {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load_fspath_guard(repo_root: str):
     """Import ``tests/mock_fspath_guard.py`` by path, not by module name.
 
@@ -48,18 +76,7 @@ def _load_fspath_guard(repo_root: str):
     Returns:
         The loaded guard module.
     """
-    name = "parrot_mock_fspath_guard"
-    cached = sys.modules.get(name)
-    if cached is not None:
-        return cached
-    path = os.path.join(repo_root, "tests", "mock_fspath_guard.py")
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:  # pragma: no cover - defensive
-        raise ImportError(f"cannot load the MagicMock/ guard from {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    return _load_tests_helper(repo_root, "mock_fspath_guard.py", "parrot_mock_fspath_guard")
 
 
 
@@ -76,6 +93,13 @@ if _WORKTREE_ROOT not in sys.path:
 _guard = _load_fspath_guard(_WORKTREE_ROOT)
 _cleanup_mock_fspath_artifacts = _guard._cleanup_mock_fspath_artifacts  # noqa: F401 - registers the fixture
 pytest_sessionfinish = _guard.pytest_sessionfinish  # noqa: F401 - registers the session hook
+
+# `import parrot` (navconfig.conf) moves the cwd to the main checkout while the conftests load, and
+# pytest-xdist starts its workers from the cwd: restore the invocation directory before it does, or the
+# workers of a worktree run collect the main checkout's test files (FEAT-912, tests/xdist_invocation_dir.py).
+pytest_sessionstart = _load_tests_helper(  # noqa: F401 - registers the session hook
+    _WORKTREE_ROOT, "xdist_invocation_dir.py", "parrot_xdist_invocation_dir"
+).pytest_sessionstart
 
 # Prepend the worktree package src directories so they shadow the main-repo
 # editable-install .pth entries.
