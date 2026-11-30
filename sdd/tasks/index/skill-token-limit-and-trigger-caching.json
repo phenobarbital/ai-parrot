@@ -110,7 +110,7 @@
       "feature_id": "FEAT-910",
       "feature": "skill-token-limit-and-trigger-caching",
       "spec": "sdd/specs/skill-token-limit-and-trigger-caching.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -120,8 +120,9 @@
       "parallelism_notes": "Imports SkillRouter, RoutedSkill and render_routed_skills from TASK-5760 (skills/routing.py).",
       "assigned_to": null,
       "started_at": "2026-11-30T21:37:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5761-skill-turn-resolver.md"
+      "completed_at": "2026-11-30T22:05:31+00:00",
+      "file": "sdd/tasks/completed/TASK-5761-skill-turn-resolver.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5762",
