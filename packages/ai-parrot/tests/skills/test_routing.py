@@ -405,6 +405,9 @@ async def test_zero_limits_and_empty_render_skip_embedding() -> None:
         assert await router.route("question") == []
     assert calls == 0
     assert render_routed_skills([]) == ""
-    assert render_routed_skills(
-        [RoutedSkill(name="one", source="file", similarity=1.0, token_count=1, content="complete body")]
-    ).count("complete body") == 1
+    assert (
+        render_routed_skills(
+            [RoutedSkill(name="one", source="file", similarity=1.0, token_count=1, content="complete body")]
+        ).count("complete body")
+        == 1
+    )
