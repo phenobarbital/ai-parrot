@@ -37,6 +37,7 @@ def test_probe_threshold_matches_measured_calibration() -> None:
     assert all(pair["cosine"] >= calibration["threshold"] for pair in pairs if pair["related"])
     assert all(pair["cosine"] < calibration["threshold"] for pair in pairs if not pair["related"])
 
+
 def _file_skill(
     tmp_path: Path,
     name: str,
