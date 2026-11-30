@@ -36,7 +36,7 @@
       "feature_id": "FEAT-913",
       "feature": "test-scope-planner-fixes-2",
       "spec": "sdd/specs/test-scope-planner-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -44,7 +44,8 @@
       "parallelism_notes": "single task; file: test_scope/test_planner.py; no shared resources",
       "assigned_to": "claude-code:sdd-fix",
       "discovered_from": "issue:8ed3f0d117f7",
-      "file": "sdd/tasks/active/TASK-5771-strict-markers-fixture.md"
+      "file": "sdd/tasks/active/TASK-5771-strict-markers-fixture.md",
+      "started_at": "2026-11-30T22:47:00+00:00"
     }
   ]
 }
