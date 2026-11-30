@@ -16,12 +16,12 @@ source: authored
 import logging
 import threading
 from pathlib import Path
-from typing import Iterable, List
+from typing import Iterable, List, Optional
 
 import frontmatter
 import tiktoken
 
-from .models import SkillDefinition, SkillSource
+from .models import SkillDefinition, SkillSource, SkillTokenLimitError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,6 +57,22 @@ def _count_tokens(text: str) -> int:
     return len(_get_encoding().encode(text))
 
 
+def resolve_skill_max_tokens(explicit: Optional[int] = None) -> int:
+    """Resolve the explicit, deployment, or class-default skill body limit."""
+    limit = explicit
+    if limit is None:
+        try:
+            from parrot.conf import SKILL_MAX_TOKENS
+        except ImportError:
+            limit = SkillDefinition.MAX_TOKENS
+        else:
+            limit = SKILL_MAX_TOKENS
+
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("Skill max tokens must be a positive integer")
+    return limit
+
+
 def _parse_bool(value: object) -> bool:
     """Coerce a frontmatter value to a boolean."""
     if isinstance(value, bool):
@@ -66,7 +82,7 @@ def _parse_bool(value: object) -> bool:
     return bool(value)
 
 
-def parse_skill_file(file_path: Path) -> SkillDefinition:
+def parse_skill_file(file_path: Path, *, max_tokens: Optional[int] = None) -> SkillDefinition:
     """Parse a .md skill file with YAML frontmatter into a SkillDefinition.
 
     Args:
@@ -77,9 +93,10 @@ def parse_skill_file(file_path: Path) -> SkillDefinition:
 
     Raises:
         ValueError: If required frontmatter fields are missing.
-        ValidationError: If the skill fails Pydantic validation (e.g., token limit).
+        SkillTokenLimitError: If the skill body exceeds the effective token limit.
         FileNotFoundError: If the file does not exist.
     """
+    limit = resolve_skill_max_tokens(max_tokens)
     post = frontmatter.load(str(file_path))
 
     # Extract required fields from frontmatter
@@ -134,6 +151,8 @@ def parse_skill_file(file_path: Path) -> SkillDefinition:
 
     # Count tokens
     token_count = _count_tokens(template_body)
+    if token_count > limit:
+        raise SkillTokenLimitError(name, token_count, limit)
 
     return SkillDefinition(
         name=name,
@@ -152,7 +171,7 @@ def parse_skill_file(file_path: Path) -> SkillDefinition:
     )
 
 
-def parse_skill_directory(skill_dir: Path) -> SkillDefinition:
+def parse_skill_directory(skill_dir: Path, *, max_tokens: Optional[int] = None) -> SkillDefinition:
     """Parse a composite skill: ``{dir}/SKILL.md`` plus adjacent asset files.
 
     A composite skill is a directory containing a ``SKILL.md`` entry point
@@ -172,12 +191,12 @@ def parse_skill_directory(skill_dir: Path) -> SkillDefinition:
         FileNotFoundError: If ``SKILL.md`` is absent in ``skill_dir``.
         ValueError: If required frontmatter fields are missing from
             ``SKILL.md``.
-        ValidationError: If the skill fails Pydantic validation.
+        SkillTokenLimitError: If the skill body exceeds the effective token limit.
     """
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.exists():
         raise FileNotFoundError(f"Missing SKILL.md in composite skill directory: {skill_dir}")
-    skill = parse_skill_file(skill_md)
+    skill = parse_skill_file(skill_md, max_tokens=max_tokens)
     skill = skill.model_copy(update={"assets_dir": skill_dir})
     return skill
 

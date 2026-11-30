@@ -193,6 +193,8 @@ if isinstance(AGENTS_DIR, str):
 if not AGENTS_DIR.exists():
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
 
+SKILL_MAX_TOKENS: int = config.getint("SKILL_MAX_TOKENS", fallback=1500)
+
 # Add AGENTS_DIR to sys.path for direct imports (e.g., from agents.troc import ...)
 # Remove if already present to avoid duplicates, then insert at position 0
 # This ensures AGENTS_DIR takes precedence over PLUGINS_DIR even if plugins/__init__.py
