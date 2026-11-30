@@ -114,3 +114,45 @@ def test_no_tests_report_beside_passing_report_passes() -> None:
 
     assert verdict.status == "passed"
     assert verdict.notes == ("ai-parrot: pytest collected no tests (exit 5)",)
+
+
+def _unmapped_report(*, unmapped: int, outside_rootdir: int) -> RunReport:
+    """A green pytest run whose junit testcases could not all be mapped to node ids."""
+    return RunReport(
+        "pytest",
+        "ai-parrot-client-anthropic[contract]",
+        12,
+        12,
+        0,
+        0,
+        0,
+        8.4,
+        0,
+        "ok",
+        unmapped=unmapped,
+        unmapped_outside_rootdir=outside_rootdir,
+    )
+
+
+def test_unmapped_passing_report_fails_with_note() -> None:
+    """issue:14262fe241fd: still fail closed, but say why instead of 'failed' with no failure."""
+    verdict = build_verdict(tier="task", reports=(_unmapped_report(unmapped=12, outside_rootdir=12),))
+
+    assert verdict.status == "failed"
+    assert verdict.failures == ()
+    assert verdict.notes == (
+        "ai-parrot-client-anthropic[contract]: 12 junit testcase(s) could not be mapped to a pytest node id; "
+        "their outcome cannot be attributed, so the gate fails closed; 12 of them were collected outside the "
+        "pytest rootdir (another checkout's test files, e.g. xdist workers started from a different directory)",
+    )
+    assert verdict.notes[0] in render_for_prompt(verdict)
+
+
+def test_unmapped_note_without_rootdir_clause() -> None:
+    verdict = build_verdict(tier="task", reports=(_unmapped_report(unmapped=1, outside_rootdir=0),))
+
+    assert verdict.status == "failed"
+    assert verdict.notes == (
+        "ai-parrot-client-anthropic[contract]: 1 junit testcase(s) could not be mapped to a pytest node id; "
+        "their outcome cannot be attributed, so the gate fails closed",
+    )
