@@ -34,9 +34,7 @@ def detect_trigger(query: str, view: Any) -> TriggerMatch:
         skills = view.list_skills()
         if not skills:
             return TriggerMatch(skill=None, question="No skills available.")
-        listing = "\n".join(
-            f"- {', '.join(skill.triggers)}: {skill.description}" for skill in skills if skill.triggers
-        )
+        listing = "\n".join(f"- {', '.join(skill.triggers)}: {skill.description}" for skill in skills if skill.triggers)
         return TriggerMatch(skill=None, question=f"Available skills:\n{listing}")
 
     skill = view.get(trigger)
