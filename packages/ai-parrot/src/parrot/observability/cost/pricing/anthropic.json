@@ -1,6 +1,6 @@
 {
   "pricing": {
-    "last_updated": "2026-11-01",
+    "last_updated": "2026-11-30",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
     "currency": "USD"
   },
@@ -137,6 +137,12 @@
       "cached_input_per_1m": 0.1,
       "valid_from": "2025-10-01",
       "cache_creation_per_1m": 1.25
+    },
+    "claude-fable-5-2": {
+      "input_per_1m": 8.0,
+      "output_per_1m": 40.0,
+      "cached_input_per_1m": 0.2,
+      "cache_creation_per_1m": 10.0
     },
     "claude-fable-5-1": {
       "input_per_1m": 10.0,

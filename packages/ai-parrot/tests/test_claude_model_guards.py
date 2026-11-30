@@ -31,6 +31,11 @@ def test_claude_model_exposes_new_models():
     assert ClaudeModel.OPUS_4_7.value == "claude-opus-4-7"
 
 
+def test_claude_model_exposes_fable_5_2() -> None:
+    """The public enum exposes the exact undated Fable 5.2 id."""
+    assert ClaudeModel.FABLE_5_2.value == "claude-fable-5-2"
+
+
 # ── _model_str ───────────────────────────────────────────────────────────────
 
 
