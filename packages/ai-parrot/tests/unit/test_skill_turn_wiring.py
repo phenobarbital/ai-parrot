@@ -10,6 +10,7 @@ from parrot.bots.base import BaseBot
 from parrot.bots.data import PandasAgent
 from parrot.memory import InMemoryConversation
 from parrot.models.responses import AIMessage, CompletionUsage
+from parrot.observability.context import current_user_id
 from parrot.skills.mixin import SkillRegistryMixin
 from parrot.skills.tenancy import (
     current_active_skill,
@@ -220,3 +221,22 @@ async def test_data_agent_cleans_skill_after_early_failure(tmp_path: Path) -> No
     finally:
         exit_active_skill_scope(outer_scope)
     assert len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_data_agent_resets_request_state_on_invalid_tenant(tmp_path: Path) -> None:
+    """A rejected tenant id must not leave the request ContextVars bound."""
+    del tmp_path
+    agent = PandasAgent(name="skill-data-probe", llm="google:gemini-2.5-flash", injection_detection=False)
+    agent._llm = _RecordingClient()
+
+    def reject(*_: object) -> None:
+        raise ValueError("invalid tenant")
+
+    agent._enter_skill_tenant = reject
+    before = current_user_id.get()
+
+    with pytest.raises(ValueError, match="invalid tenant"):
+        await agent.ask("hello", user_id="tenant-probe", use_conversation_history=False, use_tools=False)
+
+    assert current_user_id.get() == before

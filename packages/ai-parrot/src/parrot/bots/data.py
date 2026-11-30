@@ -1542,9 +1542,6 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         _memory_exposure_token = bind_memory_exposure(None)
         _memory_context_exposure_token = None
         _tenant_token = None
-        _enter = getattr(self, "_enter_skill_tenant", None)
-        if _enter is not None:
-            _tenant_token = _enter(kwargs.get("tenant"), ctx)
         _skill_scope = enter_active_skill_scope()
 
         # Use default temperature of 0 if not specified
@@ -1552,6 +1549,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             kwargs["temperature"] = 0.0
 
         try:
+            # Bound inside the try: an invalid tenant id raises, and the
+            # request ContextVars above must still be reset by ``finally``.
+            _enter = getattr(self, "_enter_skill_tenant", None)
+            if _enter is not None:
+                _tenant_token = _enter(kwargs.get("tenant"), ctx)
             _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             a2ui_component = kwargs.pop("a2ui_component", None)
 
