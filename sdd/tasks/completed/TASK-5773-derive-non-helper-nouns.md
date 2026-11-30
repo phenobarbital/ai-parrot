@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-915 — wheel smoke test skips every `parrot sdd` group without a VERBS row
 **Spec**: `sdd/specs/sdd-cli-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -150,4 +150,18 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix` (claude-code, 2026-11-30) in commit `274ed18732`, resolving `issue:1cd256d1b85c`.
+
+- `NON_HELPER_NOUNS = frozenset(sdd.commands) - frozenset(VERBS)`, i.e. `experts, install, launch, ledger, status,
+  uninstall` today. Reading `sdd.commands` leaves both lazy groups unresolved (`_real is None`, `experts_cli` not
+  imported).
+- Guard test `test_non_helper_nouns_are_the_commands_without_a_verbs_row`: passes, and fails when the old literal is put
+  back (mutation check).
+- `test_install_then_every_documented_helper_invocation` (with `-m ''`, a wheel build): no longer fails at the VERBS
+  assertion (`:703` on base). It fails later with `9/115 documented invocation(s) failed`. These are NavConfig
+  bootstrap crashes in `procedure brief` (1), `finalize_task` (4) and `review_checkpoint` (4), which are red on base
+  too and filed as `issue:f82571ff889e`.
+- The issue body also blamed `test_wheel_only_procedure` on `:703`. That test fails at `:874` (procedure plane not
+  built), filed as `issue:0f0861c130bc`. The group sibling `issue:bdc696964162` was already fixed by `99b2592d14` and
+  closed by evidence.
+- `ruff check` and `black --check` pass (base file conformant).

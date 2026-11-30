@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-11-30T23:05:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-11-30T23:08:05+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -36,7 +36,7 @@
       "feature_id": "FEAT-915",
       "feature": "sdd-cli-fixes",
       "spec": "sdd/specs/sdd-cli-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -44,8 +44,10 @@
       "parallelism_notes": "single task; file: tests/sdd/test_wheel_only_foreign_repo.py; no shared resources",
       "assigned_to": "claude-code:sdd-fix",
       "discovered_from": "issue:1cd256d1b85c",
-      "file": "sdd/tasks/active/TASK-5773-derive-non-helper-nouns.md",
-      "started_at": "2026-11-30T23:08:00+00:00"
+      "file": "sdd/tasks/completed/TASK-5773-derive-non-helper-nouns.md",
+      "started_at": "2026-11-30T23:08:00+00:00",
+      "completed_at": "2026-11-30T23:08:05+00:00",
+      "verification": "verified"
     }
   ]
 }
