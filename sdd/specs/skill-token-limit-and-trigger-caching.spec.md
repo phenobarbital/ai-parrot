@@ -19,7 +19,7 @@ docs:
 **Feature ID**: FEAT-910
 **Date**: 2026-11-30
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.2.0
 
 ---

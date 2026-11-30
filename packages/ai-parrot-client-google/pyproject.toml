@@ -33,7 +33,10 @@ dependencies = [
     # needs nothing beyond 2.24.0; the raise realigns the two divergent pins.
     # FEAT-798: floor raised to 2.34.0. Verified 2026-11-04 by introspecting
     # 2.34.0 (same surfaces as FEAT-688; log: artifacts/logs/feat-798-genai-introspection.log).
-    "google-genai>=2.34.0",
+    # Upgraded to 3.6.1 on 2026-11-30: verified all 55 referenced google.genai.types
+    # symbols (including ThinkingLevel.XHIGH), aio.* surfaces, Interactions types,
+    # and v1beta pinning in GoogleGenAIClient._api_key_http_options / GeminiLiveClient.
+    "google-genai>=3.6.1",
     # NOT declared here: google-api-python-client / google-cloud-texttospeech
     # / google-cloud-aiplatform — verified via grep that nothing under
     # parrot/clients/google/ imports any of them; those SDKs back other,

@@ -116,9 +116,10 @@ def test_explicit_backend_kwarg_wins():
 
 
 def test_list_models_google_includes_argon():
-    """The Gemini 4 Argon id is published as an active Google model."""
+    """The Gemini 4.x ids are published as active Google models."""
     models = LLMFactory.list_models("google")
-    assert "gemini-4-argon" in models["active"]
+    for model_id in ("gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen"):
+        assert model_id in models["active"]
     assert "gemini-3.7-pro" not in models["active"]
 
 

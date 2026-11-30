@@ -654,13 +654,13 @@ google = [
     "ai-parrot-client-google",
     # NOT owned by the LLM client (verified via grep — parrot/clients/
     # google/ imports only google.genai/google.oauth2/google.auth): these
-    # three back OTHER, unrelated core Google integrations
+    # two back OTHER, unrelated core Google integrations
     # (parrot.interfaces.http's googleapiclient usage, plus reserved
-    # TTS/Vertex support), so they stay pinned here rather than moving to
-    # the satellite.
+    # TTS support), so they stay pinned here rather than moving to
+    # the satellite. google-cloud-aiplatform was removed (unused across the
+    # entire workspace and caps google-genai<3.0.0).
     "google-api-python-client>=2.198.0",
     "google-cloud-texttospeech==2.27.0",
-    "google-cloud-aiplatform>=1.153.0",
 ]
 
 groq = [

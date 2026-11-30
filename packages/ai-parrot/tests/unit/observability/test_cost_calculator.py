@@ -210,3 +210,44 @@ def test_gemini_4_argon_priced() -> None:
 
     assert cost == pytest.approx(0.007, rel=1e-4)
     assert cc.revision_for("gemini", "gemini-4-argon") != (None, None)
+
+
+def test_gemini_4_neon_priced() -> None:
+    """Gemini 4 Neon has an exact pricing row ($3/1M input, $15/1M output)."""
+    cc = CostCalculator(today=date(2026, 11, 30))
+    cost = cc.cost_usd(
+        provider="gemini",
+        model="gemini-4-neon",
+        input_tokens=1000,
+        output_tokens=500,
+    )
+
+    # 1000*3/1e6 + 500*15/1e6 = 0.003 + 0.0075 = 0.0105
+    assert cost == pytest.approx(0.0105, rel=1e-4)
+    assert cc.revision_for("gemini", "gemini-4-neon") != (None, None)
+
+
+def test_gemini_4_carbon_and_hydrogen_priced() -> None:
+    """Gemini 4 Hydrogen and Carbon (with Dec 2026 rate revision) have exact pricing rows."""
+    cc = CostCalculator(today=date(2026, 11, 30))
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-4-hydrogen",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2026, 11, 30),
+    ) == pytest.approx(0.00525, rel=1e-4)
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-4-carbon",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2026, 11, 30),
+    ) == pytest.approx(0.007, rel=1e-4)
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-4-carbon",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2026, 12, 1),
+    ) == pytest.approx(0.014, rel=1e-4)

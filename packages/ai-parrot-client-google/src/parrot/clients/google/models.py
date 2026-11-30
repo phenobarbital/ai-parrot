@@ -15,8 +15,11 @@ class GoogleModel(Enum):
     GEMINI_PRO_LATEST = "gemini-3.1-pro-preview"
     GEMINI_PRO_CUSTOMTOOLS = "gemini-3.1-pro-preview-customtools"
     GEMINI_FLASH_LITE_LATEST = "gemini-3.1-flash-lite"
-    # Gemini 4.x series (Argon)
+    # Gemini 4.x series
+    GEMINI_4_NEON = "gemini-4-neon"
     GEMINI_4_ARGON = "gemini-4-argon"
+    GEMINI_4_CARBON = "gemini-4-carbon"
+    GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
     # Gemini 3.8 series
     GEMINI_3_8_FLASH = "gemini-3.8-flash"
     # Gemini 3.7 series
@@ -69,10 +72,12 @@ class GoogleModel(Enum):
 class VertexAIModel(Enum):
     """Enum for Vertex AI models.
 
-    Note: Gemini 3.x models require location='global' on Vertex AI.
+    Note: Gemini 3.x/4.x models require location='global' on Vertex AI.
     Preview models additionally require api_version='v1beta1'.
     """
 
+    GEMINI_4_NEON = "gemini-4-neon"
+    GEMINI_4_ARGON = "gemini-4-argon"
     GEMINI_3_8_FLASH = "gemini-3.8-flash"
     GEMINI_3_7_FLASH = "gemini-3.7-flash"
     GEMINI_3_7_PRO = "gemini-3.7-pro"
