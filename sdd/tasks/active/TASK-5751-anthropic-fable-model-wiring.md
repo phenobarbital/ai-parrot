@@ -301,4 +301,4 @@ Add the specified enum and translation tests, extend test_fable_in_claude_code_b
 
 ## Completion Note
 
-Pending. The task finalizer writes this section from verified completion evidence.
+**Merged, not closed (2026-11-30).** Delivered by codex `gpt-5.6-terra` (attempt `22c4325f257446ccbabaf2fd23eab8ac`), reviewed with no corrections; feedback_id `coder-review:0087b7319b9a011e474c7b09`. Engine task-tier gate passed. Engine merge-tier gate reports `failed`: the ai-parrot-client-anthropic testcases are unmapped by the report parser (issue:14262fe241fd). Two dev-flow end-to-end tests also fail on the baseline (no Redis in the sandbox). `parrot sdd tests select --tier merge --run` exited 0. Waiting for the operator to accept that as the gate.

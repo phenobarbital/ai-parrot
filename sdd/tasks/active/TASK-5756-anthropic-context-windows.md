@@ -185,4 +185,4 @@ Extend test_resolve_window for every new prefix, legacy fallbacks, case and date
 
 ## Completion Note
 
-Pending. The task finalizer writes this section from verified completion evidence.
+**Merged, not closed (2026-11-30).** Delivered by codex `gpt-5.6-sol` (attempt `57cde1a0b9d24f16ac3c41f4b63e135b`), reviewed with no corrections; feedback_id `coder-review:f103e5703d0185425945ae4f`. Engine task-tier gate passed. Engine merge-tier gate reports `failed`: the ai-parrot-client-anthropic testcases are unmapped by the report parser (issue:14262fe241fd). Two dev-flow end-to-end tests also fail on the baseline (no Redis in the sandbox). `parrot sdd tests select --tier merge --run` exited 0. Waiting for the operator to accept that as the gate.
