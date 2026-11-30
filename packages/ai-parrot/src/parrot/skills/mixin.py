@@ -82,7 +82,7 @@ class SkillRegistryMixin:
     skill_max_tokens: Optional[int] = None
     skill_trigger_cacheable: bool = False
     skill_registry_inject_context: bool = False
-    skill_routing_threshold: float = 0.45
+    skill_routing_threshold: float = 0.44
     skill_embedding_model: Optional[Any] = None
     skill_registry_auto_extract: bool = False  # Expensive, opt-in
     skill_registry_max_context_skills: int = 3

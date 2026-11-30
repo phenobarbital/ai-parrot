@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "model": "sentence-transformers/all-mpnet-base-v2",
+  "threshold": 0.44,
+  "pairs": [
+    {
+      "question": "Resume este documento en sus ideas principales",
+      "skill": "resumen",
+      "related": true,
+      "cosine": 0.7930289506912231
+    },
+    {
+      "question": "Necesito una síntesis breve de este informe",
+      "skill": "resumen",
+      "related": true,
+      "cosine": 0.4837186932563782
+    },
+    {
+      "question": "Revisa los impuestos y el total de esta factura",
+      "skill": "factura",
+      "related": true,
+      "cosine": 0.6381760835647583
+    },
+    {
+      "question": "Comprueba los importes de esta factura",
+      "skill": "factura",
+      "related": true,
+      "cosine": 0.7004090547561646
+    },
+    {
+      "question": "Qué tiempo hará mañana",
+      "skill": "resumen",
+      "related": false,
+      "cosine": 0.32462143898010254
+    },
+    {
+      "question": "Explícame cómo cultivar tomates",
+      "skill": "factura",
+      "related": false,
+      "cosine": 0.40998125076293945
+    }
+  ]
+}
