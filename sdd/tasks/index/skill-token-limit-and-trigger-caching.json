@@ -91,7 +91,7 @@
       "feature_id": "FEAT-910",
       "feature": "skill-token-limit-and-trigger-caching",
       "spec": "sdd/specs/skill-token-limit-and-trigger-caching.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -99,8 +99,9 @@
       "parallelism_notes": "Independent: owns new routing.py and existing store.py; consumes only existing SkillDefinition and SkillRegistry.",
       "assigned_to": null,
       "started_at": "2026-11-30T21:37:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5760-skill-cosine-routing.md"
+      "completed_at": "2026-11-30T21:53:08+00:00",
+      "file": "sdd/tasks/completed/TASK-5760-skill-cosine-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5761",
@@ -150,7 +151,7 @@
       "feature_id": "FEAT-910",
       "feature": "skill-token-limit-and-trigger-caching",
       "spec": "sdd/specs/skill-token-limit-and-trigger-caching.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -158,8 +159,9 @@
       "parallelism_notes": "Independent: modifies prompt.py, AbstractBot prompt construction and its existing request-local prompt tests.",
       "assigned_to": null,
       "started_at": "2026-11-30T21:37:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5763-skill-trigger-cache-eligibility.md"
+      "completed_at": "2026-11-30T21:53:09+00:00",
+      "file": "sdd/tasks/completed/TASK-5763-skill-trigger-cache-eligibility.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5764",
