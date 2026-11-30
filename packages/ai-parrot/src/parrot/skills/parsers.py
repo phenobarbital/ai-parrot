@@ -21,7 +21,7 @@ from typing import Iterable, List, Optional
 import frontmatter
 import tiktoken
 
-from .models import SkillDefinition, SkillSource, SkillTokenLimitError
+from .models import SkillDefinition, SkillLoadReject, SkillSource, SkillTokenLimitError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -205,6 +205,9 @@ def discover_skills_in_dir(
     directory: Path,
     logger: logging.Logger = _LOGGER,
     exclude_names: Iterable[str] = (),
+    *,
+    max_tokens: Optional[int] = None,
+    rejects: Optional[List[SkillLoadReject]] = None,
 ) -> List[SkillDefinition]:
     """Discover single-file and composite skills in a directory (non-recursive).
 
@@ -226,11 +229,14 @@ def discover_skills_in_dir(
             exist or is not a directory.
         logger: Logger for malformed-skill warnings.
         exclude_names: Entry names to skip (matched against ``entry.name``).
+        max_tokens: Optional effective token limit for every discovered skill.
+        rejects: Optional collector for records describing skipped skills.
 
     Returns:
         List of successfully parsed :class:`~parrot.skills.models.SkillDefinition`.
     """
     skills: List[SkillDefinition] = []
+    limit = resolve_skill_max_tokens(max_tokens)
     if not directory.exists() or not directory.is_dir():
         return skills
 
@@ -240,10 +246,32 @@ def discover_skills_in_dir(
             continue
         try:
             if entry.is_file() and entry.suffix == ".md":
-                skills.append(parse_skill_file(entry))
+                skills.append(parse_skill_file(entry, max_tokens=limit))
             elif entry.is_dir() and (entry / "SKILL.md").exists():
-                skills.append(parse_skill_directory(entry))
+                skills.append(parse_skill_directory(entry, max_tokens=limit))
             # Non-.md files and dirs without SKILL.md are silently skipped
         except Exception as exc:  # noqa: BLE001 — one bad skill must not abort discovery
-            logger.warning("Failed to parse skill at %s: %s", entry, exc)
+            if isinstance(exc, SkillTokenLimitError):
+                reject = SkillLoadReject(
+                    path=entry,
+                    name=exc.name,
+                    reason="token_limit",
+                    detail=str(exc),
+                    token_count=exc.token_count,
+                    max_tokens=exc.max_tokens,
+                )
+            else:
+                reject = SkillLoadReject(
+                    path=entry,
+                    reason="invalid",
+                    detail=str(exc),
+                )
+            if rejects is not None:
+                rejects.append(reject)
+            logger.warning(
+                "Skill rejected: %s: %s (%s)",
+                reject.name or reject.path,
+                reject.reason,
+                reject.detail,
+            )
     return skills

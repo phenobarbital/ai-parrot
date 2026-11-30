@@ -8,11 +8,10 @@ at configure time, discovers both single-file (``{name}.md``) and composite
 import asyncio
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
-from .models import SkillDefinition
-from .parsers import discover_skills_in_dir
-
+from .models import SkillDefinition, SkillLoadReject
+from .parsers import discover_skills_in_dir, resolve_skill_max_tokens
 
 class SkillFileRegistry:
     """Filesystem-based skill registry with eager loading.
@@ -30,16 +29,37 @@ class SkillFileRegistry:
         self,
         skills_dir: Path,
         learned_dir: Optional[Path] = None,
+        *,
+        max_tokens: Optional[int] = None,
     ) -> None:
         self.skills_dir = skills_dir
         self.learned_dir = learned_dir or skills_dir / "learned"
         self._skills: Dict[str, SkillDefinition] = {}  # trigger -> skill
         self._by_name: Dict[str, SkillDefinition] = {}  # name -> skill
+        self._max_tokens = resolve_skill_max_tokens(max_tokens)
+        self._rejects: List[SkillLoadReject] = []
         self._lock = asyncio.Lock()
         self.logger = logging.getLogger(__name__)
 
+    @property
+    def max_tokens(self) -> int:
+        """Return the effective parser limit."""
+        return self._max_tokens
+
+    @property
+    def rejects(self) -> List[SkillLoadReject]:
+        """Return a defensive list copy of current rejects."""
+        return list(self._rejects)
+
+    def record_rejects(self, rejects: Iterable[SkillLoadReject]) -> None:
+        """Append records already logged by an external discovery operation."""
+        self._rejects.extend(rejects)
+
     async def load(self) -> None:
         """Eagerly load all .md skill files from both directories."""
+        self._skills.clear()
+        self._by_name.clear()
+        self._rejects.clear()
         authored = self._scan_dir(self.skills_dir, exclude_subdir="learned")
         learned = self._scan_dir(self.learned_dir)
 
@@ -49,12 +69,12 @@ class SkillFileRegistry:
         collisions = authored_names & learned_names
 
         if collisions:
-            for name in collisions:
-                self.logger.error(
-                    "Skill name collision between authored and learned: '%s' — "
-                    "both skipped",
-                    name,
-                )
+            for name in sorted(collisions):
+                detail = f"Skill name collision between authored and learned: '{name}' — both skipped"
+                self.logger.error("%s", detail)
+                for skill in authored + learned:
+                    if skill.name == name:
+                        self._record_reject(skill, detail)
 
         # Register non-colliding skills
         for skill in authored + learned:
@@ -81,27 +101,43 @@ class SkillFileRegistry:
             directory,
             logger=self.logger,
             exclude_names=exclude_names,
+            max_tokens=self._max_tokens,
+            rejects=self._rejects,
+        )
+
+    def _record_reject(self, skill: SkillDefinition, detail: str) -> None:
+        """Record and warn about one registration rejection."""
+        reject = SkillLoadReject(
+            path=skill.file_path,
+            name=skill.name,
+            reason="invalid",
+            detail=detail,
+        )
+        self._rejects.append(reject)
+        self.logger.warning(
+            "Skill rejected: %s: %s (%s)",
+            reject.name,
+            reject.reason,
+            reject.detail,
         )
 
     def _register(self, skill: SkillDefinition) -> None:
         """Register a skill by name and all its triggers."""
         if skill.name in self._by_name:
-            self.logger.error(
-                "Duplicate skill name '%s' — skipping duplicate",
-                skill.name,
-            )
+            detail = f"Duplicate skill name '{skill.name}' — skipping duplicate"
+            self.logger.error("%s", detail)
+            self._record_reject(skill, detail)
             return
 
         self._by_name[skill.name] = skill
         for trigger in skill.triggers:
             if trigger in self._skills:
-                self.logger.error(
-                    "Trigger collision: '%s' already registered by '%s' — "
-                    "skipping for '%s'",
-                    trigger,
-                    self._skills[trigger].name,
-                    skill.name,
+                detail = (
+                    f"Trigger collision: '{trigger}' already registered by "
+                    f"'{self._skills[trigger].name}' — skipping for '{skill.name}'"
                 )
+                self.logger.error("%s", detail)
+                self._record_reject(skill, detail)
                 continue
             self._skills[trigger] = skill
 
