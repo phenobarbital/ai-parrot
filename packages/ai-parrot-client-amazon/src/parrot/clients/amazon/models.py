@@ -75,6 +75,7 @@ REQUIRES_REGION_PREFIX: dict[str, str] = {
     "claude-opus-5": "global",  # no regional inference profile — global only
     "claude-sonnet-5": "global",  # same tier as Opus 5
     "claude-fable-5": "global",  # geo IDs not published; global only
+    "claude-fable-5-2": "global",
     "claude-fable-5-1": "global",  # same tier as Fable 5
     "claude-haiku-4-5": "us",  # geo access only via "us."
     # Meta Llama 4 Maverick has NO in-region access in any US region — the
@@ -118,6 +119,7 @@ PUBLIC_TO_BEDROCK: dict[str, str] = {
     "claude-opus-5": "anthropic.claude-opus-5",
     "claude-sonnet-5": "anthropic.claude-sonnet-5",
     "claude-fable-5": "anthropic.claude-fable-5",
+    "claude-fable-5-2": "anthropic.claude-fable-5-2",
     "claude-fable-5-1": "anthropic.claude-fable-5-1",
     # ── Not yet available on Bedrock (will warn+passthrough) ──────────────
     # claude-opus-4-8, claude-opus-4-7 — Bedrock IDs TBD.
@@ -380,6 +382,7 @@ class AmazonModel(str, Enum):
     CLAUDE_OPUS_5 = "claude-opus-5"
     CLAUDE_SONNET_5 = "claude-sonnet-5"
     CLAUDE_FABLE_5 = "claude-fable-5"
+    CLAUDE_FABLE_5_2 = "claude-fable-5-2"
     CLAUDE_FABLE_5_1 = "claude-fable-5-1"
     # Third-party models served on Bedrock
     LLAMA4_MAVERICK_17B_INSTRUCT = "llama4-maverick-17b-instruct"

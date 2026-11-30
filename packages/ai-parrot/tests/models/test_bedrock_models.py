@@ -15,12 +15,12 @@ models (the day-one bug, [R6]).
 
 import pytest
 from parrot.clients.amazon.models import (
+    AmazonModel,
     PUBLIC_TO_BEDROCK,
     REQUIRES_REGION_PREFIX,
     _is_bedrock_id,
     translate,
 )
-
 
 class TestBedrockModelTranslateNova:
     def test_nova_sonic_v1(self):
@@ -159,6 +159,14 @@ class TestNewMapEntries:
     def test_fable5_default_prefix_applied(self):
         assert translate("claude-fable-5") == "global.anthropic.claude-fable-5"
         assert "-v1:0" not in translate("claude-fable-5")
+
+    def test_bedrock_translate_fable_5_2(self) -> None:
+        """The new model gets its documented default global prefix."""
+        assert translate("claude-fable-5-2") == "global.anthropic.claude-fable-5-2"
+        assert translate("claude-fable-5-2", region_prefix="us") == "us.anthropic.claude-fable-5-2"
+        assert REQUIRES_REGION_PREFIX["claude-fable-5-2"] == "global"
+        assert PUBLIC_TO_BEDROCK["claude-fable-5-2"] == "anthropic.claude-fable-5-2"
+        assert AmazonModel.CLAUDE_FABLE_5_2.value == "claude-fable-5-2"
 
     def test_unknown_id_warns_and_passes_through(self, caplog):
         with caplog.at_level("WARNING", logger="parrot.clients.amazon.models"):
