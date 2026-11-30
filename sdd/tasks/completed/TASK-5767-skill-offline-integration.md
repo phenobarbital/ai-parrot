@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-910 — Skill token limit, /trigger caching and question-routed skill loading
 **Spec**: `sdd/specs/skill-token-limit-and-trigger-caching.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5764, TASK-5763, TASK-5766
@@ -239,4 +239,8 @@ from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_sc
 
 ## Completion Note
 
-Pending implementation; populated by the evidence-based task finalizer.
+Closed with `scripts/sdd/close_task.sh`, not `task finalize`: the finalizer only accepts the task at HEAD.
+
+- Implementation merge: 0ad4683752. Fix commits: none.
+- Validation: merge tier (wave 5), 62 passed.
+- Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 3 (two on gpt-5.6-terra failed task validation) · Duration: 1059s total · Tokens: n/a
