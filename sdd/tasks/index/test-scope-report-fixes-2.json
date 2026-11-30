@@ -1,0 +1,52 @@
+{
+  "feature": "test-scope-report-fixes-2",
+  "feature_id": "FEAT-912",
+  "spec": "sdd/specs/test-scope-report-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-11-30T22:40:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_xdist_invocation_dir.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_scope/test_report.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_scope/test_verdict.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:085912f0aec2e55c2e7457d5f57dc97ab87efa982023637741cae56e0a6de583"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5770",
+      "slug": "xdist-invocation-dir-and-unmapped-notes",
+      "title": "Start xdist workers from the invocation dir; explain unmapped junit testcases",
+      "feature_id": "FEAT-912",
+      "feature": "test-scope-report-fixes-2",
+      "spec": "sdd/specs/test-scope-report-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "single task; files: tests/xdist_invocation_dir.py, tests/test_xdist_invocation_dir.py, conftest.py, test_scope/{datatypes,report,verdict}.py + test_report.py, test_verdict.py; no shared resources",
+      "assigned_to": "claude-code:sdd-fix",
+      "discovered_from": "issue:14262fe241fd",
+      "file": "sdd/tasks/active/TASK-5770-xdist-invocation-dir-and-unmapped-notes.md"
+    }
+  ]
+}
