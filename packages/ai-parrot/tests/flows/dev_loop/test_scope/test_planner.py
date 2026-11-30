@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import re
 import subprocess
 import sys
 
@@ -17,11 +18,15 @@ from parrot.flows.dev_loop.test_scope.report import parse_junit, with_report
 
 
 def test_nested_config_preserves_repository_relative_junit_nodes(tmp_path: Path) -> None:
-    """Package configuration must not shorten paths consumed by the baseline checker."""
+    """Package configuration must not shorten paths consumed by the baseline checker.
+
+    The package's ``--strict-markers`` proves its own ini is loaded. pytest 9 validates every ``-m`` name when
+    strict markers are on, so a strict-markers package must register each marker the planner's expression names
+    (issue:8ed3f0d117f7); the fixture derives them from the emitted argv so it follows the expression.
+    """
     package = tmp_path / "packages" / "a"
     tests = package / "tests"
     tests.mkdir(parents=True)
-    (package / "pytest.ini").write_text("[pytest]\naddopts = --strict-markers\n", encoding="utf-8")
     (tests / "test_example.py").write_text(
         "def test_example(pytestconfig):\n" "    assert pytestconfig.getini('addopts') == ['--strict-markers']\n",
         encoding="utf-8",
@@ -30,6 +35,15 @@ def test_nested_config_preserves_repository_relative_junit_nodes(tmp_path: Path)
     plan = build_plan([_t(node, "a")], tier="feature", worktree=tmp_path, policy=ScopePolicy())
     junit = tmp_path / "result.xml"
     argv = with_report(plan.invocations[0], junit)
+    expression = argv[argv.index("-m") + 1]
+    markers = sorted(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", expression)) - {"not", "and", "or"})
+    assert markers, expression
+    registered = "".join(
+        f"    {name}: registered by the fixture (named in the planner's -m expression)\n" for name in markers
+    )
+    (package / "pytest.ini").write_text(
+        f"[pytest]\naddopts = --strict-markers\nmarkers =\n{registered}", encoding="utf-8"
+    )
     result = subprocess.run(
         [sys.executable, "-m", "pytest", *argv[1:]],
         cwd=tmp_path,

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-913 — strict-markers fixture for the nested-config planner test (pytest 9)
 **Spec**: `sdd/specs/test-scope-planner-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -162,4 +162,14 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix` (claude-code, 2026-11-30) in commit `8ff1674053`, resolving `issue:8ed3f0d117f7`.
+
+- Root cause: pytest 9.2.0 `_validate_marker_names` (`_pytest/mark/__init__.py:296`). With strict markers on, every
+  `-m` identifier must be registered. The synthetic package's `--strict-markers` probe registered none of the
+  planner's `e2e` / `integration` / `real_llm`.
+- Fix: the fixture now writes `packages/a/pytest.ini` after building the argv. The ini keeps
+  `addopts = --strict-markers` and adds a `markers =` block derived from the emitted `-m` expression (non-empty
+  asserted). The test docstring records the constraint.
+- Validation: `pytest packages/ai-parrot/tests/flows/dev_loop/test_scope/test_planner.py` → 23 passed (was 1 failed
+  on dev). `ruff check` and `black --check` pass (base file was conformant; black wrapped the one new long line).
+- No change to `planner.py` / `policy.py`: no repository pytest config enables strict markers (`git grep`).
