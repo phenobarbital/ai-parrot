@@ -32,10 +32,12 @@ Source root: `packages/ai-parrot/src/parrot/skills/`.
 
 Everything below is re-exported from [`parrot.skills`](ref:parrot.skills).
 
-- [`parrot.skills.parsers`](ref:parrot.skills.parsers) — `parse_skill_file(file_path)` parses one `.md`
-  file; `parse_skill_directory(skill_dir)` parses a composite skill and sets
-  `assets_dir`; `discover_skills_in_dir(directory, logger, exclude_names)`
-  scans one directory (non recursive) and is the shared discovery routine.
+- [`parrot.skills.parsers`](ref:parrot.skills.parsers) —
+  `parse_skill_file(file_path, *, max_tokens=None)` parses one `.md` file;
+  `parse_skill_directory(skill_dir, *, max_tokens=None)` parses a composite
+  skill and sets `assets_dir`; `discover_skills_in_dir(..., max_tokens=None,
+  rejects=None)` scans one directory (non-recursively), records rejected
+  entries when asked, and is the shared discovery routine.
 - [`parrot.skills.loader`](ref:parrot.skills.loader) — `SkillsDirectoryLoader(paths, logger=None)` with
   `await discover()` and `await load_into(registry) -> int`.
 - [`parrot.skills.file_registry`](ref:parrot.skills.file_registry) — `SkillFileRegistry(skills_dir, learned_dir=None)`
@@ -67,8 +69,25 @@ aborts discovery.
 Frontmatter read by `parse_skill_file`: `name` and `description` are required
 and `triggers` must be present (it may be an empty list, or a single string).
 Optional keys: `source`, `version`, `category`, `priority` (default 90),
-`global_only`, `suggestions`. The body must fit `SkillDefinition.MAX_TOKENS`
-(1000 tokens), otherwise Pydantic validation fails.
+`global_only`, `suggestions`. The parser counts the body with `cl100k_base`
+(frontmatter excluded) and rejects it when it exceeds the effective cap. The
+default is `1500` tokens. Cap precedence is the agent's `skill_max_tokens`
+when set, then deployment `SKILL_MAX_TOKENS`, then the `1500` fallback. The
+same resolved cap is used for the global, learned, and tenant skill trees; it
+is not a per-skill or per-tenant setting.
+
+The cap is enforced by `parse_skill_file`, not by a Pydantic model validator.
+Discovery continues after a bad file: it logs a warning and exposes a
+structured `SkillLoadReject` (`token_limit` or `invalid`) through
+`agent.skill_load_report()`. Inspect that report's effective `max_tokens`,
+`loaded`, and `rejected` fields when a deployed skill is missing.
+
+A leading known `/trigger` is detected for every request, including agents
+without a legacy prompt pipeline. It strips the command only from the text sent
+to the model; the canonical request remains unchanged for events and memory.
+The activated body is request-local and lasts exactly one message. See
+[Skill routing and trigger caching](skill-routing-and-caching.md) for routing
+and cache configuration.
 
 ### The two toolkits
 
@@ -126,7 +145,11 @@ It indexes skills by name and by trigger. Collisions are resolved by dropping:
 |---|---|---|
 | `enable_skill_registry` | `True` | Master switch for `_configure_skill_registry()`. |
 | `skill_registry_expose_tools` | `True` | Register the DB registry tools via `create_skill_tools`. |
-| `skill_registry_inject_context` | `True` | Inject relevant skills into context. |
+| `skill_max_tokens` | `None` | Per-agent parser cap; falls back to `SKILL_MAX_TOKENS`, then 1500. |
+| `skill_trigger_cacheable` | `False` | Make an active `/trigger` body cache-eligible when prompt caching is on. |
+| `skill_registry_inject_context` | `False` | Opt in to question-routed skill context. |
+| `skill_routing_threshold` | `0.44` | Minimum cosine similarity for routed skills. |
+| `skill_embedding_model` | `None` | Embedding model forwarded to `SkillRegistry.configure()`. |
 | `skill_registry_auto_extract` | `False` | Auto extract skills from conversations (expensive). |
 | `skill_registry_max_context_skills` | `3` | Context injection limit. |
 | `skill_registry_max_context_tokens` | `1500` | Context injection token budget. |
