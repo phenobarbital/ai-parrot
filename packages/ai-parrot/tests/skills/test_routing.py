@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from pathlib import Path
 from typing import Any
@@ -11,8 +12,11 @@ import numpy as np
 import pytest
 
 from parrot.skills.models import Skill, SkillDefinition, SkillMetadata, SkillSearchResult
+from parrot.skills.mixin import SkillRegistryMixin
+from parrot.skills.file_registry import SkillFileRegistry
 from parrot.skills.routing import RoutedSkill, SkillRouter, SkillRoutingIndex, render_routed_skills
 from parrot.skills.store import SkillRegistry
+from parrot.skills.tenancy import SkillView, bind_skill_tenant, reset_skill_tenant, set_active_skill
 
 
 def _file_skill(
@@ -66,6 +70,152 @@ class RecordingRegistry:
         """Return deterministic results while recording the shared vector."""
         self.calls.append((query, max_results, query_embedding.copy()))
         return self.results[:max_results]
+
+
+class _MixinRegistry:
+    """Registry-shaped router dependency with controllable embeddings."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.fail = False
+        self._skill_ids: list[str] = []
+        self._skills: dict[str, Skill] = {}
+
+    async def embed_text(self, text: str) -> np.ndarray:
+        """Return deterministic vectors for the lifecycle fixture."""
+        self.calls.append(text)
+        if self.fail:
+            raise RuntimeError("embedding unavailable")
+        name = text.split("\n", maxsplit=1)[0]
+        if name in {"tenant-a", "question"}:
+            return np.array([1.0, 0.0], dtype=np.float32)
+        return np.array([0.0, 1.0], dtype=np.float32)
+
+    async def search_skills(self, *_args: Any, **_kwargs: Any) -> list[SkillSearchResult]:
+        """Return no registry candidates so view indexes drive this fixture."""
+        return []
+
+
+class _RoutingHost(SkillRegistryMixin):
+    """Skill mixin host with real composed views and a fake embedding registry."""
+
+    tenant_based = True
+    skill_registry_inject_context = True
+    skill_registry_max_context_skills = 3
+    skill_registry_max_context_tokens = 20
+
+
+async def _routing_host(tmp_path: Path) -> tuple[_RoutingHost, _MixinRegistry]:
+    """Build global plus tenant views without a request-path dependency."""
+    global_registry = SkillFileRegistry(tmp_path / "global")
+    tenant_a_registry = SkillFileRegistry(tmp_path / "tenant-a")
+    tenant_b_registry = SkillFileRegistry(tmp_path / "tenant-b")
+    for registry, skill in (
+        (global_registry, _file_skill(tmp_path, "global")),
+        (tenant_a_registry, _file_skill(tmp_path, "tenant-a")),
+        (tenant_b_registry, _file_skill(tmp_path, "tenant-b")),
+    ):
+        registry.skills_dir.mkdir()
+        registry.learned_dir.mkdir()
+        registry.add(skill)
+
+    host = _RoutingHost()
+    host._resolve_agents_dir = lambda: None
+    host._skill_file_registry = global_registry
+    host._global_view = SkillView(global_registry)
+    host._tenant_registries.update({"a": tenant_a_registry, "b": tenant_b_registry})
+    host._tenant_views.update(
+        {
+            "a": SkillView(global_registry, tenant_a_registry, tenant="a"),
+            "b": SkillView(global_registry, tenant_b_registry, tenant="b"),
+        }
+    )
+    host._known_tenants.update({"a", "b"})
+    registry = _MixinRegistry()
+    host._skill_registry = registry
+    await host._rebuild_skill_routing_indexes()
+    return host, registry
+
+
+@pytest.mark.asyncio
+async def test_mixin_routing_follows_live_tenant_views(tmp_path: Path) -> None:
+    """Per-request providers use composed tenant indexes and global fallback."""
+    host, registry = await _routing_host(tmp_path)
+
+    tenant_token = bind_skill_tenant("a")
+    try:
+        tenant_turn = await host._resolve_skill_turn("question")
+    finally:
+        reset_skill_tenant(tenant_token)
+    assert [skill.name for skill in tenant_turn.routed] == ["tenant-a"]
+
+    unknown_token = bind_skill_tenant("unknown")
+    try:
+        unknown_turn = await host._resolve_skill_turn("question")
+    finally:
+        reset_skill_tenant(unknown_token)
+    assert unknown_turn.routed == []
+
+    host._tenant_registries.pop("a")
+    host._tenant_views.pop("a")
+    host._known_tenants.remove("a")
+    await host._after_tenant_reload({})
+    removed_token = bind_skill_tenant("a")
+    try:
+        removed_turn = await host._resolve_skill_turn("question")
+    finally:
+        reset_skill_tenant(removed_token)
+    assert removed_turn.routed == []
+    assert registry.calls
+
+
+@pytest.mark.asyncio
+async def test_mixin_routing_opt_out_failure_and_bypassed_init(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Routing is opt-in, fails open once, and trigger resolution needs no mixin init."""
+    host, registry = await _routing_host(tmp_path)
+    host.skill_registry_inject_context = False
+    registry.calls.clear()
+    await host._rebuild_skill_routing_indexes()
+    disabled_turn = await host._resolve_skill_turn("/global question")
+    assert disabled_turn.triggered == "global"
+    assert disabled_turn.routed == []
+    assert registry.calls == []
+    set_active_skill(None)
+
+    host.skill_registry_inject_context = True
+    await host._rebuild_skill_routing_indexes()
+    registry.fail = True
+    caplog.set_level(logging.WARNING, logger="parrot.skills.mixin")
+    await host._rebuild_skill_routing_indexes()
+    await host._rebuild_skill_routing_indexes()
+    failure_turn = await host._resolve_skill_turn("/global question")
+    assert failure_turn.triggered == "global"
+    assert failure_turn.routed == []
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "parrot.skills.mixin" and record.getMessage().startswith("Skill routing disabled:")
+    ]
+    assert warnings == ["Skill routing disabled: embedding unavailable"]
+    set_active_skill(None)
+
+    bypassed = object.__new__(_RoutingHost)
+    bypassed.tenant_based = False
+    bypassed._skill_file_registry = host._skill_file_registry
+    bypassed._global_view = host._global_view
+    bypassed._skill_registry = registry
+    bypassed.skill_registry_inject_context = False
+    bypassed_turn = await bypassed._resolve_skill_turn("/global question")
+    assert bypassed_turn.triggered == "global"
+    set_active_skill(None)
+
+    from parrot.skills import SkillLoadReport, SkillRouter, SkillRoutingIndex, SkillTurn, SkillTurnResolver, detect_trigger
+
+    assert SkillLoadReport.__name__ == "SkillLoadReport"
+    assert all((SkillRouter, SkillRoutingIndex, SkillTurn, SkillTurnResolver, detect_trigger))
 
 
 @pytest.mark.asyncio

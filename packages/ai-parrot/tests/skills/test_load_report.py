@@ -7,7 +7,62 @@ import pytest
 
 from parrot.skills.file_registry import SkillFileRegistry
 from parrot.skills.loader import SkillsDirectoryLoader
+from parrot.skills.mixin import SkillRegistryMixin
 from parrot.skills.parsers import discover_skills_in_dir
+from parrot.skills.tenancy import SkillView
+
+
+class _ReportHost(SkillRegistryMixin):
+    """Small mixin host backed by real file registries."""
+
+    name = "report-host"
+    tenant_based = True
+    skill_max_tokens = 2
+
+
+@pytest.mark.asyncio
+async def test_mixin_report_uses_current_view_and_live_rejects(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reports select tenant overlays and retain learned parse rejections."""
+    global_dir = tmp_path / "global"
+    tenant_dir = tmp_path / "tenant"
+    global_dir.mkdir()
+    tenant_dir.mkdir()
+    _write_skill(global_dir / "global.md", "global", "/global", "global body")
+    _write_skill(tenant_dir / "tenant.md", "tenant", "/tenant", "tenant body")
+    global_registry = SkillFileRegistry(global_dir, max_tokens=2)
+    tenant_registry = SkillFileRegistry(tenant_dir, max_tokens=2)
+    await global_registry.load()
+    await tenant_registry.load()
+
+    host = _ReportHost()
+    host._skill_file_registry = global_registry
+    host._global_view = SkillView(global_registry)
+    host._tenant_registries["acme"] = tenant_registry
+    host._tenant_views["acme"] = SkillView(global_registry, tenant_registry, tenant="acme")
+    host._known_tenants.add("acme")
+
+    assert host.skill_load_report().loaded == ["global"]
+    assert host.skill_load_report("acme").loaded == ["tenant", "global"]
+    assert host.skill_load_report("unknown").loaded == ["global"]
+    assert host.skill_load_report("acme").max_tokens == 2
+
+    monkeypatch.setattr("parrot.skills.parsers._count_tokens", lambda _body: 3)
+    caplog.set_level(logging.WARNING, logger="parrot.skills.mixin")
+    learned = await host.save_learned_skill("too-large", "body", "learned", ["/too-large"])
+
+    assert learned is None
+    report = host.skill_load_report("acme")
+    assert [(reject.name, reject.reason) for reject in report.rejected] == [("too-large", "token_limit")]
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "parrot.skills.mixin" and record.getMessage().startswith("Skill rejected:")
+    ]
+    assert warnings == ["Skill rejected: too-large: token_limit (Skill body exceeds 2 token limit (3 tokens))"]
 
 
 def _write_skill(path: Path, name: str, triggers: str | None, body: str) -> None:
