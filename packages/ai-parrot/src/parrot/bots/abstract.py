@@ -4498,7 +4498,9 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             _context_skill = current_active_skill()
             active = _context_skill or getattr(self, "_active_skill", None)
             if self._prompt_builder.get("skill_active") is None:
-                self._prompt_builder.add(build_active_skill_layer())
+                self._prompt_builder.add(
+                    build_active_skill_layer(cacheable=bool(getattr(self, "skill_trigger_cacheable", False)))
+                )
 
             kwargs.pop("active_skill_body", None)
             try:
