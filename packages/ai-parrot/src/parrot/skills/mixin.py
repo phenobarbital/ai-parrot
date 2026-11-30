@@ -254,9 +254,7 @@ class SkillRegistryMixin:
             ):
                 router = SkillRouter(
                     embed=registry.embed_text,
-                    index_provider=lambda: self.__dict__.get("_skill_routing_indexes", {}).get(
-                        self._resolve_tenant()
-                    ),
+                    index_provider=lambda: self.__dict__.get("_skill_routing_indexes", {}).get(self._resolve_tenant()),
                     registry_provider=lambda: self._current_store_registry(),
                     max_skills=self.skill_registry_max_context_skills,
                     max_tokens=self.skill_registry_max_context_tokens,

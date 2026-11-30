@@ -18,7 +18,6 @@ from parrot.skills.routing import RoutedSkill, SkillRouter, SkillRoutingIndex, r
 from parrot.skills.store import SkillRegistry
 from parrot.skills.tenancy import SkillView, bind_skill_tenant, reset_skill_tenant, set_active_skill
 
-
 def _file_skill(
     tmp_path: Path,
     name: str,
@@ -212,7 +211,14 @@ async def test_mixin_routing_opt_out_failure_and_bypassed_init(
     assert bypassed_turn.triggered == "global"
     set_active_skill(None)
 
-    from parrot.skills import SkillLoadReport, SkillRouter, SkillRoutingIndex, SkillTurn, SkillTurnResolver, detect_trigger
+    from parrot.skills import (
+        SkillLoadReport,
+        SkillRouter,
+        SkillRoutingIndex,
+        SkillTurn,
+        SkillTurnResolver,
+        detect_trigger,
+    )
 
     assert SkillLoadReport.__name__ == "SkillLoadReport"
     assert all((SkillRouter, SkillRoutingIndex, SkillTurn, SkillTurnResolver, detect_trigger))
