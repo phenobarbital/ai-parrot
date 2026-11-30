@@ -119,11 +119,22 @@ def with_report(invocation: Invocation, report_path: Path) -> tuple[str, ...]:
     return tuple(invocation.argv)
 
 
+def _outside_rootdir(file_attr: str | None) -> bool:
+    """Return whether a junit ``file`` attribute points above the pytest rootdir (``../...``)."""
+    return bool(file_attr) and (file_attr == ".." or file_attr.startswith("../"))
+
+
 def nodeid_from_testcase(file_attr: str | None, classname: str, name: str, *, runner: str = "pytest") -> str | None:
-    """Return a canonical pytest node id or ``<file>::<name>`` for another runner."""
+    """Return a canonical pytest node id or ``<file>::<name>`` for another runner.
+
+    A pytest testcase whose ``file`` lies above the rootdir is never mapped. pytest writes such a path when
+    it collected a file outside ``--rootdir`` -- another checkout's copy of the test (issue:14262fe241fd:
+    xdist workers started from the main checkout). Normalising it would record that checkout's results
+    as this tree's evidence, so it stays unmapped and the verdict fails closed.
+    """
     if runner != "pytest":
         return f"{file_attr}::{name}" if file_attr else None
-    if not file_attr or not file_attr.endswith(".py"):
+    if not file_attr or not file_attr.endswith(".py") or _outside_rootdir(file_attr):
         return None
 
     module_path = file_attr[:-3].replace("/", ".")
@@ -183,6 +194,7 @@ def parse_junit_report(
         nodes: list[tuple[str, str]] = []
         failure_text: dict[str, str] = {}
         unmapped = 0
+        outside_rootdir = 0
         for testcase in root.iter("testcase"):
             failure = testcase.find("failure")
             error = testcase.find("error")
@@ -199,6 +211,8 @@ def parse_junit_report(
             )
             if nodeid is None:
                 unmapped += 1
+                if runner == "pytest" and _outside_rootdir(testcase.attrib.get("file")):
+                    outside_rootdir += 1
                 continue
             nodes.append((nodeid, testcase_status))
             failure_node = failure if failure is not None else error
@@ -213,6 +227,14 @@ def parse_junit_report(
     tests = counts["tests"]
     passed = max(0, tests - failed - errors - skipped)
     status = "timed_out" if timed_out else "failed" if exit_code != 0 or failed or errors else "ok"
+    if outside_rootdir:
+        logger.warning(
+            "%s: %d junit testcase(s) were collected outside the pytest rootdir (%s); "
+            "the run executed another checkout's test files",
+            suite,
+            outside_rootdir,
+            junit_path,
+        )
     return RunReport(
         runner=runner,
         suite=suite,
@@ -227,6 +249,7 @@ def parse_junit_report(
         nodes=tuple(sorted(nodes)),
         failure_text=failure_text,
         unmapped=unmapped,
+        unmapped_outside_rootdir=outside_rootdir,
     )
 
 

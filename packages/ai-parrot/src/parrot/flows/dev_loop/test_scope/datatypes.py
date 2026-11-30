@@ -165,6 +165,9 @@ class RunReport:
     nodes: tuple[tuple[str, str], ...] = ()
     failure_text: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     unmapped: int = 0
+    # Unmapped pytest testcases whose junit ``file`` points above the rootdir (``../...``): another
+    # checkout's test files were collected (FEAT-912).
+    unmapped_outside_rootdir: int = 0
 
     def __post_init__(self) -> None:
         """Freeze ``failure_text``."""
