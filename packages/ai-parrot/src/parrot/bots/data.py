@@ -63,6 +63,7 @@ from ..bots.prompts.domain_layers import (
 )
 from parrot_tools.whatif import WhatIfTool, WHATIF_SYSTEM_PROMPT
 from parrot_tools.prophetforecast import ProphetForecastTool
+from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_scope
 
 # FEAT-197: InfographicRenderResult is imported lazily inside the method
 # to avoid circular imports at module load time.
@@ -1540,12 +1541,18 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         _memory_scope_token = bind_memory_scope(_memory_scope)
         _memory_exposure_token = bind_memory_exposure(None)
         _memory_context_exposure_token = None
+        _tenant_token = None
+        _enter = getattr(self, "_enter_skill_tenant", None)
+        if _enter is not None:
+            _tenant_token = _enter(kwargs.get("tenant"), ctx)
+        _skill_scope = enter_active_skill_scope()
 
         # Use default temperature of 0 if not specified
         if "temperature" not in kwargs:
             kwargs["temperature"] = 0.0
 
         try:
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             a2ui_component = kwargs.pop("a2ui_component", None)
 
             # Get conversation history (no vector search for PandasAgent)
@@ -1660,6 +1667,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 vector_context=vector_context,
                 metadata=vector_metadata,
                 user_context=user_context,
+                memory_context=_routed_skill_context or None,
                 tools_enabled=use_tools,
                 **kwargs,
             )
@@ -1712,7 +1720,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # any concurrent ask() on the same client.
             async with self._llm as client:
                 llm_kwargs = {
-                    "prompt": question,
+                    "prompt": _skill_question,
                     "system_prompt": system_prompt,
                     "model": kwargs.get("model", self._llm_model),
                     "temperature": kwargs.get("temperature", 0.0),
@@ -2447,6 +2455,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # Return error response
             raise
         finally:
+            _exit = getattr(self, "_exit_skill_tenant", None)
+            if _exit is not None and _tenant_token is not None:
+                _exit(_tenant_token)
+            exit_active_skill_scope(_skill_scope)
             if _memory_context_exposure_token is not None:
                 # PandasAgent never binds a tool-event capture, so nothing else would release the exposure committed
                 # by _prepare_agent_memory; discard it so the manager registry does not grow per invocation.
