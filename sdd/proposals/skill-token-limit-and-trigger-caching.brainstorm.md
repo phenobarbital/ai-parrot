@@ -27,7 +27,10 @@ passed) confirmed the core mechanism works, and exposed five gaps:
    log line and no other signal; the agent starts without it.
 2. **A `/trigger` skill body is never cache-eligible.** The `skill_active`
    layer is `phase=REQUEST`, `cacheable=False`, priority 90. Its body is paid in
-   full on every request that uses it.
+   full on every request that uses it. Measurement (see Code Context) showed
+   that flipping the flag alone changes nothing: the Anthropic client marks only
+   the first 4 cache-eligible segments and a skill agent already has 6, and
+   Gemini ignores the flag whenever the request carries tools.
 3. **The `/trigger` text middleware is not registered on an ordinary agent.**
    The mixin adds it only when the bot already has a prompt pipeline, and
    `AbstractBot._prompt_pipeline` starts as `None`; only `bots/search.py`
@@ -65,8 +68,18 @@ Decisions taken with the user during discovery:
   changes its default from `True` to `False`, so no existing agent changes cost
   or latency on upgrade.
 - A **test agent** (`SkillRegistryMixin + BasicAgent`, `gemini-3.8-flash`) is
-  one of the tasks, delivered both as a registered example agent and as a
-  pytest suite that uses it.
+  one of the tasks, delivered as an example agent under `examples/` plus a
+  pytest suite that imports it. It is not registered in the server.
+- **Caching scope**: the triggered body stays the last prompt layer and becomes
+  cache-eligible opt-in; the Anthropic client is changed so that body can
+  receive a cache marker. Reordering the per-request layers behind the stable
+  ones is out of scope and tracked separately.
+- **Routing injects the full body** of a matched file skill, not a hint.
+- **Routing ranks by plain cosine similarity** across both populations; the DB
+  registry's usefulness score only breaks ties.
+- **No per-tenant cap**: tenant trees use their agent's effective limit.
+- **Live suite**: Gemini for on-demand loading and routing, plus one Anthropic
+  test for the cache assertion; each skips when its key is missing.
 
 Technical constraints:
 
@@ -76,8 +89,10 @@ Technical constraints:
 - Gemini explicit `CachedContent` needs at least 4096 cacheable tokens and is
   skipped whenever the request carries tools; a skill-enabled agent always
   carries `load_skill`, so on Gemini only implicit prefix caching applies.
-- Anthropic allows at most 4 `cache_control` blocks per request.
-- `parrot/clients/base.py` must not be modified without prior discussion.
+- Anthropic allows at most 4 `cache_control` blocks per request. The client
+  spends them on the first 4 cache-eligible segments in priority order.
+- `parrot/clients/base.py` must not be modified without prior discussion. The
+  Anthropic change stays inside `parrot/clients/anthropic/client.py`.
 - Tenant isolation (FEAT-707) must hold: routing and trigger lookup go through
   the per-request `SkillView`, never the raw global registry.
 - No new runtime dependency; the embedding model the DB registry already loads
@@ -147,12 +162,16 @@ go in the prompt.
   pipeline into this step, so it no longer depends on the bot having a
   pipeline. The existing middleware stays for bots that do have one and both
   write the same request-local state.
-- **Placement.** The triggered body goes into a slot placed directly after the
-  stable (configure-time) part of the prompt and before the per-request
-  layers, and is marked cache-eligible when the agent enables it. Repeating
-  the same `/trigger` within the provider's cache window then reuses the body;
-  a different or absent trigger still reuses the stable prefix. Routed bodies
-  vary per question, so they go in the non-cached tail.
+- **Placement.** The triggered body stays the last layer of the system prompt
+  (priority 90), where it cannot invalidate anything before it, and is marked
+  cache-eligible when the agent enables it. The Anthropic client merges
+  adjacent cache-eligible segments into one block before spending its 4
+  markers, so the trailing skill body gets one. Repeating the same `/trigger`
+  within the cache window then reuses the body; a different or absent trigger
+  still reuses everything before it. Routed bodies vary per question, so they
+  go after it in the non-cached tail. (An earlier draft moved the body in
+  front of the per-request layers; measurement showed that would strip caching
+  from the four stable layers that follow, so it was dropped.)
 - **Cap.** The effective limit is resolved once (agent attribute, else
   deployment setting, else 1500) and applied by the loader; rejects are
   collected in a load report next to the tenant reports that already exist.
@@ -160,8 +179,10 @@ go in the prompt.
   reported by the provider.
 
 ✅ **Pros:**
-- Caching that can actually hit, on every provider, because the gain comes
-  from prefix position rather than from a flag.
+- Caching that can actually hit on Anthropic, and no regression on Gemini,
+  whose implicit prefix caching already benefits from the body being last.
+- The triggered body keeps its current position, so skill behaviour does not
+  change.
 - One selection path, one budget, one place to enforce tenant isolation.
 - Fixes the missing-pipeline gap as a consequence of the design.
 - Routing applies to streaming as well.
@@ -170,9 +191,10 @@ go in the prompt.
 ❌ **Cons:**
 - Touches the request path of `AbstractBot` / `BaseBot`, which every agent
   uses; needs careful regression coverage.
-- Moving the triggered body earlier in the prompt changes its position
-  relative to the behaviour and custom layers; skills that rely on being last
-  may read differently to the model.
+- Merging adjacent cache-eligible segments changes the Anthropic system
+  blocks for every agent with `prompt_caching=True`, not only skill agents.
+- The cache gain stays capped by the per-request layers that sit in the middle
+  of the prompt; that ordering is not fixed here.
 - Routing quality depends on skill descriptions and one threshold; a poor
   description means a skill is never routed, or is routed too often.
 - More to design and review than Option A.
@@ -186,6 +208,7 @@ go in the prompt.
 | `sentence-transformers` | embeddings for the unified index | already loaded by the registry; no second model |
 | `faiss-cpu` | DB-registry vector search | already used by `SkillRegistry` |
 | `google-genai` | test agent on `gemini-3.8-flash` | via `GoogleGenAIClient`, never called directly |
+| `anthropic` | live cache assertion | via `AnthropicClient`; reports cache-read input tokens |
 
 🔗 **Existing Code to Reuse:**
 - `packages/ai-parrot/src/parrot/skills/tenancy.py` — `SkillView`, `set_active_skill`, `current_active_skill`, `enter_active_skill_scope`
@@ -194,6 +217,7 @@ go in the prompt.
 - `packages/ai-parrot/src/parrot/bots/prompts/builder.py` — `PromptBuilder.build_segments`
 - `packages/ai-parrot/src/parrot/skills/parsers.py` — `discover_skills_in_dir`, `parse_skill_file`
 - `packages/ai-parrot/src/parrot/skills/mixin.py` — `TenantTreeReport` plumbing, `_install_skill_prompt_layers`
+- `packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py` — `_segments_to_anthropic_blocks`
 
 ---
 
@@ -240,24 +264,27 @@ had asked for it. The system prompt is then identical for every request.
 **Option B** is recommended because:
 
 - It is the only option where caching the triggered body pays off. Option A
-  sets the flag but leaves the body behind per-request content, and Option C
-  gives up caching the body altogether.
+  sets a flag that no client currently honours for the last segment, and
+  Option C gives up caching the body altogether.
 - Wiring routing over two populations (the user's decision) needs a shared
   budget and deduplication against the triggered skill. Option A would add
   that later as a second pass; Option B has it from the start.
 - The missing-pipeline bug and the `ask_stream()` gap disappear as part of the
   design instead of needing their own patches.
 
-What is traded off: a larger change on the request path, and a new position
-for the triggered body in the prompt. Both are bounded by keeping caching and
-routing opt-in, so an agent that enables neither sees only the configurable
-cap, the visible reject warning and the always-on trigger detection.
+What is traded off: a larger change on the request path, and a change to how
+the Anthropic client lays out cache markers for every caching agent. Both are
+bounded by keeping caching and routing opt-in, so an agent that enables
+neither sees only the configurable cap, the visible reject warning and the
+always-on trigger detection.
 
 Realistic expectation for the caching gain, to be stated in the spec: with
 one-message triggers the body is reused only when the same trigger repeats
-within the cache window (5 minutes by default on both Anthropic and the
-Gemini client). The larger and more certain gain is that a triggered request
-stops breaking reuse of the stable prefix.
+within the cache window (5 minutes by default), and on Anthropic a first use
+is written to the cache at a surcharge. The gain is real for agents whose
+users repeat a trigger in quick succession and small otherwise. The larger
+saving, moving the per-request layers behind the stable ones, is deliberately
+left to its own feature because it changes the prompt of every agent.
 
 ---
 
@@ -307,20 +334,28 @@ stops breaking reuse of the stable prefix.
    - If routing is on and the request allows tools-independent context, embed
      the question once, query the file index and the DB registry, drop matches
      under the threshold and the one equal to the triggered skill, then fill
-     the budget in score order.
-4. **Place.** The triggered body renders in a slot immediately after the
-   configure-time layers; cache-eligible when the agent's switch is on and
-   `prompt_caching` is enabled. Routed content renders as a `<relevant_skills>`
-   block in the non-cached tail.
-5. **Clean up.** Request-local state is cleared after the prompt is built, as
+     the budget in order of cosine similarity (both populations use the same
+     embedding model, so the scale is shared; the DB registry's usefulness
+     score only breaks ties).
+4. **Place.** The triggered body renders where it does today, as the last
+   layer; cache-eligible when the agent's switch is on and `prompt_caching` is
+   enabled. Routed content renders after it as a `<relevant_skills>` block in
+   the non-cached tail: the full body for a file skill, the registry's content
+   for a DB skill.
+5. **Anthropic cache markers.** Adjacent cache-eligible segments are merged
+   into one block before markers are assigned, so the markers cover the whole
+   stable prompt and the trailing skill body instead of being used up by the
+   first four layers.
+6. **Clean up.** Request-local state is cleared after the prompt is built, as
    today, so the next request starts with no active skill.
 
 **Test agent**
 
-- A registered example agent (`SkillRegistryMixin + BasicAgent`, model
-  `gemini-3.8-flash`, `at_startup=False`) with a small skill tree whose bodies
-  carry unique marker strings. `agents/*` is git-ignored, so its files are
-  added with `git add -f`.
+- An example agent under `examples/` (`SkillRegistryMixin + BasicAgent`,
+  model `gemini-3.8-flash`) with a small skill tree whose bodies carry unique
+  marker strings. It is not registered in the server. `examples/**/*.py` is
+  git-ignored (`.gitignore:21`) although 292 example files are tracked, so the
+  new `.py` file is added with `git add -f`.
 - A pytest suite that uses it in two tiers:
   - **Offline (always runs):** index present and no body for a plain question;
     `/trigger` injects only that body and strips the trigger; next request
@@ -328,11 +363,14 @@ stops breaking reuse of the stable prefix.
     still honours the trigger; over-limit skill appears in the load report;
     limit override per agent and per deployment; routing off by default;
     routing on selects by a stubbed embedder and respects the budget; tenant
-    isolation of routing.
+    isolation of routing; Anthropic system blocks for a skill agent carry a
+    cache marker on the trailing skill body and never more than 4 markers.
   - **Live (`-m live`, skipped without a Google key):** a related question
     makes the model call `load_skill` and follow the skill; an unrelated
-    question calls nothing; with caching on, repeating the same trigger
-    reports cached input tokens on the second request.
+    question calls nothing. One further test runs the same agent on an
+    Anthropic model (skipped without an Anthropic key) with caching on and
+    asserts that repeating the same trigger reports cache-read input tokens on
+    the second request.
 
 ### Edge Cases & Error Handling
 
@@ -367,9 +405,10 @@ stops breaking reuse of the stable prefix.
 - `skill-body-token-limit-config`: deployment-level and per-agent body cap, default 1500.
 - `skill-load-report`: visible rejects and an inspectable per-agent load report.
 - `skill-turn-resolution`: single per-request step selecting trigger and routed skills under one budget.
-- `skill-trigger-prompt-caching`: cache-aware prompt slot for the triggered body, opt-in.
+- `skill-trigger-prompt-caching`: opt-in cache eligibility for the triggered body, kept as the last layer.
+- `anthropic-cache-block-merging`: adjacent cache-eligible segments share one cache marker.
 - `skill-question-routing`: opt-in semantic routing over file skills and the DB registry.
-- `skill-probe-agent`: example agent plus offline and live verification suite.
+- `skill-probe-agent`: example agent under `examples/` plus offline and live verification suite.
 
 ### Modified Capabilities
 - `agent-skill-system` (`sdd/proposals/agent-skill-system.brainstorm.md`): trigger detection no longer depends on a prompt pipeline; body cap no longer fixed.
@@ -386,7 +425,8 @@ stops breaking reuse of the stable prefix.
 | `parrot/skills/parsers.py` | modifies | discovery returns reject records; accepts the effective limit |
 | `parrot/skills/file_registry.py`, `loader.py` | modifies | carry the limit and collect rejects |
 | `parrot/skills/mixin.py` | modifies | new attributes, load report, resolver wiring, default flip of `skill_registry_inject_context` |
-| `parrot/skills/prompt.py` | modifies | trigger slot position and cache eligibility; routed-skills layer |
+| `parrot/skills/prompt.py` | modifies | cache eligibility of the trigger layer (position unchanged); routed-skills layer |
+| `packages/ai-parrot-client-anthropic/.../anthropic/client.py` | modifies | `_segments_to_anthropic_blocks` merges adjacent cache-eligible segments; affects every agent with `prompt_caching=True` on Anthropic |
 | `parrot/skills/middleware.py` | modifies | shares detection logic with the resolver |
 | `parrot/skills/tenancy.py` | extends | per-view routing index |
 | `parrot/bots/abstract.py`, `parrot/bots/base.py` | modifies | call the resolver in `ask()` and `ask_stream()`; `create_system_prompt` context |
@@ -394,13 +434,19 @@ stops breaking reuse of the stable prefix.
 | `parrot/conf.py` | extends | deployment settings for the cap and routing defaults |
 | `parrot/handlers/studio/files.py` | depends on | surfaces the body-cap validation error to the Studio UI; message must stay meaningful |
 | `parrot/integrations/telegram`, `msteams` | depends on | set the active skill themselves; behaviour must be unchanged |
-| `agents/` example agent | new | git-ignored path, needs `git add -f` |
+| `examples/` probe agent + skill tree | new | `.py` files there are git-ignored, needs `git add -f` |
 | `packages/ai-parrot/tests/integration/` | new | offline + live suite |
 | `wiki/skills/skills.md`, `wiki/outputs/infographic-recipes.md` | modifies | both state the 1000-token cap |
 
 Breaking changes: `skill_registry_inject_context` default `True` → `False`
-(no behavioural effect today, since the flag is inert). The triggered body
-moves earlier in the system prompt.
+(no behavioural effect today, since the flag is inert). On Anthropic, agents
+with `prompt_caching=True` send fewer, larger system blocks; the text is
+unchanged.
+
+Out of scope, to be opened as a ledger issue by `/sdd-spec` once the FEAT-ID
+exists (the ledger needs a `spec:<FEAT-ID>` source): the per-request layers
+`knowledge` (30), `user_session` (40) and `output` (60) sit in front of four
+stable layers, which caps prefix reuse for every agent.
 
 ---
 
@@ -535,7 +581,9 @@ def build_segments(self, context: Dict[str, Any]) -> List[CacheableSegment]: ...
 #   _attach_gemini_cache (line 607): explicit CachedContent is skipped when the request has tools/tool_config
 
 # packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py
-#   cacheable segments get cache_control {"type": "ephemeral"}; at most 4 blocks (lines 415-423)
+def _segments_to_anthropic_blocks(self, segments: list) -> list: ...   # line 397
+#   one block per segment; the first 4 cacheable segments get cache_control {"type": "ephemeral"}
+#   (MAX_CACHE_BLOCKS = 4, lines 414-420); later cacheable segments are logged and left unmarked
 
 # packages/ai-parrot-client-google/src/parrot/clients/google/models.py
 #   GEMINI_3_8_FLASH = "gemini-3.8-flash" (lines 21 and 76 on origin/dev)
@@ -569,6 +617,33 @@ from parrot.bots.prompts.builder import PromptBuilder
 - Agent skills near the cap: `troc_finance/ebitda_breakdown` 985, `revenue_by_division` 952, `financial_projection_report` 935, `flex_dashboard/dashboard` 915 tokens.
 - `agents/odoo_agent/skills/install-odoo-module` and `structured-operation-response` fail to parse: the `triggers` key is missing. They also measure about 1053 and 1130 body tokens.
 - Index cost for 2 skills: 439 characters of a 2145-character system prompt.
+- `agents/odoo_agent/skills/*` used `trigger:` (singular). Fixed locally on
+  2026-11-30 to `triggers:` (those files are git-ignored); they are still
+  rejected for size until the cap rises to 1500.
+- Prompt layers of a real `SkillRegistryMixin + BasicAgent` with
+  `prompt_caching=True`, in render order:
+
+  | Priority | Layer | Cache-eligible |
+  |---|---|---|
+  | 10 | `identity` | yes |
+  | 15 | `pre_instructions` | yes (empty) |
+  | 20 | `security` | yes |
+  | 30 | `knowledge` | no |
+  | 40 | `user_session` | no |
+  | 45 | `available_skills` | yes |
+  | 50 | `tools` | yes |
+  | 60 | `output` | no |
+  | 65 | `agent_behavior` | yes |
+  | 70 | `behavior` | yes |
+  | 90 | `skill_active` | no |
+
+  Six non-empty cache-eligible layers, so the Anthropic client's 4 markers are
+  used up at `tools`; `agent_behavior`, `behavior` and any later segment get
+  none. The prefix that is byte-stable across users and questions ends at
+  `security`.
+- DB registry ranking: `relevance = 0.7 * similarity + 0.3 * (usefulness / 10)`
+  (`parrot/skills/store.py`, inside `search_skills`); `SkillSearchResult` also
+  carries the raw `similarity_score`.
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~a configurable skill token limit~~ — no setting in `parrot/conf.py`, no mixin attribute; only the `ClassVar`
@@ -580,6 +655,10 @@ from parrot.bots.prompts.builder import PromptBuilder
 - ~~sticky / session-scoped active skill~~ — the active skill is request-local and cleared after each prompt build
 - ~~`parrot.memory.skills` as the canonical package~~ — the existing integration test imports through that legacy path; the real package is `parrot.skills`
 - ~~a per-skill frontmatter field for the token limit~~ — not present and explicitly out of scope
+- ~~a per-tenant token limit~~ — explicitly out of scope
+- ~~merging of adjacent cacheable segments in any client~~ — each segment is its own block today
+- ~~a usefulness score on file skills~~ — only DB-registry skills have `usefulness_score`
+- ~~a singular `trigger:` frontmatter key~~ — the parser reads `triggers` only
 
 ---
 
@@ -594,7 +673,8 @@ from parrot.bots.prompts.builder import PromptBuilder
   marker fixtures) can start early.
 - **Cross-feature independence**: The request path in `parrot/bots/abstract.py`
   and `parrot/bots/base.py` is shared with most in-flight work on bots and
-  memory; keep the diff there small. `feat/google-genai-3-gemini-4` touches
+  memory; keep the diff there small. The Anthropic client change is isolated
+  to one method and can run in parallel with the skills work. `feat/google-genai-3-gemini-4` touches
   `packages/ai-parrot-client-google/.../client.py` and `models.py`; this
   feature only reads them, and `gemini-3.8-flash` is already on `dev`.
 - **Recommended isolation**: per-spec
@@ -616,11 +696,13 @@ from parrot.bots.prompts.builder import PromptBuilder
 - [x] Routing population — *Owner: Jesus Lara*: DB registry and file skills.
 - [x] Routing activation — *Owner: Jesus Lara*: opt-in; `skill_registry_inject_context` default becomes `False`.
 - [x] Test agent form — *Owner: Jesus Lara*: example agent under `agents/` plus a pytest suite that uses it.
-- [ ] Where exactly does the stable prefix end today? Several configure-time layers sit after per-request ones in priority order (for example `TOOLS` 50 after `USER_SESSION` 40). The trigger slot's priority has to be chosen from a measured segment list, not assumed — *Owner: spec author*
-- [ ] Does moving the triggered body earlier in the prompt change how well models follow it? Compare both positions with the live suite before fixing the slot — *Owner: spec author*
-- [ ] Similarity threshold and scoring for routing: file skills (plain cosine on descriptions) and DB skills (`relevance_score`, a combined score) are on different scales and need one comparable ranking — *Owner: spec author*
-- [ ] When a file skill is routed, is its full body injected, or only a strong hint to call `load_skill`? Full body is one fewer round trip; a hint keeps the model in control — *Owner: Jesus Lara*
-- [ ] Should the tenant override of the cap be possible, or is per-agent enough for tenant trees? — *Owner: Jesus Lara*
-- [ ] The two `agents/odoo_agent/skills/*` files lack `triggers` and exceed 1000 tokens. Fix them inside this feature, or open a ledger issue? — *Owner: Jesus Lara*
-- [ ] `agents/*` is git-ignored: is a force-added example agent acceptable, or should the probe agent live under `packages/ai-parrot/tests/` or `examples/` instead? — *Owner: Jesus Lara*
-- [ ] The Gemini client creates a new `CachedContent` per request rather than reusing one. Out of scope here, but it limits what the live caching check can assert on Gemini; decide whether that check runs against Anthropic instead — *Owner: spec author*
+- [x] Where does the stable prefix end today? — *Owner: spec author*: measured on a real agent; it ends at `security` (priority 20) because `knowledge` and `user_session` render before four stable layers. See the layer table in Code Context.
+- [x] Does moving the triggered body earlier change how models follow it? — *Owner: spec author*: no longer applies; the body keeps its current last position.
+- [x] Caching scope — *Owner: Jesus Lara*: body stays last and becomes cache-eligible opt-in; the Anthropic client merges adjacent cache-eligible segments; layer reordering is a separate ledger issue.
+- [x] Similarity threshold and scoring for routing — *Owner: Jesus Lara*: plain cosine similarity for threshold and order in both populations; DB usefulness only breaks ties.
+- [x] Routed file skill: full body or hint? — *Owner: Jesus Lara*: full body, within the turn budget.
+- [x] Per-tenant override of the cap? — *Owner: Jesus Lara*: no; per agent and per deployment only.
+- [x] `agents/odoo_agent/skills/*` — *Owner: Jesus Lara*: fixed locally outside SDD (`trigger:` → `triggers:`); they load once the cap is 1500.
+- [x] Where the probe agent lives — *Owner: Jesus Lara*: `examples/` plus the pytest suite; not registered in the server.
+- [x] Live caching check on Gemini — *Owner: Jesus Lara*: the cache assertion runs on Anthropic; Gemini covers on-demand loading and routing.
+- [ ] Default value of the routing similarity threshold; needs a small labelled set of question/skill pairs run through the registry's embedding model — *Owner: spec author*
