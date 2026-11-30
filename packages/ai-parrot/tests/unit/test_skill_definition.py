@@ -1,9 +1,11 @@
 """Unit tests for SkillSource, SkillDefinition, and parse_skill_file."""
 
-import pytest
 from pathlib import Path
-from parrot.memory.skills.models import SkillSource, SkillDefinition
-from parrot.memory.skills.parsers import parse_skill_file
+
+import pytest
+
+from parrot.skills.models import SkillDefinition, SkillSource
+from parrot.skills.parsers import parse_skill_file
 
 VALID_SKILL_MD = """---
 name: resumen
@@ -42,16 +44,17 @@ class TestSkillDefinition:
         assert sd.source == SkillSource.AUTHORED
         assert sd.priority == 90
 
-    def test_token_limit_exceeded(self):
-        with pytest.raises(Exception, match="token limit"):
-            SkillDefinition(
-                name="big",
-                description="Too big",
-                triggers=["/big"],
-                template_body="x" * 5000,
-                token_count=1500,
-                file_path=Path("/tmp/big.md"),
-            )
+    def test_model_no_longer_validates_tokens(self):
+        """Direct model construction is independent of parser limits."""
+        skill = SkillDefinition(
+            name="big",
+            description="Large direct model",
+            triggers=["/big"],
+            template_body="body",
+            token_count=5000,
+            file_path=Path("big.md"),
+        )
+        assert skill.token_count == 5000
 
     def test_missing_required_fields(self):
         with pytest.raises(Exception):
