@@ -475,19 +475,19 @@ def pytest_runtest_call(item):
     without the dependency is a skip, not a failure. Same allowlist.
     """
     outcome = yield
-    try:
-        outcome.get_result()
-    except Exception as exc:  # noqa: BLE001 — re-raised unless allowlisted
-        missing = _missing_optional(exc)
-        if missing is None:
-            return
-        _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
-        outcome.force_exception(
-            pytest.skip.Exception(
-                f"optional dependency {missing!r} is not installed",
-                _use_item_location=True,
-            )
+    excinfo = outcome.excinfo
+    if excinfo is None or not isinstance(excinfo[1], Exception):
+        return
+    missing = _missing_optional(excinfo[1])
+    if missing is None:
+        return
+    _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
+    outcome.force_exception(
+        pytest.skip.Exception(
+            f"optional dependency {missing!r} is not installed",
+            _use_item_location=True,
         )
+    )
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -502,19 +502,19 @@ def pytest_runtest_setup(item):
     is re-raised untouched.
     """
     outcome = yield
-    try:
-        outcome.get_result()
-    except Exception as exc:  # noqa: BLE001 — re-raised unless allowlisted
-        missing = _missing_optional(exc)
-        if missing is None:
-            return
-        _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
-        outcome.force_exception(
-            pytest.skip.Exception(
-                f"optional dependency {missing!r} is not installed",
-                _use_item_location=True,
-            )
+    excinfo = outcome.excinfo
+    if excinfo is None or not isinstance(excinfo[1], Exception):
+        return
+    missing = _missing_optional(excinfo[1])
+    if missing is None:
+        return
+    _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
+    outcome.force_exception(
+        pytest.skip.Exception(
+            f"optional dependency {missing!r} is not installed",
+            _use_item_location=True,
         )
+    )
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):

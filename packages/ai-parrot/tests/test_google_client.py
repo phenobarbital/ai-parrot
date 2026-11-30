@@ -362,7 +362,10 @@ class TestSupportsCombinedToolsAndSchema:
             "gemini-3.1-flash-lite-preview",
             # also matches longer suffixes the API may publish later
             "gemini-3.5-flash-001",
+            "gemini-4-neon",
             "gemini-4-argon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
         ],
     )
     def test_whitelisted_returns_true(self, model):
@@ -402,7 +405,17 @@ class TestSupportsCombinedToolsAndSchema:
 class TestModernGeminiGates:
     """FEAT-688: generation predicate, cache key and thinking gates for Gemini 4.x."""
 
-    @pytest.mark.parametrize("model", ["gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-4-argon"])
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "gemini-3.5-flash",
+            "gemini-3.1-pro-preview",
+            "gemini-4-neon",
+            "gemini-4-argon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+        ],
+    )
     def test_is_modern_gemini_model_true(self, model):
         assert GoogleGenAIClient._is_modern_gemini_model(model) is True
 
@@ -422,9 +435,15 @@ class TestModernGeminiGates:
         assert client._model_class_key("gemini-4-argon").startswith("gemini4_")
         assert client._model_class_key("gemini-2.0-flash") == "default"
 
-    def test_argon_is_not_thinking_only(self):
-        assert GoogleGenAIClient._requires_thinking("gemini-4-argon") is False
-        assert GoogleGenAIClient._rejects_zero_thinking_budget("gemini-4-argon") is False
+    @pytest.mark.parametrize(
+        "model",
+        ["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen"],
+    )
+    def test_gemini_4_models_are_not_thinking_only(self, model):
+        assert GoogleGenAIClient._requires_thinking(model) is False
+        assert GoogleGenAIClient._rejects_zero_thinking_budget(model) is False
+        client = GoogleGenAIClient(api_key="fake")
+        assert client._model_class_key(model).startswith("gemini4_")
 
     def test_requires_thinking_excludes_2_5_pro(self):
         """FEAT-798: the retired 2.5-pro prefix no longer gates thinking."""

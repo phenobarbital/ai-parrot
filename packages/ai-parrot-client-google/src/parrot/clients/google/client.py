@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Union
 from collections import defaultdict
 from enum import Enum
+import base64
 import copy
 import difflib
 import json
@@ -149,7 +150,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     # ``combined_call_prefixes``. Gemini 3.x models listed here have been
     # validated by upstream evaluation to accept both simultaneously.
     _default_combined_call_prefixes: tuple[str, ...] = (
+        "gemini-4-neon",
         "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.7-flash",
         "gemini-3.6-flash",
@@ -181,6 +185,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         reformat_model: Optional[Union[str, GoogleModel]] = None,
         combined_call_prefixes: Optional[tuple[str, ...]] = None,
         generation_budget: Optional[GenerationBudget] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
         **kwargs,
     ):
         _require_google_sdk()
@@ -217,6 +222,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # The live E2E runner owns and shares this optional per-run budget.
         # ``None`` deliberately preserves every legacy caller's behavior.
         self.generation_budget = generation_budget
+        # Default reasoning depth for Gemini 4.x (and ThinkingLevel-capable models).
+        # Accepts a ThinkingLevel enum or string ("low" / "medium" / "high" / "xhigh").
+        self.thinking_level: Optional[Union[str, Any]] = thinking_level
         #  Create a single instance of the Voice registry
         self.voice_db = VoiceRegistry(profiles=ALL_VOICE_PROFILES)
         # FEAT-252 (TASK-1613): single chokepoint scrubber for all response text.
@@ -228,6 +236,114 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # in candidate_text before it's classified as a tool echo). Conservative
         # default; expose as a config attribute for tuning (Open Q O2).
         self._echo_threshold: float = 0.85
+
+    @staticmethod
+    def _is_gemini4_model(model: Any) -> bool:
+        """Return True if ``model`` belongs to the Gemini 4.x family.
+
+        Gemini 4.x models use ``ThinkingConfig(thinking_level=...)`` instead of
+        legacy ``thinking_budget``, natively accept JSON Schema 2020-12 via
+        ``response_json_schema`` / ``parameters_json_schema``, and ignore custom
+        sampling parameters like ``temperature``.
+        """
+        model_str = GoogleGenAIClient._as_model_str(model)
+        if not model_str:
+            return False
+        return model_str.startswith("gemini-4")
+
+    @staticmethod
+    def _allowed_thinking_levels(model: Any) -> tuple[str, ...]:
+        """Return the supported ``ThinkingLevel`` names for a Gemini 4.x model.
+
+        Verified live against ``google-genai==3.6.1`` (2026-11-30):
+        - ``gemini-4-neon`` accepts ``LOW``, ``MEDIUM``, ``HIGH``, ``XHIGH``.
+        - ``gemini-4-argon`` (and other 4.x models) accept ``LOW``, ``MEDIUM``, ``HIGH``.
+        - ``MINIMAL`` returns ``400 INVALID_ARGUMENT`` on Gemini 4.x.
+        """
+        model_str = GoogleGenAIClient._as_model_str(model).lower()
+        if model_str.startswith("gemini-4-neon"):
+            return ("LOW", "MEDIUM", "HIGH", "XHIGH")
+        if model_str.startswith("gemini-4"):
+            return ("LOW", "MEDIUM", "HIGH")
+        return ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH")
+
+    @classmethod
+    def _normalize_thinking_level(cls, model: Any, level: Union[str, Any]) -> Any:
+        """Validate and normalize ``level`` into a ``types.ThinkingLevel`` member.
+
+        Args:
+            model: Resolved model identifier.
+            level: ``types.ThinkingLevel`` enum or case-insensitive level string.
+
+        Returns:
+            A ``types.ThinkingLevel`` enum member.
+
+        Raises:
+            ValueError: If ``level`` is unknown or unsupported by ``model``.
+        """
+        raw = getattr(level, "value", level)
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"Invalid thinking_level {level!r}: expected a non-empty string or ThinkingLevel.")
+        name = raw.strip().upper()
+        allowed = cls._allowed_thinking_levels(model)
+        if name not in allowed:
+            raise ValueError(
+                f"Unsupported thinking_level={level!r} for model {cls._as_model_str(model)!r}. "
+                f"Supported levels: {', '.join(allowed)}."
+            )
+        if types is not None and hasattr(types, "ThinkingLevel"):
+            return types.ThinkingLevel[name]
+        return name
+
+    def _build_thinking_config(
+        self,
+        model: Any,
+        *,
+        use_thinking: Optional[bool] = None,
+        use_tools: bool = False,
+        thinking_level: Optional[Union[str, Any]] = None,
+    ) -> "Optional[ThinkingConfig]":
+        """Build a valid ``ThinkingConfig`` for ``ask()`` / ``ask_stream()``.
+
+        Gemini 4.x models use ``thinking_level`` and must never receive legacy
+        ``thinking_budget`` values (which are ignored on Developer API and
+        rejected with 400 on Vertex/Enterprise). Older Gemini 2.5 / 3.x models
+        keep their existing ``thinking_budget`` policy.
+        """
+        effective_level = thinking_level if thinking_level is not None else getattr(self, "thinking_level", None)
+        model_str = self._as_model_str(model)
+
+        if self._computer_use_enabled(model_str):
+            if effective_level is not None:
+                return ThinkingConfig(
+                    thinking_level=self._normalize_thinking_level(model_str, effective_level),
+                    include_thoughts=True,
+                )
+            return ThinkingConfig(include_thoughts=True)
+
+        if self._is_gemini4_model(model_str):
+            if effective_level is not None:
+                return ThinkingConfig(
+                    thinking_level=self._normalize_thinking_level(model_str, effective_level),
+                    include_thoughts=bool(use_thinking),
+                )
+            if use_thinking:
+                return ThinkingConfig(include_thoughts=True)
+            # Let Gemini 4's native default stand (HIGH on Neon, MEDIUM on Argon).
+            return None
+
+        if effective_level is not None:
+            return ThinkingConfig(
+                thinking_level=self._normalize_thinking_level(model_str, effective_level),
+                include_thoughts=bool(use_thinking),
+            )
+        if use_thinking:
+            return ThinkingConfig(include_thoughts=True)
+        if self._requires_thinking(model_str):
+            return ThinkingConfig(thinking_budget=8192, include_thoughts=False)
+        if "flash" in model_str.lower() or use_tools:
+            return self._thinking_off(model_str, include_thoughts=False)
+        return ThinkingConfig(thinking_budget=8192, include_thoughts=False)
 
     @staticmethod
     def _is_modern_gemini_model(model: str) -> bool:
@@ -366,32 +482,40 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return None
         return ThinkingConfig(thinking_budget=0, **kwargs)
 
-    def _invoke_thinking_config(self, model: str, *, structured: bool) -> "Optional[ThinkingConfig]":
-        """Return a ThinkingConfig that disables reasoning, or ``None`` to leave it default.
+    def _invoke_thinking_config(
+        self,
+        model: str,
+        *,
+        structured: bool,
+        thinking_level: Optional[Union[str, Any]] = None,
+    ) -> "Optional[ThinkingConfig]":
+        """Return a ThinkingConfig for ``invoke()``, or ``None`` to leave it default.
 
-        Gemini bills reasoning tokens against ``max_output_tokens``, so reasoning
-        left on for work that needs none both burns budget and adds latency —
-        the same rationale that makes ``_reformat_as_structured_output`` force
-        ``thinking_budget=0``.
+        For Gemini 4.x models, uses ``thinking_level`` (never legacy
+        ``thinking_budget``): an explicit ``thinking_level`` is honoured, and
+        structured extraction defaults to ``LOW`` for low latency.
 
-        Reasoning is switched off for:
-
-        - **structured extraction** — a ``response_schema`` is already supplied,
-          so the model has no structural decisions left to reason about; and
-        - **flash-lite models** — the cheap tier is chosen precisely for
-          mechanical, low-latency work.
-
-        Thinking-only models (see :meth:`_requires_thinking`, e.g. the Gemini 3.x
-        Pro family) reject ``thinking_budget=0``, so they always return ``None``.
+        For Gemini 2.5 / 3.x models, reasoning is switched off
+        (``thinking_budget=0``) for structured extraction and flash-lite tiers,
+        while thinking-only / zero-rejecting models return ``None``.
 
         Args:
             model: The resolved model identifier for this call.
             structured: Whether the call requests structured output.
+            thinking_level: Optional per-call thinking level override.
 
         Returns:
-            ``ThinkingConfig(thinking_budget=0)``, or ``None`` to leave the
-            provider default in place.
+            A ``ThinkingConfig`` or ``None`` to leave the provider default in place.
         """
+        effective_level = thinking_level if thinking_level is not None else getattr(self, "thinking_level", None)
+        if self._is_gemini4_model(model):
+            if effective_level is not None:
+                return ThinkingConfig(thinking_level=self._normalize_thinking_level(model, effective_level))
+            if structured:
+                return ThinkingConfig(thinking_level=self._normalize_thinking_level(model, "LOW"))
+            return None
+        if effective_level is not None:
+            return ThinkingConfig(thinking_level=self._normalize_thinking_level(model, effective_level))
         if self._rejects_zero_thinking_budget(model):
             return None
         normalised = (self._as_model_str(model) or "").lower()
@@ -990,26 +1114,32 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             # Mixed intent - prefer custom functions if available, otherwise builtin
             return "custom_functions"
 
-    def _resolve_schema_refs(self, schema: dict, defs: dict = None) -> dict:
+    def _resolve_schema_refs(
+        self,
+        schema: dict,
+        defs: dict = None,
+        _visited: Optional[set] = None,
+    ) -> dict:
         """
         Recursively resolves $ref in JSON schema by inlining definitions.
         This is crucial for Pydantic v2 schemas used with Gemini.
         """
         if defs is None:
             defs = schema.get("$defs", schema.get("definitions", {}))
+        if _visited is None:
+            _visited = set()
 
         if not isinstance(schema, dict):
             return schema
 
-        # Handle $ref
+        # Handle $ref (guard against self-referential cycles)
         if "$ref" in schema:
             ref_path = schema["$ref"]
             # Extract definition name (e.g., "#/$defs/MyModel" -> "MyModel")
             def_name = ref_path.split("/")[-1]
-            if def_name in defs:
-                # Get the definition
-                resolved = self._resolve_schema_refs(defs[def_name], defs)
-                # Merge with any other properties in the current schema (rare but possible)
+            if def_name in defs and def_name not in _visited:
+                resolved = self._resolve_schema_refs(defs[def_name], defs, _visited | {def_name})
+                # Merge with any sibling keywords in the current schema (e.g. description/default)
                 merged = {k: v for k, v in schema.items() if k != "$ref"}
                 merged.update(resolved)
                 return merged
@@ -1018,15 +1148,142 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         new_schema = {}
         for key, value in schema.items():
             if key == "properties" and isinstance(value, dict):
-                new_schema[key] = {k: self._resolve_schema_refs(v, defs) for k, v in value.items()}
+                new_schema[key] = {k: self._resolve_schema_refs(v, defs, _visited) for k, v in value.items()}
             elif key == "items" and isinstance(value, dict):
-                new_schema[key] = self._resolve_schema_refs(value, defs)
-            elif key in ("anyOf", "allOf", "oneOf") and isinstance(value, list):
-                new_schema[key] = [self._resolve_schema_refs(item, defs) for item in value]
+                new_schema[key] = self._resolve_schema_refs(value, defs, _visited)
+            elif key == "additionalProperties" and isinstance(value, dict):
+                new_schema[key] = self._resolve_schema_refs(value, defs, _visited)
+            elif key in ("anyOf", "allOf", "oneOf", "prefixItems") and isinstance(value, list):
+                new_schema[key] = [self._resolve_schema_refs(item, defs, _visited) for item in value]
             else:
                 new_schema[key] = value
 
         return new_schema
+
+    @classmethod
+    def _has_unresolved_ref(cls, node: Any) -> bool:
+        """Return True if *node* still contains an unresolved ``$ref``."""
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return True
+            return any(cls._has_unresolved_ref(v) for k, v in node.items() if k not in ("$defs", "definitions"))
+        if isinstance(node, list):
+            return any(cls._has_unresolved_ref(item) for item in node)
+        return False
+
+    def _prepare_tool_json_schema(self, schema: dict, *, is_root: bool = True) -> dict:
+        """Prepare a standard JSON Schema dict for ``FunctionDeclaration.parameters_json_schema``.
+
+        Unlike :meth:`clean_google_schema` (which targets the legacy OpenAPI 3.0
+        ``types.Schema`` ``parameters`` field), this preserves open-dict
+        ``additionalProperties`` (boolean or nested schema) and avoids injecting
+        empty ``properties: {}`` on non-root ``object`` parameters so Gemini can
+        populate arbitrary key-value dictionaries.
+
+        Args:
+            schema: Raw JSON Schema dictionary (typically from Pydantic v2 or MCP).
+            is_root: True for the top-level tool parameters object, False for nested nodes.
+
+        Returns:
+            A cleaned JSON Schema dictionary safe for ``parameters_json_schema``.
+        """
+        if not isinstance(schema, dict):
+            return {"type": "object", "properties": {}} if is_root else schema
+
+        working = schema
+        original_defs = None
+        if is_root and ("$defs" in working or "definitions" in working):
+            original_defs = working.get("$defs") or working.get("definitions")
+            working = self._resolve_schema_refs(working)
+
+        # Unwrap single-entry allOf wrappers commonly emitted by Pydantic v2
+        # when combining a $ref with sibling metadata (description, default).
+        if isinstance(working.get("allOf"), list) and len(working["allOf"]) == 1 and isinstance(working["allOf"][0], dict):
+            inner = working["allOf"][0]
+            merged = {k: v for k, v in working.items() if k != "allOf"}
+            for k, v in inner.items():
+                merged.setdefault(k, v)
+            working = merged
+
+        # Standard JSON Schema keywords supported by Gemini's parametersJsonSchema
+        # (aligned with google.genai.types.JSONSchema).
+        passthrough_fields = {
+            "type",
+            "description",
+            "enum",
+            "default",
+            "required",
+            "format",
+            "pattern",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "minItems",
+            "maxItems",
+            "uniqueItems",
+            "minProperties",
+            "maxProperties",
+            "$ref",
+        }
+
+        cleaned: Dict[str, Any] = {}
+        for key, value in working.items():
+            if key == "properties" and isinstance(value, dict):
+                cleaned["properties"] = {
+                    k: self._prepare_tool_json_schema(v, is_root=False) for k, v in value.items()
+                }
+            elif key == "items" and isinstance(value, dict):
+                cleaned["items"] = self._prepare_tool_json_schema(value, is_root=False)
+            elif key == "additionalProperties":
+                if isinstance(value, bool):
+                    cleaned["additionalProperties"] = value
+                elif isinstance(value, dict):
+                    cleaned["additionalProperties"] = self._prepare_tool_json_schema(value, is_root=False)
+            elif key in ("anyOf", "oneOf") and isinstance(value, list):
+                cleaned[key] = [
+                    self._prepare_tool_json_schema(item, is_root=False) if isinstance(item, dict) else item
+                    for item in value
+                ]
+            elif key == "const":
+                if "enum" not in working:
+                    cleaned["enum"] = [value]
+            elif key in passthrough_fields:
+                cleaned[key] = value
+
+        # Backfill `items` from `prefixItems` for tuple schemas (Tuple[float, float])
+        # since Gemini's JSONSchema validator expects `items` on array types.
+        if cleaned.get("type") == "array" and "items" not in cleaned:
+            prefix_items = working.get("prefixItems")
+            if isinstance(prefix_items, list) and prefix_items and isinstance(prefix_items[0], dict):
+                cleaned["items"] = self._prepare_tool_json_schema(prefix_items[0], is_root=False)
+            else:
+                cleaned["items"] = {"type": "string"}
+
+        if is_root:
+            cleaned.setdefault("type", "object")
+            if cleaned.get("type") == "object" and "properties" not in cleaned:
+                cleaned["properties"] = {}
+            # Retain $defs only if a recursive cycle left an unresolved $ref.
+            if original_defs and self._has_unresolved_ref(cleaned):
+                cleaned["$defs"] = {
+                    k: self._prepare_tool_json_schema(v, is_root=False)
+                    for k, v in original_defs.items()
+                    if isinstance(v, dict)
+                }
+        elif cleaned.get("type") == "object":
+            props = cleaned.get("properties")
+            if not props and "additionalProperties" not in cleaned:
+                # Bare/empty nested object without explicit additionalProperties:
+                # advertise it as an open dictionary rather than a zero-key object.
+                cleaned.pop("properties", None)
+                cleaned["additionalProperties"] = True
+            elif not props and cleaned.get("additionalProperties") is not False:
+                # Open dict (additionalProperties=True or a value schema):
+                # never send an empty `properties: {}` alongside it.
+                cleaned.pop("properties", None)
+
+        return cleaned
 
     def clean_google_schema(self, schema: dict) -> dict:
         """
@@ -1218,21 +1475,41 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         return data
 
     def _apply_structured_output_schema(
-        self, generation_config: Dict[str, Any], output_config: Optional[StructuredOutputConfig]
+        self,
+        generation_config: Dict[str, Any],
+        output_config: Optional[StructuredOutputConfig],
+        *,
+        model: Any = None,
     ) -> Optional[Dict[str, Any]]:
-        """Apply a cleaned structured output schema to the generationho config."""
+        """Apply a structured output schema to the generation config.
+
+        Gemini 4.x models natively accept standard JSON Schema 2020-12 via
+        ``response_json_schema`` (preserving ``$defs``, ``anyOf``, ``integer``,
+        and numeric/string constraints). Earlier models use the cleaned
+        OpenAPI-subset ``response_schema`` path.
+        """
         if not output_config or output_config.format != OutputFormat.JSON:
             return None
 
         try:
             raw_schema = output_config.get_schema()
-            cleaned_schema = self.clean_google_schema(raw_schema)
-            fixed_schema = self._fix_tool_schema(cleaned_schema)
         except Exception as exc:
             self.logger.error(f"Failed to generate structured output schema for Gemini: {exc}")
             return None
 
         generation_config["response_mime_type"] = "application/json"
+        if self._is_gemini4_model(model):
+            generation_config["response_json_schema"] = raw_schema
+            return raw_schema
+
+        try:
+            cleaned_schema = self.clean_google_schema(raw_schema)
+            fixed_schema = self._fix_tool_schema(cleaned_schema)
+        except Exception as exc:
+            self.logger.error(f"Failed to clean structured output schema for Gemini: {exc}")
+            generation_config.pop("response_mime_type", None)
+            return None
+
         generation_config["response_schema"] = fixed_schema
         return fixed_schema
 
@@ -1367,7 +1644,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 return output_config.model_validate(parsed_json)
         return self._json.loads(structured_text)
 
-    def _build_tools(self, tool_type: str, filter_names: Optional[List[str]] = None) -> Optional[List[types.Tool]]:
+    def _build_tools(
+        self,
+        tool_type: str,
+        filter_names: Optional[List[str]] = None,
+        *,
+        model: Any = None,
+    ) -> Optional[List[types.Tool]]:
         """Build tools based on the specified type.
 
         Supports three tool types:
@@ -1416,7 +1699,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             # confuses tool selection.
             predefined = set(self._COMPUTER_USE_PREDEFINED_MAP.values())
             try:
-                custom = self._build_tools("custom_functions", filter_names=filter_names) or []
+                custom = self._build_tools("custom_functions", filter_names=filter_names, model=model) or []
             except Exception as exc:
                 # No ToolManager (e.g. bare client) or build failure — the
                 # ComputerUse tool alone is still a valid request.
@@ -1458,23 +1741,17 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     full_schema = tool.get_schema()
                     tool_description = full_schema.get("description", tool.description)
                     # Extract ONLY the parameters part
-                    schema = full_schema.get("parameters", {}).copy()
-                    # Clean the schema for Google compatibility
-                    schema = self.clean_google_schema(schema)
+                    raw_schema = copy.deepcopy(full_schema.get("parameters", {}))
                 elif isinstance(tool, ToolDefinition):
                     tool_description = tool.description
-                    schema = self.clean_google_schema(tool.input_schema.copy())
+                    raw_schema = copy.deepcopy(tool.input_schema)
                 else:
                     # Fallback for other tool types
                     tool_description = getattr(tool, "description", f"Tool: {tool_name}")
-                    schema = getattr(tool, "input_schema", {})
-                    schema = self.clean_google_schema(schema)
+                    raw_schema = copy.deepcopy(getattr(tool, "input_schema", {}) or {})
 
-                # Ensure we have a valid parameters schema
-                if not schema:
-                    schema = {"type": "object", "properties": {}, "required": []}
+                schema = self._prepare_tool_json_schema(raw_schema if isinstance(raw_schema, dict) else {})
                 try:
-                    fixed_schema = self._fix_tool_schema(schema)
                     # Diagnostic: log the exact schema for tools known to cause issues
                     if tool_name in ("nav_execute_sql", "nav_create_program"):
                         import json as _json
@@ -1483,7 +1760,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             self.logger.debug(
                                 "SCHEMA DECL [%s]: %s",
                                 tool_name,
-                                _json.dumps(fixed_schema, default=str)[:800],
+                                _json.dumps(schema, default=str)[:800],
                             )
                         except Exception:
                             pass
@@ -1498,7 +1775,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             safe_name,
                         )
                     declaration = types.FunctionDeclaration(
-                        name=safe_name, description=tool_description, parameters=fixed_schema
+                        name=safe_name,
+                        description=tool_description,
+                        parameters_json_schema=schema,
                     )
                     declarations_by_category[category].append(declaration)
                 except Exception as e:
@@ -2250,20 +2529,33 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             tool_call_objects = []
             for fc in function_calls:
                 tc = ToolCall(
-                    id=f"call_{uuid.uuid4().hex[:8]}",
+                    id=getattr(fc, "id", None) or f"call_{uuid.uuid4().hex[:8]}",
                     name=fc.name,
                     arguments=dict(fc.args) if hasattr(fc.args, "items") else fc.args,
                 )
                 tool_call_objects.append(tc)
 
             if messages is not None:
+                sig_by_idx = self._extract_function_call_signatures(current_response)
+                serialized_calls = []
+                for idx, fc in enumerate(function_calls):
+                    entry: Dict[str, Any] = {
+                        "name": fc.name,
+                        "arguments": dict(fc.args) if hasattr(fc.args, "items") else fc.args,
+                    }
+                    fc_id = getattr(fc, "id", None)
+                    if fc_id:
+                        entry["id"] = fc_id
+                    sig = sig_by_idx.get(idx)
+                    if sig is not None:
+                        entry["thought_signature_b64"] = (
+                            base64.b64encode(sig).decode("ascii") if isinstance(sig, (bytes, bytearray)) else str(sig)
+                        )
+                    serialized_calls.append(entry)
                 messages.append(
                     {
                         "role": "model",
-                        "function_calls": [
-                            {"name": fc.name, "arguments": dict(fc.args) if hasattr(fc.args, "items") else fc.args}
-                            for fc in function_calls
-                        ],
+                        "function_calls": serialized_calls,
                     }
                 )
 
@@ -2306,7 +2598,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
                 if found_new:
                     # Rebuild tools with expanded set
-                    new_tools_list = self._build_tools("custom_functions", filter_names=list(active_tool_names))
+                    new_tools_list = self._build_tools(
+                        "custom_functions", filter_names=list(active_tool_names), model=model
+                    )
                     current_config.tools = new_tools_list
                     self.logger.info(f"Updated tools for next turn. Count: {len(active_tool_names)}")
 
@@ -2763,6 +3057,28 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     )
         except Exception as exc:
             self.logger.debug(f"_log_non_text_parts failed: {exc}")
+
+    @staticmethod
+    def _extract_function_call_signatures(response: Any) -> Dict[int, Any]:
+        """Map function-call index to its part's ``thought_signature`` (if any).
+
+        Gemini 4.x models attach an encrypted ``thought_signature`` to the
+        ``Part`` carrying a ``function_call`` and require it to be echoed back
+        when replaying history (e.g. during HITL ``resume()``).
+        """
+        sigs: Dict[int, Any] = {}
+        try:
+            parts = response.candidates[0].content.parts
+        except (AttributeError, IndexError, TypeError):
+            return sigs
+        fc_idx = 0
+        for part in parts or []:
+            if getattr(part, "function_call", None):
+                sig = getattr(part, "thought_signature", None)
+                if sig is not None:
+                    sigs[fc_idx] = sig
+                fc_idx += 1
+        return sigs
 
     def _get_function_calls_from_response(self, response) -> List:
         """Get function calls from response - handles both proper calls and tool_code blocks."""
@@ -3334,6 +3650,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         tools: Optional[List[Dict[str, Any]]] = None,
         use_tools: Optional[bool] = None,
         use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
         deep_research: bool = False,
         file_search_store_names: Optional[List[str]] = None,
         lazy_loading: bool = False,
@@ -3448,10 +3765,15 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         history = self._format_history(_rendered)
 
         default_tokens = self._resolve_max_tokens(max_tokens)
-        generation_config = {"temperature": temperature or self.temperature}
+        is_gemini4 = self._is_gemini4_model(model)
+        generation_config: Dict[str, Any] = {}
+        if temperature is not None:
+            generation_config["temperature"] = temperature
+        elif not is_gemini4:
+            generation_config["temperature"] = self.temperature
         if default_tokens:
             generation_config["max_output_tokens"] = default_tokens
-        base_temperature = generation_config["temperature"]
+        base_temperature = generation_config.get("temperature")
 
         # Prepare structured output configuration
         output_config = self._get_structured_config(structured_output)
@@ -3484,12 +3806,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 "Budgeted Google ask does not support grounding tools.", reason_code="unsupported_mode"
             )
 
-        if _use_tools:
+        if _use_tools and not is_gemini4:
             # Reduce temperature to avoid hallucinations; thinking-only models
-            # on Vertex AI reject temperature < 0.7.
+            # on Vertex AI reject temperature < 0.7. Gemini 4 ignores custom
+            # temperature values and controls reasoning via thinking_level.
             generation_config["temperature"] = 0.7 if self._requires_thinking(model) else 0
 
-        tools = self._build_tools(tool_type) if tool_type else []
+        tools = self._build_tools(tool_type, model=model) if tool_type else []
 
         # Debug: List tool names
         tool_names = []
@@ -3505,7 +3828,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             _use_tools = False
             tool_type = None
             tools = []
-            generation_config["temperature"] = base_temperature
+            if base_temperature is not None:
+                generation_config["temperature"] = base_temperature
+            else:
+                generation_config.pop("temperature", None)
 
         use_tools = _use_tools
 
@@ -3514,7 +3840,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         if use_tools and lazy_loading:
             # Override initial tool selection to just search_tools
             active_tool_names.add("search_tools")
-            tools = self._build_tools("custom_functions", filter_names=["search_tools"])
+            tools = self._build_tools("custom_functions", filter_names=["search_tools"], model=model)
             # Add system prompt instruction
             search_prompt = (
                 "You have access to a library of tools. Use the 'search_tools' function to find relevant tools."
@@ -3551,7 +3877,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         elif combined_mode:
             # Combined path: apply schema to the same chat call as tools.
             structured_output_for_later = None
-            self._apply_structured_output_schema(generation_config, output_config)
+            self._apply_structured_output_schema(generation_config, output_config, model=model)
             if model.startswith("gemini-3.1-flash-lite"):
                 self.logger.debug(
                     "Combined tools+schema mode on %s: upstream evaluation flagged "
@@ -3562,37 +3888,20 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             structured_output_for_later = None
             # Set structured output in generation config if no tools conflict
             if output_config:
-                self._apply_structured_output_schema(generation_config, output_config)
+                self._apply_structured_output_schema(generation_config, output_config, model=model)
 
         # Track tool calls for the response
         all_tool_calls = []
 
         await self._ensure_client(model=model)
-        # configure thinking config for gemini:
-        thinking_config = None
-        _requires_thinking = self._requires_thinking(model)
-        if use_thinking:
-            thinking_config = ThinkingConfig(
-                max_thinking_steps=1,
-                max_thinking_tokens=100,
-                max_thinking_time=10,
-            )
-        elif self._computer_use_enabled(model):
-            # Computer-use models reason over screenshots and require thoughts
-            # enabled (see Gemini computer-use docs / reference implementation).
-            thinking_config = ThinkingConfig(include_thoughts=True)
-        elif _requires_thinking:
-            # Pro models (2.5-pro, 3-pro, 3.1-pro) are thinking-only — budget=0 is invalid.
-            thinking_config = ThinkingConfig(thinking_budget=8192, include_thoughts=False)
-        elif "flash" in model.lower():
-            # Flash puede deshabilitarse con budget=0
-            thinking_config = self._thinking_off(model, include_thoughts=False)
-        elif use_tools:
-            # Gemini 2.5 Pro + thinking + tool schemas → MALFORMED_FUNCTION_CALL.
-            # Disable thinking when tools are active to ensure reliable function calls.
-            thinking_config = self._thinking_off(model, include_thoughts=False)
-        else:
-            thinking_config = ThinkingConfig(thinking_budget=8192, include_thoughts=False)
+        # Configure thinking config for Gemini (uses thinking_level for Gemini 4.x
+        # and thinking_budget for Gemini 2.5/3.x).
+        thinking_config = self._build_thinking_config(
+            model,
+            use_thinking=use_thinking,
+            use_tools=bool(use_tools),
+            thinking_level=thinking_level,
+        )
         # Use AUTO: let Gemini decide whether a tool call is needed.
         # Previous default was ANY (forced tool use on the first turn),
         # which caused two problems: (a) on generic questions Gemini would
@@ -3631,7 +3940,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         )
         if generation_budget is not None:
             afc_config = types.AutomaticFunctionCallingConfig(disable=True)
-        elif afc_config is None and tool_type == "computer_use":
+        elif afc_config is None and tools and tool_type in ("computer_use", "custom_functions"):
             afc_config = types.AutomaticFunctionCallingConfig(disable=True)
 
         # FEAT-181: resolve List[CacheableSegment] → string before passing to
@@ -4223,15 +4532,15 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             if isinstance(tool, AbstractTool):
                 full_schema = tool.get_tool_schema()
                 tool_description = full_schema.get("description", tool.description)
-                schema = full_schema.get("parameters", {}).copy()
-                schema = self.clean_google_schema(schema)
+                raw_schema = full_schema.get("parameters", {})
+                schema = self._prepare_tool_json_schema(raw_schema.copy() if isinstance(raw_schema, dict) else {})
             elif isinstance(tool, ToolDefinition):
                 tool_description = tool.description
-                schema = self.clean_google_schema(tool.input_schema.copy())
+                schema = self._prepare_tool_json_schema(tool.input_schema.copy())
             else:
                 tool_description = getattr(tool, "description", f"Tool: {tool_name}")
-                schema = getattr(tool, "input_schema", {})
-                schema = self.clean_google_schema(schema)
+                raw_schema = getattr(tool, "input_schema", {})
+                schema = self._prepare_tool_json_schema(raw_schema.copy() if isinstance(raw_schema, dict) else {})
 
             if not schema:
                 schema = {"type": "object", "properties": {}, "required": []}
@@ -4239,7 +4548,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             try:
                 safe_name = self._register_sanitized_name(tool_name)
                 declaration = types.FunctionDeclaration(
-                    name=safe_name, description=tool_description, parameters=self._fix_tool_schema(schema)
+                    name=safe_name, description=tool_description, parameters_json_schema=schema
                 )
                 function_declarations.append(declaration)
             except Exception as e:
@@ -4263,6 +4572,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         tools: Optional[List[Dict[str, Any]]] = None,
         use_tools: Optional[bool] = None,
         use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
         deep_research: bool = False,
         agent_config: Optional[Dict[str, Any]] = None,
         lazy_loading: bool = False,
@@ -4356,7 +4666,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         try:
             if _use_tools:
-                temperature = 0.0 if temperature is None else temperature
+                if temperature is None and not self._is_gemini4_model(model):
+                    temperature = 0.0
                 tool_type = "custom_functions"
             elif _use_tools is None:
                 tool_type = self._analyze_prompt_for_tools(prompt)
@@ -4366,34 +4677,24 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             active_tool_names = set()
             if tool_type and _use_tools and lazy_loading:
                 active_tool_names.add("search_tools")
-                gemini_tools = self._build_tools("custom_functions", filter_names=["search_tools"])
+                gemini_tools = self._build_tools("custom_functions", filter_names=["search_tools"], model=model)
                 search_prompt = (
                     "You have access to a library of tools. Use the 'search_tools' function to find relevant tools."
                 )
                 system_prompt = f"{system_prompt}\n\n{search_prompt}" if system_prompt else search_prompt
             else:
-                gemini_tools = self._build_tools(tool_type) if tool_type else []
+                gemini_tools = self._build_tools(tool_type, model=model) if tool_type else []
 
             if _use_tools and tool_type == "custom_functions" and not gemini_tools:
                 gemini_tools = None
 
-            # configure thinking config
-            thinking_config = None
-            _requires_thinking = self._requires_thinking(model)
-            if use_thinking:
-                thinking_config = ThinkingConfig(
-                    max_thinking_steps=1,
-                    max_thinking_tokens=100,
-                    max_thinking_time=10,
-                )
-            elif _requires_thinking:
-                thinking_config = ThinkingConfig(thinking_budget=8192, include_thoughts=False)
-            elif "flash" in model.lower():
-                thinking_config = self._thinking_off(model, include_thoughts=False)
-            elif _use_tools:
-                thinking_config = self._thinking_off(model, include_thoughts=False)
-            else:
-                thinking_config = ThinkingConfig(thinking_budget=8192, include_thoughts=False)
+            # Configure thinking config (thinking_level on Gemini 4.x, thinking_budget on 2.5/3.x)
+            thinking_config = self._build_thinking_config(
+                model,
+                use_thinking=use_thinking,
+                use_tools=bool(_use_tools),
+                thinking_level=thinking_level,
+            )
 
             current_max_tokens = self._resolve_max_tokens(max_tokens)
             retry_count = 0
@@ -4407,10 +4708,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 system_prompt = self._resolve_system_prompt(system_prompt)
 
             generation_config = kwargs.get("generation_config", {}) or {}
-            generation_config_args = {
-                "temperature": temperature or getattr(self, "temperature", 0.0),
+            generation_config_args: Dict[str, Any] = {
                 "max_output_tokens": current_max_tokens,
             }
+            if temperature is not None:
+                generation_config_args["temperature"] = temperature
+            elif not self._is_gemini4_model(model):
+                generation_config_args["temperature"] = getattr(self, "temperature", 0.0)
             if thinking_config:
                 generation_config_args["thinking_config"] = thinking_config
             if system_prompt:
@@ -4435,7 +4739,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     generation_config_args["automatic_function_calling"] = generation_config.get(
                         "automatic_function_calling"
                     )
-                elif tool_type == "computer_use":
+                elif tool_type in ("computer_use", "custom_functions"):
                     generation_config_args["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
                         disable=True
                     )
@@ -4457,7 +4761,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     else self._get_structured_config(structured_output)
                 )
                 if schema_config:
-                    self._apply_structured_output_schema(generation_config_args, schema_config)
+                    self._apply_structured_output_schema(generation_config_args, schema_config, model=model)
                     if combined_mode and model.startswith("gemini-3.1-flash-lite"):
                         self.logger.debug(
                             "Combined tools+schema mode on %s: upstream evaluation flagged "
@@ -4579,7 +4883,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
                             if found_new:
                                 new_tools_list = self._build_tools(
-                                    "custom_functions", filter_names=list(active_tool_names)
+                                    "custom_functions", filter_names=list(active_tool_names), model=model
                                 )
                                 chat._config.tools = new_tools_list
                                 self.logger.info(f"Updated tools for next turn. Count: {len(active_tool_names)}")
@@ -4610,9 +4914,14 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         function_response_parts = []
                         for fc, result in zip(collected_function_calls, tool_results, strict=False):
                             response_content = self._process_tool_result_for_api(result, tool_name=fc.name)
-                            function_response_parts.append(
-                                Part(function_response=types.FunctionResponse(name=fc.name, response=response_content))
-                            )
+                            fr_kwargs: Dict[str, Any] = {
+                                "name": fc.name,
+                                "response": response_content,
+                            }
+                            fc_id = getattr(fc, "id", None)
+                            if fc_id:
+                                fr_kwargs["id"] = fc_id
+                            function_response_parts.append(Part(function_response=types.FunctionResponse(**fr_kwargs)))
 
                         current_message_content = function_response_parts
                         keep_looping = True
@@ -5860,11 +6169,25 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     for part_content in msg.get("content", []):
                         if isinstance(part_content, dict) and part_content.get("type") == "text":
                             parts.append(Part(text=part_content.get("text", "")))
-                    # Handle function calls
+                    # Handle function calls (preserving id and thought_signature for Gemini 4)
                     for fc_data in msg.get("function_calls", []):
-                        # Convert back to types.FunctionCall
-                        fc = types.FunctionCall(name=fc_data["name"], args=fc_data["arguments"])
-                        parts.append(Part(function_call=fc))
+                        fc_kwargs: Dict[str, Any] = {
+                            "name": fc_data["name"],
+                            "args": fc_data["arguments"],
+                        }
+                        if fc_data.get("id"):
+                            fc_kwargs["id"] = fc_data["id"]
+                        fc = types.FunctionCall(**fc_kwargs)
+                        part_kwargs: Dict[str, Any] = {"function_call": fc}
+                        sig_b64 = fc_data.get("thought_signature_b64")
+                        if sig_b64:
+                            try:
+                                part_kwargs["thought_signature"] = base64.b64decode(sig_b64)
+                            except Exception:
+                                part_kwargs["thought_signature"] = sig_b64
+                        elif fc_data.get("thought_signature") is not None:
+                            part_kwargs["thought_signature"] = fc_data["thought_signature"]
+                        parts.append(Part(**part_kwargs))
                     if parts:
                         history.append(ModelContent(parts=parts))
 
@@ -5880,7 +6203,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             )
         )
 
-        generation_config = {"temperature": getattr(self, "temperature", 0.0)}
+        generation_config: Dict[str, Any] = {}
+        if not self._is_gemini4_model(model_str):
+            generation_config["temperature"] = getattr(self, "temperature", 0.0)
         final_config = GenerateContentConfig(**generation_config)
 
         # 3. Send the response back to the model
@@ -5941,9 +6266,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         model: Optional[str] = None,
         system_prompt: Optional[str] = None,
         max_tokens: Optional[int] = None,
-        temperature: float = 0.0,
+        temperature: Optional[float] = None,
         use_tools: bool = False,
         tools: Optional[list] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
     ) -> InvokeResult:
         """Lightweight stateless invocation for GoogleGenAIClient.
 
@@ -5989,78 +6315,137 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             # demanding the caller opened one — an async context manager is no longer required.
             await self._ensure_client(model=resolved_model)
 
-            needs_two_call = use_tools and config is not None
+            is_gemini4 = self._is_gemini4_model(resolved_model)
+            resolved_temp = temperature if temperature is not None else (None if is_gemini4 else 0.0)
+            combined_mode = bool(
+                use_tools
+                and config is not None
+                and self._supports_combined_tools_and_schema(resolved_model, self._combined_call_prefixes)
+            )
+            needs_two_call = bool(use_tools and config is not None and not combined_mode)
 
-            if needs_two_call:
-                # --- First call: tools, no structured output ---
-                tool_defs = self._prepare_tools()
-                first_thinking = self._invoke_thinking_config(resolved_model, structured=False)
-                first_config = GenerateContentConfig(
-                    system_instruction=resolved_prompt,
-                    max_output_tokens=max_tokens,
-                    temperature=temperature,
-                    tools=tool_defs or None,
-                    **({"thinking_config": first_thinking} if first_thinking else {}),
-                )
-                first_response = await self.client.aio.models.generate_content(
-                    model=resolved_model,
-                    contents=[{"role": "user", "parts": [{"text": prompt}]}],
-                    config=first_config,
-                )
-                # Extract raw text from first response safely
-                first_text = self._safe_extract_text(first_response)
+            # Expose any per-call tools during tool building and execution.
+            prev_request_tools = getattr(self, "_request_tools", None)
+            if tools:
+                self._request_tools = {getattr(t, "name", None): t for t in tools if getattr(t, "name", None)}
+            try:
+                if needs_two_call:
+                    # --- Legacy two-call path for non-whitelisted models ---
+                    tool_defs = self._build_tools("custom_functions", model=resolved_model) or self._prepare_tools()
+                    first_thinking = self._invoke_thinking_config(
+                        resolved_model, structured=False, thinking_level=thinking_level
+                    )
+                    first_kwargs: Dict[str, Any] = {
+                        "system_instruction": resolved_prompt,
+                        "max_output_tokens": max_tokens,
+                        "tools": tool_defs or None,
+                    }
+                    if resolved_temp is not None:
+                        first_kwargs["temperature"] = resolved_temp
+                    if first_thinking is not None:
+                        first_kwargs["thinking_config"] = first_thinking
+                    first_config = GenerateContentConfig(**first_kwargs)
+                    first_response = await self.client.aio.models.generate_content(
+                        model=resolved_model,
+                        contents=[{"role": "user", "parts": [{"text": prompt}]}],
+                        config=first_config,
+                    )
+                    # Extract raw text from first response safely
+                    first_text = self._safe_extract_text(first_response)
 
-                # --- Second call: structured output, no tools ---
-                second_prompt = (
-                    f"Based on this information:\n{first_text}\n\n"
-                    f"Original request: {prompt}\n\nProvide structured output."
-                )
-                second_thinking = self._invoke_thinking_config(resolved_model, structured=True)
-                second_config = GenerateContentConfig(
-                    system_instruction=resolved_prompt,
-                    max_output_tokens=max_tokens,
-                    temperature=temperature,
-                    response_mime_type="application/json",
-                    response_schema=config.get_schema(),
-                    **({"thinking_config": second_thinking} if second_thinking else {}),
-                )
-                second_response = await self.client.aio.models.generate_content(
-                    model=resolved_model,
-                    contents=[{"role": "user", "parts": [{"text": second_prompt}]}],
-                    config=second_config,
-                )
-                # Extract raw text from second response safely
-                raw_text = self._safe_extract_text(second_response)
+                    # --- Second call: structured output, no tools ---
+                    second_prompt = (
+                        f"Based on this information:\n{first_text}\n\n"
+                        f"Original request: {prompt}\n\nProvide structured output."
+                    )
+                    second_thinking = self._invoke_thinking_config(
+                        resolved_model, structured=True, thinking_level=thinking_level
+                    )
+                    second_kwargs: Dict[str, Any] = {
+                        "system_instruction": resolved_prompt,
+                        "max_output_tokens": max_tokens,
+                    }
+                    if resolved_temp is not None:
+                        second_kwargs["temperature"] = resolved_temp
+                    self._apply_structured_output_schema(second_kwargs, config, model=resolved_model)
+                    if second_thinking is not None:
+                        second_kwargs["thinking_config"] = second_thinking
+                    second_config = GenerateContentConfig(**second_kwargs)
+                    second_response = await self.client.aio.models.generate_content(
+                        model=resolved_model,
+                        contents=[{"role": "user", "parts": [{"text": second_prompt}]}],
+                        config=second_config,
+                    )
+                    # Extract raw text from second response safely
+                    raw_text = self._safe_extract_text(second_response)
 
-                final_response = second_response
+                    final_response = second_response
 
-            else:
-                # --- Single call ---
-                gen_config_kwargs: Dict[str, Any] = {
-                    "system_instruction": resolved_prompt,
-                    "max_output_tokens": max_tokens,
-                    "temperature": temperature,
-                }
-                if config:
-                    gen_config_kwargs["response_mime_type"] = "application/json"
-                    gen_config_kwargs["response_schema"] = config.get_schema()
-                if use_tools:
-                    sdk_tools = self._prepare_tools()
+                else:
+                    # --- Single call (or combined tools + structured output on Gemini 3.x/4.x) ---
+                    gen_config_kwargs: Dict[str, Any] = {
+                        "system_instruction": resolved_prompt,
+                        "max_output_tokens": max_tokens,
+                    }
+                    if resolved_temp is not None:
+                        gen_config_kwargs["temperature"] = resolved_temp
+                    if config:
+                        self._apply_structured_output_schema(gen_config_kwargs, config, model=resolved_model)
+                    sdk_tools = None
+                    if use_tools:
+                        sdk_tools = self._build_tools("custom_functions", model=resolved_model)
+                        if sdk_tools:
+                            gen_config_kwargs["tools"] = sdk_tools
+                            gen_config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
+                                disable=True
+                            )
+
+                    thinking = self._invoke_thinking_config(
+                        resolved_model, structured=config is not None, thinking_level=thinking_level
+                    )
+                    if thinking is not None:
+                        gen_config_kwargs["thinking_config"] = thinking
+
+                    gen_config = GenerateContentConfig(**gen_config_kwargs)
                     if sdk_tools:
-                        gen_config_kwargs["tools"] = sdk_tools
-
-                thinking = self._invoke_thinking_config(resolved_model, structured=config is not None)
-                if thinking is not None:
-                    gen_config_kwargs["thinking_config"] = thinking
-
-                gen_config = GenerateContentConfig(**gen_config_kwargs)
-                final_response = await self.client.aio.models.generate_content(
-                    model=resolved_model,
-                    contents=[{"role": "user", "parts": [{"text": prompt}]}],
-                    config=gen_config,
-                )
-                # Extract raw text from final response safely
-                raw_text = self._safe_extract_text(final_response)
+                        # Combined tools (+ optional structured output) chat loop so function
+                        # calls are actually executed before parsing the final response.
+                        chat = self.client.aio.chats.create(model=resolved_model)
+                        current_response = await chat.send_message(prompt, config=gen_config)
+                        for _ in range(10):
+                            fcs = self._get_function_calls_from_response(current_response)
+                            if not fcs:
+                                break
+                            results = await asyncio.gather(
+                                *(
+                                    self._execute_tool(fc.name, dict(fc.args) if hasattr(fc.args, "items") else fc.args)
+                                    for fc in fcs
+                                ),
+                                return_exceptions=True,
+                            )
+                            response_parts = []
+                            for fc, res in zip(fcs, results, strict=False):
+                                payload = self._process_tool_result_for_api(res, tool_name=fc.name)
+                                fr_kwargs: Dict[str, Any] = {"name": fc.name, "response": payload}
+                                fc_id = getattr(fc, "id", None)
+                                if fc_id:
+                                    fr_kwargs["id"] = fc_id
+                                response_parts.append(Part(function_response=types.FunctionResponse(**fr_kwargs)))
+                            current_response = await chat.send_message(response_parts, config=gen_config)
+                        final_response = current_response
+                    else:
+                        final_response = await self.client.aio.models.generate_content(
+                            model=resolved_model,
+                            contents=[{"role": "user", "parts": [{"text": prompt}]}],
+                            config=gen_config,
+                        )
+                    # Extract raw text from final response safely
+                    raw_text = self._safe_extract_text(final_response)
+            finally:
+                if prev_request_tools is None:
+                    self._request_tools = {}
+                else:
+                    self._request_tools = prev_request_tools
 
             # Parse output
             output: Any = raw_text

@@ -22,7 +22,7 @@ dependencies = [
     "ai-parrot-advisors",
     "ai-parrot-squawk",
     "navrules",
-    "google-genai==2.34.0",
+    "google-genai==3.6.1",
 ]
 
 [project.optional-dependencies]

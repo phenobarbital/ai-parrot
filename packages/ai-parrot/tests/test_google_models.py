@@ -2,7 +2,7 @@
 
 import pytest
 
-from parrot.clients.google.models import GoogleModel  # FEAT-523 (TASK-2841): relocated
+from parrot.clients.google.models import GoogleModel, VertexAIModel  # FEAT-523 (TASK-2841): relocated
 
 
 def test_google_model_enum_has_gemini_3_5_flash():
@@ -70,6 +70,31 @@ def test_google_model_enum_has_gemini_4_argon():
     assert GoogleModel("gemini-4-argon") is GoogleModel.GEMINI_4_ARGON
 
 
+@pytest.mark.parametrize(
+    ("member_name", "expected_value"),
+    [
+        ("GEMINI_4_NEON", "gemini-4-neon"),
+        ("GEMINI_4_ARGON", "gemini-4-argon"),
+        ("GEMINI_4_CARBON", "gemini-4-carbon"),
+        ("GEMINI_4_HYDROGEN", "gemini-4-hydrogen"),
+    ],
+)
+def test_google_model_enum_has_gemini_4_family(member_name: str, expected_value: str):
+    """Gemini 4.x models are registered as canonical members reachable by name and value."""
+    member = getattr(GoogleModel, member_name)
+    assert member.value == expected_value
+    assert member.name == member_name
+    assert GoogleModel(expected_value) is member
+
+
+def test_vertex_ai_model_enum_has_gemini_4_neon_and_argon():
+    """VertexAIModel exposes GEMINI_4_NEON and GEMINI_4_ARGON."""
+    assert VertexAIModel.GEMINI_4_NEON.value == "gemini-4-neon"
+    assert VertexAIModel.GEMINI_4_ARGON.value == "gemini-4-argon"
+    assert VertexAIModel("gemini-4-neon") is VertexAIModel.GEMINI_4_NEON
+    assert VertexAIModel("gemini-4-argon") is VertexAIModel.GEMINI_4_ARGON
+
+
 def test_google_model_enum_has_3_8_tts_and_live():
     """FEAT-798: the 3.8 TTS and Live successors are reachable by name and by value."""
     assert GoogleModel.GEMINI_3_8_FLASH_TTS.value == "gemini-3.8-flash-tts"
@@ -92,5 +117,5 @@ def test_google_model_retired_names_absent():
 
 def test_google_model_alias_count():
     """Guards against a new member silently collapsing onto an existing value."""
-    assert len(GoogleModel.__members__) == 45
-    assert len({model.value for model in GoogleModel}) == 28
+    assert len(GoogleModel.__members__) == 48
+    assert len({model.value for model in GoogleModel}) == 31

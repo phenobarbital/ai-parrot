@@ -188,6 +188,13 @@ class LiveToolAdapter:
 
         return declarations
 
+    def _prepare_json_schema_for_google(self, schema: Dict[str, Any]) -> Dict[str, Any]:
+        """Prepare a tool JSON Schema for ``FunctionDeclaration.parameters_json_schema``."""
+        from .client import GoogleGenAIClient
+
+        helper = GoogleGenAIClient.__new__(GoogleGenAIClient)
+        return helper._prepare_tool_json_schema(schema)
+
     def _tool_to_declaration(self, tool: Any) -> Optional[types.FunctionDeclaration]:
         """Convert a single tool to a FunctionDeclaration."""
         # Handle AbstractTool instances
@@ -197,29 +204,34 @@ class LiveToolAdapter:
             tool_description = full_schema.get("description", getattr(tool, "description", ""))
 
             # Extract parameters schema
-            params_schema = full_schema.get("parameters", {}).copy()
-            params_schema = self._clean_schema_for_google(params_schema)
-            params_schema = self._fix_type_case(params_schema)
+            raw_schema = full_schema.get("parameters", {})
+            params_schema = self._prepare_json_schema_for_google(
+                raw_schema.copy() if isinstance(raw_schema, dict) else {}
+            )
 
-            if not params_schema:
-                params_schema = {"type": "OBJECT", "properties": {}, "required": []}
-
-            return types.FunctionDeclaration(name=tool_name, description=tool_description, parameters=params_schema)
+            return types.FunctionDeclaration(
+                name=tool_name, description=tool_description, parameters_json_schema=params_schema
+            )
 
         # Handle ToolDefinition
         elif hasattr(tool, "input_schema"):
-            params_schema = self._clean_schema_for_google(tool.input_schema.copy())
-            params_schema = self._fix_type_case(params_schema)
+            params_schema = self._prepare_json_schema_for_google(tool.input_schema.copy())
 
-            return types.FunctionDeclaration(name=tool.name, description=tool.description, parameters=params_schema)
+            return types.FunctionDeclaration(
+                name=tool.name, description=tool.description, parameters_json_schema=params_schema
+            )
 
         # Handle callable with metadata
         elif callable(tool) and hasattr(tool, "_tool_metadata"):
             metadata = tool._tool_metadata
+            raw_schema = metadata.get("schema", {})
+            params_schema = self._prepare_json_schema_for_google(
+                raw_schema.copy() if isinstance(raw_schema, dict) else {}
+            )
             return types.FunctionDeclaration(
                 name=metadata["name"],
                 description=metadata["description"],
-                parameters=self._fix_type_case(metadata.get("schema", {})),
+                parameters_json_schema=params_schema,
             )
 
         return None

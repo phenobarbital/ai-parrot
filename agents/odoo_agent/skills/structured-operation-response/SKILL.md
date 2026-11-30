@@ -1,7 +1,8 @@
 ---
 name: structured-operation-response
 description: How to answer "how do I do X in Odoo?" questions. Use this skill whenever the user asks a how-to or operational question about Odoo (e.g. "how do I create an invoice?", "how do I install a module?"). Responds with an ordered list of concrete, version-aware steps grounded in the PageIndex documentation.
-trigger: /structured-operation-response
+triggers:
+  - /structured-operation-response
 license: Proprietary. See repository LICENSE
 compatibility: All Odoo versions (16 XML-RPC, 18/19 JSON-RPC / REST). Version differences are called out inline.
 metadata:
