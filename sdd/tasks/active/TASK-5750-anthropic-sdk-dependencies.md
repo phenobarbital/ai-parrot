@@ -152,4 +152,10 @@ Reuse the existing SDK-mocked multiround usage and vision regressions. No new te
 
 ## Completion Note
 
-Pending. The task finalizer writes this section from verified completion evidence.
+**BLOCKED (2026-11-30), not implemented.** Two coder attempts (codex `gpt-5.6-terra`, then `gpt-5.6-sol`)
+delivered no change: `uv lock --upgrade-package anthropic --upgrade-package claude-agent-sdk` could not resolve
+`pypi.org` from the sandbox, and the uv cache lacked required packages. Both reported that the baseline
+`uv lock --check` passed and that they reverted the temporary manifest edit. The orchestrator did not take
+attempt 3 (complexity classification `unknown`). The relock needs a host shell with network access
+(spec §3: "needs a lockfile relock run by an operator shell, not a writer").
+The engine plans this exclusive task alone and first, so TASK-5751..5757 were not dispatched.
