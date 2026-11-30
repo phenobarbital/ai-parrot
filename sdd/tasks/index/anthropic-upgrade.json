@@ -47,7 +47,7 @@
       "feature_id": "FEAT-911",
       "feature": "anthropic-upgrade",
       "spec": "sdd/specs/anthropic-upgrade.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -55,8 +55,9 @@
       "parallelism_notes": "Exclusive: dependency manifest and uv.lock resolution affect the shared dependency environment. No created symbol or fixture from another task is consumed.",
       "assigned_to": null,
       "started_at": "2026-11-30T21:08:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5750-anthropic-sdk-dependencies.md"
+      "completed_at": "2026-11-30T21:38:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5750-anthropic-sdk-dependencies.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5751",
