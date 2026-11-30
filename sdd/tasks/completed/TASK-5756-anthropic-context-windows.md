@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-911 — Anthropic SDK upgrade and Claude Fable 5.2 in AnthropicClient
 **Spec**: `sdd/specs/anthropic-upgrade.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -185,4 +185,8 @@ Extend test_resolve_window for every new prefix, legacy fallbacks, case and date
 
 ## Completion Note
 
-**Merged, not closed (2026-11-30).** Delivered by codex `gpt-5.6-sol` (attempt `57cde1a0b9d24f16ac3c41f4b63e135b`), reviewed with no corrections; feedback_id `coder-review:f103e5703d0185425945ae4f`. Engine task-tier gate passed. Engine merge-tier gate reports `failed`: the ai-parrot-client-anthropic testcases are unmapped by the report parser (issue:14262fe241fd). Two dev-flow end-to-end tests also fail on the baseline (no Redis in the sandbox). `parrot sdd tests select --tier merge --run` exited 0. Waiting for the operator to accept that as the gate.
+**Verified.** Implementation `e001389e6f`. Review artifact `189e88219511ba7a723d94d8b07570f83aea2fe323930e36fe008731b3e97528`, no fix commits; feedback_id `coder-review:f103e5703d0185425945ae4f`.
+
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 143.4s · Tokens: n/a
+
+Merge-tier validation `2072fbb7-2acc-4d9d-8e0a-f5209296b6c2:5751-5756:merge` completed green (baseline reds only) after cherry-picking the FEAT-912 test-scope fix (`3ad6944cdd` -> `b7abb84e0e`, issue:14262fe241fd). `parrot sdd task finalize` was not used: that cherry-pick sits at HEAD, so its fidelity check would reject the unrelated files; closed with `scripts/sdd/close_task.sh` after checking that the task's commits touch exactly its declared files.
