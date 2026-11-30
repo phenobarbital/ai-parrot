@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-912 — xdist workers collect the main checkout's tests in a worktree
 **Spec**: `sdd/specs/test-scope-report-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -251,4 +251,21 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix` (claude-code, 2026-11-30) in commit `3ad6944cdd`, resolving `issue:14262fe241fd`.
+
+- **Root cause confirmed by probe**: a `-p` plugin logging `os.getcwd()` showed the xdist controller already in the main
+  checkout at `pytest_configure` (navconfig `conf.py:7` `os.chdir(BASE_DIR)`), and every worker's
+  `invocation_params.dir` was the main checkout. With `-n 2`, `ai-parrot` tests showed the same `../../../` shape, so
+  this was never specific to `ai-parrot-client-anthropic`. That distribution was just the only xdist-safe one in TASK-5751.
+- **M1**: `tests/xdist_invocation_dir.py` + root `conftest.py` (`_load_tests_helper`; `_load_fspath_guard` delegates,
+  same key). After the fix, the exact FEAT-911 argv (`-m "not real_llm" -n auto --confcutdir/--rootdir <wt>`) in this
+  worktree writes `file="packages/ai-parrot-client-anthropic/..."`. `parse_junit_report` maps 9/9 (0 unmapped).
+- **M2**: `_outside_rootdir`, early `None` in `nodeid_from_testcase`, `RunReport.unmapped_outside_rootdir`, one
+  warning per report, and the `_unmapped_note` verdict note. The status rules are unchanged (fail-closed).
+- **Validation**: `pytest tests/test_xdist_invocation_dir.py packages/ai-parrot/tests/flows/dev_loop/test_scope/` →
+  320 passed, 1 failed. The failure is `test_planner.py::test_nested_config_preserves_repository_relative_junit_nodes`,
+  and it fails identically on unmodified dev@20b05396f0 (pytest 9.2.0: `Unknown marker(s) in '-m' expression` under
+  `--strict-markers`). Filed as `issue:8ed3f0d117f7`. `ruff check` passes on all 8 files. `black --check` passes on 7. The
+  root `conftest.py` was already non-conformant at base (blank lines outside this diff), so it was left for
+  `/sdd-done`'s style step.
+- **Rejected**: the issue's suggested path normalisation (spec §Decisions `junit-outside-rootdir-never-mapped`).
