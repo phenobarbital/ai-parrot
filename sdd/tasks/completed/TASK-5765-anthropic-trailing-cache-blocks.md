@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-910 — Skill token limit, /trigger caching and question-routed skill loading
 **Spec**: `sdd/specs/skill-token-limit-and-trigger-caching.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -194,4 +194,16 @@ def test_skill_agent_layout_gets_marker_on_skill_body(self) -> None:
 
 ## Completion Note
 
-Pending implementation; populated by the evidence-based task finalizer.
+
+- Task: TASK-5765
+- Feature: skill-token-limit-and-trigger-caching
+- Implementation SHA: 1bbef7cfef53d891a49583b09917b9991615fc79
+- Closed at (UTC): 2026-11-30T21:50:39+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 414s · Tokens: 221594 total |
+| validation | merge tier: 106 passed |
