@@ -20,7 +20,6 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
-
 class SkillStatus(str, Enum):
     """Lifecycle status of a skill."""
 
