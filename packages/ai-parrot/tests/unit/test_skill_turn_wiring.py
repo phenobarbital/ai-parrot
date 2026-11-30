@@ -11,7 +11,12 @@ from parrot.bots.data import PandasAgent
 from parrot.memory import InMemoryConversation
 from parrot.models.responses import AIMessage, CompletionUsage
 from parrot.skills.mixin import SkillRegistryMixin
-from parrot.skills.tenancy import current_active_skill, enter_active_skill_scope, exit_active_skill_scope, set_active_skill
+from parrot.skills.tenancy import (
+    current_active_skill,
+    enter_active_skill_scope,
+    exit_active_skill_scope,
+    set_active_skill,
+)
 
 
 class _RecordingClient:
