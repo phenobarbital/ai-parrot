@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import inspect
 import json
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -49,6 +51,57 @@ from .models import (
     SkillStatus,
     SkillVersion,
 )
+
+
+_SYNC_EMBEDDING_CONCURRENCY = 4
+_SYNC_EMBEDDING_GATES: dict[int, tuple[Any, threading.BoundedSemaphore]] = {}
+_SYNC_EMBEDDING_GATES_LOCK = threading.Lock()
+
+
+def _sync_embedding_gate(model: Any) -> threading.BoundedSemaphore:
+    """Return the process-wide inference gate for an embedding model instance."""
+    model_id = id(model)
+    with _SYNC_EMBEDDING_GATES_LOCK:
+        existing = _SYNC_EMBEDDING_GATES.get(model_id)
+        if existing is None or existing[0] is not model:
+            existing = (model, threading.BoundedSemaphore(_SYNC_EMBEDDING_CONCURRENCY))
+            _SYNC_EMBEDDING_GATES[model_id] = existing
+        return existing[1]
+
+
+def _run_sync_embedding(model: Any, function: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run one synchronous model call while retaining capacity until it finishes."""
+    with _sync_embedding_gate(model):
+        return function(*args, **kwargs)
+
+
+def _is_async_callable(function: Any) -> bool:
+    """Return whether a function or callable object has a native async entry point."""
+    return inspect.iscoroutinefunction(function) or inspect.iscoroutinefunction(getattr(function, "__call__", None))
+
+
+def _normalize_embedding(value: Any, *, allow_zero: bool = False) -> np.ndarray:
+    """Convert one embedding result into a finite, normalized float32 vector."""
+    try:
+        vector = np.asarray(value, dtype=np.float32)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Embedding must be a numeric vector") from exc
+
+    if vector.ndim == 2 and vector.shape[0] == 1:
+        vector = vector[0]
+    if vector.ndim != 1 or vector.size == 0:
+        raise ValueError("Embedding must be a non-empty one-dimensional vector")
+    if not np.all(np.isfinite(vector)):
+        raise ValueError("Embedding must contain only finite values")
+
+    norm = float(np.linalg.norm(vector))
+    if not np.isfinite(norm):
+        raise ValueError("Embedding must have a finite non-zero norm")
+    if norm <= 0.0 and allow_zero:
+        return np.ascontiguousarray(vector, dtype=np.float32)
+    if norm <= 0.0:
+        raise ValueError("Embedding must have a finite non-zero norm")
+    return np.ascontiguousarray(vector / norm, dtype=np.float32)
 
 
 def compute_unified_diff(old_content: str, new_content: str, context_lines: int = 3) -> str:
@@ -256,27 +309,52 @@ class SkillRegistry:
         self._configured = True
         self.logger.info(f"SkillRegistry configured: {len(self._skills)} skills loaded")
 
-    async def _embed(self, text: str) -> np.ndarray:
-        """Generate embedding."""
+    async def _embedding_value(self, text: str) -> Any:
+        """Invoke the configured embedding model without blocking the event loop."""
         if self._embedding_model is None:
             raise RuntimeError("Embedding model not configured")
 
         if hasattr(self._embedding_model, "encode"):
-            import asyncio
-
-            embedding = self._embedding_model.encode(
-                [text],
-                convert_to_numpy=True,
-                normalize_embeddings=True,
-            )
-            if asyncio.iscoroutine(embedding):
-                embedding = await embedding
-            return embedding[0].astype(np.float32)
+            encoder = self._embedding_model.encode
+            arguments = ([text],)
+            keywords = {
+                "convert_to_numpy": True,
+                "normalize_embeddings": True,
+            }
+            if _is_async_callable(encoder):
+                embedding = await encoder(*arguments, **keywords)
+            else:
+                embedding = await asyncio.to_thread(
+                    _run_sync_embedding,
+                    self._embedding_model,
+                    encoder,
+                    *arguments,
+                    **keywords,
+                )
         elif callable(self._embedding_model):
-            embedding = await self._embedding_model(text)
-            return np.array(embedding, dtype=np.float32)
+            if _is_async_callable(self._embedding_model):
+                embedding = await self._embedding_model(text)
+            else:
+                embedding = await asyncio.to_thread(
+                    _run_sync_embedding,
+                    self._embedding_model,
+                    self._embedding_model,
+                    text,
+                )
         else:
             raise RuntimeError(f"Unknown embedding model: {type(self._embedding_model)}")
+
+        if inspect.isawaitable(embedding):
+            embedding = await embedding
+        return embedding
+
+    async def embed_text(self, text: str) -> np.ndarray:
+        """Return a normalized embedding without blocking the event loop."""
+        return _normalize_embedding(await self._embedding_value(text))
+
+    async def _embed(self, text: str) -> np.ndarray:
+        """Generate a normalized embedding for existing registry operations."""
+        return _normalize_embedding(await self._embedding_value(text), allow_zero=True)
 
     async def upload_skill(
         self,
@@ -558,6 +636,8 @@ class SkillRegistry:
         tags: list[str] | None = None,
         include_deprecated: bool = False,
         max_results: int = 5,
+        *,
+        query_embedding: np.ndarray | None = None,
     ) -> list[SkillSearchResult]:
         """
         Search for relevant skills.
@@ -568,6 +648,7 @@ class SkillRegistry:
             tags: Filter by tags (any match)
             include_deprecated: Include deprecated skills
             max_results: Maximum results
+            query_embedding: Optional precomputed embedding for the query.
 
         Returns:
             List of SkillSearchResult
@@ -578,14 +659,17 @@ class SkillRegistry:
         if self._faiss_index is None or self._faiss_index.ntotal == 0:
             return []
 
-        # Generate query embedding
-        query_embedding = await self._embed(query)
-        faiss.normalize_L2(query_embedding.reshape(1, -1))
+        # Generate or copy the query embedding because FAISS normalization is in-place.
+        if query_embedding is None:
+            query_vector = await self._embed(query)
+        else:
+            query_vector = _normalize_embedding(np.array(query_embedding, dtype=np.float32, copy=True))
+        faiss.normalize_L2(query_vector.reshape(1, -1))
 
         # Search
         search_k = min(max_results * 3, self._faiss_index.ntotal)
         distances, indices = self._faiss_index.search(
-            query_embedding.reshape(1, -1),
+            query_vector.reshape(1, -1),
             search_k,
         )
 
