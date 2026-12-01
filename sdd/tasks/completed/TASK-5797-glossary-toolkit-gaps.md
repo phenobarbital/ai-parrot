@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5796, TASK-5785
@@ -322,10 +322,8 @@ exactly `define_term`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder gpt-5.6-luna
+**Date**: 2026-12-01
+**Notes**: Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 430s · Tokens: n/a. Review fix 3e90d3b833: define_term works on CLI-curated planes; tool registers in an empty ToolManager. 33 tests pass. Feedback: truthiness-check-on-sized-object, test-fixture-diverges-from-real-shape.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: GlossaryView stamps each entry with its own layer; _add_glossary_tools is synchronous (spec sketches it async)

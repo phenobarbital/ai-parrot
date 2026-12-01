@@ -366,7 +366,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -377,8 +377,9 @@
       "parallelism_notes": "Edits wiki cli.py after TASK-5791 (same file); imports glossary_preamble from TASK-5787 (sync_from_source from TASK-5786 is reached through it).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5793-glossary-query-build.md"
+      "completed_at": "2026-12-01T12:21:06+00:00",
+      "file": "sdd/tasks/completed/TASK-5793-glossary-query-build.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5794",
@@ -453,7 +454,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -464,8 +465,9 @@
       "parallelism_notes": "Extends bots/mixins/glossary.py from TASK-5796 (same file); uses jargon_candidates and GlossaryService.record_gaps from TASK-5785.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5797-glossary-toolkit-gaps.md"
+      "completed_at": "2026-12-01T12:21:06+00:00",
+      "file": "sdd/tasks/completed/TASK-5797-glossary-toolkit-gaps.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5798",
