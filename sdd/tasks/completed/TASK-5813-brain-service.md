@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5808, TASK-5809, TASK-5810, TASK-5811, TASK-5812
@@ -445,10 +445,10 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), execution 6395cce2-436a-43fe-b188-0d1d1158249c
+**Date**: 2026-12-01
+**Notes**: BrainService facade and lazy exports added; no review fixes; merge-tier validation green. Attempt 1 (gpt-5.6-terra) stopped with no delivery because the blueprint cites packages/ai-parrot/tests/memory/dream/test_integration.py:122-145; the file is at tests/memory/dream/test_integration.py. Attempt 2 (gpt-5.6-sol) merged.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 · Duration: 563s · Tokens: n/a
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

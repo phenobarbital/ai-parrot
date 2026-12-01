@@ -149,7 +149,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -163,8 +163,9 @@
       "parallelism_notes": "TASK-5808: BrainRegistry/has_legacy_brain/LOCK_FILENAME + BrainStore.delete_pages (scope.py, brain.py); TASK-5809: exports is_eligible (eligibility.py); TASK-5810: builds SchedulerLease (lease.py); TASK-5811: test_two_tenants_one_agent_end_to_end asserts report.tenant_id stamped by run_cycle (runner.py); TASK-5812: builds DreamScheduler with the new constructor and run_now(tenant_id) (scheduler.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5813-brain-service.md"
+      "completed_at": "2026-12-01T03:03:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5813-brain-service.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5814",
