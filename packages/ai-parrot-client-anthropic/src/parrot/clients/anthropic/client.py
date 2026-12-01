@@ -105,7 +105,7 @@ class AnthropicClient(AbstractClient):
     models: type[Enum] = ClaudeModel
     use_session: bool = False
     _default_model: str = "claude-sonnet-4-5"
-    _fallback_model: str = "claude-sonnet-4.5"
+    _fallback_model: str = "claude-sonnet-4-5"
     _lightweight_model: str = "claude-haiku-4-5-20251001"
     # FEAT-181: Anthropic caches system prefixes ≥ 1024 tokens.
     _min_cache_tokens: int = 1024
@@ -330,19 +330,27 @@ class AnthropicClient(AbstractClient):
         return list(cls.SAMPLING_PARAMS) if cls._rejects_sampling_params(model) else []
 
     _REJECTS_THINKING_DISABLED_PATTERN = re.compile(
-        r"^claude-(?:fable-|opus-5-5|sonnet-5-5)"
+        r"(?:^|\.)claude-(?:fable-|mythos-|opus-5-5|sonnet-5-5)"
+    )
+    _REJECTS_THINKING_BUDGET_PATTERN = re.compile(
+        r"(?:^|\.)claude-(?:fable-|mythos-|opus-5|opus-4-[78]|sonnet-5|haiku-5)"
     )
 
     @classmethod
     def _rejects_explicit_thinking_disabled(cls, model) -> bool:
         """Whether an explicit ``thinking={"type": "disabled"}`` returns a 400.
 
-        Fable 5/5.1, Opus 5.5, and Sonnet 5.5 always reject it.
+        Fable 5/5.1/5.2, Opus 5.5, and Sonnet 5.5 always reject it.
         Opus 5 and Haiku 5.5 reject it only at effort xhigh/max (not
         guarded here — let the API error surface for that case).
         Opus 4.7/4.8 still accept ``disabled``.
         """
-        return bool(cls._REJECTS_THINKING_DISABLED_PATTERN.match(cls._model_str(model)))
+        return bool(cls._REJECTS_THINKING_DISABLED_PATTERN.search(cls._model_str(model)))
+
+    @classmethod
+    def _rejects_thinking_budget(cls, model: Any) -> bool:
+        """Whether the model rejects enabled thinking with a fixed token budget."""
+        return bool(cls._REJECTS_THINKING_BUDGET_PATTERN.search(cls._model_str(model)))
 
     def _sanitize_payload_for_model(self, payload: dict) -> dict:
         """Drop params the API version / model rejects.
@@ -352,8 +360,10 @@ class AnthropicClient(AbstractClient):
           SDK 2.x ``messages.create()`` signature no longer has them. They are
           never relayed through ``extra_body`` (that would still 400). Calls
           sample with the defaults (``temperature`` 1.0).
-        - Fable 5/5.1, Opus 5.5, Sonnet 5.5: drop an explicit
+        - Fable 5/5.1/5.2, Opus 5.5, Sonnet 5.5: drop an explicit
           ``thinking={"type": "disabled"}`` (must be omitted, not sent).
+        - Budget-rejecting models rewrite enabled thinking with a fixed token
+          budget to adaptive thinking, preserving ``display`` when provided.
 
         Applied just before every ``messages.create`` / ``messages.stream``
         call and to every Message Batch request's ``params``, so all
@@ -380,6 +390,19 @@ class AnthropicClient(AbstractClient):
             self.logger.debug(
                 "AnthropicClient: dropped thinking={type:disabled} — %s "
                 "requires the 'thinking' param omitted.",
+                model,
+            )
+        elif (
+            isinstance(thinking, dict)
+            and thinking.get("type") == "enabled"
+            and self._rejects_thinking_budget(model)
+        ):
+            adaptive_thinking = {"type": "adaptive"}
+            if "display" in thinking:
+                adaptive_thinking["display"] = thinking["display"]
+            payload["thinking"] = adaptive_thinking
+            self.logger.debug(
+                "AnthropicClient: rewrote enabled thinking with a fixed budget to adaptive thinking for %s.",
                 model,
             )
         return payload

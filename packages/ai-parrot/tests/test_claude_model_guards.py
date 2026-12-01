@@ -13,6 +13,8 @@ import pytest
 
 from parrot.clients.anthropic import AnthropicClient
 from parrot.clients.anthropic.models import ClaudeModel
+from parrot.clients.amazon.models import PUBLIC_TO_BEDROCK
+from parrot.observability.cost.calculator import CostCalculator
 
 
 @pytest.fixture(scope="module")
@@ -98,6 +100,32 @@ def test_only_fable5_rejects_thinking_disabled():
     assert AnthropicClient._rejects_explicit_thinking_disabled("claude-sonnet-4-6") is False
 
 
+def test_thinking_disabled_guard_matches_bedrock_ids() -> None:
+    """Translated Fable ids retain the same capabilities as public ids."""
+    assert AnthropicClient._rejects_explicit_thinking_disabled("global.anthropic.claude-fable-5-2")
+    assert not AnthropicClient._rejects_explicit_thinking_disabled("us.anthropic.claude-opus-4-8")
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("claude-fable-5-2", True),
+        ("global.anthropic.claude-mythos-5-2", True),
+        ("claude-opus-5", True),
+        ("us.anthropic.claude-opus-4-7", True),
+        ("claude-opus-4-8", True),
+        ("global.anthropic.claude-sonnet-5", True),
+        ("claude-haiku-5-5", True),
+        ("claude-opus-4-6", False),
+        ("us.anthropic.claude-sonnet-4-6", False),
+        ("claude-haiku-4-5-20251001", False),
+    ],
+)
+def test_rejects_thinking_budget(model: str, expected: bool) -> None:
+    """Only approved public and Bedrock model families reject fixed budgets."""
+    assert AnthropicClient._rejects_thinking_budget(model) is expected
+
+
 # ── _sanitize_payload_for_model ──────────────────────────────────────────────
 
 
@@ -163,6 +191,47 @@ def test_sanitize_mutates_in_place_and_returns_same_dict(client):
     out = client._sanitize_payload_for_model(payload)
     assert out is payload
     assert "temperature" not in payload
+
+
+def test_sanitize_rewrites_budget_to_adaptive(client: AnthropicClient) -> None:
+    """Budget removal preserves display and the original payload identity."""
+    enabled = {
+        "model": "global.anthropic.claude-fable-5-2",
+        "temperature": 0.7,
+        "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "visible"},
+    }
+    assert client._sanitize_payload_for_model(enabled) is enabled
+    assert enabled == {
+        "model": "global.anthropic.claude-fable-5-2",
+        "thinking": {"type": "adaptive", "display": "visible"},
+    }
+
+    adaptive = {"model": "claude-opus-5", "thinking": {"type": "adaptive", "display": "visible"}}
+    assert client._sanitize_payload_for_model(adaptive) is adaptive
+    assert adaptive["thinking"] == {"type": "adaptive", "display": "visible"}
+
+    disabled = {"model": "claude-fable-5-2", "thinking": {"type": "disabled"}}
+    assert client._sanitize_payload_for_model(disabled) is disabled
+    assert "thinking" not in disabled
+
+    older = {"model": "claude-sonnet-4-6", "thinking": {"type": "enabled", "budget_tokens": 1024}}
+    assert client._sanitize_payload_for_model(older) is older
+    assert older["thinking"] == {"type": "enabled", "budget_tokens": 1024}
+
+
+def test_fallback_model_is_a_valid_model_id() -> None:
+    """The capacity fallback is an existing priced and translatable id."""
+    assert AnthropicClient._fallback_model == "claude-sonnet-4-5"
+    assert AnthropicClient._fallback_model in PUBLIC_TO_BEDROCK
+    assert (
+        CostCalculator().cost_usd(
+            provider="anthropic",
+            model=AnthropicClient._fallback_model,
+            input_tokens=1,
+            output_tokens=1,
+        )
+        is not None
+    )
 
 
 # ── Claude 5 generation / Studio meta-agent default model (P1 integration fix) ──
