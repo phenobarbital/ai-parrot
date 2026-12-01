@@ -180,9 +180,7 @@ async def test_sdk_create_routes_fallbacks_to_beta_resource(client: AnthropicCli
     )
     await client._ensure_client()
 
-    response = await client._sdk_create(
-        {"model": "claude-sonnet-4-5", "messages": [], "fallbacks": "default"}
-    )
+    response = await client._sdk_create({"model": "claude-sonnet-4-5", "messages": [], "fallbacks": "default"})
 
     assert response == "beta-response"
     beta_messages.create.assert_awaited_once_with(
@@ -204,9 +202,7 @@ async def test_sdk_create_drops_falsey_beta_keys(client: AnthropicClient) -> Non
     )
     await client._ensure_client()
 
-    await client._sdk_create(
-        {"model": "claude-sonnet-4-5", "messages": [], "betas": [], "fallbacks": None}
-    )
+    await client._sdk_create({"model": "claude-sonnet-4-5", "messages": [], "betas": [], "fallbacks": None})
 
     stable_messages.create.assert_awaited_once_with(model="claude-sonnet-4-5", messages=[])
     beta_messages.create.assert_not_awaited()
