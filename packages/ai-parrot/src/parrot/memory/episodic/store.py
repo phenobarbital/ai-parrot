@@ -6,8 +6,11 @@ a unified API for recording, recalling, and maintaining agent episodes.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -64,6 +67,25 @@ _KNOWN_ERROR_TYPES = {
     "connection",
     "validation",
 }
+
+# Domain tag of the digest a text-redacted tool episode keeps in place of its failure signature.
+_ERROR_SIGNATURE_DIGEST_TAG = "parrot.episodic.error_signature.v1"
+
+
+def _error_signature_digest(signature: str) -> str:
+    """Return the domain-tagged SHA-256 hex digest of an error signature.
+
+    The signature is normalized exactly as ``ReviewSignal`` normalizes ``error_signature`` (NFKC, lowercase,
+    whitespace collapsed, first 200 characters), so a recorded digest matches the signal of the same failure.
+
+    Args:
+        signature: Raw or already-normalized failure signature.
+
+    Returns:
+        The 64-character hexadecimal digest.
+    """
+    normalized = " ".join(unicodedata.normalize("NFKC", signature).lower().split())[:200]
+    return hashlib.sha256(f"{_ERROR_SIGNATURE_DIGEST_TAG}\x00{normalized}".encode("utf-8")).hexdigest()
 
 
 def _auto_importance(
@@ -668,7 +690,7 @@ class EpisodicMemoryStore:
             grade = select_grade(
                 signal,
                 attribution="cited",
-                memory_error_signature=episode.error_message or episode.error_type,
+                memory_error_signature=self._grading_signature(episode, signal),
                 verified_recovery=bool(signal.recovery_refs),
             )
             provisional = ReviewCommand(
@@ -846,6 +868,31 @@ class EpisodicMemoryStore:
         )
 
     @staticmethod
+    def _grading_signature(episode: EpisodicMemory, signal: ReviewSignal) -> str | None:
+        """Return the memory signature a review grades against; never raw text of a redacted episode.
+
+        A text-redacted tool episode keeps only a digest of its failure signature. It is graded against the
+        signal's own signature when that hashes to the stored digest, and against nothing otherwise, so its
+        redacted label can never match by coincidence (issue:c7ba5f8de8ab). Any other episode is graded
+        against its recorded error message or type, as before.
+
+        Args:
+            episode: The cited episode under review.
+            signal: The verified outcome evidence.
+
+        Returns:
+            The signature passed to ``select_grade``, or ``None`` when the episode cannot match.
+        """
+        if not episode.metadata.get("text_redacted"):
+            return episode.error_message or episode.error_type
+        digest = episode.metadata.get("error_signature_digest")
+        if not isinstance(digest, str) or not signal.error_signature:
+            return None
+        if hmac.compare_digest(digest, _error_signature_digest(signal.error_signature)):
+            return signal.error_signature
+        return None
+
+    @staticmethod
     def _signal_matches_namespace(signal: ReviewSignal, namespace: MemoryNamespace) -> bool:
         """Compare the outcome's trusted scope with every episodic namespace dimension."""
         return (
@@ -889,6 +936,7 @@ class EpisodicMemoryStore:
         *,
         redact_text: bool = False,
         error_class: str | None = None,
+        error_signature: str | None = None,
     ) -> EpisodicMemory:
         """Record an episode from a tool execution.
 
@@ -898,7 +946,9 @@ class EpisodicMemoryStore:
         that sets neither is recorded as ``PARTIAL`` with
         ``metadata["outcome_verified"] = False`` rather than as a success.
         When redaction is requested, it keeps only the exception class and
-        classified error type from tool text.
+        classified error type from tool text, plus a digest of the failure
+        signature so a recurring failure can still be graded AGAIN
+        (issue:c7ba5f8de8ab).
 
         Args:
             namespace: Scoping dimensions.
@@ -909,6 +959,8 @@ class EpisodicMemoryStore:
             episode_id: Stable id for the episode, so a retried attempt is written once.
             redact_text: Whether to omit the result and raw error text from the episode.
             error_class: Exception class retained in a redacted error message.
+            error_signature: Failure signature the runtime review signal carries for this attempt; a
+                redacted episode stores only its digest under ``metadata["error_signature_digest"]``.
 
         Returns:
             The stored episode.
@@ -949,6 +1001,8 @@ class EpisodicMemoryStore:
         metadata: dict[str, Any] = {"outcome_verified": outcome_verified}
         if redact_text:
             metadata["text_redacted"] = True
+            if error_signature:
+                metadata["error_signature_digest"] = _error_signature_digest(error_signature)
 
         return await self.record_episode(
             namespace=namespace,
@@ -1184,7 +1238,10 @@ class EpisodicMemoryStore:
         # Full-scope cached failures fall back to full-scope recent retrieval.
         try:
             recent_failures: list[EpisodicMemory] | None = None
-            if self._cache is not None:
+            # The cache holds an episode only under the exact namespace it was recorded with, while a session-unset
+            # namespace's backend filter also matches every session-scoped episode: only a session-bound read may
+            # take the cached answer as complete (issue:48cced521c2d).
+            if self._cache is not None and namespace.session_id is not None:
                 recent_failures = await self._cache.get_failures(namespace, limit=max_warnings)
             if recent_failures is None:
                 recent_failures = await self._read_matching(namespace, failures_only=True)

@@ -443,3 +443,36 @@ async def test_equal_importance_routes_keep_the_newest(tmp_path: Path) -> None:
         assert warnings.index("c-fail-new") < warnings.index("b-fail-mid")
     finally:
         await backend.close()
+
+
+def test_cache_keys_are_injective_across_delimiters() -> None:
+    """issue:8daa67f90657: identifiers containing delimiters never share another scope's key."""
+    cache = EpisodeRedisCache(_Redis())
+    owner = MemoryNamespace(tenant_id="t", agent_id="a", user_id="alice", session_id="s1")
+    forged = MemoryNamespace(tenant_id="t", agent_id="a", user_id="alice:session:s1")
+    assert cache._key(owner, ":failures") != cache._key(forged, ":failures")
+    assert cache._key(owner, ":recent") != cache._key(forged, ":recent")
+
+    room_member = MemoryNamespace(tenant_id="t", agent_id="a", room_id="r1", user_id="bob")
+    forged_room = MemoryNamespace(tenant_id="t", agent_id="a", room_id="r1:user:bob")
+    assert cache._key(room_member) != cache._key(forged_room)
+
+    session_scope = MemoryNamespace(tenant_id="t", agent_id="a", session_id="x")
+    agent_scope = MemoryNamespace(tenant_id="t", agent_id="a")
+    assert cache._episode_key(session_scope, "e") != cache._episode_key(agent_scope, "s=x:e")
+    assert cache._episode_key(agent_scope, "s=x:e").endswith(":s%3Dx%3Ae:v1")
+
+
+@pytest.mark.asyncio
+async def test_forged_identifier_cannot_read_cached_failures() -> None:
+    """A failure cached for one namespace is invisible to a namespace forged from its delimiters."""
+    cache = EpisodeRedisCache(_Redis())
+    owner = MemoryNamespace(tenant_id="t", agent_id="a", user_id="alice", session_id="s1")
+    forged = MemoryNamespace(tenant_id="t", agent_id="a", user_id="alice:session:s1")
+
+    await cache.cache_episode(owner, _episode("alice-failure", owner, outcome=EpisodeOutcome.FAILURE))
+
+    failures = await cache.get_failures(owner)
+    assert failures is not None and [episode.episode_id for episode in failures] == ["alice-failure"]
+    assert await cache.get_failures(forged) is None
+    assert await cache.get_recent(forged) is None

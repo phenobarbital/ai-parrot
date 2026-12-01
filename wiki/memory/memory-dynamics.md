@@ -274,6 +274,10 @@ memory version both survive) with `dedupe_key`, `outcome_id`, `outcome_revision`
 - Reading/citing alone doesn't reinforce memory
 - Synthetic evidence is rejected; only verified outcomes produce reviews
 - Failure whose normalized error signature (first 200 characters) equals the memory's → AGAIN grade; any other failure selects no grade and no review
+- A text-redacted tool episode (`metadata["text_redacted"]`, recorded by `UnifiedMemoryManager`) keeps no error text, only
+  `metadata["error_signature_digest"]`: a SHA-256 of the signature `tool_error_signature` derives for the attempt, the same value
+  `build_tool_signal` puts on the signal. It earns AGAIN when the failure's signature hashes to that digest. Without a digest it never
+  matches; its redacted label is never compared
 - Verified structural recovery (recovery references present) on a cited memory → EASY grade
 - Success with corrections → HARD grade
 - Verified first-attempt success → GOOD grade
@@ -304,7 +308,9 @@ memory version both survive) with `dedupe_key`, `outcome_id`, `outcome_revision`
 
 - A review committed through `EpisodicMemoryStore.review` stores, in the same `BEGIN IMMEDIATE` transaction as the review row and the `memory_state` upsert:
   the selected `grade`, the `before` and `after` `MemoryState`, the `parameter_id` (`episodic-neutral-v1`) and the `memory_error_signature` the grade was
-  selected against (at most 2000 characters). `list_reviews` and the archive return them under `record`.
+  selected against (at most 2000 characters). `list_reviews` and the archive return them under `record`. For a text-redacted
+  episode the stored `memory_error_signature` is its redacted label (for example `ValueError (validation)`), never the raw text the
+  digest was matched against.
 - Schema v3 only adds five nullable `reviews` columns (`grade`, `before_state`, `after_state`, `parameter_id`, `memory_error_signature`). Opening an older
   database migrates it in place, re-opening is a no-op, and a half-migrated database is completed. Nothing is backfilled.
 - Reviews committed before the migration, or by a direct `apply_review(command)` without a grade, have no record and are exported without a `record` key —

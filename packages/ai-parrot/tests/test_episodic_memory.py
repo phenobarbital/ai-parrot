@@ -32,7 +32,7 @@ from parrot.memory.episodic.backends.faiss import FAISSBackend
 from parrot.memory.episodic.embedding import EpisodeEmbeddingProvider
 from parrot.memory.episodic.reflection import ReflectionEngine
 from parrot.memory.episodic.cache import EpisodeRedisCache
-from parrot.memory.episodic.store import EpisodicMemoryStore, _auto_importance
+from parrot.memory.episodic.store import EpisodicMemoryStore, _auto_importance, _error_signature_digest
 from parrot.memory.episodic.tools import EpisodicMemoryToolkit
 from parrot.memory.unified.models import MemoryContext
 from parrot.tools.abstract import ToolResult
@@ -991,6 +991,66 @@ class TestStoreIntegration:
             assert "MISTAKES TO AVOID" in warnings or "SUGGESTED" in warnings
 
     @pytest.mark.asyncio
+    async def test_user_level_warnings_include_session_failures_with_cache(
+        self,
+        episodic_store_with_cache: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """issue:48cced521c2d: a cached sessionless failure does not hide the user's session-scoped failures."""
+        session_namespace = sample_namespace.model_copy(update={"session_id": "session-1"})
+        await episodic_store_with_cache.record_episode(
+            namespace=session_namespace,
+            situation="Exported the session report",
+            action_taken="Called the export endpoint",
+            outcome=EpisodeOutcome.FAILURE,
+            error_message="Export timed out",
+            error_type="timeout",
+            generate_reflection=False,
+        )
+        await episodic_store_with_cache.record_episode(
+            namespace=sample_namespace,
+            situation="Synced the user profile",
+            action_taken="Called the profile sync",
+            outcome=EpisodeOutcome.FAILURE,
+            error_message="Profile sync refused",
+            error_type="permission",
+            generate_reflection=False,
+        )
+
+        warnings = await episodic_store_with_cache.get_failure_warnings(namespace=sample_namespace, max_warnings=5)
+
+        assert "Synced the user profile" in warnings
+        assert "Exported the session report" in warnings
+
+    @pytest.mark.asyncio
+    async def test_session_bound_warnings_still_read_the_cache(
+        self,
+        episodic_store_with_cache: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """A session-bound read is answered from the cache without reading the backend."""
+        session_namespace = sample_namespace.model_copy(update={"session_id": "session-1"})
+        await episodic_store_with_cache.record_episode(
+            namespace=session_namespace,
+            situation="Exported the session report",
+            action_taken="Called the export endpoint",
+            outcome=EpisodeOutcome.FAILURE,
+            error_message="Export timed out",
+            error_type="timeout",
+            generate_reflection=False,
+        )
+        backend = episodic_store_with_cache.backend
+        unreachable = AsyncMock(side_effect=AssertionError("backend read"))
+        with patch.object(backend, "get_recent", unreachable), patch.object(backend, "count", unreachable):
+            warnings = await episodic_store_with_cache.get_failure_warnings(
+                namespace=session_namespace,
+                max_warnings=5,
+            )
+
+        assert "Exported the session report" in warnings
+        unreachable.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_store_tool_episode_from_toolresult(
         self,
         episodic_store: EpisodicMemoryStore,
@@ -1150,6 +1210,38 @@ class TestStoreIntegration:
         )
 
         assert unclassified.error_message == "KeyError"
+
+    @pytest.mark.asyncio
+    async def test_store_tool_episode_redaction_stores_signature_digest(
+        self,
+        episodic_store: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """issue:c7ba5f8de8ab: a redacted episode keeps only a digest of its review signature."""
+        failure = ToolResult(success=False, status="error", result=None, error="Invalid email jane@example.com")
+        redacted = await episodic_store.record_tool_episode(
+            namespace=sample_namespace,
+            tool_name="lookup_user",
+            tool_args={},
+            tool_result=failure,
+            redact_text=True,
+            error_signature="invalid email jane@example.com",
+        )
+
+        digest = redacted.metadata["error_signature_digest"]
+        assert len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)
+        assert digest == _error_signature_digest("  Invalid   EMAIL jane@example.com ")
+        assert digest != _error_signature_digest("invalid email john@example.com")
+        assert "jane" not in redacted.model_dump_json()
+
+        plain = await episodic_store.record_tool_episode(
+            namespace=sample_namespace,
+            tool_name="lookup_user",
+            tool_args={},
+            tool_result=failure,
+            error_signature="invalid email jane@example.com",
+        )
+        assert "error_signature_digest" not in plain.metadata
 
     @pytest.mark.asyncio
     async def test_store_namespace_isolation(
