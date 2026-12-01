@@ -1701,4 +1701,4 @@ Format your response clearly with these sections.
         except InvokeError:
             raise
         except Exception as exc:
-            raise self._handle_invoke_error(exc)
+            raise self._handle_invoke_error(exc) from exc
