@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -371,10 +371,8 @@ def test_skill_aliases_are_the_same_objects():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder gpt-5.6-sol
+**Date**: 2026-12-01
+**Notes**: Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (terra x2, sol x1) · Duration: 1152s · Tokens: n/a. All three attempts failed task validation because the engine lint autofix removed the RESERVED_TENANT_NAMES re-export (issue:681bedd01be1); restored with noqa in c8c22a4318 after merging attempt 3 by hand. Merge-tier run: 166 passed, 2 failed, both unrelated: order-dependent skill test (issue:1a14d2dda7dc, same failure with base skills sources) and stale CLI golden (issue:cfeee1f256a4). Review ref faeace92e714.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: one noqa comment on the re-export line

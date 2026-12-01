@@ -70,7 +70,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -78,8 +78,9 @@
       "parallelism_notes": "Root task: creates parrot/utils/tenancy.py and edits parrot/skills/{tenancy,mixin}.py, which no other task touches.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5779-request-tenant-resolver.md"
+      "completed_at": "2026-12-01T02:58:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5779-request-tenant-resolver.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5780",
@@ -108,7 +109,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -116,8 +117,9 @@
       "parallelism_notes": "Root task: stdlib-only glossary/matcher.py; consumes only the bank dict shape fixed in spec §2.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5781-glossary-matcher.md"
+      "completed_at": "2026-12-01T02:58:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5781-glossary-matcher.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5782",
