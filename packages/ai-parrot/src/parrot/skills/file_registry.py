@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from .models import SkillDefinition, SkillLoadReject
+from .models import SkillDefinition, SkillLoadReject, SkillTokenLimitError
 from .parsers import discover_skills_in_dir, resolve_skill_max_tokens
 
 class SkillFileRegistry:
@@ -103,6 +103,22 @@ class SkillFileRegistry:
             max_tokens=self._max_tokens,
             rejects=self._rejects,
         )
+
+    def reject_file(self, path: Path, name: str, error: Exception) -> SkillLoadReject:
+        """Record a hot-added skill file the parser refused; the caller logs the one warning."""
+        if isinstance(error, SkillTokenLimitError):
+            reject = SkillLoadReject(
+                path=path,
+                name=error.name,
+                reason="token_limit",
+                detail=str(error),
+                token_count=error.token_count,
+                max_tokens=error.max_tokens,
+            )
+        else:
+            reject = SkillLoadReject(path=path, name=name, reason="invalid", detail=str(error))
+        self._rejects.append(reject)
+        return reject
 
     def _record_reject(self, skill: SkillDefinition, detail: str) -> None:
         """Record and warn about one registration rejection."""

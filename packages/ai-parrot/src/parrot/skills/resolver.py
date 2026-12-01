@@ -73,6 +73,7 @@ class SkillTurnResolver:
         resolved_question = question
         parts = question.split(None, 1) if question and question.startswith("/") else []
         reserved_listing = bool(parts and parts[0] in ("/skills", "/help"))
+        bare_trigger = False
 
         if active_skill is None:
             match = detect_trigger(question, self._view_provider())
@@ -80,9 +81,13 @@ class SkillTurnResolver:
             if match.skill is not None:
                 active_skill = match.skill
                 set_active_skill(active_skill)
+                bare_trigger = len(parts) == 1
+                if bare_trigger:
+                    # The model still needs a user message: providers reject empty content.
+                    resolved_question = f"Apply the '{active_skill.name}' skill."
 
         routed: list[RoutedSkill] = []
-        if self._router is not None and not reserved_listing:
+        if self._router is not None and not reserved_listing and not bare_trigger:
             exclude = {active_skill.name} if active_skill is not None else set()
             routed = await self._router.route(resolved_question, exclude=exclude)
 

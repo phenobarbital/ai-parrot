@@ -1554,7 +1554,6 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             _enter = getattr(self, "_enter_skill_tenant", None)
             if _enter is not None:
                 _tenant_token = _enter(kwargs.get("tenant"), ctx)
-            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             a2ui_component = kwargs.pop("a2ui_component", None)
 
             # Get conversation history (no vector search for PandasAgent)
@@ -1610,6 +1609,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         ctx.output_mode = _resolved_mode
 
             component_hint = get_component_hint(ctx) or a2ui_component
+            # After output-mode routing: its internal LLM call must not take the /trigger skill.
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
 
             # Apply agent-level default (e.g. output_mode=TEXT in constructor)
             # when neither the caller nor the router resolved a specific mode.

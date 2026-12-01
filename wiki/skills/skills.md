@@ -85,7 +85,9 @@ structured `SkillLoadReject` (`token_limit` or `invalid`) through
 A leading known `/trigger` is detected for every request, including agents
 without a legacy prompt pipeline. It strips the command only from the text sent
 to the model; the canonical request remains unchanged for events and memory.
-The activated body is request-local and lasts exactly one message. See
+The activated body is request-local and lasts exactly one message. A message
+that is only a trigger reaches the model as `Apply the '<name>' skill.` and is
+not routed. Internal router calls do not see or consume the activated skill. See
 [Skill routing and trigger caching](skill-routing-and-caching.md) for routing
 and cache configuration.
 

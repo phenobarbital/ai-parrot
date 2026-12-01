@@ -1355,7 +1355,6 @@ class BaseBot(AbstractBot):
             _enter = getattr(self, "_enter_skill_tenant", None)
             if _enter is not None:
                 _tenant_token = _enter(tenant, ctx)
-            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             # FEAT-224: pre-LLM output-mode routing. Runs once, and only when the
             # caller did not specify a mode (precedence: explicit > router > default).
             # No-op unless a routing mixin (IntentRouterMixin) is present.
@@ -1369,6 +1368,8 @@ class BaseBot(AbstractBot):
                     # Agent-level default (constructor output_mode=...) applies
                     # when neither the caller nor the router picked a mode.
                     output_mode = self._apply_default_output_mode(output_mode)
+            # After output-mode routing: its internal LLM call must not take the /trigger skill.
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             # Retain transport identity before the history-only anonymous fallback.
             _memory_user_id = user_id
             # Generate session ID if not provided

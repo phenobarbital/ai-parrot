@@ -11,10 +11,13 @@ from typing import Any, AsyncIterator
 import numpy as np
 import pytest
 
+from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
 from parrot.skills.parsers import parse_skill_file
 from parrot.skills.tenancy import set_active_skill
+from parrot.skills.tools import SkillFileToolkit
+
 
 def _load_probe_module() -> ModuleType:
     """Load the tracked example by path; examples is not a Python package."""
@@ -471,9 +474,12 @@ async def test_unknown_tenant_routes_global_skills(tmp_path: Path) -> None:
 @pytest.mark.parametrize("method", ["ask", "ask_stream"])
 async def test_trigger_cacheable_through_request_path(tmp_path: Path, method: str) -> None:
     """With prompt caching on, a real request keeps segments and a prompt addition."""
-    async with _configured_probe(
-        tmp_path, use_tools=False, prompt_caching=True, skill_trigger_cacheable=True
-    ) as (module, agent, _embedder, client):
+    async with _configured_probe(tmp_path, use_tools=False, prompt_caching=True, skill_trigger_cacheable=True) as (
+        module,
+        agent,
+        _embedder,
+        client,
+    ):
         call = getattr(agent, method)(
             "/resumen cachea",
             system_prompt="EXTRA-ADDITION",
@@ -505,3 +511,81 @@ async def test_trigger_with_custom_system_prompt(tmp_path: Path) -> None:
 
         await agent.ask("segundo", **options)
         assert module.MARK_RESUMEN not in _system_text(_last_call(client)["system_prompt"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preset", [False, True])
+async def test_output_mode_tie_breaker_keeps_the_skill(tmp_path: Path, preset: bool) -> None:
+    """The router's internal invoke() neither sees nor consumes the request's skill."""
+    async with _configured_probe(tmp_path, use_tools=False) as (module, agent, _embedder, client):
+        internal_prompts: list[str] = []
+
+        async def invoke(prompt: str) -> None:
+            """Build a system prompt the way a nested invoke() does."""
+            internal_prompts.append(_system_text(await agent.create_system_prompt(tools_enabled=False)))
+
+        async def resolve_output_mode(query: str, _ctx: Any) -> None:
+            """Run the real ambiguity tie-breaker."""
+            await IntentRouterMixin._llm_disambiguate_output_mode(agent, query, ["table", "chart"])
+
+        agent.invoke = invoke
+        agent._router_config = None
+        agent._resolve_output_mode = resolve_output_mode
+        if preset:
+            set_active_skill(agent._skill_file_registry.get("/resumen"))
+        try:
+            question = "texto" if preset else "/resumen texto"
+            await agent.ask(question, use_vector_context=False, use_conversation_history=False)
+        finally:
+            set_active_skill(None)
+
+        assert len(internal_prompts) == 1
+        assert module.MARK_RESUMEN not in internal_prompts[0]
+        assert module.MARK_RESUMEN in _system_text(_last_call(client)["system_prompt"])
+
+
+@pytest.mark.asyncio
+async def test_bare_trigger_sends_an_instruction(tmp_path: Path) -> None:
+    """A message that is only a trigger never reaches the model empty, and is not routed."""
+    async with _configured_probe(tmp_path, use_tools=False, skill_registry_inject_context=True) as (
+        module,
+        agent,
+        embedder,
+        client,
+    ):
+        embedder.calls.clear()
+        await agent.ask("/resumen", use_vector_context=False, use_conversation_history=False)
+
+        assert _last_call(client)["prompt"] == "Apply the 'resumen' skill."
+        assert module.MARK_RESUMEN in _system_text(_last_call(client)["system_prompt"])
+        assert embedder.calls == []
+
+
+@pytest.mark.asyncio
+async def test_tool_saved_skill_is_visible_and_indexed(tmp_path: Path) -> None:
+    """The agent-facing save path refreshes the report, the view and the routing index."""
+    async with _configured_probe(
+        tmp_path, use_tools=False, skill_registry_inject_context=True, skill_max_tokens=200
+    ) as (_module, agent, embedder, _client):
+        toolkit = SkillFileToolkit(
+            file_registry=agent._skill_file_registry,
+            learned_dir=agent._skill_file_registry.learned_dir,
+            on_saved=agent._after_learned_skill_added,
+        )
+        agent._skill_file_registry.learned_dir.mkdir(parents=True, exist_ok=True)
+        embedder.calls.clear()
+
+        saved = await toolkit.save_learned_skill(
+            name="nueva", description="nueva factura", content="Cuerpo breve.", triggers=["/nueva"]
+        )
+        refused = await toolkit.save_learned_skill(
+            name="enorme", description="demasiado", content="token " * 400, triggers=["/enorme"]
+        )
+
+        assert saved.status == "done"
+        assert refused.status == "error"
+        report = agent.skill_load_report()
+        assert "nueva" in report.loaded
+        assert [(reject.name, reject.reason) for reject in report.rejected] == [("enorme", "token_limit")]
+        assert agent.current_skill_view().get("/nueva") is not None
+        assert any(call.startswith("nueva\n") for call in embedder.calls)

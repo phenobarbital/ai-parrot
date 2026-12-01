@@ -18,7 +18,7 @@ import logging
 from contextvars import Token
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
-from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport, SkillTokenLimitError
+from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport
 from .parsers import resolve_skill_max_tokens
 from .resolver import SkillTurn, SkillTurnResolver
 from .routing import SkillRouter, SkillRoutingIndex
@@ -608,6 +608,7 @@ class SkillRegistryMixin:
             toolkit = SkillFileToolkit(
                 file_registry=self._skill_file_registry,
                 learned_dir=self._skill_file_registry.learned_dir,
+                on_saved=self._after_learned_skill_added,
                 **({"view_provider": self.current_skill_view} if self.tenant_based else {}),
             )
             skill_tools = toolkit.get_tools()
@@ -762,29 +763,22 @@ category: {category}
         try:
             skill = parse_skill_file(file_path, max_tokens=self._effective_skill_max_tokens())
         except Exception as exc:
-            if isinstance(exc, SkillTokenLimitError):
-                reject = SkillLoadReject(
-                    path=file_path,
-                    name=exc.name,
-                    reason="token_limit",
-                    detail=str(exc),
-                    token_count=exc.token_count,
-                    max_tokens=exc.max_tokens,
-                )
-            else:
-                reject = SkillLoadReject(path=file_path, name=name, reason="invalid", detail=str(exc))
-            self._skill_file_registry.record_rejects([reject])
-            logger.warning("Skill rejected: %s: %s (%s)", reject.name or file_path, reject.reason, reject.detail)
+            reject = self._skill_file_registry.reject_file(file_path, name, exc)
+            logger.warning("Skill rejected: %s: %s (%s)", reject.name, reject.reason, reject.detail)
             file_path.unlink(missing_ok=True)
             return None
 
         # Hot-add to registry
         self._skill_file_registry.add(skill)
+        await self._after_learned_skill_added()
+        logger.info("Learned skill '%s' saved and hot-added", name)
+        return skill
+
+    async def _after_learned_skill_added(self) -> None:
+        """Refresh views, prompt layers and routing indexes after a hot-added skill."""
         self._recompose_skill_views()
         self._install_skill_prompt_layers()
         await self._rebuild_skill_routing_indexes()
-        logger.info("Learned skill '%s' saved and hot-added", name)
-        return skill
 
     async def _add_skill_tools(self) -> None:
         """Add skill tools to agent.
