@@ -103,3 +103,25 @@ def test_ordinary_jargon_survives_the_secret_filter():
 )
 def test_unquoted_addresses_are_never_candidates(text):
     assert jargon_candidates(text, []) == []
+
+
+@pytest.mark.asyncio
+async def test_record_gaps_purges_stale_gaps_at_most_once_a_day(service: GlossaryService) -> None:
+    """issue:59cf4e2e9cc5 — recording purges open gaps past retention without a manual purge."""
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert await service.record_gaps(["STALE"], now=start) == 1
+    later = start + timedelta(days=GAP_RETENTION_DAYS + 10)
+    assert await service.record_gaps(["FRESH"], now=later) == 1
+    assert [gap.token for gap in await service.list_gaps()] == ["FRESH"]
+
+    # A stale row appearing right after a purge waits for the next daily purge.
+    async with service.store.glossary_transaction("test_insert_stale_gap") as conn:
+        stamp = start.isoformat()
+        await conn.execute(
+            "INSERT INTO glossary_gaps (token, count, first_seen, last_seen, status) VALUES (?, 1, ?, ?, 'open')",
+            ("OLD", stamp, stamp),
+        )
+    await service.record_gaps(["FRESH"], now=later + timedelta(hours=1))
+    assert {gap.token for gap in await service.list_gaps()} == {"FRESH", "OLD"}
+    await service.record_gaps(["FRESH"], now=later + timedelta(days=1, hours=1))
+    assert [gap.token for gap in await service.list_gaps()] == ["FRESH"]

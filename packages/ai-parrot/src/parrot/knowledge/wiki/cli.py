@@ -1891,11 +1891,16 @@ def build(
         # ingestion, export/graph generation and deletion handling above.
         _run(_refresh_adr_plane(_open_store(root, config), root, config))
 
-        # FEAT-917: mirror the tracked glossary term files into the repository plane.
+        # FEAT-917: mirror the tracked glossary term files into the repository plane. The plane is the main
+        # checkout's, so only a build there syncs it: a worktree's files would remove the main checkout's terms.
         glossary_source = root / config.glossary_source
         # Git drops the emptied directory once the last term file is deleted, so a missing source still syncs
         # (and removes file-backed terms) when a plane exists; a repository that never had one is left alone.
-        if glossary_source.is_dir() or config.glossary_path(root).is_dir():
+        sync_glossary = glossary_source.is_dir() or config.glossary_path(root).is_dir()
+        if sync_glossary and _glossary_in_linked_worktree(root):
+            if not quiet:
+                click.echo(f"Glossary sync skipped: {config.glossary_source} syncs from the main checkout only.")
+        elif sync_glossary:
             try:
                 from parrot.knowledge.wiki.glossary.markdown import sync_from_source
                 from parrot.knowledge.wiki.glossary.service import GlossaryService
@@ -3873,7 +3878,8 @@ def _emit_delivery_reports(reports: list[LedgerDeliveryReport], json_output: boo
         for conflict in report.conflicts:
             click.echo(f"  conflict: {conflict.event_id} on {conflict.subject} ({conflict.reason})")
         if report.skipped:
-            click.echo(f"  skipped redundant close(s): {', '.join(report.skipped)}")
+            # report.skipped holds every event set aside: redundant closes and redundant unclaims.
+            click.echo(f"  skipped redundant event(s): {', '.join(report.skipped)}")
         if report.recovery_path:
             click.echo(f"  recovery path: {report.recovery_path}")
         if _OUTBOX_EXIT[report.status] != 0:
@@ -4256,6 +4262,13 @@ def _refuse_in_linked_worktree(root: Path) -> None:
     """Refuse schema-plane writes from a linked worktree."""
     if is_linked_worktree(root / ".git"):
         raise click.UsageError("wikitoolkit schema write verbs must run from the main checkout, not a linked worktree.")
+
+
+def _glossary_in_linked_worktree(root: Path) -> bool:
+    """Whether ``root`` lies in a linked worktree, where ``build`` leaves the shared glossary plane alone."""
+    from parrot.knowledge.wiki.glossary.service import in_linked_worktree
+
+    return in_linked_worktree(root.resolve())
 
 
 def _schema_service() -> "SchemaPlaneService":

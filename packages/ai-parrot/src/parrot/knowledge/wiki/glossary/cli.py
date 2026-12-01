@@ -19,7 +19,7 @@ from parrot.knowledge.wiki.glossary.markdown import (
     write_through,
 )
 from parrot.knowledge.wiki.glossary.models import GlossaryBudget, GlossaryTerm, TermStatus
-from parrot.knowledge.wiki.glossary.service import GlossaryService
+from parrot.knowledge.wiki.glossary.service import GlossaryService, in_linked_worktree
 from parrot.knowledge.wiki.glossary.view import GlossaryView
 from parrot.knowledge.wiki.project import find_shared_root
 
@@ -44,6 +44,11 @@ def _open_service(dir_opt: str | None, *, create: bool, write: bool = False) -> 
             raise click.ClickException(_NO_GLOSSARY)
         return GlossaryService.from_dir(Path(dir_opt), read_only=not (create or write))
 
+    # The repository plane and its term files are the main checkout's: writes from a worktree are refused.
+    if (create or write) and in_linked_worktree(Path.cwd().resolve()):
+        raise click.UsageError(
+            "wikitoolkit glossary write verbs must run from the main checkout, not a linked worktree."
+        )
     root = find_shared_root(Path.cwd()) or Path.cwd().resolve()
     if not create and not (root / ".parrot" / "glossary" / DB_NAME).is_file():
         raise click.ClickException(_NO_GLOSSARY)

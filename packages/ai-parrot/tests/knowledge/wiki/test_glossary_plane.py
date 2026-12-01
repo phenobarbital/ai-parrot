@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import subprocess
+from pathlib import Path
+
 import pytest
 
+from parrot.knowledge.wiki.glossary import service as service_module
 from parrot.knowledge.wiki.glossary.bank import load_bank
+from parrot.knowledge.wiki.glossary.markdown import import_terms, sync_from_source, write_through
 from parrot.knowledge.wiki.glossary.models import GlossaryTerm
-from parrot.knowledge.wiki.glossary.service import GlossaryService
+from parrot.knowledge.wiki.glossary.service import GlossaryService, GlossaryWriteRefused
+from parrot.knowledge.wiki.glossary.store import GlossaryStore
 
 
 @pytest.fixture
@@ -135,3 +142,106 @@ async def test_promote_gap_onto_existing_term_keeps_its_fields(service):
     term = await service.get_term(term_id)
     assert (term.definition, term.body, term.aliases) == ("new", "Long.", ["track", "LN9"])
     assert await service.list_term_sources() == {term_id: "my-lane.md"}
+
+
+def _count_io(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count SQLite connections opened by glossary stores and bank rewrites."""
+    counts = {"connections": 0, "bank_writes": 0}
+    original_open = GlossaryStore._open
+    original_write_bank = service_module.write_bank
+
+    def counting_open(self: GlossaryStore, *, writable: bool):  # noqa: ANN202 — returns the async CM
+        counts["connections"] += 1
+        return original_open(self, writable=writable)
+
+    def counting_write_bank(plane_dir: Path, bank: dict) -> Path:
+        counts["bank_writes"] += 1
+        return original_write_bank(plane_dir, bank)
+
+    monkeypatch.setattr(GlossaryStore, "_open", counting_open)
+    monkeypatch.setattr(service_module, "write_bank", counting_write_bank)
+    return counts
+
+
+@pytest.mark.parametrize("loader", ["sync", "import"])
+async def test_bulk_load_cost_is_linear_with_one_bank_rebuild(service, tmp_path, monkeypatch, loader):
+    """issue:2c84cdc1fd63 — N terms cost O(N) connections and one bank compile, not O(N^2)."""
+    source = tmp_path / "terms"
+    names = [f"Term {index:03d}" for index in range(40)]
+    for name in names:
+        write_through(GlossaryTerm(name=name, definition=f"Definition of {name}."), source)
+    counts = _count_io(monkeypatch)
+
+    if loader == "sync":
+        upserted, removed, errors = await sync_from_source(service, source)
+        assert (upserted, removed, errors) == (40, 0, [])
+    else:
+        assert await import_terms(service, source) == (40, [])
+
+    assert counts["bank_writes"] == 1
+    # Each term is one write transaction; the rest is a constant number of reads and the publish.
+    assert counts["connections"] <= 40 + 10
+    bank = load_bank(service.plane_dir)
+    assert sorted(entry["name"] for entry in bank["entries"]) == names
+
+
+async def test_batch_publishes_the_bank_even_when_the_block_fails(service):
+    """A batch interrupted after a write still leaves a bank that holds the written term."""
+    with pytest.raises(RuntimeError, match="interrupted"):
+        async with service.batch():
+            await service.add_term(GlossaryTerm(name="Kept", definition="Written before the failure."))
+            raise RuntimeError("interrupted")
+    assert [entry["term_id"] for entry in load_bank(service.plane_dir)["entries"]] == ["term:kept"]
+
+
+async def test_concurrent_writers_never_publish_a_stale_bank(tmp_path, monkeypatch):
+    """issue:93cc373810a4 — writers on one plane serialize through bank rewrite, so none is lost."""
+    plane = tmp_path / "plane"
+    original_version = GlossaryService.version
+    compiles = 0
+
+    async def slow_version(self: GlossaryService) -> str:
+        # The first bank compile stalls between reading the terms and replacing bank.json. Unserialized,
+        # it would publish last, with a bank compiled before the other writers' terms landed.
+        nonlocal compiles
+        compiles += 1
+        if compiles == 1:
+            await asyncio.sleep(0.3)
+        return await original_version(self)
+
+    monkeypatch.setattr(GlossaryService, "version", slow_version)
+    writers = [GlossaryService.from_dir(plane, layer="shared", read_only=False) for _ in range(8)]
+    await asyncio.gather(
+        *(
+            writer.add_term(GlossaryTerm(name=f"Concurrent {index}", definition="Written in parallel."))
+            for index, writer in enumerate(writers)
+        )
+    )
+    bank = load_bank(plane)
+    assert sorted(entry["term_id"] for entry in bank["entries"]) == [f"term:concurrent-{index}" for index in range(8)]
+
+
+def _main_and_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a repository with one commit and a linked worktree of it."""
+    main = tmp_path / "main"
+    worktree = tmp_path / "linked"
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    subprocess.run(["git", "-C", str(main), *identity, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "linked", str(worktree)], check=True)
+    return main, worktree
+
+
+async def test_repo_plane_refuses_term_writes_from_a_linked_worktree(tmp_path):
+    """issue:828ab6a0be83 — the repository plane is written from the main checkout only; reads work anywhere."""
+    main, worktree = _main_and_worktree(tmp_path)
+    from_worktree = GlossaryService.from_root(worktree)
+    assert from_worktree.plane_dir == GlossaryService.from_root(main).plane_dir
+    with pytest.raises(GlossaryWriteRefused, match="main checkout"):
+        await from_worktree.add_term(GlossaryTerm(name="Lane", definition="x"))
+
+    await GlossaryService.from_root(main).add_term(GlossaryTerm(name="Lane", definition="x"))
+    with pytest.raises(GlossaryWriteRefused):
+        await from_worktree.remove_term("term:lane")
+    assert [term.name for term in await from_worktree.list_terms()] == ["Lane"]
+    assert not (worktree / "wiki").exists()

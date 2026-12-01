@@ -284,3 +284,35 @@ def test_remove_deletes_the_hand_named_file_and_spares_another_terms_file(
     service = GlossaryService.from_root(tmp_path)
     asyncio.run(sync_from_source(service, source.parent))
     assert asyncio.run(service.list_term_sources()) == {"term:key-process-index": "kpi.md"}
+
+
+def _main_and_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a repository with one commit and a linked worktree of it."""
+    main = tmp_path / "main"
+    worktree = tmp_path / "linked"
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    subprocess.run(["git", "-C", str(main), *identity, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "linked", str(worktree)], check=True)
+    return main, worktree
+
+
+def test_repo_write_verbs_run_from_the_main_checkout_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """issue:828ab6a0be83 — repository-plane write verbs are refused in a linked worktree; reads still work."""
+    main, worktree = _main_and_worktree(tmp_path)
+    monkeypatch.chdir(worktree)
+    refused = _cli("add", "Fast Lane", "--definition", "Quick path.")
+    assert refused.exit_code == 2
+    assert "must run from the main checkout" in refused.output
+    assert not (main / ".parrot" / "glossary").exists()
+    assert not (main / "wiki").exists() and not (worktree / "wiki").exists()
+
+    monkeypatch.chdir(main)
+    assert _cli("add", "Fast Lane", "--definition", "Quick path.").exit_code == 0
+    monkeypatch.chdir(worktree)
+    assert "term:fast-lane" in _cli("list").output
+    for args in (("edit", "fast lane", "--definition", "Other."), ("remove", "fast lane"), ("gaps", "purge")):
+        assert _cli(*args).exit_code == 2, args
+    assert (main / "wiki" / "glossary" / "fast-lane.md").exists()
+    # An explicit --dir plane is not the repository plane: it stays writable from anywhere.
+    assert _cli("add", "Other", "--definition", "Elsewhere.", "--dir", str(tmp_path / "plane")).exit_code == 0

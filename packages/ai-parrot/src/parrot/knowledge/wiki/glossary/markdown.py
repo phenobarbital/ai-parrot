@@ -256,7 +256,7 @@ def _error_message(path: Path, exc: Exception) -> str:
     return message if str(path) in message else f"{path}: {message}"
 
 
-async def import_terms(
+async def _import_terms(
     service: GlossaryService,
     source: Path,
     *,
@@ -307,7 +307,7 @@ async def export_terms(service: GlossaryService, target_dir: Path) -> int:
     return len(terms)
 
 
-async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[int, int, list[str]]:
+async def _sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[int, int, list[str]]:
     """Make the plane mirror ``source_dir`` according to the source-sync rules.
 
     A missing ``source_dir`` is an empty source: every term recorded with a source file is removed, while
@@ -375,3 +375,40 @@ async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[
         source_files[term_id] = relative_path
         upserted += 1
     return upserted, removed, errors
+
+
+async def import_terms(
+    service: GlossaryService,
+    source: Path,
+    *,
+    asserted_by: str | None = None,
+) -> tuple[int, list[str]]:
+    """Import one file or every ``*.md`` under a directory as one batch (one bank rebuild).
+
+    Args:
+        service: Writable glossary plane.
+        source: One term file or a directory of term files.
+        asserted_by: Optional authorship identifier passed to the service.
+
+    Returns:
+        A pair of imported-file count and per-file errors. Invalid files are skipped.
+    """
+    async with service.batch():
+        return await _import_terms(service, source, asserted_by=asserted_by)
+
+
+async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[int, int, list[str]]:
+    """Mirror ``source_dir`` into the plane as one batch: one plane lock, one bank rebuild.
+
+    A missing ``source_dir`` is an empty source, and duplicate term ids are reported (see
+    :func:`_sync_from_source`).
+
+    Args:
+        service: Writable glossary plane.
+        source_dir: Tracked directory containing term Markdown files.
+
+    Returns:
+        Counts of upserted and removed terms followed by per-file errors.
+    """
+    async with service.batch():
+        return await _sync_from_source(service, source_dir)

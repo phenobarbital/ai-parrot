@@ -141,3 +141,27 @@ def test_build_removes_the_last_term_once_git_dropped_its_directory(
     assert result.exit_code == 0, result.output
     assert "Glossary: 0 term(s) updated, 1 removed" in result.output
     assert asyncio.run(GlossaryService.from_root(repo).list_terms()) == []
+
+
+def test_build_in_a_linked_worktree_leaves_the_glossary_plane_alone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """issue:828ab6a0be83 — only a main-checkout build syncs term files into the shared plane."""
+    main = _repo(tmp_path / "main", monkeypatch)
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    subprocess.run(["git", "-C", str(main), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(main), *identity, "commit", "-q", "-m", "init"], check=True)
+    worktree = tmp_path / "linked"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "linked", str(worktree)], check=True)
+
+    monkeypatch.chdir(worktree)
+    result = _build()
+    assert result.exit_code == 0, result.output
+    assert "Glossary sync skipped: wiki/glossary syncs from the main checkout only." in result.output
+    assert not (main / ".parrot" / "glossary" / "bank.json").exists()
+
+    monkeypatch.chdir(main)
+    result = _build()
+    assert result.exit_code == 0, result.output
+    assert "Glossary: 1 term(s) updated, 0 removed" in result.output
