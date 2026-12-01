@@ -25,9 +25,13 @@ def _make_fake_voice_module():
     mod = types.ModuleType("parrot.voice.handler")
 
     class _FakeVoiceChatHandler:
+        instances: list = []
+
         def __init__(self, *a, **kw):
             self.routes_registered = False
             self.logger = MagicMock()
+            self.init_kwargs = kw
+            type(self).instances.append(self)
 
         def setup_routes(self, app, *, include_health=True, include_static=True, **kw):
             self.routes_registered = True
@@ -69,6 +73,36 @@ def test_voice_chat_route_registered_when_voice_available():
     # /ws/voice should now be in the router
     router_paths = [r.resource.canonical for r in app.router.routes()]
     assert "/ws/voice" in router_paths
+
+
+def test_voice_chat_route_requires_auth():
+    """The server mounts /ws/voice with require_auth=True.
+
+    Hosts exclude /ws/voice from the global auth middleware (a browser cannot
+    send Authorization on a WebSocket handshake), so the handler is the only
+    gate; an anonymous socket must not reach Gemini Live or act as ?user_id=.
+    """
+    from parrot.manager.manager import BotManager
+
+    fake_voice_mod = _make_fake_voice_module()
+    saved = sys.modules.get("parrot.voice.handler")
+    sys.modules["parrot.voice.handler"] = fake_voice_mod
+
+    try:
+        app = web.Application()
+        manager = BotManager.__new__(BotManager)
+        manager.logger = MagicMock()
+        manager.app = app
+        with patch.object(BotManager, "_build_broadcast_service", return_value=(None, None)):
+            manager._register_voice_chat_routes(app)
+    finally:
+        if saved is None:
+            sys.modules.pop("parrot.voice.handler", None)
+        else:
+            sys.modules["parrot.voice.handler"] = saved
+
+    (handler,) = fake_voice_mod.VoiceChatHandler.instances
+    assert handler.init_kwargs.get("require_auth") is True
 
 
 # ---------------------------------------------------------------------------

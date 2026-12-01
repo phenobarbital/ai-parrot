@@ -1177,6 +1177,7 @@ class VoiceChatHandler:
 
         self.logger.info(f"New WebSocket connection: {session_id} " f"(authenticated={connection.authenticated})")
 
+        auth_deadline: Optional[asyncio.Task] = None
         try:
             # Send connection confirmation
             await self._send_message(
@@ -1201,6 +1202,10 @@ class VoiceChatHandler:
                         },
                     },
                 )
+            elif self.require_auth and self.auth_timeout and self.auth_timeout > 0:
+                # Post-connection auth window: a socket that never sends a
+                # valid {"type": "auth"} is closed instead of idling forever.
+                auth_deadline = asyncio.create_task(self._enforce_auth_timeout(connection))
 
             # Process messages
             async for msg in ws:
@@ -1215,6 +1220,10 @@ class VoiceChatHandler:
                         await self._send_error(ws, str(e))
 
                 elif msg.type == WSMsgType.BINARY:
+                    # Raw audio is never accepted before auth when it is
+                    # required (the JSON path is gated in _handle_message).
+                    if self.require_auth and not connection.authenticated:
+                        continue
                     # Direct binary audio
                     if not connection.is_recording:
                         connection.stop_audio_sending = False
@@ -1257,11 +1266,25 @@ class VoiceChatHandler:
             self.logger.info("Connection cancelled: %s", session_id)
 
         finally:
+            if auth_deadline is not None:
+                auth_deadline.cancel()
             await self._cleanup_connection(connection)
             self.connections.pop(session_id, None)
             self.logger.info("Connection closed: %s", session_id)
 
         return ws
+
+    async def _enforce_auth_timeout(self, connection: WebSocketConnection) -> None:
+        """Close *connection* if it has not authenticated within ``auth_timeout``."""
+        await asyncio.sleep(self.auth_timeout)
+        if connection.authenticated or connection.ws.closed:
+            return
+        self.logger.warning(
+            "Session %s did not authenticate within %.0fs; closing",
+            connection.session_id,
+            self.auth_timeout,
+        )
+        await connection.ws.close(code=WS_CLOSE_UNAUTHENTICATED, message=b"authentication timeout")
 
     # =========================================================================
     # FEAT-537 — Broadcast control / input socket
