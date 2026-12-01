@@ -991,6 +991,66 @@ class TestStoreIntegration:
             assert "MISTAKES TO AVOID" in warnings or "SUGGESTED" in warnings
 
     @pytest.mark.asyncio
+    async def test_user_level_warnings_include_session_failures_with_cache(
+        self,
+        episodic_store_with_cache: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """issue:48cced521c2d: a cached sessionless failure does not hide the user's session-scoped failures."""
+        session_namespace = sample_namespace.model_copy(update={"session_id": "session-1"})
+        await episodic_store_with_cache.record_episode(
+            namespace=session_namespace,
+            situation="Exported the session report",
+            action_taken="Called the export endpoint",
+            outcome=EpisodeOutcome.FAILURE,
+            error_message="Export timed out",
+            error_type="timeout",
+            generate_reflection=False,
+        )
+        await episodic_store_with_cache.record_episode(
+            namespace=sample_namespace,
+            situation="Synced the user profile",
+            action_taken="Called the profile sync",
+            outcome=EpisodeOutcome.FAILURE,
+            error_message="Profile sync refused",
+            error_type="permission",
+            generate_reflection=False,
+        )
+
+        warnings = await episodic_store_with_cache.get_failure_warnings(namespace=sample_namespace, max_warnings=5)
+
+        assert "Synced the user profile" in warnings
+        assert "Exported the session report" in warnings
+
+    @pytest.mark.asyncio
+    async def test_session_bound_warnings_still_read_the_cache(
+        self,
+        episodic_store_with_cache: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """A session-bound read is answered from the cache without reading the backend."""
+        session_namespace = sample_namespace.model_copy(update={"session_id": "session-1"})
+        await episodic_store_with_cache.record_episode(
+            namespace=session_namespace,
+            situation="Exported the session report",
+            action_taken="Called the export endpoint",
+            outcome=EpisodeOutcome.FAILURE,
+            error_message="Export timed out",
+            error_type="timeout",
+            generate_reflection=False,
+        )
+        backend = episodic_store_with_cache.backend
+        unreachable = AsyncMock(side_effect=AssertionError("backend read"))
+        with patch.object(backend, "get_recent", unreachable), patch.object(backend, "count", unreachable):
+            warnings = await episodic_store_with_cache.get_failure_warnings(
+                namespace=session_namespace,
+                max_warnings=5,
+            )
+
+        assert "Exported the session report" in warnings
+        unreachable.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_store_tool_episode_from_toolresult(
         self,
         episodic_store: EpisodicMemoryStore,

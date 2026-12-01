@@ -1184,7 +1184,10 @@ class EpisodicMemoryStore:
         # Full-scope cached failures fall back to full-scope recent retrieval.
         try:
             recent_failures: list[EpisodicMemory] | None = None
-            if self._cache is not None:
+            # The cache holds an episode only under the exact namespace it was recorded with, while a session-unset
+            # namespace's backend filter also matches every session-scoped episode: only a session-bound read may
+            # take the cached answer as complete (issue:48cced521c2d).
+            if self._cache is not None and namespace.session_id is not None:
                 recent_failures = await self._cache.get_failures(namespace, limit=max_warnings)
             if recent_failures is None:
                 recent_failures = await self._read_matching(namespace, failures_only=True)
