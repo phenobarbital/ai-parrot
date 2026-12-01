@@ -374,8 +374,7 @@ def _install_prompt_hook(root: Path, *, portable: bool = False) -> str:
         for entry in prompt_hooks
         if isinstance(entry, dict)
         and any(
-            isinstance(hook, dict) and _is_our_glossary_command(hook.get("command"))
-            for hook in entry.get("hooks", [])
+            isinstance(hook, dict) and _is_our_glossary_command(hook.get("command")) for hook in entry.get("hooks", [])
         )
     ]
     if ours:
