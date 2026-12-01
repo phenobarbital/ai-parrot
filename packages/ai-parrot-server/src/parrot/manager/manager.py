@@ -66,7 +66,12 @@ from ..storage import (
     build_conversation_backend,
     build_overflow_store,
 )
-from ..storage.turn_bus import TurnPersistence, TurnPersistenceNotConfigured, setup_turn_persistence, shutdown_turn_persistence
+from ..storage.turn_bus import (
+    TurnPersistence,
+    TurnPersistenceNotConfigured,
+    setup_turn_persistence,
+    shutdown_turn_persistence,
+)
 from ..storage.hydration import ChatStorageHydrationSource
 from ..memory.hydration import LocalSequenceAllocator, RedisSequenceAllocator
 from ..handlers import ChatbotHandler
@@ -3236,7 +3241,9 @@ Available documentation UIs:
             handle = await setup_turn_persistence(chat_storage)
         except TurnPersistenceNotConfigured as exc:
             if required:
-                self.logger.error("Turn persistence not started, agents run without ChatStorage: %s", exc, exc_info=True)
+                self.logger.error(
+                    "Turn persistence not started, agents run without ChatStorage: %s", exc, exc_info=True
+                )
             else:
                 self.logger.warning("Turn persistence disabled, agents run without ChatStorage: %s", exc)
             return
