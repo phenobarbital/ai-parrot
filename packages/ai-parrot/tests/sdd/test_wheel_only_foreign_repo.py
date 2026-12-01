@@ -21,14 +21,16 @@ from typing import Callable
 
 import pytest
 
-from parrot.sdd.cli import VERBS
+from parrot.sdd.cli import VERBS, sdd
 
 pytestmark = pytest.mark.integration  # FEAT-563 auto-mark covers only integration/ dirs — mark explicitly
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 INVOCATION_RE = re.compile(r"parrot sdd ([a-z]+) ([a-z0-9-]+)((?: [^\n`]*)?)")  # C30: `parrot sdd <noun> <verb> [argv]`
-#: Installer verbs and the re-mounted groups that are not helper passthroughs (no VERBS row / no C3 scenario).
-NON_HELPER_NOUNS = frozenset({"install", "uninstall", "status", "ledger", "launch"})
+#: Top-level `parrot sdd` commands with no VERBS row: the installer verbs and the re-mounted `ledger`, `launch` and
+#: (lazy) `experts` groups. They are not helper passthroughs and have no C3 scenario. Derived from the CLI so a newly
+#: mounted group is skipped too; reading `sdd.commands` never resolves a lazy group (issue:1cd256d1b85c).
+NON_HELPER_NOUNS = frozenset(sdd.commands) - frozenset(VERBS)
 #: A `\`-continued shell line is one command: join before matching, or the flags on the next lines are lost.
 CONTINUATION_RE = re.compile(r"\\\n[ \t]*")
 #: The argv ends at the first shell control operator — e.g. the C16 frontmatter hook
@@ -689,6 +691,15 @@ def _install_all_hosts(repo: Path, env: dict[str, str]) -> None:
         capture_output=True,
     )
     _commit_push(repo, "sdd: install")
+
+
+def test_non_helper_nouns_are_the_commands_without_a_verbs_row() -> None:
+    """The skipped nouns cover the installer verbs and every re-mounted group, lazy ones included (issue:1cd256d1b85c).
+
+    No wheel is built: this reads the `parrot sdd` command registry only.
+    """
+    assert {"install", "uninstall", "status", "ledger", "launch", "experts"} <= NON_HELPER_NOUNS
+    assert NON_HELPER_NOUNS.isdisjoint(VERBS)
 
 
 def test_install_then_every_documented_helper_invocation(

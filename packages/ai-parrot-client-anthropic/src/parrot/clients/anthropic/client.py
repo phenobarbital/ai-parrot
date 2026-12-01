@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from typing import AsyncIterator, Dict, List, Literal, Optional, Sequence, Union, Any, TYPE_CHECKING
+from typing import AsyncIterator, Dict, List, Literal, Optional, Sequence, Tuple, Union, Any, TYPE_CHECKING
 from typing import List as TypingList
 import base64
 import io
@@ -590,11 +590,16 @@ class AnthropicClient(AbstractClient):
     # ── FEAT-181: Prompt Caching ───────────────────────────────────────────
 
     def _segments_to_anthropic_blocks(self, segments: list) -> list:
-        """Convert CacheableSegments to Anthropic system content blocks.
+        """Merge eligible runs and mark the last four cacheable system blocks.
 
         Anthropic requires the ``system`` field to be a list of content blocks
-        when using ``cache_control``. This method translates segments into
-        that format, respecting the 4-block hard limit.
+        when using ``cache_control``, and accepts at most four markers.
+        Consecutive cacheable segments are merged into one block (texts joined
+        with a blank line); each non-cacheable segment stays its own block.
+        The last cacheable segment of the whole list is always kept as a
+        separate block, so it gets its own cache boundary. Joining the block
+        texts with a blank line yields the same text as joining the segment
+        texts.
 
         Args:
             segments: List of
@@ -602,23 +607,31 @@ class AnthropicClient(AbstractClient):
 
         Returns:
             List of ``{"type": "text", "text": ...}`` dicts, with
-            ``"cache_control": {"type": "ephemeral"}`` on cacheable blocks
-            up to the 4-block limit.
+            ``"cache_control": {"type": "ephemeral"}`` on the last four
+            cacheable blocks.
         """
         MAX_CACHE_BLOCKS = 4
-        blocks = []
-        cacheable_count = 0
-        for seg in segments:
-            block: dict = {"type": "text", "text": seg.text}
-            if seg.cacheable and cacheable_count < MAX_CACHE_BLOCKS:
-                block["cache_control"] = {"type": "ephemeral"}
-                cacheable_count += 1
-            elif seg.cacheable and cacheable_count >= MAX_CACHE_BLOCKS:
-                self.logger.debug(
-                    "AnthropicClient: max 4 cache_control blocks reached; " "segment dropped from cache: %.40s...",
-                    seg.text,
-                )
-            blocks.append(block)
+        last_cacheable = max((i for i, seg in enumerate(segments) if seg.cacheable), default=None)
+        # Each group is (cacheable, texts); one group becomes one block.
+        groups: List[Tuple[bool, List[str]]] = []
+        for index, seg in enumerate(segments):
+            extends_run = seg.cacheable and index != last_cacheable and bool(groups) and groups[-1][0]
+            # The final cacheable segment never joins the preceding run.
+            if extends_run:
+                groups[-1][1].append(seg.text)
+            else:
+                groups.append((seg.cacheable, [seg.text]))
+
+        blocks: List[dict] = [{"type": "text", "text": "\n\n".join(texts)} for _, texts in groups]
+        eligible = [block for block, (cacheable, _) in zip(blocks, groups, strict=True) if cacheable]
+        for block in eligible[-MAX_CACHE_BLOCKS:]:
+            block["cache_control"] = {"type": "ephemeral"}
+        if len(eligible) > MAX_CACHE_BLOCKS:
+            self.logger.debug(
+                "AnthropicClient: max %d cache_control blocks; %d leading cacheable block(s) sent unmarked",
+                MAX_CACHE_BLOCKS,
+                len(eligible) - MAX_CACHE_BLOCKS,
+            )
         return blocks
 
     def _apply_cache_hints(

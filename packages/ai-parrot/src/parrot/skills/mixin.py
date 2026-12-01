@@ -18,7 +18,10 @@ import logging
 from contextvars import Token
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
-from .models import SkillCategory, SkillDefinition, Skill
+from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport
+from .parsers import resolve_skill_max_tokens
+from .resolver import SkillTurn, SkillTurnResolver
+from .routing import SkillRouter, SkillRoutingIndex
 from .store import SkillRegistry, create_skill_registry
 from .tenancy import (
     SkillView,
@@ -76,7 +79,11 @@ class SkillRegistryMixin:
     # Configuration — existing
     enable_skill_registry: bool = True
     skill_registry_expose_tools: bool = True
-    skill_registry_inject_context: bool = True
+    skill_max_tokens: Optional[int] = None
+    skill_trigger_cacheable: bool = False
+    skill_registry_inject_context: bool = False
+    skill_routing_threshold: float = 0.44
+    skill_embedding_model: Optional[Any] = None
     skill_registry_auto_extract: bool = False  # Expensive, opt-in
     skill_registry_max_context_skills: int = 3
     skill_registry_max_context_tokens: int = 1500
@@ -132,6 +139,10 @@ class SkillRegistryMixin:
     def _skill_logger(self) -> logging.Logger:
         return getattr(self, "logger", None) or logging.getLogger(__name__)
 
+    def _effective_skill_max_tokens(self) -> int:
+        """Resolve the agent override and deployment default."""
+        return resolve_skill_max_tokens(self.skill_max_tokens)
+
     def _resolve_tenant(self, explicit: Optional[str] = None, ctx: Optional["RequestContext"] = None) -> Optional[str]:
         """Resolve the skill tenant: explicit, ctx.kwargs["tenant"], bound ContextVar, instance default.
 
@@ -179,6 +190,92 @@ class SkillRegistryMixin:
             logger.warning("Unknown skill tenant %r; falling back to global skills", resolved)
         return global_view
 
+    def skill_load_report(self, tenant: Optional[str] = None) -> SkillLoadReport:
+        """Return loaded skills and all rejects relevant to the selected view."""
+        view = self.current_skill_view(tenant)
+        loaded = [skill.name for skill in view.list_skills()] if view is not None else []
+        rejected: List[SkillLoadReject] = []
+        global_registry = self.__dict__.get("_skill_file_registry")
+        if global_registry is not None:
+            rejected.extend(global_registry.rejects)
+
+        resolved = self._resolve_tenant(tenant)
+        tenant_registry = self.__dict__.get("_tenant_registries", {}).get(resolved)
+        if tenant_registry is not None:
+            rejected.extend(tenant_registry.rejects)
+
+        return SkillLoadReport(
+            max_tokens=self._effective_skill_max_tokens(),
+            loaded=loaded,
+            rejected=list(rejected),
+        )
+
+    async def _rebuild_skill_routing_indexes(self) -> None:
+        """Rebuild indexes from effective views, disabling routing on a failure."""
+        self.__dict__.pop("_skill_turn_resolver", None)
+        if not self.skill_registry_inject_context:
+            self.__dict__["_skill_routing_indexes"] = {}
+            return
+
+        registry = self.__dict__.get("_skill_registry")
+        global_view = self.__dict__.get("_global_view")
+        if registry is None or global_view is None:
+            self.__dict__["_skill_routing_indexes"] = {}
+            return
+
+        try:
+            indexes: Dict[Optional[str], SkillRoutingIndex] = {}
+            for tenant, view in [(None, global_view), *self.__dict__.get("_tenant_views", {}).items()]:
+                index = SkillRoutingIndex(registry.embed_text)
+                await index.rebuild(view.list_skills())
+                indexes[tenant] = index
+        except Exception as exc:  # noqa: BLE001 - routing is explicitly fail-open
+            self.__dict__["_skill_routing_indexes"] = {}
+            warned = self.__dict__.setdefault("_warned_flags", set())
+            if "skill_routing_unavailable" not in warned:
+                warned.add("skill_routing_unavailable")
+                self._skill_logger().warning("Skill routing disabled: %s", exc)
+            return
+
+        self.__dict__["_skill_routing_indexes"] = indexes
+
+    def _current_routing_index(self) -> Optional[SkillRoutingIndex]:
+        """Index of the current tenant; unknown tenants use the global one, as the view does."""
+        indexes = self.__dict__.get("_skill_routing_indexes", {})
+        index = indexes.get(self._resolve_tenant())
+        # An empty index is falsy (``__len__``), so test for None explicitly.
+        return indexes.get(None) if index is None else index
+
+    async def _resolve_skill_turn(self, question: str) -> SkillTurn:
+        """Resolve triggers and, when enabled, routing for one request."""
+        resolver = self.__dict__.get("_skill_turn_resolver")
+        if resolver is None:
+            router = None
+            registry = self.__dict__.get("_skill_registry")
+            indexes = self.__dict__.get("_skill_routing_indexes", {})
+            if (
+                self.skill_registry_inject_context
+                and registry is not None
+                and callable(getattr(registry, "embed_text", None))
+                and indexes
+            ):
+                router = SkillRouter(
+                    embed=registry.embed_text,
+                    index_provider=self._current_routing_index,
+                    registry_provider=lambda: self._current_store_registry(),
+                    max_skills=self.skill_registry_max_context_skills,
+                    max_tokens=self.skill_registry_max_context_tokens,
+                    threshold=self.skill_routing_threshold,
+                    logger=self._skill_logger(),
+                )
+            resolver = SkillTurnResolver(
+                view_provider=self.current_skill_view,
+                router=router,
+                logger=self._skill_logger(),
+            )
+            self.__dict__["_skill_turn_resolver"] = resolver
+        return await resolver.resolve(question)
+
     def _layer_tenant(self) -> Optional[str]:
         """Current tenant for the tenant prompt-layer conditions.
 
@@ -222,7 +319,11 @@ class SkillRegistryMixin:
                     tenant,
                     skills_dir / "learned",
                 )
-            reg = SkillFileRegistry(skills_dir=skills_dir, learned_dir=skills_dir / ".learned-disabled")
+            reg = SkillFileRegistry(
+                skills_dir=skills_dir,
+                learned_dir=skills_dir / ".learned-disabled",
+                max_tokens=self._effective_skill_max_tokens(),
+            )
             await reg.load()
             view = SkillView(self._skill_file_registry, reg, tenant=tenant, logger=logger)
             self._tenant_registries[tenant] = reg
@@ -258,7 +359,11 @@ class SkillRegistryMixin:
             reports = {}
             skills_dir = tenant_skills_dir(agent_root, tenant)
             if skills_dir.is_dir():
-                reg = SkillFileRegistry(skills_dir=skills_dir, learned_dir=skills_dir / ".learned-disabled")
+                reg = SkillFileRegistry(
+                    skills_dir=skills_dir,
+                    learned_dir=skills_dir / ".learned-disabled",
+                    max_tokens=self._effective_skill_max_tokens(),
+                )
                 await reg.load()
                 view = SkillView(self._skill_file_registry, reg, tenant=tenant, logger=logger)
                 self._tenant_registries[tenant] = reg
@@ -286,6 +391,7 @@ class SkillRegistryMixin:
                 registry = self._tenant_store_registries.pop(tenant)
                 await registry.cleanup()
             await self._configure_tenant_store_registries()
+        await self._rebuild_skill_routing_indexes()
 
     def _resolve_agents_dir(self) -> Optional[Path]:
         """Resolve the base AGENTS_DIR for skill persistence.
@@ -334,7 +440,7 @@ class SkillRegistryMixin:
             extraction_llm=getattr(self, "_llm", None),
         )
 
-        await self._skill_registry.configure()
+        await self._skill_registry.configure(embedding_model=self.skill_embedding_model)
 
         # Add tools
         if self.skill_registry_expose_tools:
@@ -379,7 +485,7 @@ class SkillRegistryMixin:
         if not self.tenant_based:
             return self._skill_registry
         resolved = self._resolve_tenant(tenant)
-        return self._tenant_store_registries.get(resolved, self._skill_registry)
+        return self.__dict__.get("_tenant_store_registries", {}).get(resolved, self._skill_registry)
 
     async def _configure_skill_file_registry(self) -> None:
         """Configure file-based skill registry and trigger middleware.
@@ -415,6 +521,7 @@ class SkillRegistryMixin:
             self._skill_file_registry = SkillFileRegistry(
                 skills_dir=skills_dir,
                 learned_dir=learned_dir,
+                max_tokens=self._effective_skill_max_tokens(),
             )
             await self._skill_file_registry.load()
 
@@ -456,6 +563,7 @@ class SkillRegistryMixin:
                 self._skill_file_registry = SkillFileRegistry(
                     skills_dir=_tmp,
                     learned_dir=_tmp / "learned",
+                    max_tokens=self._effective_skill_max_tokens(),
                 )
                 await self._skill_file_registry.load()
 
@@ -464,6 +572,7 @@ class SkillRegistryMixin:
             loader = SkillsDirectoryLoader(
                 paths=skill_paths,
                 logger=logger,
+                max_tokens=self._effective_skill_max_tokens(),
             )
             loaded = await loader.load_into(self._skill_file_registry)
             logger.info(
@@ -499,6 +608,7 @@ class SkillRegistryMixin:
             toolkit = SkillFileToolkit(
                 file_registry=self._skill_file_registry,
                 learned_dir=self._skill_file_registry.learned_dir,
+                on_saved=self._after_learned_skill_added,
                 **({"view_provider": self.current_skill_view} if self.tenant_based else {}),
             )
             skill_tools = toolkit.get_tools()
@@ -514,6 +624,8 @@ class SkillRegistryMixin:
                 else:
                     self._tools = list(self._tools) + skill_tools
             logger.debug("SkillFileToolkit registered (%d tools)", len(skill_tools))
+
+        await self._rebuild_skill_routing_indexes()
 
     def _install_skill_prompt_layers(self) -> None:
         """Install (replace-by-name) the ``<available_skills>`` layers for the global and tenant views.
@@ -649,18 +761,24 @@ category: {category}
 
         # Validate via parser
         try:
-            skill = parse_skill_file(file_path)
+            skill = parse_skill_file(file_path, max_tokens=self._effective_skill_max_tokens())
         except Exception as exc:
-            logger.error("Failed to validate learned skill '%s': %s", name, exc)
+            reject = self._skill_file_registry.reject_file(file_path, name, exc)
+            logger.warning("Skill rejected: %s: %s (%s)", reject.name, reject.reason, reject.detail)
             file_path.unlink(missing_ok=True)
             return None
 
         # Hot-add to registry
         self._skill_file_registry.add(skill)
-        self._recompose_skill_views()
-        self._install_skill_prompt_layers()
+        await self._after_learned_skill_added()
         logger.info("Learned skill '%s' saved and hot-added", name)
         return skill
+
+    async def _after_learned_skill_added(self) -> None:
+        """Refresh views, prompt layers and routing indexes after a hot-added skill."""
+        self._recompose_skill_views()
+        self._install_skill_prompt_layers()
+        await self._rebuild_skill_routing_indexes()
 
     async def _add_skill_tools(self) -> None:
         """Add skill tools to agent.

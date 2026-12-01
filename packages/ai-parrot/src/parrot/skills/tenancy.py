@@ -7,10 +7,11 @@ read-only :class:`SkillView` overlay of a tenant registry over the global one.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Final, List, NamedTuple, Optional
+from typing import Dict, Final, List, NamedTuple, Optional, Iterator
 
 from parrot.observability.context import current_tenant
 from parrot.utils.paths import secure_path, validate_path_segment
@@ -150,6 +151,21 @@ def exit_active_skill_scope(token: ActiveSkillScope) -> None:
     """Restore the skills captured by :func:`enter_active_skill_scope`."""
     _turn_skill.reset(token.turn)
     _active_skill.reset(token.active)
+
+
+@contextmanager
+def isolated_skill_scope() -> Iterator[None]:
+    """Hide the request's active skill from an internal LLM call, then restore it.
+
+    A nested ``invoke()``/``ask()`` builds its own system prompt, which would
+    otherwise consume the skill before the user's request gets it.
+    """
+    scope = enter_active_skill_scope()
+    set_active_skill(None)
+    try:
+        yield
+    finally:
+        exit_active_skill_scope(scope)
 
 
 @dataclass(frozen=True)

@@ -63,6 +63,7 @@ from ..bots.prompts.domain_layers import (
 )
 from parrot_tools.whatif import WhatIfTool, WHATIF_SYSTEM_PROMPT
 from parrot_tools.prophetforecast import ProphetForecastTool
+from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_scope
 
 # FEAT-197: InfographicRenderResult is imported lazily inside the method
 # to avoid circular imports at module load time.
@@ -1540,12 +1541,19 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         _memory_scope_token = bind_memory_scope(_memory_scope)
         _memory_exposure_token = bind_memory_exposure(None)
         _memory_context_exposure_token = None
+        _tenant_token = None
+        _skill_scope = enter_active_skill_scope()
 
         # Use default temperature of 0 if not specified
         if "temperature" not in kwargs:
             kwargs["temperature"] = 0.0
 
         try:
+            # Bound inside the try: an invalid tenant id raises, and the
+            # request ContextVars above must still be reset by ``finally``.
+            _enter = getattr(self, "_enter_skill_tenant", None)
+            if _enter is not None:
+                _tenant_token = _enter(kwargs.get("tenant"), ctx)
             a2ui_component = kwargs.pop("a2ui_component", None)
 
             # Get conversation history (no vector search for PandasAgent)
@@ -1601,6 +1609,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         ctx.output_mode = _resolved_mode
 
             component_hint = get_component_hint(ctx) or a2ui_component
+            # After output-mode routing: its internal LLM call must not take the /trigger skill.
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
 
             # Apply agent-level default (e.g. output_mode=TEXT in constructor)
             # when neither the caller nor the router resolved a specific mode.
@@ -1660,42 +1670,54 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 vector_context=vector_context,
                 metadata=vector_metadata,
                 user_context=user_context,
+                memory_context=_routed_skill_context or None,
                 tools_enabled=use_tools,
                 **kwargs,
             )
             # Handle output mode in system prompt
             if output_mode != OutputMode.DEFAULT:
                 _mode = output_mode if isinstance(output_mode, str) else getattr(output_mode, "value", "default")
-                system_prompt += OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
+                system_prompt = self._with_prompt_addition(
+                    system_prompt, OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
+                )
                 # Get the Output Mode Prompt
                 # For TABLE output, do NOT append GridJS system prompt (it conflicts with structured output).
                 if output_mode != OutputMode.TABLE:
                     if system_prompt_addon := self.formatter.get_system_prompt(output_mode):
-                        system_prompt += system_prompt_addon
+                        system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addon)
 
                 if output_mode == OutputMode.A2UI and component_hint:
-                    system_prompt += build_component_prompt(component_hint)
+                    system_prompt = self._with_prompt_addition(system_prompt, build_component_prompt(component_hint))
 
                 if output_mode == OutputMode.MSTEAMS:
-                    system_prompt += (
-                        "\nIMPORTANT: For MS Teams output:\n"
-                        "1. Do NOT include markdown tables in your textual explanation.\n"
-                        "2. Provide only a clear textual summary and analysis.\n"
-                        "3. The data table will be displayed separately."
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nIMPORTANT: For MS Teams output:\n"
+                            "1. Do NOT include markdown tables in your textual explanation.\n"
+                            "2. Provide only a clear textual summary and analysis.\n"
+                            "3. The data table will be displayed separately."
+                        ),
                     )
                 elif output_mode == OutputMode.TEXT:
-                    system_prompt += (
-                        "\nPLAIN TEXT RULES:\n"
-                        "- Do NOT use markdown tables (| col | col |), headers (#), "
-                        "bold (**text**), or any markdown formatting.\n"
-                        "- Present tabular facts as 'Label: value' lines, one per line.\n"
-                        "- Use short sentences and paragraphs.\n"
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nPLAIN TEXT RULES:\n"
+                            "- Do NOT use markdown tables (| col | col |), headers (#), "
+                            "bold (**text**), or any markdown formatting.\n"
+                            "- Present tabular facts as 'Label: value' lines, one per line.\n"
+                            "- Use short sentences and paragraphs.\n"
+                        ),
                     )
                 else:
-                    system_prompt += (
-                        "\nMARKDOWN FORMATTING RULES:\n"
-                        "- If you include a markdown table in your response, you MUST precede it with TWO blank lines (\\n\\n).\n"
-                        "- Do not attach tables directly to the previous paragraph.\n"
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nMARKDOWN FORMATTING RULES:\n"
+                            "- If you include a markdown table in your response, you MUST precede it with TWO blank lines (\\n\\n).\n"
+                            "- Do not attach tables directly to the previous paragraph.\n"
+                        ),
                     )
 
             # Configure LLM if needed
@@ -1712,7 +1734,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # any concurrent ask() on the same client.
             async with self._llm as client:
                 llm_kwargs = {
-                    "prompt": question,
+                    "prompt": _skill_question,
                     "system_prompt": system_prompt,
                     "model": kwargs.get("model", self._llm_model),
                     "temperature": kwargs.get("temperature", 0.0),
@@ -1788,7 +1810,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     if isinstance(output_type, type) and issubclass(output_type, BaseModel):
                         addendum = self._build_fast_path_json_addendum(output_type)
                         if addendum:
-                            llm_kwargs["system_prompt"] += addendum
+                            llm_kwargs["system_prompt"] = self._with_prompt_addition(
+                                llm_kwargs["system_prompt"], addendum
+                            )
 
                 # Call the LLM
                 response: AIMessage = await client.ask(**llm_kwargs)
@@ -2447,6 +2471,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # Return error response
             raise
         finally:
+            _exit = getattr(self, "_exit_skill_tenant", None)
+            if _exit is not None and _tenant_token is not None:
+                _exit(_tenant_token)
+            exit_active_skill_scope(_skill_scope)
             if _memory_context_exposure_token is not None:
                 # PandasAgent never binds a tool-event capture, so nothing else would release the exposure committed
                 # by _prepare_agent_memory; discard it so the manager registry does not grow per invocation.
