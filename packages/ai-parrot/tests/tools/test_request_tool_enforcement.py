@@ -22,7 +22,6 @@ from parrot.clients.base import AbstractClient
 from parrot.tools.abstract import AbstractTool, ToolResult
 from parrot.tools.manager import ToolDefinition, ToolManager
 
-
 class _RecordingTool(AbstractTool):
     """Small AbstractTool that records body executions."""
 
