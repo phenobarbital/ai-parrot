@@ -26,7 +26,14 @@ title: "Capabilities of an AI Parrot Analytical Agent (PandasAgent)"
 6. [Working Memory Toolkit](#6-working-memory-toolkit)
 7. [WhatIf Toolkit](#7-whatif-toolkit)
 8. [Local Knowledge Base with FAISS](#8-local-knowledge-base-with-faiss)
-9. [Overview of capabilities and potential](#9-overview-of-capabilities-and-potential)
+9. [Dataset router, request-only tools and latency (FEAT-931)](#9-dataset-router-request-only-tools-and-latency-feat-931)
+   - [Dataset router (opt-in)](#dataset-router-opt-in)
+   - [Supported providers and enforcement](#supported-providers-and-enforcement)
+   - [Streaming](#streaming)
+   - [DatasetManager default tool surface](#datasetmanager-default-tool-surface)
+   - [Gemini 3.7 / 3.8 Flash structured output](#gemini-37--38-flash-structured-output)
+   - [AgentTalk session REPL scoping](#agenttalk-session-repl-scoping)
+10. [Overview of capabilities and potential](#10-overview-of-capabilities-and-potential)
 
 ---
 
@@ -593,7 +600,89 @@ in a consistent manner.
 
 ---
 
-## 9. Overview of capabilities and potential
+## 9. Dataset router, request-only tools and latency (FEAT-931)
+
+Opt-in feature of `parrot.bots.data.PandasAgent` that keeps the heavy data tool bundle out of turns that do not need it.
+The spec reports 27–40 s time-to-first-token on Gemini 3.7/3.8 Flash for tool-bearing structured requests, a
+~3 s fast path for conversational turns, and a default `DatasetManager` tool list trimmed from 34 to 21 tools.
+
+### Dataset router (opt-in)
+
+| Setting | Kwarg / class attribute | Default | Meaning |
+|---|---|---|---|
+| `dataset_router` | `PandasAgent(dataset_router=...)` / `PandasAgent.dataset_router` | `False` | Hold the Python REPL, Prophet and ToJson tools in a deferred set instead of registering them. |
+| `dataset_router_model` | `dataset_router_model=` / class attribute | `None` | Model for the Tier 1 router call; `None` falls back to the client's lightweight model. |
+| `dataset_router_timeout` | `dataset_router_timeout=` / class attribute | `3.0` | Seconds before the Tier 1 call fails open. |
+
+Each turn is classified into a `DataToolRoute`, decided as a `DataRouteDecision(route, reason)`:
+
+| Route | What the model receives |
+|---|---|
+| `conversational` | No tools; a bounded one-line dataset catalog summary is added to the prompt. |
+| `non_data_tools` | Non-data tools only (glossary, skills, memory); no REPL, Prophet, ToJson or DatasetManager tools. |
+| `data_analysis` | The full data bundle, delivered as request-only tools. |
+
+**Tier 0** is a deterministic check (`_is_conversational_query`): greetings and introductions with no analytical term
+are `conversational` without any LLM call. **Tier 1** is a short routed LLM call (`_route_data_tools`) using the last
+turns of history; follow-ups and any doubt resolve to `data_analysis`. The router **fails open**: a timeout or error
+yields `data_analysis`, never a lost answer.
+
+Precedence (identical for `ask()` and `ask_stream()`):
+
+1. The effective client (including a per-call `llm` override) must support enforced request tools, else `ValueError`.
+2. A caller's `use_tools=False` always wins: no classification, no tools, structured output preserved.
+3. With tools allowed, an explicit structured output or a visual/tabular output mode forces `data_analysis`; otherwise classify.
+4. Explicit `structured_output` and `return_structured=False` are preserved.
+
+Opt in generically (any `PandasAgent` subclass): `class MyAgent(PandasAgent): dataset_router = True`.
+
+### Supported providers and enforcement
+
+Initial support is Google only. `AbstractClient.supports_enforced_request_tools` defaults to `False`;
+`GoogleGenAIClient` sets it to `True`. With `dataset_router=True` and any other client (OpenAI, Anthropic, ...),
+`PandasAgent` raises a `ValueError` before any classifier or provider call, even when `use_tools=False`:
+*"dataset_router=True requires an LLM client with enforced request tools ... Use a Google client or set dataset_router=False."*
+
+Request-only tools are never registered persistently. The client binds them in a client-owned `ContextVar` for the
+call and dispatches them through `ToolManager.execute_tool(..., request_tools=...)`, so observer, TOOL_CALL
+guardrails, grants, permissions and output redaction run exactly as for registered tools. A denial prevents the
+callable from running, and nested calls restore the outer mapping.
+
+### Streaming
+
+`ask_stream()` routes exactly like `ask()`. `BaseBot._prepare_stream_request` is a no-op hook returning a
+`RequestToolPreparation` for other bots; `PandasAgent` overrides it with the same preparation helper its `ask()` uses.
+Chunks, history persistence, guardrails and budget handling are unchanged, and a caller's `use_tools=False` wins.
+
+### DatasetManager default tool surface
+
+Thirteen programmatic, admin or deprecated tools are hidden from the LLM by default (still callable from Python):
+`add_airtable_source`, `add_deltatable_source`, `add_iceberg_source`, `add_mongo_source`, `add_smartsheet_source`,
+`add_table_source`, `create_deltatable_from_parquet`, `create_iceberg_from_dataframe`, `get_active_dataframes_lazy`,
+`get_datasets_summary`, `load_data`, `materialize`, `set_filters`.
+Migration opt-in: `DatasetManager(expose_admin_tools=True)` restores them. The Python API is unchanged.
+
+### Gemini 3.7 / 3.8 Flash structured output
+
+- `gemini-3.7-flash` and `gemini-3.8-flash` are not in `_default_combined_call_prefixes`, so tools and a server-side
+  `response_schema` are no longer combined for them.
+- They are listed in `_default_prompt_schema_prefixes`: the call uses `response_mime_type="application/json"` plus a
+  schema instruction in the prompt instead of a server-side schema.
+- Override per instance with `GoogleGenAIClient(combined_call_prefixes=...)` and `GoogleGenAIClient(prompt_schema_prefixes=...)`;
+  `prompt_schema_prefixes=()` disables the gate, which reverts to the previous behaviour.
+- The default reformat model is `gemini-3.6-flash`.
+- `invoke()` executes returned function calls through `ToolManager` first (a bounded tool loop) and only then parses or
+  reformats, so an unexecuted function-call response is never fed to the structured phase.
+
+### AgentTalk session REPL scoping
+
+For router-enabled agents, AgentTalk does not swap the per-user session `PythonPandasTool` clone into the agent's
+persistent `ToolManager`. The clone is bound to the request through `PandasAgent.session_data_tool_scope()` and
+restored when the turn scope closes, so concurrent sessions never see each other's REPL.
+
+---
+
+## 10. Overview of capabilities and potential
 
 A PandasAgent-style agent with the full AI-Parrot stack integrated behaves like an
 **autonomous data analyst with memory**, operating on sensitive data without
