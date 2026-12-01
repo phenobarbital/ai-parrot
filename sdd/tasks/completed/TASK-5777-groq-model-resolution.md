@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-896 — GroqClient fixes: streaming tool loop and default model
 **Spec**: `sdd/specs/groq-client-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -173,4 +173,24 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude Opus 5.5 (via /sdd-fix, fork for fixgroup:5d7789463a44)
+**Date**: 2026-12-01
+**Commit**: `321c43ecb8` (feat(groq-client-fixes): TASK-5777 — Groq model resolution)
+
+- `ask()`, `ask_stream()`, `summarize_text()`: `model: Optional[Union[GroqModel, str]] = None` and
+  `model = self._resolve_model(model)` (explicit > `self.model` > `_default_model`). Docstrings say so.
+- Class attribute `model: Optional[str] = None` (was `GroqModel.LLAMA_3_3_70B_VERSATILE`), with a comment.
+- New `tests/unit/test_groq_default_model.py` (6 tests: default, configured, explicit enum, explicit None,
+  ask_stream + summarize_text, class attribute).
+- `tests/test_groq_client.py` repaired: `get_client` + `_ensure_client()` injection, real-int usage mocks, explicit
+  `delta.tool_calls = None` / `finish_reason`; `test_groq_ask` now runs the real `AIMessageFactory.from_groq`
+  (a `model_dump()` dict) instead of patching it, and `test_groq_ask_stream` separates text chunks from the final
+  `AIMessage` (joining them raised `TypeError`).
+
+**Validation** (`PYTHONPATH=packages/ai-parrot-client-groq/src:packages/ai-parrot/src`, from the worktree root):
+`pytest test_groq_default_model.py test_groq_client.py test_groq_multiround_usage.py` → 12 passed.
+`ruff check` on the 3 files: only the pre-existing `B904` at `client.py` `invoke()` (`raise self._handle_invoke_error(exc)`),
+present on origin/dev too. `client.py` was not black-clean before this task and was not reformatted; both test
+files are black-clean.
+
+**Deviations**: none.

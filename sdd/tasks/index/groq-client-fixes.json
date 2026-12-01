@@ -39,7 +39,7 @@
       "feature_id": "FEAT-896",
       "feature": "groq-client-fixes",
       "spec": "sdd/specs/groq-client-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": "claude-code:sdd-fix",
       "priority": "high",
       "effort": "S",
@@ -47,8 +47,10 @@
       "parallel": false,
       "parallelism_notes": "shares groq/client.py with TASK-5778; serialized",
       "discovered_from": "issue:9e15f2e959fe",
-      "file": "sdd/tasks/active/TASK-5777-groq-model-resolution.md",
-      "started_at": "2026-12-01T01:46:39+00:00"
+      "file": "sdd/tasks/completed/TASK-5777-groq-model-resolution.md",
+      "started_at": "2026-12-01T01:46:39+00:00",
+      "completed_at": "2026-12-01T01:48:48+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5778",
