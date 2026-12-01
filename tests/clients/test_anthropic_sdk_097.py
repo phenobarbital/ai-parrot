@@ -147,7 +147,7 @@ class TestCapacityErrorDetection097:
 @pytest.mark.asyncio
 async def test_anthropic_betas_param_passthrough():
     """`context_1m=True` should add ``betas=['context-1m-2025-08-07']`` to
-    the kwargs sent to ``client.messages.create``.
+    the kwargs sent to ``client.beta.messages.create``.
 
     The test is fully mocked so it neither talks to the network nor depends on
     a configured ANTHROPIC_API_KEY.
@@ -163,8 +163,8 @@ async def test_anthropic_betas_param_passthrough():
     mock_response.id = "msg_123"
 
     fake_async_client = MagicMock()
-    fake_async_client.messages = MagicMock()
-    fake_async_client.messages.create = AsyncMock(return_value=mock_response)
+    fake_async_client.beta.messages = MagicMock()
+    fake_async_client.beta.messages.create = AsyncMock(return_value=mock_response)
 
     # Build a real AnthropicClient but inject the fake SDK client via the
     # base class' per-loop cache.
@@ -182,10 +182,10 @@ async def test_anthropic_betas_param_passthrough():
             # assert that the SDK call carried the betas header.
             pass
 
-    assert fake_async_client.messages.create.await_count >= 1
-    call_kwargs = fake_async_client.messages.create.await_args.kwargs
+    assert fake_async_client.beta.messages.create.await_count >= 1
+    call_kwargs = fake_async_client.beta.messages.create.await_args.kwargs
     assert "betas" in call_kwargs, (
-        "context_1m=True must forward `betas` to messages.create; " f"observed kwargs: {sorted(call_kwargs)}"
+        "context_1m=True must forward `betas` to beta.messages.create; " f"observed kwargs: {sorted(call_kwargs)}"
     )
     assert call_kwargs["betas"] == ["context-1m-2025-08-07"]
 

@@ -20,7 +20,7 @@ from parrot.clients.base import AbstractClient
 
 CLIENT_SPECS = [
     ("parrot.clients.google.client", "GoogleGenAIClient", "gemini-3.1-flash-lite"),
-    ("parrot.clients.anthropic.client", "AnthropicClient", "claude-sonnet-4.5"),
+    ("parrot.clients.anthropic.client", "AnthropicClient", "claude-sonnet-4-5"),
     ("parrot.clients.openai.client", "OpenAIClient", "gpt-5-nano"),
 ]
 

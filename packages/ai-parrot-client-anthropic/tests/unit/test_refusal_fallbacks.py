@@ -221,3 +221,47 @@ def test_fallback_details_reads_real_sdk_blocks() -> None:
     assert AnthropicClient._fallback_details(SimpleNamespace(content=[block])) == expected
     assert AnthropicClient._fallback_details({"content": [block.model_dump()]}) == expected
     assert AnthropicClient._fallback_details({"content": [block.model_dump(by_alias=True)]}) == expected
+
+
+def test_replayed_fallback_blocks_use_the_wire_key() -> None:
+    """A dumped fallback block is echoed with ``from``; other blocks are untouched."""
+    block = BetaFallbackBlock.model_validate(
+        {
+            "type": "fallback",
+            "from": {"model": "claude-fable-5-2"},
+            "to": {"model": "claude-opus-5"},
+            "trigger": {"type": "refusal"},
+        }
+    )
+    text = {"type": "text", "text": "Answer"}
+
+    replayed = AnthropicClient._replayable_content([block.model_dump(), text])
+
+    assert replayed[0]["from"] == {"model": "claude-fable-5-2"}
+    assert "from_" not in replayed[0]
+    assert replayed[1] is text
+
+
+@pytest.mark.asyncio
+async def test_dispatch_leaves_the_caller_payload_undecorated() -> None:
+    """A retry with an ineligible model must not inherit fallbacks or their beta flag."""
+    client = AnthropicClient(api_key="test-key", refusal_fallbacks="default")
+    beta = SimpleNamespace(create=AsyncMock())
+    stable = SimpleNamespace(create=AsyncMock())
+    _bind_sdk(client, SimpleNamespace(messages=stable, beta=SimpleNamespace(messages=beta)))
+    await client._ensure_client()
+    payload = {"model": "claude-fable-5-2", "messages": []}
+
+    await client._sdk_create(payload)
+    payload["model"] = "claude-sonnet-4-5"
+    await client._sdk_create(payload)
+
+    assert payload == {"model": "claude-sonnet-4-5", "messages": []}
+    stable.create.assert_awaited_once_with(model="claude-sonnet-4-5", messages=[])
+
+
+def test_refusal_fallbacks_rejects_a_bare_model_and_ignores_empty() -> None:
+    """A string other than ``default`` is an error; an empty sequence disables the option."""
+    with pytest.raises(ValueError, match="refusal_fallbacks"):
+        AnthropicClient(api_key="test-key", refusal_fallbacks="claude-opus-5")
+    assert AnthropicClient(api_key="test-key", refusal_fallbacks=[])._refusal_fallbacks is None

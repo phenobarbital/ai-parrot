@@ -132,6 +132,7 @@ class AnthropicClient(AbstractClient):
     # to stream for large budgets — a separate change.
     _default_max_tokens: int = 21333
     REFUSAL_FALLBACK_BETA: str = "server-side-fallback-2026-07-01"
+    _refusal_fallbacks: Union[str, List[str], None] = None
     REFUSAL_FALLBACK_MODEL_PREFIXES: tuple = (
         "claude-fable-5",
         "claude-mythos-5",
@@ -250,12 +251,12 @@ class AnthropicClient(AbstractClient):
             self.base_headers["x-api-key"] = self.api_key
         super().__init__(**kwargs)
 
-        if refusal_fallbacks == "default":
-            self._refusal_fallbacks: Union[str, List[str], None] = "default"
-        elif refusal_fallbacks is None:
-            self._refusal_fallbacks = None
+        if refusal_fallbacks is None or refusal_fallbacks == "default":
+            self._refusal_fallbacks = refusal_fallbacks
+        elif isinstance(refusal_fallbacks, str):
+            raise ValueError(f'refusal_fallbacks must be "default" or a sequence of models, got {refusal_fallbacks!r}')
         else:
-            self._refusal_fallbacks = [self._model_str(model) for model in refusal_fallbacks]
+            self._refusal_fallbacks = [self._model_str(model) for model in refusal_fallbacks] or None
 
         if self._refusal_fallbacks is not None and self._backend_name != "direct":
             self.logger.warning(
@@ -458,22 +459,38 @@ class AnthropicClient(AbstractClient):
         else:
             payload["fallbacks"] = [{"model": model} for model in self._refusal_fallbacks]
 
-        betas = payload.setdefault("betas", [])
+        betas = payload.get("betas", [])
         if self.REFUSAL_FALLBACK_BETA not in betas:
-            betas.append(self.REFUSAL_FALLBACK_BETA)
+            payload["betas"] = [*betas, self.REFUSAL_FALLBACK_BETA]
         return payload
 
     async def _sdk_create(self, payload: dict) -> Any:
         """Sanitize and dispatch a non-streaming Messages request."""
+        if self._refusal_fallbacks is not None:
+            payload = dict(payload)
         payload = self._apply_refusal_fallbacks(payload)
         payload = self._sanitize_payload_for_model(payload)
         return await self._messages_resource(payload).create(**payload)
 
     def _sdk_stream(self, payload: dict) -> Any:
         """Sanitize and return the selected SDK streaming context manager."""
+        if self._refusal_fallbacks is not None:
+            payload = dict(payload)
         payload = self._apply_refusal_fallbacks(payload)
         payload = self._sanitize_payload_for_model(payload)
         return self._messages_resource(payload).stream(**payload)
+
+    @staticmethod
+    def _replayable_content(content: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Restore the wire key ``from`` on dumped fallback blocks before they are replayed."""
+        return [
+            (
+                {("from" if key == "from_" else key): value for key, value in block.items()}
+                if block.get("type") == "fallback"
+                else block
+            )
+            for block in content
+        ]
 
     @staticmethod
     def _fallback_details(response: Any) -> Optional[Dict[str, str]]:
@@ -799,6 +816,7 @@ class AnthropicClient(AbstractClient):
                     raise
             # Convert Message object to dict for compatibility
             result = response.model_dump()
+            result["content"] = self._replayable_content(result.get("content", []))
             _lc_round_number += 1
             _lc_round_duration_ms = (_lc_time.perf_counter() - _lc_round_t0) * 1000
 
@@ -1018,6 +1036,7 @@ class AnthropicClient(AbstractClient):
         while True:
             response = await self._sdk_create(payload)
             result = response.model_dump()
+            result["content"] = self._replayable_content(result.get("content", []))
 
             if result.get("stop_reason") == "tool_use":
                 tool_results = []
@@ -1225,7 +1244,7 @@ class AnthropicClient(AbstractClient):
 
                         if stop_reason == "tool_use" and use_tools:
                             # Extract tool-use blocks from the final message
-                            result_content = final_message.model_dump().get("content", [])
+                            result_content = self._replayable_content(final_message.model_dump().get("content", []))
                             tool_results = []
 
                             for content_block in result_content:
