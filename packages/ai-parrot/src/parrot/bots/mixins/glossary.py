@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import Any, AsyncIterator, List, Optional, Union
 
 from parrot.bots.prompts.segments import CacheableSegment
-from parrot.knowledge.wiki.glossary.locations import layer_dirs
+from parrot.knowledge.wiki.glossary.gaps import jargon_candidates
+from parrot.knowledge.wiki.glossary.locations import DB_NAME, layer_dirs
 from parrot.knowledge.wiki.glossary.models import GlossaryBudget
+from parrot.knowledge.wiki.glossary.service import GlossaryService
+from parrot.knowledge.wiki.glossary.toolkit import GlossaryToolkit
 from parrot.knowledge.wiki.glossary.view import GlossaryView
 from parrot.utils.helpers import _current_ctx
-from parrot.utils.tenancy import resolve_request_tenant
+from parrot.utils.tenancy import current_request_tenant, resolve_request_tenant
 
 _glossary_block: ContextVar[Optional[str]] = ContextVar("parrot_glossary_block", default=None)
 
@@ -134,6 +137,16 @@ class GlossaryMixin:
             if view is None:
                 return self._bind_glossary(None)
             matches = await asyncio.to_thread(view.resolve, question)
+            if view.bank.get("entries"):
+                try:
+                    self._add_glossary_tools()
+                except Exception:  # noqa: BLE001 — tool registration must not fail the request
+                    self.logger.debug("glossary tool registration skipped", exc_info=True)
+            if self.glossary_record_gaps:
+                consumed = [tuple(match["span"]) for match in matches]
+                candidates = jargon_candidates(question, consumed)
+                if candidates:
+                    self._schedule_gap_recording(resolved, candidates)
             if not matches:
                 return self._bind_glossary(None)
             block = view.render(matches, self.glossary_budget)
@@ -141,6 +154,71 @@ class GlossaryMixin:
         except Exception:  # noqa: BLE001 — the glossary must never fail a request
             self.logger.warning("glossary injection skipped", exc_info=True)
             return self._bind_glossary(None)
+
+    def _glossary_request_view(self) -> Optional[GlossaryView]:
+        """Return the view for the tenant bound by the current request."""
+        tenant: Optional[str] = None
+        if self.glossary_tenant_based:
+            request_tenant = current_request_tenant()
+            default = request_tenant if request_tenant is not None else (
+                getattr(self, "_tenant_id", None) or getattr(self, "tenant_id", None)
+            )
+            try:
+                tenant = resolve_request_tenant(None, None, default)
+            except ValueError:
+                tenant = None
+        return self._glossary_view(tenant)
+
+    def _add_glossary_tools(self) -> None:
+        """Register the glossary toolkit's tools once per instance."""
+        if self.__dict__.get("_glossary_tools_added"):
+            return
+
+        toolkit = GlossaryToolkit(self._glossary_request_view)
+        tools = toolkit.get_tools()
+        tool_manager = getattr(self, "tool_manager", None)
+        if tool_manager and hasattr(tool_manager, "register_tool"):
+            for tool in tools:
+                tool_manager.register_tool(tool)
+        elif hasattr(self, "_tools"):
+            self._tools = getattr(self, "_tools", []) + tools
+        self.__dict__["_glossary_tools_added"] = True
+
+    def _schedule_gap_recording(self, tenant: Optional[str], tokens: list[str]) -> None:
+        """Start a background gap-recording task for the first existing shared plane."""
+        agents_dir = self._glossary_agents_dir()
+        if agents_dir is None:
+            return
+
+        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
+        try:
+            layers = layer_dirs(agents_dir, agent_id, tenant)
+        except ValueError:
+            return
+
+        plane_dir = next(
+            (
+                directory
+                for layer, directory in layers
+                if layer in {"shared_tenant", "shared"} and (directory / DB_NAME).is_file()
+            ),
+            None,
+        )
+        if plane_dir is None:
+            return
+
+        task = asyncio.create_task(self._record_glossary_gaps(plane_dir, tokens))
+        tasks = self.__dict__.setdefault("_glossary_gap_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _record_glossary_gaps(self, plane_dir: Path, tokens: list[str]) -> None:
+        """Record gap candidates without allowing failures to escape the request."""
+        try:
+            service = GlossaryService.from_dir(plane_dir, layer="shared", read_only=False)
+            await service.record_gaps(tokens)
+        except Exception:  # noqa: BLE001 — gap recording is best effort
+            self.logger.debug("glossary gap recording failed", exc_info=True)
 
     def _exit_glossary(self, token: Optional[Token]) -> None:
         """Undo :meth:`_enter_glossary`.

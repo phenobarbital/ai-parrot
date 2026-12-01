@@ -1,0 +1,82 @@
+"""Tests for GlossaryToolkit and bot-side gap recording (FEAT-917, TASK-5797)."""
+
+import asyncio
+import logging
+
+import pytest
+
+from parrot.bots.mixins.glossary import GlossaryMixin
+from parrot.knowledge.wiki.glossary.models import GlossaryTerm
+from parrot.knowledge.wiki.glossary.service import GlossaryService
+from parrot.knowledge.wiki.glossary.toolkit import GlossaryToolkit
+from parrot.knowledge.wiki.glossary.view import GlossaryView
+
+
+class _ToolManager:
+    def __init__(self):
+        self.tools = []
+
+    def register_tool(self, tool):
+        self.tools.append(tool)
+
+
+class FakeBase:
+    name = "bot1"
+
+    def __init__(self, agents_dir):
+        self._agents_dir = agents_dir
+        self.logger = logging.getLogger("fake")
+        self.tool_manager = _ToolManager()
+
+    async def create_system_prompt(self, *args, **kwargs):
+        return "BASE"
+
+    async def ask(self, question, **kwargs):
+        return await self.create_system_prompt()
+
+
+class Bot(GlossaryMixin, FakeBase):
+    pass
+
+
+@pytest.fixture
+async def shared(tmp_path):
+    service = GlossaryService.from_dir(tmp_path / "_glossary", layer="shared", read_only=False)
+    await service.add_term(
+        GlossaryTerm(name="Sábana", definition="Weekly report.", body="Consolidated by store.", aliases=["sheet"])
+    )
+    return tmp_path, service
+
+
+@pytest.mark.parametrize("ref", ["term:sabana", "Sábana", "sheet"])
+async def test_define_term_reads_body_for_id_name_and_alias(shared, ref):
+    _, service = shared
+    view = GlossaryView([("shared", service.plane_dir)], refresh_seconds=0)
+    output = await GlossaryToolkit(lambda: view).define_term(ref)
+    assert "Sábana (term:sabana)" in output
+    assert "Aliases: sheet" in output
+    assert "Meaning: Weekly report." in output
+    assert "Consolidated by store." in output
+
+    unknown = await GlossaryToolkit(lambda: view).define_term("nope")
+    assert unknown == "Unknown term: nope"
+
+
+async def test_tool_registered_once_and_gap_recorded(shared):
+    agents, service = shared
+    bot = Bot(agents)
+
+    await bot.ask("send la sabana to TROC")
+    await bot.ask("la sabana again")
+
+    assert [tool.name for tool in bot.tool_manager.tools].count("define_term") == 1
+    await asyncio.gather(*bot.__dict__.get("_glossary_gap_tasks", set()))
+    assert [gap.token for gap in await service.list_gaps()] == ["TROC"]
+
+
+async def test_no_shared_plane_no_gap(tmp_path):
+    bot = Bot(tmp_path)
+
+    await bot.ask("ask TROC")
+
+    assert not (tmp_path / "_glossary").exists()
