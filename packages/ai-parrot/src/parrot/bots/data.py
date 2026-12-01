@@ -189,7 +189,8 @@ class PandasAgentResponse(BaseModel):
             "(e.g. 'result_df'). ALWAYS set this when your code produced a "
             "result DataFrame this turn, regardless of its size — the system "
             "retrieves the full DataFrame from memory automatically. Only "
-            "declare variables your executed code actually created."
+            "declare variables your executed code actually created. "
+            "Use JSON null (not the string 'None' or 'null') when no variable applies."
         ),
     )
     data_variables: Optional[List[str]] = Field(
@@ -198,13 +199,47 @@ class PandasAgentResponse(BaseModel):
             "List of variable names holding result DataFrames when the response "
             "involves multiple datasets. Each variable is resolved and included "
             "as a separate entry in the response data. Use this instead of "
-            "'data_variable' when 2 or more datasets are involved."
+            "'data_variable' when 2 or more datasets are involved. "
+            "Use JSON null when no variables apply; omit null entries from the list."
         ),
     )
     code: Optional[Union[str, Dict[str, Any]]] = Field(
         default=None,
         description="The Python code used for analysis OR the Code generated under request (e.g. JSON definition for a Altair/Vega Chart).",
     )
+
+    @field_validator("data_variable", mode="before")
+    @classmethod
+    def normalize_data_variable(cls, value: Any) -> Any:
+        """Normalize textual nulls without changing actual variable references.
+
+        Args:
+            value: Raw variable reference from the structured response.
+
+        Returns:
+            None for empty or textual null values, otherwise the original value.
+        """
+        if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
+            return None
+        return value
+
+    @field_validator("data_variables", mode="before")
+    @classmethod
+    def normalize_data_variables(cls, value: Any) -> Any:
+        """Remove null references while preserving order and type validation.
+
+        Args:
+            value: Raw variable list from the structured response.
+
+        Returns:
+            References without null entries, or None when none remain.
+            Unsupported input types pass through to Pydantic validation.
+        """
+        value = cls.normalize_data_variable(value)
+        if isinstance(value, (list, tuple)):
+            normalized = [cls.normalize_data_variable(item) for item in value]
+            return [item for item in normalized if item is not None] or None
+        return value
 
     @field_validator("data", mode="before")
     @classmethod
