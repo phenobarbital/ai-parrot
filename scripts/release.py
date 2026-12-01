@@ -356,6 +356,12 @@ def cmd_bump(args: argparse.Namespace) -> int:
     core_new = next(
         (new for pkg, _, new in plan if pkg is CORE), CORE.current()
     )
+    tag = last_tag()
+    if all(pkg is not CORE for pkg in targets) and commits_since(tag, CORE.path):
+        print(
+            f"\nwarning: ai-parrot is not being released but has commits since {tag or 'the start'}. "
+            f"Siblings will pin ai-parrot>={core_new}, which may lack APIs they now import; release core too."
+        )
     pins = sync_core_pins(core_new, dry_run=dry)
     if pins:
         print(f"\n{prefix}Synced ai-parrot>={core_new} in:")

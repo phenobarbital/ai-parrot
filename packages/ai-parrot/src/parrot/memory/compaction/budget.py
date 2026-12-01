@@ -42,6 +42,15 @@ __all__ = [
 #: an incomplete table is safe by construction.
 MODEL_WINDOWS: Dict[str, int] = {
     "claude-": 200_000,
+    "claude-fable-": 1_000_000,
+    "claude-mythos-": 1_000_000,
+    "claude-opus-5": 1_000_000,
+    "claude-opus-4-6": 1_000_000,
+    "claude-opus-4-7": 1_000_000,
+    "claude-opus-4-8": 1_000_000,
+    "claude-sonnet-5": 1_000_000,
+    "claude-sonnet-4-6": 1_000_000,
+    "claude-haiku-5": 1_000_000,
     "gpt-4o": 128_000,
     "gpt-4.1": 1_047_576,
     "gpt-5": 400_000,

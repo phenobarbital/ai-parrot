@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-911 — Anthropic SDK upgrade and Claude Fable 5.2 in AnthropicClient
 **Spec**: `sdd/specs/anthropic-upgrade.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -185,4 +185,8 @@ Extend test_resolve_window for every new prefix, legacy fallbacks, case and date
 
 ## Completion Note
 
-Pending. The task finalizer writes this section from verified completion evidence.
+**Verified.** Implementation `e001389e6f`. Review artifact `189e88219511ba7a723d94d8b07570f83aea2fe323930e36fe008731b3e97528`, no fix commits; feedback_id `coder-review:f103e5703d0185425945ae4f`.
+
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 143.4s · Tokens: n/a
+
+Merge-tier validation `2072fbb7-2acc-4d9d-8e0a-f5209296b6c2:5751-5756:merge` completed green (baseline reds only) after cherry-picking the FEAT-912 test-scope fix (`3ad6944cdd` -> `b7abb84e0e`, issue:14262fe241fd). `parrot sdd task finalize` was not used: that cherry-pick sits at HEAD, so its fidelity check would reject the unrelated files; closed with `scripts/sdd/close_task.sh` after checking that the task's commits touch exactly its declared files.

@@ -50,7 +50,7 @@ class TestAnthropicFallbackModel:
     def test_fallback_model_default(self):
         from parrot.clients.anthropic import AnthropicClient
 
-        assert AnthropicClient._fallback_model == "claude-sonnet-4.5"
+        assert AnthropicClient._fallback_model == "claude-sonnet-4-5"
 
 
 class TestAnthropicIsCapacityError:

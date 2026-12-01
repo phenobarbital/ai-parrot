@@ -117,3 +117,27 @@ class TruncatedResponseError(InvokeError):
         super().__init__(message, *args, **kwargs)
         self.finish_reason: Optional[str] = finish_reason
         self.model: Optional[str] = model
+
+
+class ResponseRefusedError(InvokeError):
+    """Raised when a provider refuses a request instead of returning a parsed result.
+
+    Attributes:
+        category: Provider refusal category, when supplied.
+        explanation: Provider explanation text, when supplied.
+        model: Model identifier used for the call, when supplied.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *args: Any,
+        category: Optional[str] = None,
+        explanation: Optional[str] = None,
+        model: Optional[str] = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(message, *args, **kwargs)
+        self.category = category
+        self.explanation = explanation
+        self.model = model
