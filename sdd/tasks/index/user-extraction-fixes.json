@@ -38,14 +38,14 @@
       "feature_id": "FEAT-925",
       "feature": "user-extraction-fixes",
       "spec": "sdd/specs/user-extraction-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single task with no dependencies; modifies only packages/ai-parrot/tests/memory/unified/test_cross_session_recall.py.",
-      "assigned_to": null,
-      "started_at": null,
+      "assigned_to": "agent:sdd-fix:cb5b0e0a",
+      "started_at": "2026-12-01T02:47:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5819-align-cross-session-recall-provenance.md"
     }
