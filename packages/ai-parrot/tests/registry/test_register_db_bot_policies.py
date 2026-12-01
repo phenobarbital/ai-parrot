@@ -5,15 +5,19 @@ Tests cover:
   - Returns 0 and no-ops for empty / None permissions.
   - Returns 0 and no-ops when self._evaluator is None.
   - Propagates ValueError for malformed permissions (caller handles catch).
-  - DB-path and YAML-path produce byte-equal policy dicts (parity test).
+  - DB-path and YAML-path produce equivalent evaluator policies (parity test).
 """
 from __future__ import annotations
 
 import pytest
 from unittest.mock import MagicMock
+from aiohttp.test_utils import make_mocked_request
 
 from parrot.registry.registry import AgentRegistry, BotConfig
 from parrot.auth.models import PolicyRuleConfig
+from navigator_auth.abac.context import EvalContext
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+from navigator_auth.abac.policies.resources import ResourceType
 
 
 # ---------------------------------------------------------------------------
@@ -32,6 +36,83 @@ def registry_with_mock_evaluator() -> AgentRegistry:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("source", ["db", "yaml", "class"])
+def test_registration_with_real_evaluator(source: str) -> None:
+    """Registered policies must load and enforce group-based allow and deny rules."""
+    registry = AgentRegistry()
+    registry._evaluator = PolicyEvaluator()
+    rules = [
+        {"action": "agent:resolve", "groups": ["security"]},
+        {"action": "agent:resolve", "effect": "deny", "groups": ["blocked"], "priority": 100},
+    ]
+
+    class Factory:
+        policy_rules = rules if source == "class" else []
+
+    if source == "db":
+        assert registry.register_db_bot_policies("cve-analyst", {"permissions": rules}) == 2
+    else:
+        config = (
+            BotConfig(
+                name="cve-analyst",
+                class_name="parrot.bots.agent.BasicAgent",
+                module="parrot.bots.agent",
+                policies=[PolicyRuleConfig(**rule) for rule in rules],
+            )
+            if source == "yaml"
+            else None
+        )
+        registry._collect_and_register_policies("cve-analyst", Factory, config)
+
+    assert len(registry._evaluator._index.all()) == 2
+    for groups, allowed in [(["security"], True), (["security", "blocked"], False), (["other"], False)]:
+        context = EvalContext(
+            request=make_mocked_request("GET", "/"),
+            user=None,
+            userinfo={"username": ",".join(groups), "groups": groups},
+            session=None,
+        )
+        result = registry._evaluator.check_access(context, ResourceType.AGENT, "cve-analyst", "agent:resolve")
+        assert result.allowed is allowed
+
+
+@pytest.mark.parametrize("source", ["db", "class"])
+def test_incomplete_conversion_does_not_load_partial_policies(source: str, caplog: pytest.LogCaptureFixture) -> None:
+    """A malformed DENY must not leave only the ALLOW rule registered."""
+    registry = AgentRegistry()
+    registry._evaluator = PolicyEvaluator()
+    rules = [
+        {"action": "agent:resolve", "groups": ["security"]},
+        {"action": "agent:resolve", "effect": "deny", "conditions": {"context": None, "environment": None}},
+    ]
+    # PolicyLoader expects a mapping for conditions and skips entries that fail.
+    rules[1]["conditions"] = {"context": {}}
+    rules[1]["resource"] = "invalid-resource-without-type"
+
+    class Factory:
+        policy_rules = rules
+
+    if source == "db":
+        assert registry.register_db_bot_policies("cve-analyst", rules) == 0
+    else:
+        registry._collect_and_register_policies("cve-analyst", Factory, None)
+
+    assert registry._evaluator._index.all() == []
+    assert "Not all agent policy rules could be converted" in caplog.text
+
+
+def test_policy_conditions_preserved(registry_with_mock_evaluator: AgentRegistry) -> None:
+    """Conversion retains the policy schema's separate context and environment conditions."""
+    rule = {
+        "action": "agent:resolve",
+        "conditions": {"context": {"department": "security"}, "environment": {"ip_allow": ["127.0.0.1"]}},
+    }
+    assert registry_with_mock_evaluator.register_db_bot_policies("cve-analyst", [rule]) == 1
+    policy = registry_with_mock_evaluator._evaluator.load_policies.call_args.args[0][0]
+    assert policy.conditions == rule["conditions"]["context"]
+    assert policy._env_conditions == rule["conditions"]["environment"]
+
 
 class TestRegisterDbBotPolicies:
     """Unit tests for AgentRegistry.register_db_bot_policies."""
@@ -52,11 +133,11 @@ class TestRegisterDbBotPolicies:
         )
         assert n == 1
         registry_with_mock_evaluator._evaluator.load_policies.assert_called_once()
-        # Verify the policy dict has the correct resource
+        # Verify the evaluator receives an object covering the correct resource.
         call_args = registry_with_mock_evaluator._evaluator.load_policies.call_args
         policy_dicts = call_args[0][0]
         assert len(policy_dicts) == 1
-        assert "agent:finance_bot" in policy_dicts[0]["resources"]
+        assert policy_dicts[0].covers_resource(ResourceType.AGENT, "finance_bot")
 
     def test_empty_dict_no_op(self, registry_with_mock_evaluator: AgentRegistry):
         """Empty permissions ({}) → 0 policies registered, evaluator not called."""
@@ -116,12 +197,7 @@ class TestRegisterDbBotPolicies:
         assert len(policy_dicts) == 2
 
     def test_db_path_parity_with_yaml_path(self):
-        """DB-loaded and YAML-loaded same rule produce identical policy dicts.
-
-        This is the parity acceptance criterion from spec §4:
-        the same PolicyRuleConfig registered via DB path and via YAML path
-        must produce byte-equal policy dicts.
-        """
+        """DB-loaded and YAML-loaded rules produce identical evaluator policies."""
         rule_data = {
             "action": "agent:resolve",
             "effect": "allow",
@@ -132,15 +208,12 @@ class TestRegisterDbBotPolicies:
 
         # --- DB path ---
         reg_db = AgentRegistry()
-        reg_db._evaluator = MagicMock()
-        reg_db._evaluator.load_policies = MagicMock()
+        reg_db._evaluator = PolicyEvaluator()
         reg_db.register_db_bot_policies(bot_name, {"permissions": [rule_data]})
-        db_dicts = reg_db._evaluator.load_policies.call_args[0][0]
 
         # --- YAML path: _collect_and_register_policies ---
         reg_yaml = AgentRegistry()
-        reg_yaml._evaluator = MagicMock()
-        reg_yaml._evaluator.load_policies = MagicMock()
+        reg_yaml._evaluator = PolicyEvaluator()
 
         # Build a BotConfig with the same rule
         rule = PolicyRuleConfig(**rule_data)
@@ -156,10 +229,5 @@ class TestRegisterDbBotPolicies:
             policy_rules = []
 
         reg_yaml._collect_and_register_policies(bot_name, _FakeFactory, bot_config)
-        yaml_dicts = reg_yaml._evaluator.load_policies.call_args[0][0]
-
-        # The policy dicts must be byte-equal
-        assert db_dicts == yaml_dicts, (
-            f"DB path produced: {db_dicts}\n"
-            f"YAML path produced: {yaml_dicts}"
-        )
+        assert len(reg_db._evaluator._index.all()) == 1
+        assert reg_db._evaluator._policies_json == reg_yaml._evaluator._policies_json

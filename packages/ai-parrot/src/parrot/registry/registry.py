@@ -459,6 +459,7 @@ class AgentRegistry:
 
         Collects rules from two sources (class attribute + BotConfig.policies),
         converts them to policy dicts via ``PolicyRuleConfig.to_resource_policy()``,
+        converts the dicts to ``ResourcePolicy`` objects via ``PolicyLoader``,
         and loads them into the PDP evaluator via ``evaluator.load_policies()``.
 
         Invalid rule entries are logged as warnings and skipped (not fatal).
@@ -520,7 +521,12 @@ class AgentRegistry:
 
         # 3. Register with the PDP evaluator
         try:
-            self._evaluator.load_policies(policy_dicts)
+            from navigator_auth.abac.policies.evaluator import PolicyLoader  # noqa: PLC0415
+
+            policies = PolicyLoader.load_from_dict({"policies": policy_dicts})
+            if len(policies) != len(policy_dicts):
+                raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
+            self._evaluator.load_policies(policies)
             self.logger.info(
                 "AgentRegistry: registered %d policy rule(s) for agent '%s'",
                 len(policy_dicts),
@@ -544,6 +550,7 @@ class AgentRegistry:
         Takes the raw value of ``navigator.ai_bots.permissions``, parses it via
         :func:`parrot.auth.agent_guard.parse_bot_permissions`, converts each rule
         to a policy dict via :meth:`parrot.auth.models.PolicyRuleConfig.to_resource_policy`,
+        converts the dicts to ``ResourcePolicy`` objects via ``PolicyLoader``,
         and loads the result into ``self._evaluator`` via ``load_policies()``.
 
         Args:
@@ -553,8 +560,8 @@ class AgentRegistry:
                 are documented in :func:`parrot.auth.agent_guard.parse_bot_permissions`.
 
         Returns:
-            Number of policy dicts loaded into the evaluator.  ``0`` means the bot
-            is public (no rules) or PBAC is disabled.
+            Number of policies loaded into the evaluator. ``0`` means the bot
+            is public (no rules), PBAC is disabled, or registration failed.
 
         Raises:
             ValueError: When ``permissions`` has a malformed shape.  The caller
@@ -573,7 +580,12 @@ class AgentRegistry:
         policy_dicts = [rule.to_resource_policy(name) for rule in rules]
 
         try:
-            self._evaluator.load_policies(policy_dicts)
+            from navigator_auth.abac.policies.evaluator import PolicyLoader  # noqa: PLC0415
+
+            policies = PolicyLoader.load_from_dict({"policies": policy_dicts})
+            if len(policies) != len(policy_dicts):
+                raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
+            self._evaluator.load_policies(policies)
         except Exception as exc:  # pylint: disable=broad-except
             self.logger.warning(
                 "AgentRegistry: failed to register DB policies for %s: %s",

@@ -757,6 +757,22 @@
     canvasTabManager.initCanvas();
   }
 
+  function completePendingMessage(pendingId: string, completed: AgentMessage): void {
+    // Retrying a turn can return an assistant ID already on screen. Replace
+    // that answer and remove the placeholder instead of duplicating its key.
+    if (messages.some((message) => message.id === completed.id && message.id !== pendingId)) {
+      messages = messages
+        .filter((message) => message.id !== pendingId)
+        .map((message) => (message.id === completed.id ? completed : message));
+    } else if (messages.some((message) => message.id === pendingId)) {
+      messages = messages.map((message) =>
+        message.id === pendingId ? completed : message,
+      );
+    } else {
+      messages = [...messages, completed];
+    }
+  }
+
   async function handleSend(
     query: string,
     methodName?: string,
@@ -795,12 +811,34 @@
 
     const abortController = new AbortController();
 
-    // Generate a stable user message ID upfront so it can be sent to the
-    // backend as message_id, keeping both sides in sync and avoiding
-    // duplicate bubbles when syncMessagesFromBackend runs later.
-    const userMsgId = existingUserMsgId || uuidv4();
+    // The backend echoes message_id as turn_id for the assistant. Keep the
+    // user bubble in the same role-specific namespace as history hydration,
+    // otherwise Svelte and Dexie receive two messages with the same key.
+    const existingUserMsg = existingUserMsgId
+      ? messages.find((message) => message.id === existingUserMsgId)
+      : undefined;
+    const turnId =
+      existingUserMsg?.metadata?.turn_id ||
+      (existingUserMsgId ? existingUserMsgId.replace(/^u_/, "") : uuidv4());
+    const userMsgId =
+      existingUserMsgId && existingUserMsgId !== turnId
+        ? existingUserMsgId
+        : `u_${turnId}`;
 
     if (existingUserMsgId) {
+      // Older local history used the bare turn ID for user messages. Move
+      // that bubble before its retry returns an assistant with the same ID.
+      if (existingUserMsg && existingUserMsg.id !== userMsgId) {
+        const userMsg = {
+          ...existingUserMsg,
+          id: userMsgId,
+          metadata: { ...existingUserMsg.metadata, turn_id: turnId },
+        };
+        messages = messages.map((message) =>
+          message.id === existingUserMsgId ? userMsg : message,
+        );
+        await ChatService.saveMessage(userMsg);
+      }
       // Optmistic Update for pending placeholder only
       messages = [...messages, pendingMsg];
       pendingQuestions = new Map([
@@ -818,7 +856,7 @@
           session_id: sessionId,
           model: "",
           provider: "",
-          turn_id: "",
+          turn_id: turnId,
           response_time: 0,
         },
       };
@@ -860,7 +898,7 @@
             const botPayload: BotChatRequest & { stream: true } = {
               query,
               session_id: sessionId!,
-              message_id: userMsgId,
+              message_id: turnId,
               ...(followupTurnId && { turn_id: followupTurnId }),
               stream: true,
             };
@@ -920,7 +958,7 @@
             const payload: AgentChatRequest & { stream: true } = {
               query: finalQuery,
               session_id: sessionId,
-              message_id: userMsgId,
+              message_id: turnId,
               ...(followupTurnId && { turn_id: followupTurnId }),
               ...(followupData && { data: followupData }),
               ...(outputMode &&
@@ -1045,10 +1083,7 @@
               // slow trailing chips frame never delays it. The after-loop block below stays the single place that
               // saves, titles and opens canvases.
               if (finalMessage) {
-                const completed = finalMessage;
-                messages = messages.map((m) =>
-                  m.id === pendingResponseId ? completed : m,
-                );
+                completePendingMessage(pendingResponseId, finalMessage);
                 streamingMessageId = null;
               }
             } else if (event.type === "suggestions") {
@@ -1124,23 +1159,7 @@
 
         if (finalMessage) {
           // Stream completed successfully with final message
-          const pendingExists = messages.some(
-            (m) => m.id === pendingResponseId,
-          );
-          // FEAT-752 rev 0.3: the `done` event may already have swapped the pending bubble for the final message
-          // (its id is then the turn id): replace it in place instead of appending a duplicate.
-          const alreadySwapped = messages.some((m) => m.id === finalMessage!.id);
-          if (pendingExists) {
-            messages = messages.map((m) =>
-              m.id === pendingResponseId ? finalMessage! : m,
-            );
-          } else if (alreadySwapped) {
-            messages = messages.map((m) =>
-              m.id === finalMessage!.id ? finalMessage! : m,
-            );
-          } else {
-            messages = [...messages, finalMessage];
-          }
+          completePendingMessage(pendingResponseId, finalMessage);
           await ChatService.saveMessage(finalMessage);
           maybeOpenInfographicCanvas(finalMessage);
           maybeOpenInteractiveArtifactCanvas(finalMessage);
@@ -1232,7 +1251,7 @@
         const botPayload: BotChatRequest = {
           query,
           session_id: sessionId,
-          message_id: userMsgId,
+          message_id: turnId,
           ...(followupTurnId && { turn_id: followupTurnId }),
         };
 
@@ -1326,7 +1345,7 @@
         const payload: AgentChatRequest = {
           query: finalQuery,
           session_id: sessionId,
-          message_id: userMsgId,
+          message_id: turnId,
           ...(followupTurnId && { turn_id: followupTurnId }),
           ...(followupData && { data: followupData }),
           ...(outputMode &&
@@ -1441,17 +1460,7 @@
         }
       }
 
-      // Check if pending message still exists (it might have been wiped by a loadMessages race)
-      const pendingExists = messages.some((m) => m.id === pendingResponseId);
-
-      if (pendingExists) {
-        messages = messages.map((m) =>
-          m.id === pendingResponseId ? assistantMsg : m,
-        );
-      } else {
-        // If lost, append it (this fixes the "sometimes not rendered" issue)
-        messages = [...messages, assistantMsg];
-      }
+      completePendingMessage(pendingResponseId, assistantMsg);
 
       await ChatService.saveMessage(assistantMsg);
       maybeOpenInfographicCanvas(assistantMsg);
@@ -1535,7 +1544,8 @@
       currentSessionId = sessionId;
     }
 
-    const userMsgId = uuidv4();
+    const turnId = uuidv4();
+    const userMsgId = `u_${turnId}`;
     const pendingResponseId = uuidv4();
     const abortController = new AbortController();
 
@@ -1548,7 +1558,7 @@
         session_id: sessionId,
         model: "",
         provider: "",
-        turn_id: "",
+        turn_id: turnId,
         response_time: 0,
       },
     };
@@ -1582,7 +1592,7 @@
         {
           filename: `voice-note.${note.extension}`,
           sessionId,
-          messageId: userMsgId,
+          messageId: turnId,
           // FEAT-169: when avatar is live, route voice note through avatar pipeline
           ...(avatarLive && { avatar: true, tenantId }),
         },
