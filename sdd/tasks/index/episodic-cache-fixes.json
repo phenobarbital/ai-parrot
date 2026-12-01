@@ -1,0 +1,87 @@
+{
+  "feature": "episodic-cache-fixes",
+  "feature_id": "FEAT-930",
+  "spec": "sdd/specs/episodic-cache-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T17:40:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/memory/dynamics/test_recall.py",
+          "packages/ai-parrot/tests/test_episodic_memory.py",
+          "packages/ai-parrot/tests/memory/dynamics/test_attribution.py",
+          "packages/ai-parrot/tests/memory/dynamics/test_store_reviews.py",
+          "packages/ai-parrot/tests/memory/unified/test_manager_real_store.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:e673b258568104e721fd02439a359c7be418d667b4717e7dc2ab8032cc75e623"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5833",
+      "slug": "injective-episode-cache-keys",
+      "title": "Injective episode cache keys",
+      "feature_id": "FEAT-930",
+      "feature": "episodic-cache-fixes",
+      "spec": "sdd/specs/episodic-cache-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies; touches only episodic/cache.py and tests/memory/dynamics/test_recall.py, which no other task declares.",
+      "assigned_to": "unassigned",
+      "file": "sdd/tasks/active/TASK-5833-injective-episode-cache-keys.md"
+    },
+    {
+      "id": "TASK-5834",
+      "slug": "failure-warnings-cache-trust",
+      "title": "Failure warnings trust the cache only for session-bound namespaces",
+      "feature_id": "FEAT-930",
+      "feature": "episodic-cache-fixes",
+      "spec": "sdd/specs/episodic-cache-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies; touches episodic/store.py (get_failure_warnings) and tests/test_episodic_memory.py, disjoint from TASK-5833's files.",
+      "assigned_to": "unassigned",
+      "file": "sdd/tasks/active/TASK-5834-failure-warnings-cache-trust.md"
+    },
+    {
+      "id": "TASK-5835",
+      "slug": "redacted-review-signature",
+      "title": "Redacted tool episodes earn AGAIN through a signature digest",
+      "feature_id": "FEAT-930",
+      "feature": "episodic-cache-fixes",
+      "spec": "sdd/specs/episodic-cache-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5834"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-5834: both modify episodic/store.py and tests/test_episodic_memory.py, so they are serialized (file overlap).",
+      "assigned_to": "unassigned",
+      "file": "sdd/tasks/active/TASK-5835-redacted-review-signature.md"
+    }
+  ]
+}
