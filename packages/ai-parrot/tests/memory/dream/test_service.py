@@ -211,12 +211,64 @@ def test_default_root_for_display_name(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Map an agent display name to a safe directory under the default root."""
+    """Map a display name to a safe directory that never collides with its sanitised twin (issue:ec3e783f15ec)."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    brains = (tmp_path / ".parrot" / "brains").resolve()
 
-    service = BrainService("Sales Bot", fake_episodic_store)
+    spaced = BrainService("Sales Bot", fake_episodic_store)
+    dashed = BrainService("Sales-Bot", fake_episodic_store)
 
-    assert service.brain_root == (tmp_path / ".parrot" / "brains" / "Sales-Bot").resolve()
+    assert dashed.brain_root == brains / "Sales-Bot"
+    assert spaced.brain_root.parent == brains
+    assert spaced.brain_root.name.startswith("Sales-Bot-")
+    assert spaced.brain_root != dashed.brain_root
+    assert BrainService("Sales Bot", fake_episodic_store).brain_root == spaced.brain_root
+
+
+def test_default_root_for_name_without_safe_characters(
+    fake_episodic_store: EpisodicMemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A name with no ASCII alphanumerics gets a hashed directory instead of failing; a blank one fails."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    brains = (tmp_path / ".parrot" / "brains").resolve()
+
+    japanese = BrainService("営業ボット", fake_episodic_store)
+    chinese = BrainService("销售机器人", fake_episodic_store)
+
+    assert japanese.brain_root.parent == brains
+    assert japanese.brain_root.name.startswith("agent-")
+    assert japanese.brain_root != chinese.brain_root
+    with pytest.raises(ValueError, match="cannot name a brain directory"):
+        BrainService("   ", fake_episodic_store)
+
+
+async def test_legacy_brain_under_raw_agent_id_is_reported(
+    fake_episodic_store: EpisodicMemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A FEAT-390 brain under the raw, unsanitised agent id is named in the warning and left untouched."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    legacy_path = (tmp_path / ".parrot" / "brains").resolve() / "Sales Bot" / "wiki.db"
+    legacy_path.parent.mkdir(parents=True)
+    legacy_path.write_bytes(b"legacy-brain")
+    service = BrainService("Sales Bot", fake_episodic_store, config=DreamConfig(startup_jitter_seconds=0))
+
+    try:
+        with caplog.at_level(logging.WARNING):
+            await service.start()
+    finally:
+        await service.stop()
+
+    warnings = [
+        record.getMessage() for record in caplog.records if "legacy FEAT-390 brain ignored" in record.getMessage()
+    ]
+    assert warnings == [f"legacy FEAT-390 brain ignored; move it under tenants/<tenant>/ by hand: {legacy_path}"]
+    assert legacy_path.read_bytes() == b"legacy-brain"
+    assert service.brain_root != legacy_path.parent
 
 
 class _MemoryHost:

@@ -42,7 +42,10 @@ Phase 2 (page versions, dynamics, promotion) is gated on FEAT-571.
 └── wiki.db                 # Legacy FEAT-390 brain (ignored, logged once)
 ```
 
-The default `brain_root` is `~/.parrot/brains/<agent-dir>` where `<agent-dir>` is the agent's display name sanitized to safe path characters.
+The default `brain_root` is `~/.parrot/brains/<agent-dir>`. `<agent-dir>` is the agent's display name
+when that is already a safe path segment. A name that has to be sanitized gets a short hash of the raw
+name appended (`Sales Bot` → `Sales-Bot-<hash>`), so it never shares a brain with `Sales-Bot`; a name
+with no usable character (for example a non-Latin name) becomes `agent-<hash>`.
 
 ### DreamConfig Fields
 
@@ -157,7 +160,7 @@ deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 - **`flock` is single-host/Linux only**: The scheduler lease uses `fcntl.flock`; cross-host coordination requires external coordination
 - **Admin toolkit is per-request**: It is mounted on the session-scoped ToolManager only when PBAC allows; no global registration
 - **Policy is enforcing**: `deny_brain_admin_non_superuser` has `enforcing: true` because `allow_superuser_all` also allows the `admin` group, and other rules allow `tool:*`
-- **Legacy brains are orphaned**: A FEAT-390 `wiki.db` directly under `brain_root` is detected, logged once as a WARNING, and never read or written — move it under `tenants/<tenant>/` by hand
+- **Legacy brains are orphaned**: A FEAT-390 `wiki.db` directly under `brain_root` — or, with the default root, under the raw agent-name directory FEAT-390 used (`~/.parrot/brains/Sales Bot/`) — is detected, logged once as a WARNING, and never read or written — move it under `tenants/<tenant>/` by hand
 - **`redact_text` covers secrets, not personal data**: personal data is handled only by the distill prompt and the `personal_data` flag
 
 ### Explicit lessons and the request tenant

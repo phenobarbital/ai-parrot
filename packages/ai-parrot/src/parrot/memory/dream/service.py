@@ -7,7 +7,9 @@ FEAT-892 ``AgentMemoryMixin`` constructs one per agent, calls ``start()`` / ``st
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -31,11 +33,49 @@ _UNSAFE_RUN = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _agent_dirname(agent_id: str) -> str:
-    """Return a safe single path segment derived from an agent display name."""
-    dirname = _UNSAFE_RUN.sub("-", agent_id).lstrip("-._")
-    if not dirname:
+    """Return a safe, collision-free single path segment for an agent display name.
+
+    A name that already is a safe segment is used unchanged. Any other name is sanitised and suffixed
+    with a short hash of the raw name, so ``"Sales Bot"`` and ``"Sales-Bot"`` never share a brain root;
+    a name with no usable character becomes ``agent-<hash>``.
+
+    Args:
+        agent_id: The agent's display name.
+
+    Returns:
+        One path segment under the default brains directory.
+
+    Raises:
+        ValueError: If ``agent_id`` is blank.
+    """
+    if not agent_id.strip():
         raise ValueError(f"invalid_configuration: agent id {agent_id!r} cannot name a brain directory")
-    return dirname
+    dirname = _UNSAFE_RUN.sub("-", agent_id).lstrip("-._")
+    if dirname == agent_id:
+        return dirname
+    digest = hashlib.sha256(agent_id.encode("utf-8")).hexdigest()[:12]
+    return f"{dirname}-{digest}" if dirname else f"agent-{digest}"
+
+
+def _legacy_brain_roots(agent_id: str, brain_root: Path) -> tuple[Path, ...]:
+    """Return the directories that may hold a FEAT-390 brain of this agent under the default root.
+
+    FEAT-390 named the directory with the raw agent id, so a sanitised name hides it. The raw path is
+    only probed for a file, never created or written, so any single segment qualifies, spaces and
+    non-ASCII included; a name that is not one segment (``/``, ``..``, NUL) is not probed.
+
+    Args:
+        agent_id: The agent's display name.
+        brain_root: The sanitised default brain root of this agent.
+
+    Returns:
+        ``brain_root`` and, when it differs, the raw-id directory.
+    """
+    separators = {"/", "\x00", os.sep, os.altsep or "/"}
+    if agent_id in {".", ".."} or any(separator in agent_id for separator in separators):
+        return (brain_root,)
+    raw_root = _DEFAULT_BRAINS_DIR.expanduser().resolve() / agent_id
+    return (brain_root,) if raw_root == brain_root else (brain_root, raw_root)
 
 
 class BrainService:
@@ -52,11 +92,12 @@ class BrainService:
     ) -> None:
         self.logger = logging.getLogger(__name__)
         self.agent_id = agent_id
-        self.brain_root = (
-            Path(brain_root)
-            if brain_root is not None
-            else secure_path(_DEFAULT_BRAINS_DIR.expanduser(), _agent_dirname(agent_id), name="agent id")
-        )
+        if brain_root is not None:
+            self.brain_root = Path(brain_root)
+            self._legacy_roots: tuple[Path, ...] = (self.brain_root,)
+        else:
+            self.brain_root = secure_path(_DEFAULT_BRAINS_DIR.expanduser(), _agent_dirname(agent_id), name="agent id")
+            self._legacy_roots = _legacy_brain_roots(agent_id, self.brain_root)
         self._episodic_store = episodic_store
         self._llm_client = llm_client
         self._config = config or DreamConfig()
@@ -95,11 +136,12 @@ class BrainService:
         """Start the scheduler idempotently and warn once about a legacy brain."""
         if self._started:
             return
-        if has_legacy_brain(self.brain_root):
-            self.logger.warning(
-                "legacy FEAT-390 brain ignored; move it under tenants/<tenant>/ by hand: %s",
-                self.brain_root / "wiki.db",
-            )
+        for root in self._legacy_roots:
+            if has_legacy_brain(root):
+                self.logger.warning(
+                    "legacy FEAT-390 brain ignored; move it under tenants/<tenant>/ by hand: %s",
+                    root / "wiki.db",
+                )
         await self._scheduler.start()
         self._started = True
 
