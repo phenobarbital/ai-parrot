@@ -425,7 +425,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -438,8 +438,9 @@
       "parallelism_notes": "Imports resolve_request_tenant (TASK-5779), GlossaryBudget (TASK-5780), layer_dirs (TASK-5782) and GlossaryView (TASK-5784).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5796-glossary-bot-mixin.md"
+      "completed_at": "2026-12-01T11:45:44+00:00",
+      "file": "sdd/tasks/completed/TASK-5796-glossary-bot-mixin.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5797",

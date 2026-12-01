@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5779, TASK-5780, TASK-5782, TASK-5784
@@ -377,10 +377,8 @@ async def test_mixin_tenant_layers(agents):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder sonnet (native)
+**Date**: 2026-12-01
+**Notes**: Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: 134985 total. Merge-tier run: 28 passed. No corrections to this delivery; its finding about GlossaryView._refresh was fixed under TASK-5784 (6946392b2b). Tests use a fake base class, not a real BaseBot MRO.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: adds a _bind_glossary helper that masks an enclosing call's block
