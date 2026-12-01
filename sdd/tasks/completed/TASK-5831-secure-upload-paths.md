@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-928 — Handler upload and tool isolation
 **Spec**: `sdd/specs/handlers-agent-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
