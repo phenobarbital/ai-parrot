@@ -370,9 +370,9 @@ class UnifiedMemoryManager:
 
         The episode is stored under the request's namespace with a stable id, so a retried turn is
         written once. A raised attempt is recorded as an explicit failure; a cancelled one has no
-        outcome and is skipped. No user text is stored: the situation is the tool's name, never the
-        user's question (it would carry personal details into a brain shared by the tenant), and the
-        tool's arguments are not part of the observed attempt.
+        outcome and is skipped. The situation is the tool's name, never the user's question, and the
+        tool's arguments are not part of the observed attempt. The result summary and the error message
+        are kept: a tool that echoes its input can still carry user text into them.
 
         Args:
             event: A ``tool`` event carrying the observed ``ToolAttempt``.

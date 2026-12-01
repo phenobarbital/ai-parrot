@@ -166,7 +166,8 @@ The agent's own brain then removes what those episodes were consolidated into.
 after every cycle and on every scheduler wake (at most `lease_retry_seconds`, 300 s by default, apart).
 It deletes each page named by a forgotten episode's `consolidated_into`, including a page a running
 cycle wrote after the forget, and records `forgotten_page_removed` on the episodes once the page is
-gone. A deletion that fails stays pending for the next drain. So:
+gone. A deletion that fails stays pending for the next drain; each tenant scope is drained on its own,
+so one failing scope never holds up another. So:
 
 - a derived page stays readable until the next drain, a few minutes, and only while the agent runs;
 - the brain's own root is used, wherever it lives;
@@ -178,7 +179,7 @@ another backend logs one WARNING and its derived pages are not removed.
 
 ## Gotchas
 
-- **Tool episodes come from the unified path**: every executed tool attempt becomes a `tool_execution` episode under the request's scope. Its situation is the tool's name (`Tool execution: <tool>`), never the user's question, so no user text reaches the tenant's brain through it. A raised attempt is a failure, a cancelled one is skipped, and the tool's arguments are not stored. Unverified conversation turns are excluded, so an agent that runs no tools and records no lessons gets an empty brain
+- **Tool episodes come from the unified path**: every executed tool attempt becomes a `tool_execution` episode under the request's scope. Its situation is the tool's name (`Tool execution: <tool>`), never the user's question. The result summary (its first 200 characters) and the error message are kept, so a tool that echoes its input can still carry user text into the episode; the distill's `personal_data` check is then the only guard. A raised attempt is a failure, a cancelled one is skipped, and the tool's arguments are not stored. Unverified conversation turns are excluded, so an agent that runs no tools and records no lessons gets an empty brain
 - **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified
 - **Forgetting deletes whole pages**: `forget_derived` and the drain delete a page even when other episodes contributed — another user's lesson distilled into the same page goes with it; the remaining sources are not re-distilled in Phase 1
 - **Collection limit**: 5000 episodes per scope per cycle — older eligible episodes can be starved if the backlog is large

@@ -197,45 +197,55 @@ class BrainService:
         were consolidated into. The scheduler calls it in the lease-holding process, under the cycle lock,
         after every cycle and on every wake, so it never races a cycle that is writing a page from an
         episode forgotten meanwhile. A page deleted or already absent is recorded on its episodes
-        (``forgotten_page_removed``); one whose deletion failed stays pending for the next drain.
+        (``forgotten_page_removed``); one whose deletion failed stays pending for the next drain. Each
+        tenant scope is drained on its own, so a scope whose store keeps failing never starves another.
 
         Args:
-            limit: Maximum number of forgotten episodes handled per drain.
+            limit: Maximum number of forgotten episodes handled per tenant scope and drain.
 
         Returns:
             The page ids removed (deleted, or found already absent).
         """
-        try:
-            episodes = await self._episodic_store.get_forgotten_derivations({"agent_id": self.agent_id}, limit)
-        except Exception as exc:  # noqa: BLE001 - the scheduler loop must keep running
-            self.logger.warning("Forgotten-episode drain could not read episodes: %s", exc)
-            return []
-        pages_by_tenant: dict[str, dict[str, list[str]]] = {}
-        pageless: list[str] = []
-        for episode in episodes:
-            page_id = (episode.metadata or {}).get("consolidated_into")
-            if isinstance(page_id, str) and page_id:
-                pages_by_tenant.setdefault(episode.tenant_id, {}).setdefault(page_id, []).append(episode.episode_id)
-            else:
-                pageless.append(episode.episode_id)
         removed: list[str] = []
-        try:
-            await self._episodic_store.mark_derivation_removed(pageless)
-        except Exception as exc:  # noqa: BLE001 - retried on the next drain
-            self.logger.warning("Forgotten-episode drain could not record page-less episodes: %s", exc)
-        for tenant_id, pages in pages_by_tenant.items():
-            try:
-                handled, _failed = await self._registry.get(tenant_id).remove_pages(list(pages))
-                await self._episodic_store.mark_derivation_removed(
-                    [episode_id for page_id in handled for episode_id in pages[page_id]]
-                )
-            except Exception as exc:  # noqa: BLE001 - retried on the next drain
-                self.logger.warning("Forgotten-episode drain failed for tenant %s: %s", tenant_id, exc)
-                continue
-            removed.extend(handled)
+        for tenant_id in self._registry.known_tenants():
+            removed.extend(await self._drain_tenant(tenant_id, limit))
         if removed:
             self.logger.info("Removed %d brain page(s) derived from forgotten episodes", len(removed))
         return removed
+
+    async def _drain_tenant(self, tenant_id: str, limit: int) -> list[str]:
+        """Drain one tenant scope; any failure is logged and left for the next drain.
+
+        Args:
+            tenant_id: The tenant scope to drain.
+            limit: Maximum number of forgotten episodes handled.
+
+        Returns:
+            The page ids removed in this scope.
+        """
+        try:
+            episodes = await self._episodic_store.get_forgotten_derivations(
+                {"agent_id": self.agent_id, "tenant_id": tenant_id}, limit
+            )
+            pages: dict[str, list[str]] = {}
+            pageless: list[str] = []
+            for episode in episodes:
+                page_id = (episode.metadata or {}).get("consolidated_into")
+                if isinstance(page_id, str) and page_id:
+                    pages.setdefault(page_id, []).append(episode.episode_id)
+                else:
+                    pageless.append(episode.episode_id)
+            await self._episodic_store.mark_derivation_removed(pageless)
+            if not pages:
+                return []
+            handled, _failed = await self._registry.get(tenant_id).remove_pages(list(pages))
+            await self._episodic_store.mark_derivation_removed(
+                [episode_id for page_id in handled for episode_id in pages[page_id]]
+            )
+        except Exception as exc:  # noqa: BLE001 - the scheduler loop must keep running; retried next drain
+            self.logger.warning("Forgotten-episode drain failed for tenant %s: %s", tenant_id, exc)
+            return []
+        return handled
 
     def admin_toolkit(self) -> "BrainAdminToolkit":
         """The administrator toolkit for this brain (one cached instance). Never self-registered."""

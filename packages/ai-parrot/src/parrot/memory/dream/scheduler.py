@@ -175,9 +175,12 @@ class DreamScheduler:
 
     async def _run_drain(self) -> None:
         """Run the drain hook under the cycle lock, in the lease holder only, without raising."""
-        if self._drain is None or not self._lease.held:
+        if self._drain is None:
             return
         async with self._cycle_lock:
+            # Checked inside the lock: stop() may have released the lease while this call waited for it.
+            if not self._lease.held:
+                return
             try:
                 await self._drain()
             except Exception as exc:  # noqa: BLE001 - scheduler must never raise drain failures

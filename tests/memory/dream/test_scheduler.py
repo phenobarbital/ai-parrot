@@ -338,3 +338,27 @@ async def test_loop_and_run_now_drain_only_in_the_lease_holder(tmp_path: Path) -
     finally:
         await holder.stop()
         await other.stop()
+
+
+async def test_drain_rechecks_the_lease_inside_the_cycle_lock(tmp_path: Path) -> None:
+    """A drain waiting for the cycle lock does not run once stop() released the lease meanwhile."""
+    calls: list[str] = []
+
+    async def drain() -> None:
+        calls.append("drain")
+
+    scheduler = DreamScheduler(
+        lambda tenant_id: StubRunner(),
+        BrainRegistry(tmp_path, "a1"),
+        SchedulerLease(tmp_path / LOCK_FILENAME),
+        config=DreamConfig(startup_jitter_seconds=0),
+        drain=drain,
+    )
+    assert scheduler._lease.try_acquire()
+    async with scheduler._cycle_lock:
+        waiting = asyncio.create_task(scheduler._run_drain())
+        await asyncio.sleep(0)
+        scheduler._lease.release()
+    await waiting
+
+    assert calls == []

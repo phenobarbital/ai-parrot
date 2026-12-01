@@ -795,3 +795,34 @@ async def test_drain_retries_a_failed_deletion_and_removes_pages_written_after_t
         assert await brain.drain_forgotten() == []
     finally:
         await agent.cleanup()
+
+
+async def test_drain_does_not_let_a_failing_tenant_starve_another(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each tenant scope is drained on its own: a scope whose deletions keep failing never blocks another (R7)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
+    await agent.configure()
+    try:
+        store = agent._memory_manager.episodic
+        brain = agent.brain_service
+        pages: dict[str, str] = {}
+        for tenant_id, lesson in (("acme", "Ember lattice routing"), ("test-tenant", "Frost lattice routing")):
+            episode = _episode(tenant_id, lesson, agent_id="mixin-agent", user_id="user-1")
+            await _store_episode(store, episode)
+            await store.mark_forgotten([episode.episode_id])
+            page = await brain.registry.get(tenant_id).remember(lesson, title=lesson)
+            await store.mark_consolidated([episode.episode_id], page["page_id"])
+            pages[tenant_id] = page["page_id"]
+
+        async def _refuse(_page_id: str) -> bool:
+            raise RuntimeError("acme wiki store unavailable")
+
+        monkeypatch.setattr(brain.registry.get("acme")._store, "delete_page", _refuse)
+
+        assert await brain.drain_forgotten(limit=1) == [pages["test-tenant"]]
+        assert await brain.search("frost lattice", "test-tenant") == ""
+        assert "Ember lattice" in await brain.search("ember lattice", "acme")
+    finally:
+        await agent.cleanup()
