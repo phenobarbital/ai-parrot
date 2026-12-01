@@ -29,7 +29,7 @@ from parrot.knowledge.wiki.ledger.events import (
     compute_issue_id,
 )
 from parrot.knowledge.wiki.ledger.index import LedgerIndex, _decode_issue_body
-from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid, LedgerStore
 from parrot.knowledge.wiki.project import (
     find_shared_root,
@@ -282,7 +282,7 @@ class LedgerService:
             about=about or [],
         )
         event = LedgerEvent(kind="issue.opened", subject=issue_id, actor=actor, payload=payload.model_dump())
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         await self._sync_best_effort()
         return issue_id
 
@@ -421,7 +421,7 @@ class LedgerService:
             actor=actor,
             payload={"acknowledged_by": actor, "reason": reason},
         )
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         await self._sync_best_effort()
         return True
 

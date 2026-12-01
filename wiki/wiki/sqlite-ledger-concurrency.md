@@ -26,7 +26,9 @@ Symbols added by FEAT-902, all in the modules above:
   A missing table or no cursor keys at all is the valid empty cursor `(0, None)`.
 - `LedgerLog.probe_cursor(offset, last_event_id)` is a bounded, read-only check returning `"current"`,
   `"replay"` or `"uncertain"`. It is only an observation: it never grants ownership of the log.
-- `LedgerIndex._append_durably(event)` is internal (not public API). Claim, close and unclaim use it.
+- `append_durably(log, event)` (a module function in `parrot.knowledge.wiki.ledger.log`, FEAT-919) appends
+  off-thread and drains a dispatched append before cancellation propagates. `LedgerIndex._append_durably(event)`
+  is an internal delegate to it (not public API) used by claim, close and unclaim.
 
 ## Configuration & Parameters
 No new runtime settings. The existing SQLite policy (WAL, busy timeout, writer serialization through
@@ -58,9 +60,15 @@ by `read_cursor()`.
   an invalid cursor, a changed cursor) falls through to the locked path.
 - **Serialized mutations.** Every mutation still runs inside one write transaction, so SQLite writers on one
   database are serialized. First claim in log order wins; `claim_issue` still syncs inside its transaction.
-- **Cancellation.** Once an append has been dispatched to a worker thread, cancelling the caller waits for the
-  append and its fsync to finish, then re-raises `CancelledError`. The event is therefore not half-written
-  from the caller's point of view.
+- **Cancellation.** Every ledger append made from async code goes through `append_durably`:
+  `LedgerService.open_issue` and `LedgerService.acknowledge`, claim, close and unclaim (through
+  `LedgerIndex._append_durably`), `CoderFeedbackStore` record and retract, `CoderReviewStore.record` and
+  `CoderSuspensionStore.record`. Once an append has been dispatched to a worker thread, cancelling the caller
+  waits for the append and its fsync to finish, then re-raises `CancelledError`. The event is therefore not
+  half-written from the caller's point of view. A cancelled `open_issue` or `acknowledge` skips its
+  best-effort index sync; the next sync materializes the event from the log. Outside this guarantee: the
+  synchronous append in `close_task.py` (no event loop, nothing to cancel) and the shared-log import, which
+  copies lines with `LedgerLog.append_line`.
 
 ## Failure and recovery
 - **Invalid cursor.** Under the writer lock `_sync_locked` logs a warning and rebuilds the materialized

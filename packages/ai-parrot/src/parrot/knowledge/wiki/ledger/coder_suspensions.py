@@ -30,7 +30,7 @@ from typing import Annotated, Iterator, Literal, Sequence
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from parrot.knowledge.wiki.ledger.events import InsightRecordedPayload, LedgerEvent
-from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.store import estimate_tokens
 
@@ -302,7 +302,7 @@ class CoderSuspensionStore:
             actor="agent:sdd-worker",
             payload=payload.model_dump(),
         )
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         return SuspensionReceipt(
             suspension_id=suspension.suspension_id,
             execution_id=suspension.execution_id,
