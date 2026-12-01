@@ -43,7 +43,7 @@
       "feature_id": "FEAT-922",
       "feature": "sdd-test-wheel-only-foreign-repo-fixes",
       "spec": "sdd/specs/sdd-test-wheel-only-foreign-repo-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -51,7 +51,8 @@
       "parallelism_notes": "touches seven package __init__ modules and creates tests/sdd/test_sdd_helpers_import_light.py; TASK-5807 extends that test file",
       "assigned_to": "claude-code:sdd-fix",
       "discovered_from": "issue:f82571ff889e",
-      "file": "sdd/tasks/active/TASK-5806-lazy-package-roots.md"
+      "file": "sdd/tasks/active/TASK-5806-lazy-package-roots.md",
+      "started_at": "2026-12-01T01:58:54+00:00"
     },
     {
       "id": "TASK-5807",
