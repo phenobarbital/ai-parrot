@@ -629,7 +629,7 @@ class TestUnhashableColumnTypes:
             "tags": [["a", "b"], ["c"], ["d", "e", "f"]],
         })
         dm = DatasetManager(generate_guide=True)
-        
+
         # Should NOT raise "unhashable type: numpy.ndarray"
         result = dm.add_dataframe("test", df)
         assert "test" in result
@@ -641,7 +641,7 @@ class TestUnhashableColumnTypes:
             "id": [1, 2, 3],
             "embedding": [np.array([0.1, 0.2]), np.array([0.3, 0.4]), np.array([0.5, 0.6])],
         })
-        
+
         # Should NOT raise TypeError
         types = DatasetManager.categorize_columns(df)
         assert types["id"] == "integer"
@@ -656,12 +656,12 @@ class TestUnhashableColumnTypes:
         })
         dm = DatasetManager()
         dm.add_dataframe("test", df)
-        
+
         # Should NOT raise "unhashable type: numpy.ndarray"
         result = await dm.get_metadata("test", include_eda=True)
         assert result["dataframe"] == "test"
         assert "eda_summary" in result
-        
+
         # Verify duplicate check fell back safely
         assert result["eda_summary"]["data_quality"]["duplicate_rows"] == -1
 
@@ -669,22 +669,22 @@ class TestUnhashableColumnTypes:
     async def test_load_queries_resilience(self):
         """load_data should handle partial failures from loader."""
         dm = DatasetManager()
-        
+
         # Mock loader that succeeds for one query and fails for another
         async def mock_loader(queries):
             results = {}
             for q in queries:
                 if q == "success_query":
                     results[q] = pd.DataFrame({"a": [1, 2]})
-                # "fail_query" is just omitted or raises error? 
+                # "fail_query" is just omitted or raises error?
             return results
 
         dm.set_query_loader(mock_loader)
-        
+
         queries = ["success_query", "fail_query"]
         # Use no_cache=True to skip Redis and hit execute_query (which hits mock_loader)
         result = await dm.load_data(queries, agent_name="test", no_cache=True)
-        
+
         assert "success_query" in result
         assert "fail_query" not in result
         assert "success_query" in dm.get_active_dataframes()
@@ -694,12 +694,12 @@ class TestUnhashableColumnTypes:
     async def test_load_queries_loader_exception(self):
         """load_data should safely handle exception from loader."""
         dm = DatasetManager()
-        
+
         async def crashing_loader(queries):
             raise ValueError("Loader crashed")
-            
+
         dm.set_query_loader(crashing_loader)
-        
+
         # load_data does NOT catch exception from _execute_query itself?
         # DatasetManager._execute_query does NOT catch exception from _query_loader.
         # But _call_qs (internal loader) DOES catch exceptions for individual queries.
@@ -714,10 +714,10 @@ class TestUnhashableColumnTypes:
         # I should probably catch it in test and assert raise?
         # Or I Expect load_data to crash?
         try:
-             await dm.load_data(["q1"], agent_name="test", no_cache=True)
-             assert False, "Should have raised exception"
+            await dm.load_data(["q1"], agent_name="test", no_cache=True)
+            assert False, "Should have raised exception"
         except ValueError:
-             assert True
+            assert True
 
 
 _ADMIN_TOOL_NAMES = {
