@@ -44,7 +44,7 @@
       "feature_id": "FEAT-918",
       "feature": "fixgroup-54a7f0682918",
       "spec": "sdd/specs/fixgroup-54a7f0682918.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -52,7 +52,8 @@
       "parallelism_notes": "single task; files: gates/{models,host}.py, gates/stores/{sqlite,redis}.py, dev_loop/session_state.py, tests/flows/gates/test_gate_cas.py, wiki/flows/generic-gate-host.md",
       "assigned_to": "claude-code:sdd-fix",
       "discovered_from": "issue:b00e0323a8f8",
-      "file": "sdd/tasks/active/TASK-5801-atomic-gate-transitions.md"
+      "file": "sdd/tasks/active/TASK-5801-atomic-gate-transitions.md",
+      "started_at": "2026-12-01T01:48:26+00:00"
     }
   ]
 }
