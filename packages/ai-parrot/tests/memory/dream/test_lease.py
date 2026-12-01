@@ -1,5 +1,6 @@
 """FEAT-889 M4 — SchedulerLease."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -94,6 +95,17 @@ def test_lease_exclusive_across_processes(tmp_path: Path) -> None:
     assert lease.held is True
     lease.release()
     assert lease.held is False
+
+
+def test_lock_file_holds_only_the_holder_pid(tmp_path: Path) -> None:
+    """A longer leftover from a previous holder is truncated before the PID is written."""
+    lock_path = tmp_path / "dream.lock"
+    lock_path.write_text("9" * 20)
+    lease = SchedulerLease(lock_path)
+
+    assert lease.try_acquire() is True
+    assert lock_path.read_text() == str(os.getpid())
+    lease.release()
 
 
 def test_unwritable_lock_dir_returns_false(tmp_path: Path) -> None:

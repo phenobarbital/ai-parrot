@@ -45,6 +45,7 @@ class SchedulerLease:
         else:
             # Success: optionally write PID for informational purposes
             try:
+                os.ftruncate(fd, 0)
                 os.write(fd, str(os.getpid()).encode())
             except OSError:
                 # Non-fatal: just informational
