@@ -185,6 +185,25 @@ def test_sync_global_forged_evidence_for_attested_lesson_stays_local(
     assert lesson.validations == 0
 
 
+def test_export_invalid_overlay_creates_no_shared_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not publish lessons when the active wiki configuration is invalid."""
+    monkeypatch.setenv("PARROT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("WIKI_ENV", "test")
+    root, plane = _checkout(tmp_path, "primary")
+    _append(plane, _record("pit-overlay", "rev-overlay", sequence=1))
+    overlay = root / ".parrot" / "wiki.test.json"
+    overlay.write_text('{"backend": "invalid-backend"}', encoding="utf-8")
+
+    assert sync.export_shared(plane, root) is None
+    assert not (root / sync.SHARED_DIR).exists()
+
+    # A valid retrieval overlay keeps the base experience settings usable.
+    overlay.write_text('{"backend": "memory"}', encoding="utf-8")
+    exported = sync.export_shared(plane, root)
+    assert exported is not None
+    assert [event["lesson_id"] for event in _read_events(exported)] == ["pit-overlay"]
+
+
 def test_export_shared_redacted_definitions_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Export redacted definitions and derived state, never raw evidence."""
     monkeypatch.setenv("PARROT_HOME", str(tmp_path / "home"))
