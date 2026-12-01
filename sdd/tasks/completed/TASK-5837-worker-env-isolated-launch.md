@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-929 - Worker environment variables for SDD launch
 **Spec**: `sdd/specs/env-vars-sdd-worker-launch.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5836
@@ -297,4 +297,8 @@ Work only in the feature worktree and declared files. Follow `$sdd-start` for st
 
 ## Completion Note
 
-Populated by task finalization from implementation and validation evidence.
+Implemented via sequential fallback (MCP coder unavailable); closed with `parrot sdd task close`.
+- `launch` now wraps `_launch` and activates a ContextVar tmux transport only for nonempty extras; `_run` and `_attach_session` consult it (explicit sanitized env, resolved tmux path, `-E` on switch/attach). None/empty extras build byte-identical commands (tested).
+- Forwarded names are removed from the launch env before `-e` and the desktop JSON are built; new sessions get name-only `set-environment -r`; handoff passed as private `--env-file`, consumed by `main` before either host starts; discarded on new-session/poll failure.
+- Tests: 21 in test_sdd_launch_env.py + existing test_sdd_launch.py = 136 pass; ruff/black clean; includes a real `python -S` child test.
+- NOT done: manual AC15 against a live tmux server (not run in this sandbox). Brief-key variant of the foreground test not added (feature key only).
