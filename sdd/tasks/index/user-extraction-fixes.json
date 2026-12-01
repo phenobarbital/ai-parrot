@@ -1,0 +1,53 @@
+{
+  "feature": "user-extraction-fixes",
+  "feature_id": "FEAT-925",
+  "spec": "sdd/specs/user-extraction-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T02:41:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/memory/unified/test_cross_session_recall.py",
+          "packages/ai-parrot/tests/memory/user/test_extraction.py",
+          "packages/ai-parrot/tests/memory/user/test_provenance_cap.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:4c6dfac8287f4c2263f5dd645a01091a85c3e604601a387eef391254d8a39deb"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5819",
+      "slug": "align-cross-session-recall-provenance",
+      "title": "Align cross-session recall tests with extractor provenance cap",
+      "feature_id": "FEAT-925",
+      "feature": "user-extraction-fixes",
+      "spec": "sdd/specs/user-extraction-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single task with no dependencies; modifies only packages/ai-parrot/tests/memory/unified/test_cross_session_recall.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5819-align-cross-session-recall-provenance.md"
+    }
+  ]
+}

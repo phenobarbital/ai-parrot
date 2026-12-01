@@ -43,7 +43,7 @@ In `test_cross_session_recall.py`, the session-A user message is `"Me gustan las
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:a79ee61690e507c1329fae00f82b664f0771cd9de85a07542ba6bd7d68ead3c6 evaluation_digest=sha256:07c290c2b50e749f944cdc96530ea034ce5f1bbfef5d33ac3593e88e6e1bd61b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a8101f334cb8ec91b40475e9e25ed0d52d445675cd0c5dd4e5aa29fa7382f547 evaluation_digest=sha256:f7230d781a6e145cac30fb0994f5cbebfefb90c4de5371b7b8a11e5ea8ba17b3 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -129,9 +129,7 @@ tests:
   - packages/ai-parrot/tests/memory/unified/test_cross_session_recall.py
   - packages/ai-parrot/tests/memory/user/test_extraction.py
   - packages/ai-parrot/tests/memory/user/test_provenance_cap.py
-markers: none
-
----
+markers:
 
 ## 5. Acceptance Criteria
 
@@ -199,7 +197,7 @@ Verified against: `e225d5275f95e494728a2ae593d08dfc1de8d551`
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:a79ee61690e507c1329fae00f82b664f0771cd9de85a07542ba6bd7d68ead3c6 evaluation_digest=sha256:07c290c2b50e749f944cdc96530ea034ce5f1bbfef5d33ac3593e88e6e1bd61b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a8101f334cb8ec91b40475e9e25ed0d52d445675cd0c5dd4e5aa29fa7382f547 evaluation_digest=sha256:f7230d781a6e145cac30fb0994f5cbebfefb90c4de5371b7b8a11e5ea8ba17b3 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -240,10 +238,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/user-extraction-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:07c290c2b50e749f944cdc96530ea034ce5f1bbfef5d33ac3593e88e6e1bd61b",
+  "evaluation_digest": "sha256:f7230d781a6e145cac30fb0994f5cbebfefb90c4de5371b7b8a11e5ea8ba17b3",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:a79ee61690e507c1329fae00f82b664f0771cd9de85a07542ba6bd7d68ead3c6",
+  "input_digest": "sha256:a8101f334cb8ec91b40475e9e25ed0d52d445675cd0c5dd4e5aa29fa7382f547",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
