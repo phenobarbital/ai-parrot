@@ -242,6 +242,17 @@ def test_tier0_matches_spec_introductions(sample_sales_df) -> None:
     assert agent._is_conversational_query("Hello, I'm testing this bot")
 
 
+def test_tier0_introduction_with_data_request_is_not_conversational(sample_sales_df) -> None:
+    """An introduction followed by a real data request must reach Tier 1 (review finding)."""
+    agent = _agent(sample_sales_df, dataset_router=True)
+    for question in (
+        "I am a customer, what's my balance on open invoices?",
+        "soy un analista, dame los 10 mejores clientes",
+        "My name is Ana, can you check order 1234 status?",
+    ):
+        assert agent._is_conversational_query(question) is False, question
+
+
 @pytest.mark.asyncio
 async def test_tier0_does_not_capture_analytical_greeting(sample_sales_df) -> None:
     """'hi, show me sales by month' and 'and by month?' reach Tier 1."""

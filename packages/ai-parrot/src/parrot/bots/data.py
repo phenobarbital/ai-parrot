@@ -1492,6 +1492,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         re.IGNORECASE | re.VERBOSE,
     )
     _INTRODUCTION_MAX_CHARS = 300
+    # A request clause after an introduction ("I am a customer, what is my balance...") means a real question.
+    _REQUEST_PHRASES = re.compile(
+        r"\b(can you|could you|would you|please|what(?:'s| is| are)?|which|how (?:many|much)|show|give|list|check|"
+        r"find|tell me|dame|dime|muestra|cu[aá]l(?:es)?|cu[aá]nt[oa]s?|qu[eé]|lista|revisa|busca)\b",
+        re.IGNORECASE,
+    )
 
     async def _prepare_routed_request(
         self,
@@ -1523,6 +1529,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 structured_output=structured_output,
             )
 
+        # Snapshot the data bundle before any await: a concurrent request may re-attach the shared DatasetManager.
+        deferred_tools = self._collect_deferred_data_tools()
         decision = await self._route_data_tools(
             question,
             rendered_history=rendered_history,
@@ -1550,7 +1558,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             use_tools=True,
             return_structured=return_structured,
             structured_output=structured_output,
-            request_tools=self._collect_deferred_data_tools(),
+            request_tools=deferred_tools,
         )
 
     def _dataset_catalog_summary(self) -> Optional[str]:
@@ -1710,6 +1718,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             return True
         if (
             len(q) <= self._INTRODUCTION_MAX_CHARS
+            and not any(ch.isdigit() for ch in q)
+            and not self._REQUEST_PHRASES.search(q)
             and self._INTRODUCTION_PATTERNS.search(q)
             and not self._ANALYTICAL_TERMS.search(q)
         ):

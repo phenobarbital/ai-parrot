@@ -317,3 +317,29 @@ async def test_split_invoke_denial_and_iteration_exhaustion(monkeypatch: pytest.
 def test_google_advertises_enforced_request_tools() -> None:
     """GoogleGenAIClient advertises enforcement for request-scoped tools."""
     assert GoogleGenAIClient.supports_enforced_request_tools is True
+
+
+@pytest.mark.asyncio
+async def test_ask_stream_early_close_with_full_queue_does_not_wedge_producer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fast producer blocked on a full queue is released when the consumer closes early."""
+    client = _mocked_client()
+    request_tool = _tool("request")
+    produced: list[int] = []
+
+    async def _stream(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        for index in range(5):
+            produced.append(index)
+            yield f"chunk-{index}"
+
+    monkeypatch.setattr(client, "_ask_stream_with_request_tools", _stream)
+    before = {task for task in asyncio.all_tasks() if not task.done()}
+    stream = client.ask_stream("stream", tools=[request_tool])
+    assert await anext(stream) == "chunk-0"
+    await asyncio.sleep(0.05)  # let the producer fill the queue and block on the next put
+    await asyncio.wait_for(stream.aclose(), timeout=2)
+    await asyncio.sleep(0.05)
+    leaked = {task for task in asyncio.all_tasks() if not task.done()} - before - {asyncio.current_task()}
+    assert not leaked
+    assert client._current_request_tools() == {}

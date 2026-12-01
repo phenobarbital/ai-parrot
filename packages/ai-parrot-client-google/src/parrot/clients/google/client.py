@@ -4,6 +4,7 @@ from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, 
 from collections import defaultdict
 from enum import Enum
 import base64
+import contextlib
 import copy
 import difflib
 import json
@@ -4711,8 +4712,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         async def _produce() -> None:
             _request_tools_token = self.bind_request_tools(tools)
+            cancelled = False
             try:
-                async for item in self._ask_stream_with_request_tools(
+                async with contextlib.aclosing(self._ask_stream_with_request_tools(
                     prompt,
                     model=model,
                     max_tokens=max_tokens,
@@ -4732,15 +4734,22 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     lazy_loading=lazy_loading,
                     max_iterations=max_iterations,
                     **kwargs,
-                ):
-                    await queue.put(("item", item))
+                )) as stream:
+                    async for item in stream:
+                        await queue.put(("item", item))
             except asyncio.CancelledError:
+                cancelled = True
                 raise
             except BaseException as exc:
                 await queue.put(("error", exc))
             finally:
                 self.reset_request_tools(_request_tools_token)
-                await queue.put(("done", None))
+                if cancelled:
+                    # The consumer is gone: never block on a queue nobody drains.
+                    with contextlib.suppress(asyncio.QueueFull):
+                        queue.put_nowait(("done", None))
+                else:
+                    await queue.put(("done", None))
 
         producer = asyncio.create_task(_produce())
         try:
