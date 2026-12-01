@@ -55,25 +55,38 @@ def _term_id(term: GlossaryTerm) -> str:
     return f"term:{Path(term_file_name(term)).stem}"
 
 
-def _source_file(service: GlossaryService, term: GlossaryTerm, dir_opt: str | None) -> str | None:
-    """Return the tracked source filename for repository-plane writes."""
+def _source_file(
+    service: GlossaryService, term: GlossaryTerm, dir_opt: str | None, tracked: str | None = None
+) -> str | None:
+    """Return the tracked source filename for repository-plane writes.
+
+    ``tracked`` is the file the term was just loaded from, so a hand-named file keeps its name; a term
+    with no file gets ``<slug>.md``.
+    """
     if dir_opt is None and service.source_dir is not None:
-        return term_file_name(term)
+        return tracked or term_file_name(term)
     return None
 
 
-def _write_through(service: GlossaryService, term: GlossaryTerm, dir_opt: str | None) -> None:
-    """Update the tracked term file for repository-plane writes and report it."""
+def _write_through(
+    service: GlossaryService, term: GlossaryTerm, dir_opt: str | None, tracked: str | None = None
+) -> None:
+    """Update the tracked term file (``tracked``, else ``<slug>.md``) for repository-plane writes and report it."""
     if dir_opt is not None or service.source_dir is None:
         return
-    path = write_through(term, service.source_dir)
+    path = write_through(term, service.source_dir, tracked)
     click.echo(f"wrote source file: {path}")
 
 
-async def _refresh_from_file(service: GlossaryService, term_id: str, dir_opt: str | None) -> None:
-    """Load the term's tracked file before a repository-plane update writes it back."""
+async def _refresh_from_file(service: GlossaryService, term_id: str, dir_opt: str | None) -> str | None:
+    """Load the term's tracked file before a repository-plane update writes it back.
+
+    Returns:
+        The name of the file the term was loaded from, or ``None``.
+    """
     if dir_opt is None and service.source_dir is not None:
-        await load_term_file(service, term_id, service.source_dir)
+        return await load_term_file(service, term_id, service.source_dir)
+    return None
 
 
 async def _required_term(service: GlossaryService, ref: str) -> GlossaryTerm:
@@ -130,16 +143,16 @@ def add(
             "case_sensitive": case_sensitive,
         }
         supplied.update(key for key, value in provided.items() if value)
-        asyncio.run(_refresh_from_file(service, _term_id(term), dir_opt))
+        tracked = asyncio.run(_refresh_from_file(service, _term_id(term), dir_opt))
         term = asyncio.run(service.merge_with_existing(term, supplied))
         term_id = asyncio.run(
             service.add_term(
                 term,
                 asserted_by=os.environ.get("USER"),
-                source_file=_source_file(service, term, dir_opt),
+                source_file=_source_file(service, term, dir_opt, tracked),
             )
         )
-        _write_through(service, term, dir_opt)
+        _write_through(service, term, dir_opt, tracked)
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"added {term_id}")
@@ -203,9 +216,9 @@ def edit(
     except OSError as exc:
         raise click.ClickException(str(exc)) from exc
 
-    async def update() -> GlossaryTerm:
+    async def update() -> tuple[GlossaryTerm, str | None]:
         term_id = _term_id(await _required_term(service, ref))
-        await _refresh_from_file(service, term_id, dir_opt)
+        tracked = await _refresh_from_file(service, term_id, dir_opt)
         current = await _required_term(service, term_id)
         removed = set(remove_aliases)
         aliases = [alias for alias in current.aliases if alias not in removed]
@@ -223,13 +236,13 @@ def edit(
         await service.add_term(
             term,
             asserted_by=os.environ.get("USER"),
-            source_file=_source_file(service, term, dir_opt),
+            source_file=_source_file(service, term, dir_opt, tracked),
         )
-        return term
+        return term, tracked
 
     try:
-        term = asyncio.run(update())
-        _write_through(service, term, dir_opt)
+        term, tracked = asyncio.run(update())
+        _write_through(service, term, dir_opt, tracked)
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"updated {_term_id(term)}")
@@ -243,22 +256,22 @@ def deprecate(ref: str, replaced_by: str | None, dir_opt: str | None) -> None:
     """Deprecate a term, optionally pointing to its replacement."""
     service = _open_service(dir_opt, create=False, write=True)
 
-    async def mark_deprecated() -> GlossaryTerm:
+    async def mark_deprecated() -> tuple[GlossaryTerm, str | None]:
         term_id = _term_id(await _required_term(service, ref))
-        await _refresh_from_file(service, term_id, dir_opt)
+        tracked = await _refresh_from_file(service, term_id, dir_opt)
         replacement_id = None
         if replaced_by is not None:
             replacement_id = _term_id(await _required_term(service, replaced_by))
         if not await service.deprecate_term(term_id, replaced_by=replacement_id):
             raise click.ClickException(f"unknown glossary term: {ref}")
         term = await _required_term(service, term_id)
-        source_file = _source_file(service, term, dir_opt)
+        source_file = _source_file(service, term, dir_opt, tracked)
         await service.add_term(term, asserted_by=os.environ.get("USER"), source_file=source_file)
-        return term
+        return term, tracked
 
     try:
-        term = asyncio.run(mark_deprecated())
-        _write_through(service, term, dir_opt)
+        term, tracked = asyncio.run(mark_deprecated())
+        _write_through(service, term, dir_opt, tracked)
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"deprecated {_term_id(term)}")
@@ -280,8 +293,8 @@ def remove(ref: str, dir_opt: str | None) -> None:
     try:
         term_id = asyncio.run(remove_term())
         if dir_opt is None and service.source_dir is not None:
-            source_path = service.source_dir / f"{term_id.removeprefix('term:')}.md"
-            if remove_source_file(term_id, service.source_dir):
+            # Every file that defines the term, hand-named ones included: a survivor would re-add it on build.
+            for source_path in remove_source_file(term_id, service.source_dir):
                 click.echo(f"removed source file: {source_path}")
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -377,15 +390,15 @@ def gaps_promote(token: str, name: str, definition: str, dir_opt: str | None) ->
     """Create a term from a gap token; the token becomes an alias."""
     service = _open_service(dir_opt, create=False, write=True)
 
-    async def promote() -> GlossaryTerm:
+    async def promote() -> tuple[GlossaryTerm, str | None]:
         term = GlossaryTerm(name=name, definition=definition, aliases=[token])
-        await _refresh_from_file(service, _term_id(term), dir_opt)
+        tracked = await _refresh_from_file(service, _term_id(term), dir_opt)
         term_id = await service.promote_gap(token, term)
-        return await _required_term(service, term_id)
+        return await _required_term(service, term_id), tracked
 
     try:
-        term = asyncio.run(promote())
-        _write_through(service, term, dir_opt)
+        term, tracked = asyncio.run(promote())
+        _write_through(service, term, dir_opt, tracked)
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"promoted {token} to {_term_id(term)}")

@@ -103,6 +103,27 @@ def test_write_through_and_remove_source_file(tmp_path: Path) -> None:
     assert not remove_source_file("term:lane.sdd", source_dir)
 
 
+def test_write_through_reuses_a_named_file_and_remove_matches_by_term(tmp_path: Path) -> None:
+    """A hand-named file is rewritten in place and removed by the term it defines, not by its name."""
+    source_dir = tmp_path / "glossary"
+    term = GlossaryTerm(name="Lane", definition="Path.")
+
+    path = write_through(term, source_dir, "my-lane.md")
+
+    assert path == source_dir / "my-lane.md"
+    assert not (source_dir / "lane.md").exists()
+    with pytest.raises(ValueError, match="invalid glossary term file name"):
+        write_through(term, source_dir, "../escape.md")
+    other = write_through(GlossaryTerm(name="Other", definition="x"), source_dir, "lane.md")
+    broken = source_dir / "gone.md"
+    broken.write_text("no frontmatter\n", encoding="utf-8")
+
+    assert remove_source_file("term:lane", source_dir) == [path]
+    assert other.exists()
+    assert remove_source_file("term:gone", source_dir) == [broken]
+    assert remove_source_file("term:lane", tmp_path / "missing") == []
+
+
 async def test_sync_from_source(tmp_path: Path) -> None:
     """Sync adds, updates, removes, preserves local terms, and is a no-op when unchanged."""
     service = _svc(tmp_path / "plane")

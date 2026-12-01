@@ -180,15 +180,17 @@ async def op_glossary_add(service: GlossaryService, params: GlossaryAddInput) ->
             language=params.language,
             case_sensitive=params.case_sensitive,
         )
+        tracked = None
         if service.source_dir is not None:
-            await load_term_file(service, term_id_for(term.name, term.sense), service.source_dir)
+            tracked = await load_term_file(service, term_id_for(term.name, term.sense), service.source_dir)
         # "Add or update": an update changes only what the caller filled in.
         supplied = {key for key, value in params.model_dump().items() if value not in (None, "", [], False)}
         term = await service.merge_with_existing(term, supplied)
-        source_file = term_file_name(term) if service.source_dir is not None else None
+        # A hand-named tracked file keeps its name; a term with no file gets ``<slug>.md``.
+        source_file = (tracked or term_file_name(term)) if service.source_dir is not None else None
         term_id = await service.add_term(term, source_file=source_file)
         if service.source_dir is not None:
-            write_through(term, service.source_dir)
+            write_through(term, service.source_dir, tracked)
         return OperationResult(text=f"added term: {term_id}", data={"term_id": term_id})
     except Exception as exc:  # noqa: BLE001 — operations report failures rather than raise
         return _error_result(exc)

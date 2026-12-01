@@ -110,31 +110,43 @@ def render_term_file(term: GlossaryTerm) -> str:
     return f"{FRONTMATTER_DELIMITER}\n{frontmatter}{FRONTMATTER_DELIMITER}\n{content}\n"
 
 
-def write_through(term: GlossaryTerm, source_dir: Path) -> Path:
+def write_through(term: GlossaryTerm, source_dir: Path, file_name: str | None = None) -> Path:
     """Write or overwrite the term's file under ``source_dir``.
 
     Args:
         term: Term to render.
         source_dir: Tracked glossary source directory.
+        file_name: The tracked file that already holds the term, such as a hand-named ``foo.md``
+            (see :func:`load_term_file`). Defaults to :func:`term_file_name`.
 
     Returns:
         The written file path.
+
+    Raises:
+        ValueError: If ``file_name`` is not a plain ``.md`` file name.
     """
+    name = file_name or term_file_name(term)
+    if Path(name).name != name or not name.endswith(".md"):
+        raise ValueError(f"invalid glossary term file name: {name!r}")
     source_dir.mkdir(parents=True, exist_ok=True)
-    path = source_dir / term_file_name(term)
+    path = source_dir / name
     path.write_text(render_term_file(term), encoding="utf-8")
     return path
 
 
-def remove_source_file(term_id: str, source_dir: Path) -> bool:
-    """Delete ``<term id without prefix>.md`` under ``source_dir``.
+def remove_source_file(term_id: str, source_dir: Path) -> list[Path]:
+    """Delete every tracked file under ``source_dir`` that defines ``term_id``.
+
+    A term synced from a hand-named file (``foo.md``) lives there, not in ``<slug>.md``, and any file
+    left that still defines it would bring the term back on the next build. An unreadable
+    ``<slug>.md`` goes too; a ``<slug>.md`` that defines another term stays.
 
     Args:
         term_id: Stable ``term:`` identifier.
         source_dir: Tracked glossary source directory.
 
     Returns:
-        ``True`` when a file was removed.
+        The removed paths, in name order; empty when no file defined the term.
 
     Raises:
         ValueError: If ``term_id`` does not use the glossary term prefix.
@@ -144,15 +156,28 @@ def remove_source_file(term_id: str, source_dir: Path) -> bool:
     relative_id = term_id[len(TERM_ID_PREFIX) :]
     if not relative_id or Path(relative_id).name != relative_id:
         raise ValueError(f"invalid glossary term id: {term_id!r}")
-    path = source_dir / f"{relative_id}.md"
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return False
-    return True
+    paths = _source_paths(source_dir)
+    if paths is None:
+        return []
+    target_name = f"{relative_id}.md"
+    removed: list[Path] = []
+    for path in paths:
+        try:
+            term = parse_term_file(path)
+            defines_term = term_id_for(term.name, term.sense) == term_id
+        except (OSError, ValueError):
+            defines_term = path.name == target_name
+        if not defines_term:
+            continue
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        removed.append(path)
+    return removed
 
 
-async def load_term_file(service: GlossaryService, term_id: str, source_dir: Path) -> None:
+async def load_term_file(service: GlossaryService, term_id: str, source_dir: Path) -> str | None:
     """Bring the tracked file(s) of ``term_id`` into the plane before it is changed and written back.
 
     The plane may be unbuilt (fresh clone) or older than the file; updating from it alone would
@@ -163,13 +188,18 @@ async def load_term_file(service: GlossaryService, term_id: str, source_dir: Pat
         term_id: Term about to be updated.
         source_dir: Tracked glossary source directory.
 
+    Returns:
+        The name of the file the term was loaded from, which a write-back must reuse (the last one
+        when several files define it), or ``None`` when no file defines it.
+
     Raises:
         ValueError: When the term's own ``<slug>.md`` cannot be read: it must not be overwritten.
     """
     paths = await asyncio.to_thread(_source_paths, source_dir)
     if paths is None:
-        return
+        return None
     target_name = term_id[len(TERM_ID_PREFIX) :] + ".md"
+    loaded_from: str | None = None
     for path in paths:
         try:
             term = await asyncio.to_thread(parse_term_file, path)
@@ -180,6 +210,8 @@ async def load_term_file(service: GlossaryService, term_id: str, source_dir: Pat
             continue
         if found_id == term_id:
             await service.add_term(term, source_file=path.name, allow_rename=True)
+            loaded_from = path.name
+    return loaded_from
 
 
 def _import_paths(source: Path) -> list[Path]:

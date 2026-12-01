@@ -11,6 +11,7 @@ import pytest
 from click.testing import CliRunner, Result
 
 from parrot.knowledge.wiki.cli import wiki
+from parrot.knowledge.wiki.glossary.markdown import sync_from_source
 from parrot.knowledge.wiki.glossary.service import GlossaryService
 
 
@@ -229,3 +230,57 @@ def test_add_refuses_to_replace_an_unreadable_term_file(tmp_path: Path, monkeypa
     assert result.exit_code != 0
     assert "kpi.md" in result.output
     assert source.read_text(encoding="utf-8") == "no frontmatter here\n"
+
+
+_HAND_NAMED_KPI = """---
+name: KPI
+aliases: [kpis]
+---
+Old definition.
+"""
+
+
+def _repo_with_hand_named_kpi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repository whose KPI term lives in ``key-metric.md``, not in ``kpi.md``."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "wiki" / "glossary" / "key-metric.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(_HAND_NAMED_KPI, encoding="utf-8")
+    return source
+
+
+def test_term_verbs_write_through_to_a_hand_named_term_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """add, edit and deprecate rewrite the file that holds the term; no second ``<slug>.md`` appears."""
+    source = _repo_with_hand_named_kpi(tmp_path, monkeypatch)
+
+    assert _cli("add", "KPI", "--definition", "First.").exit_code == 0
+    assert _cli("edit", "KPI", "--add-alias", "indicator").exit_code == 0
+    assert _cli("deprecate", "KPI").exit_code == 0
+
+    assert sorted(path.name for path in source.parent.iterdir()) == ["key-metric.md"]
+    text = source.read_text(encoding="utf-8")
+    for kept in ("First.", "kpis", "indicator", "status: deprecated"):
+        assert kept in text
+    service = GlossaryService.from_root(tmp_path)
+    assert asyncio.run(service.list_term_sources()) == {"term:kpi": "key-metric.md"}
+
+
+def test_remove_deletes_the_hand_named_file_and_spares_another_terms_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """remove deletes the file that defines the term, so a rebuild cannot bring the term back."""
+    source = _repo_with_hand_named_kpi(tmp_path, monkeypatch)
+    other = source.parent / "kpi.md"
+    other.write_text("---\nname: Key Process Index\n---\nAnother term.\n", encoding="utf-8")
+    assert _cli("add", "KPI", "--definition", "First.").exit_code == 0
+
+    result = _cli("remove", "KPI")
+
+    assert result.exit_code == 0
+    assert "key-metric.md" in result.output
+    assert not source.exists()
+    assert other.exists()
+    service = GlossaryService.from_root(tmp_path)
+    asyncio.run(sync_from_source(service, source.parent))
+    assert asyncio.run(service.list_term_sources()) == {"term:key-process-index": "kpi.md"}

@@ -166,3 +166,18 @@ async def test_add_operation_keeps_the_content_of_an_unbuilt_term_file(tmp_path)
     assert not result.is_error
     text = source.read_text(encoding="utf-8")
     assert "New." in text and "kpis" in text and "Long explanation." in text
+
+
+async def test_add_operation_writes_a_hand_named_term_file_in_place(tmp_path):
+    svc = GlossaryService.from_dir(tmp_path / "plane", read_only=False)
+    svc.source_dir = tmp_path / "wiki" / "glossary"
+    svc.source_dir.mkdir(parents=True)
+    source = svc.source_dir / "key-metric.md"
+    source.write_text("---\nname: KPI\naliases: [kpis]\n---\nOld.\n", encoding="utf-8")
+
+    result = await op_glossary_add(svc, GlossaryAddInput(name="KPI", definition="New."))
+
+    assert not result.is_error
+    assert sorted(path.name for path in svc.source_dir.iterdir()) == ["key-metric.md"]
+    assert "New." in source.read_text(encoding="utf-8")
+    assert await svc.list_term_sources() == {"term:kpi": "key-metric.md"}
