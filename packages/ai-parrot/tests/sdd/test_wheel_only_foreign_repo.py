@@ -682,15 +682,18 @@ def _argv_for(name: str, argv: str, scenario: Scenario, clone: Path) -> list[str
     return tokens
 
 
-def _install_all_hosts(repo: Path, env: dict[str, str]) -> None:
-    subprocess.run(
+def _install_all_hosts(repo: Path, env: dict[str, str]) -> str:
+    """Install every host into ``repo`` and commit; return the installer's stdout (its action lines)."""
+    result = subprocess.run(
         ["parrot", "sdd", "install", "--host", "claude", "--host", "codex", "--host", "google"],
         cwd=repo,
         env=env,
         check=True,
         capture_output=True,
+        text=True,
     )
     _commit_push(repo, "sdd: install")
+    return result.stdout
 
 
 def test_non_helper_nouns_are_the_commands_without_a_verbs_row() -> None:
@@ -880,9 +883,13 @@ def test_wheel_only_procedure(managed_home: Path, tools_dir: Path, foreign_repo:
     """FEAT-891: the wheel installs and runs the procedure graph in a foreign repository."""
     repo, _ = foreign_repo
     env = _env(managed_home, tools_dir)
-    _install_all_hosts(repo, env)
+    installed = _install_all_hosts(repo, env)
     assert (repo / "sdd/procedures/sdd-workflow.yaml").is_file()
-    assert (repo / ".parrot/procedure/procedures.json").is_file()
+    # The installer never fails on the derived plane; it reports `procedure index: skipped (<reason>)` instead.
+    reason = next(
+        (line.strip() for line in installed.splitlines() if "procedure index" in line), "no procedure-index line"
+    )
+    assert (repo / ".parrot/procedure/procedures.json").is_file(), reason
     for argv, expected in ((["check"], 0), (["next", "--no-remote"], 0), (["list"], 0)):
         result = subprocess.run(
             ["parrot", "sdd", "procedure", *argv], cwd=repo, env=env, capture_output=True, text=True

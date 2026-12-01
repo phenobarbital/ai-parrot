@@ -63,7 +63,9 @@ def resolve_skill_max_tokens(explicit: Optional[int] = None) -> int:
     if limit is None:
         try:
             from parrot.conf import SKILL_MAX_TOKENS
-        except ImportError:
+        except (ImportError, OSError):
+            # OSError: navconfig cannot bootstrap (no env/ project, e.g. a wheel-only foreign repo building the
+            # procedure plane); no deployment setting exists, so the class default applies (issue:0f0861c130bc).
             limit = SkillDefinition.MAX_TOKENS
         else:
             limit = SKILL_MAX_TOKENS

@@ -1,20 +1,26 @@
-"""Regression for issue:f82571ff889e: `parrot sdd` helpers run without a navconfig project (no ``env/``).
+"""Regressions for issue:f82571ff889e and issue:0f0861c130bc: `parrot sdd` without a navconfig project (no ``env/``).
 
 A wheel-only foreign repository has no navconfig ``env/`` directory, so ``navconfig.bootstrap()`` raises
 ``FileExistsError``. The helpers never use navconfig; they reached it only through eager package ``__init__``
-modules. Each check runs in a fresh interpreter (pytest itself has usually bootstrapped navconfig already) that
+modules, and the procedure-plane build reached it again at run time through the skill token limit. Each
+subprocess check runs in a fresh interpreter (pytest itself has usually bootstrapped navconfig already) that
 inherits this process's environment, so ``PYTHONPATH`` points it at the tree under test.
 """
 
 from __future__ import annotations
 
 import importlib
+import importlib.abc
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 
 import pytest
+
+import parrot.sdd
+from parrot.skills.models import SkillDefinition
+from parrot.skills.parsers import resolve_skill_max_tokens
 
 #: navconfig behaves as in a repository without ``env/``: every lazy-name access (``config``, ``BASE_DIR``…) raises.
 PRELUDE = textwrap.dedent("""
@@ -26,6 +32,7 @@ PRELUDE = textwrap.dedent("""
     navconfig.bootstrap = _no_project
     """)
 HELPERS = ("procedure", "finalize_task", "review_checkpoint")
+PACKAGED_MANIFEST = Path(parrot.sdd.__file__).resolve().parent / "_assets" / "sdd" / "procedures" / "sdd-workflow.yaml"
 #: Package roots on the helpers' import paths; each resolves its exports lazily (PEP 562).
 LAZY_PACKAGES = (
     "parrot.skills",
@@ -108,3 +115,40 @@ def test_lazy_export_is_the_submodule_object(package: str, name: str, owner: str
     value = getattr(module, name)
     assert value is getattr(importlib.import_module(owner), name)
     assert vars(module)[name] is value
+
+
+def test_procedure_index_builds_without_navconfig_project(tmp_path: Path) -> None:
+    """The install step builds the procedure plane from a deployed manifest when navconfig cannot bootstrap."""
+    root = tmp_path / "repo"
+    (root / "sdd" / "procedures").mkdir(parents=True)
+    (root / "sdd" / "procedures" / PACKAGED_MANIFEST.name).write_bytes(PACKAGED_MANIFEST.read_bytes())
+    code = PRELUDE + textwrap.dedent(f"""
+        from pathlib import Path
+
+        from parrot.sdd.installer import _install_procedure_index_step
+
+        print("ACTION", _install_procedure_index_step(Path({str(root)!r}), {{}})[0])
+        """)
+    proc = _run(code, tmp_path)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    action = proc.stdout.strip().splitlines()[-1]
+    assert action.startswith("ACTION .parrot/procedure/procedures.json — built"), action
+    assert (root / ".parrot" / "procedure" / "procedures.json").is_file()
+
+
+class _NoProjectConf(importlib.abc.MetaPathFinder):
+    """Make ``import parrot.conf`` fail the way navconfig does in a repository without ``env/``."""
+
+    def find_spec(self, fullname: str, path: object = None, target: object = None) -> None:
+        """Raise navconfig's missing-assets error for ``parrot.conf``; defer every other import."""
+        if fullname == "parrot.conf":
+            raise FileExistsError("NavConfig initialization failed: environment assets are missing (test)")
+        return None
+
+
+def test_skill_max_tokens_falls_back_when_navconfig_cannot_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No deployment setting can be read, so the class default applies; an explicit limit still wins."""
+    monkeypatch.delitem(sys.modules, "parrot.conf", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_NoProjectConf(), *sys.meta_path])
+    assert resolve_skill_max_tokens() == SkillDefinition.MAX_TOKENS
+    assert resolve_skill_max_tokens(42) == 42
