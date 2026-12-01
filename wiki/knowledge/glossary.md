@@ -88,7 +88,7 @@ Defaults: 12 terms, about 600 tokens, and at most 3 related terms added by one-h
 | `glossary_fuzzy` | `True` | Allow typo-tolerant matching |
 | `glossary_tenant_based` | `False` | Also read the request tenant's planes |
 | `glossary_budget` | `GlossaryBudget()` | `max_terms`, `max_tokens`, `max_expansion` |
-| `glossary_record_gaps` | `True` | Record unknown jargon-looking tokens |
+| `glossary_record_gaps` | `False` | Record unknown jargon-looking tokens; enable it per bot |
 
 ## Usage Examples
 
@@ -176,6 +176,8 @@ Longer explanation.
   existing shared (or shared-tenant) plane, and nothing purges old gaps unless `gaps purge` is run.
 - Names, definitions and typed text are inserted as single lines and cannot close the `<glossary>` block. They are
   still text the model reads: treat who may call `glossary_add` accordingly.
+- Bots record no gaps unless `glossary_record_gaps = True`. Enable it only where users are not expected to
+  type secrets.
 - The gap queue skips any text that mentions a password, secret, token, key or PIN, and skips secret-shaped
   tokens, long digit runs, e-mail addresses and URLs. This is a filter, not a guarantee.
 - A glossary failure never fails a request, a query or a hook; the answer simply has no definitions.

@@ -13,6 +13,7 @@ from parrot.knowledge.wiki.glossary.locations import DB_NAME
 from parrot.knowledge.wiki.glossary.markdown import (
     export_terms,
     import_terms,
+    load_term_file,
     remove_source_file,
     term_file_name,
     write_through,
@@ -69,6 +70,12 @@ def _write_through(service: GlossaryService, term: GlossaryTerm, dir_opt: str | 
     click.echo(f"wrote source file: {path}")
 
 
+async def _refresh_from_file(service: GlossaryService, term_id: str, dir_opt: str | None) -> None:
+    """Load the term's tracked file before a repository-plane update writes it back."""
+    if dir_opt is None and service.source_dir is not None:
+        await load_term_file(service, term_id, service.source_dir)
+
+
 async def _required_term(service: GlossaryService, ref: str) -> GlossaryTerm:
     """Resolve ``ref`` or raise a user-facing unknown-term error."""
     term = await service.get_term(ref)
@@ -123,6 +130,7 @@ def add(
             "case_sensitive": case_sensitive,
         }
         supplied.update(key for key, value in provided.items() if value)
+        asyncio.run(_refresh_from_file(service, _term_id(term), dir_opt))
         term = asyncio.run(service.merge_with_existing(term, supplied))
         term_id = asyncio.run(
             service.add_term(
@@ -196,7 +204,9 @@ def edit(
         raise click.ClickException(str(exc)) from exc
 
     async def update() -> GlossaryTerm:
-        current = await _required_term(service, ref)
+        term_id = _term_id(await _required_term(service, ref))
+        await _refresh_from_file(service, term_id, dir_opt)
+        current = await _required_term(service, term_id)
         removed = set(remove_aliases)
         aliases = [alias for alias in current.aliases if alias not in removed]
         aliases.extend(alias for alias in add_aliases if alias not in aliases)
@@ -234,8 +244,8 @@ def deprecate(ref: str, replaced_by: str | None, dir_opt: str | None) -> None:
     service = _open_service(dir_opt, create=False, write=True)
 
     async def mark_deprecated() -> GlossaryTerm:
-        current = await _required_term(service, ref)
-        term_id = _term_id(current)
+        term_id = _term_id(await _required_term(service, ref))
+        await _refresh_from_file(service, term_id, dir_opt)
         replacement_id = None
         if replaced_by is not None:
             replacement_id = _term_id(await _required_term(service, replaced_by))
@@ -369,6 +379,7 @@ def gaps_promote(token: str, name: str, definition: str, dir_opt: str | None) ->
 
     async def promote() -> GlossaryTerm:
         term = GlossaryTerm(name=name, definition=definition, aliases=[token])
+        await _refresh_from_file(service, _term_id(term), dir_opt)
         term_id = await service.promote_gap(token, term)
         return await _required_term(service, term_id)
 

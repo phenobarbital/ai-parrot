@@ -152,6 +152,36 @@ def remove_source_file(term_id: str, source_dir: Path) -> bool:
     return True
 
 
+async def load_term_file(service: GlossaryService, term_id: str, source_dir: Path) -> None:
+    """Bring the tracked file(s) of ``term_id`` into the plane before it is changed and written back.
+
+    The plane may be unbuilt (fresh clone) or older than the file; updating from it alone would
+    overwrite the tracked content. Only this term is loaded and nothing is removed.
+
+    Args:
+        service: Writable glossary plane.
+        term_id: Term about to be updated.
+        source_dir: Tracked glossary source directory.
+
+    Raises:
+        ValueError: When the term's own ``<slug>.md`` cannot be read: it must not be overwritten.
+    """
+    paths = await asyncio.to_thread(_source_paths, source_dir)
+    if paths is None:
+        return
+    target_name = term_id[len(TERM_ID_PREFIX) :] + ".md"
+    for path in paths:
+        try:
+            term = await asyncio.to_thread(parse_term_file, path)
+            found_id = term_id_for(term.name, term.sense)
+        except (OSError, ValueError):
+            if path.name == target_name:
+                raise
+            continue
+        if found_id == term_id:
+            await service.add_term(term, source_file=path.name, allow_rename=True)
+
+
 def _import_paths(source: Path) -> list[Path]:
     """Return deterministic term-file paths for an import source."""
     if source.is_file():

@@ -34,14 +34,15 @@ class GlossaryMixin:
         glossary_fuzzy: Allow typo-tolerant matching.
         glossary_tenant_based: Also read the planes of the request tenant.
         glossary_budget: Limits for the rendered block.
-        glossary_record_gaps: Record unknown tokens for curation.
+        glossary_record_gaps: Record unknown tokens for curation. Off by default: the filter that
+            keeps secrets out of the queue is best-effort.
     """
 
     glossary_enabled: bool = True
     glossary_fuzzy: bool = True
     glossary_tenant_based: bool = False
     glossary_budget: GlossaryBudget = GlossaryBudget()
-    glossary_record_gaps: bool = True
+    glossary_record_gaps: bool = False
 
     def _glossary_agents_dir(self) -> Optional[Path]:
         """Resolve the base agents directory, in the same order as skills.

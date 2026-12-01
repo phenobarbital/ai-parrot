@@ -177,3 +177,55 @@ def test_repo_plane_refuses_a_different_name_with_the_same_id(tmp_path: Path, mo
 
     assert result.exit_code != 0
     assert "name: C++" in (tmp_path / "wiki" / "glossary" / "c.md").read_text(encoding="utf-8")
+
+
+_TRACKED_KPI = """---
+name: KPI
+aliases: [kpis]
+related: [term:okr]
+---
+Old definition.
+
+Long explanation.
+"""
+
+
+def _repo_with_term_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> Path:
+    """A fresh clone: a tracked term file and no built plane."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "wiki" / "glossary" / "kpi.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(content, encoding="utf-8")
+    return source
+
+
+def test_add_on_a_fresh_clone_keeps_the_tracked_file_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _repo_with_term_file(tmp_path, monkeypatch, _TRACKED_KPI)
+
+    assert _cli("add", "KPI", "--definition", "New definition.").exit_code == 0
+
+    text = source.read_text(encoding="utf-8")
+    for kept in ("New definition.", "kpis", "term:okr", "Long explanation."):
+        assert kept in text
+
+
+def test_edit_reads_a_file_changed_since_the_last_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _repo_with_term_file(tmp_path, monkeypatch, _TRACKED_KPI)
+    assert _cli("add", "KPI", "--definition", "First.").exit_code == 0
+    source.write_text(source.read_text(encoding="utf-8").replace("Long explanation.", "Pulled change."), "utf-8")
+
+    assert _cli("edit", "KPI", "--add-alias", "indicator").exit_code == 0
+
+    text = source.read_text(encoding="utf-8")
+    assert "Pulled change." in text and "indicator" in text
+
+
+def test_add_refuses_to_replace_an_unreadable_term_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _repo_with_term_file(tmp_path, monkeypatch, "no frontmatter here\n")
+
+    result = _cli("add", "KPI", "--definition", "New definition.")
+
+    assert result.exit_code != 0
+    assert "kpi.md" in result.output
+    assert source.read_text(encoding="utf-8") == "no frontmatter here\n"

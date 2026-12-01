@@ -152,3 +152,17 @@ async def test_add_on_existing_term_changes_only_supplied_fields(tmp_path):
     assert not result.is_error
     term = await svc.get_term("term:lane")
     assert (term.definition, term.body, term.aliases, term.status) == ("new", "Long.", ["track"], "deprecated")
+
+
+async def test_add_operation_keeps_the_content_of_an_unbuilt_term_file(tmp_path):
+    svc = GlossaryService.from_dir(tmp_path / "plane", read_only=False)
+    svc.source_dir = tmp_path / "wiki" / "glossary"
+    svc.source_dir.mkdir(parents=True)
+    source = svc.source_dir / "kpi.md"
+    source.write_text("---\nname: KPI\naliases: [kpis]\n---\nOld.\n\nLong explanation.\n", encoding="utf-8")
+
+    result = await op_glossary_add(svc, GlossaryAddInput(name="KPI", definition="New."))
+
+    assert not result.is_error
+    text = source.read_text(encoding="utf-8")
+    assert "New." in text and "kpis" in text and "Long explanation." in text

@@ -651,7 +651,7 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
       glossary_fuzzy: bool = True
       glossary_tenant_based: bool = False
       glossary_budget: GlossaryBudget = GlossaryBudget()
-      glossary_record_gaps: bool = True
+      glossary_record_gaps: bool = False   # changed from True on 2026-12-01, user decision (issue:49bf39f15331)
 
       def _glossary_view(self, tenant: Optional[str]) -> Optional[GlossaryView]:
           """Cached view for (agent name, tenant); None when AGENTS_DIR is unresolved."""

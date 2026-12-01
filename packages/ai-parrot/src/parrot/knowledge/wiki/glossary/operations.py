@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from parrot.knowledge.wiki.glossary.bank import load_bank
-from parrot.knowledge.wiki.glossary.markdown import term_file_name, write_through
+from parrot.knowledge.wiki.glossary.markdown import load_term_file, term_file_name, write_through
 from parrot.knowledge.wiki.glossary.matcher import GlossaryMatcher
 from parrot.knowledge.wiki.glossary.models import GlossaryTerm, term_id_for
 from parrot.knowledge.wiki.glossary.render import render_glossary_block
@@ -180,6 +180,8 @@ async def op_glossary_add(service: GlossaryService, params: GlossaryAddInput) ->
             language=params.language,
             case_sensitive=params.case_sensitive,
         )
+        if service.source_dir is not None:
+            await load_term_file(service, term_id_for(term.name, term.sense), service.source_dir)
         # "Add or update": an update changes only what the caller filled in.
         supplied = {key for key, value in params.model_dump().items() if value not in (None, "", [], False)}
         term = await service.merge_with_existing(term, supplied)

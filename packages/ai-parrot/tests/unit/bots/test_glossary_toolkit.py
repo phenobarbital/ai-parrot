@@ -37,7 +37,7 @@ class FakeBase:
 
 
 class Bot(GlossaryMixin, FakeBase):
-    pass
+    glossary_record_gaps = True
 
 
 @pytest.fixture
@@ -174,3 +174,17 @@ async def test_stream_keeps_its_tenant_however_it_is_driven(tmp_path):
     # Abandoned without aclose: nothing of the call may stay bound in this context.
     assert "definition of globex" in str(await bot.tool_manager.tools[0]._execute(term="sabana"))
     await interleaved.aclose()
+
+
+async def test_gaps_are_not_recorded_by_default(shared):
+    agents, service = shared
+
+    class DefaultBot(GlossaryMixin, FakeBase):
+        pass
+
+    bot = DefaultBot(agents)
+    await bot.ask("send la sabana to TROC")
+    await asyncio.gather(*bot.__dict__.get("_glossary_gap_tasks", set()))
+
+    assert DefaultBot.glossary_record_gaps is False
+    assert await service.list_gaps() == []
