@@ -122,9 +122,9 @@ class GlossaryService:
 
         extra_attrs = {ATTR_SOURCE_FILE: source_file} if source_file else None
         page = term_to_page(term, asserted_by=asserted_by, extra_attrs=extra_attrs)
-        edges = [
-            (term_id, related_id, REL_RELATED, "asserted") for related_id in term.related
-        ] + [(term_id, target, REL_DEFINES, "asserted") for target in term.defines]
+        edges = [(term_id, related_id, REL_RELATED, "asserted") for related_id in term.related] + [
+            (term_id, target, REL_DEFINES, "asserted") for target in term.defines
+        ]
         await self._store.write_term(page, edges)
         await self._bump()
         return term_id
