@@ -2,7 +2,7 @@
 
 **Feature**: turn-bus-unconfigured — an unconfigured turn bus is "disabled", not a startup ERROR
 **Spec**: `sdd/briefs/turn-bus-unconfigured.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1-2h)
 **Depends-on**: none
@@ -166,4 +166,8 @@ from `parrot.storage.turn_bus`):
 
 ## Completion Note
 
-<!-- Filled in when the task is closed. -->
+**Status**: done. Seat: gpt-5.6-terra · Backend: codex · Attempts: 1 · Duration: 270s · Tokens: n/a.
+Implemented as specified: `TurnPersistenceNotConfigured`, `turn_persistence_configured()`, early raise in `_build_bus`,
+`required` flag on `BotManager._start_turn_persistence` (registry-only passes `required=True`), wiki update, tests.
+Validation: test_turn_bus_setup.py 26 passed/1 skipped; test_turn_persistence_wiring.py 14 passed.
+Review: diff read against ACs 1-6, no fixes needed (fix_commits=[]; review_ref recorded).

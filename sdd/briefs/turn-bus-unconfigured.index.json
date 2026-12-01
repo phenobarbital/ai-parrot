@@ -16,7 +16,7 @@
       "feature_id": "BRIEF-turn-bus-unconfigured",
       "feature": "turn-bus-unconfigured",
       "spec": "sdd/briefs/turn-bus-unconfigured.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -24,7 +24,7 @@
       "parallelism_notes": "turn_bus.py + manager.py + wiki page + their two test files",
       "assigned_to": null,
       "started_at": "2026-12-01T20:37:30+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-01T20:43:30+00:00",
       "file": "sdd/briefs/turn-bus-unconfigured/tasks/HOTFIX-turn-bus-unconfigured-1-disabled-warning.md"
     }
   ]
