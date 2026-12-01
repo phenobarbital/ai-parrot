@@ -2594,14 +2594,22 @@ class DatasetManager(AbstractToolkit):
         return deactivated
 
     def get_active_dataframes(self) -> Dict[str, pd.DataFrame]:
-        """Get all active DataFrames (loaded only)."""
-        return {name: entry.df for name, entry in self._datasets.items() if entry.is_active and entry.loaded}
+        """Get loaded active frames safe to bind into a shared execution namespace.
+
+        Self-governed frames stay in their subject's entry slot and are only
+        returned through subject-scoped fetches, never bulk REPL synchronization.
+        """
+        return {
+            name: entry.df
+            for name, entry in self._datasets.items()
+            if not entry._governed() and entry.is_active and entry.loaded
+        }
 
     async def get_active_dataframes_lazy(self) -> Dict[str, pd.DataFrame]:
-        """Get active dataframes, loading from queries if needed."""
+        """Get non-governed active frames, loading from queries if needed."""
         result = {}
         for name, entry in self._datasets.items():
-            if not entry.is_active:
+            if entry._governed() or not entry.is_active:
                 continue
             if not entry.loaded and entry.query_slug:
                 await self._load_query(name)
@@ -3681,9 +3689,7 @@ class DatasetManager(AbstractToolkit):
             }
 
         if entry.unavailable_reason is not None:
-            return _terminal_fetch_error(
-                name, entry._unavailable_kind or "missing_table", entry.unavailable_reason
-            )
+            return _terminal_fetch_error(name, entry._unavailable_kind or "missing_table", entry.unavailable_reason)
 
         # Validate conditions type — LLMs sometimes pass a string instead of dict.
         if conditions is not None and not isinstance(conditions, dict):
@@ -3884,9 +3890,7 @@ class DatasetManager(AbstractToolkit):
                 if kind in ("missing_table", "permission_denied"):
                     entry.unavailable_reason = str(exc)
                     entry._unavailable_kind = kind
-                    self.logger.warning(
-                        "fetch_dataset '%s' marked unavailable (%s)", name, kind
-                    )
+                    self.logger.warning("fetch_dataset '%s' marked unavailable (%s)", name, kind)
                 return _terminal_fetch_error(name, kind, str(exc))
             # Provide source-aware guidance so the LLM can self-correct.
             source_type = type(entry.source).__name__
@@ -3957,7 +3961,8 @@ class DatasetManager(AbstractToolkit):
 
         # Sync PythonPandasTool BEFORE reading alias map so aliases are
         # up-to-date with the just-materialized dataset.
-        self._notify_change()
+        if not entry._governed():
+            self._notify_change()
 
         alias_map = self._get_alias_map()
         alias = alias_map.get(resolved, "")
@@ -4036,6 +4041,23 @@ class DatasetManager(AbstractToolkit):
                 f"or compute something — then assign the result to a variable "
                 f"and set data_variable to that variable name."
             )
+
+        if entry._governed():
+            result["python_variable"] = None
+            result["python_alias"] = None
+            result["usage_hint"] = (
+                "Governed results are returned only to the fetching subject and are not bound to the pandas REPL. "
+                "Call fetch_dataset with conditions to filter or aggregate the authorized result."
+            )
+            if not return_all:
+                result["note"] = (
+                    f"The materialized result has {n_rows:,} rows; only {sample_size} are shown here as preview. "
+                    "Use fetch_dataset conditions to request a smaller or aggregated result."
+                )
+                result["action_required"] = (
+                    "Do not infer complete results from this preview. Request filtering or aggregation through "
+                    "fetch_dataset conditions; no shared REPL variable or data_variable binding is available."
+                )
 
         if semantic_meta:
             semantic = {k: semantic_meta.get(k) for k in ("model", "audit_id", "truncated", "row_count")}
@@ -4235,6 +4257,18 @@ class DatasetManager(AbstractToolkit):
 
         for ds_name, entry in active_entries.items():
             alias = alias_map.get(ds_name, "")
+            if entry._governed():
+                # This guide is cached on the manager: never inspect a subject's
+                # frame (including via to_info) when building this shared string.
+                guide_parts.extend(
+                    [
+                        f"### `{ds_name}` [GOVERNED]",
+                        "- Results are subject-scoped and are not exported to the pandas REPL.",
+                        f'- **To use**: `fetch_dataset("{ds_name}", conditions=...)` to filter or aggregate.',
+                        "",
+                    ]
+                )
+                continue
             info = entry.to_info(alias=alias)
             source_label = info.source_type.upper().replace("_", " ")
 
@@ -4369,7 +4403,9 @@ class DatasetManager(AbstractToolkit):
                 guide_parts.append("")
 
         # Usage section — only for loaded dataframes
-        active_loaded = {n: e._df for n, e in active_entries.items() if e.loaded and e._df is not None}
+        active_loaded = {
+            n: e._df for n, e in active_entries.items() if not e._governed() and e.loaded and e._df is not None
+        }
         if active_loaded:
             guide_parts.extend(
                 [
