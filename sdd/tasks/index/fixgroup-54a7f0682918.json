@@ -1,0 +1,58 @@
+{
+  "feature": "fixgroup-54a7f0682918",
+  "feature_id": "FEAT-918",
+  "spec": "sdd/specs/fixgroup-54a7f0682918.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T02:00:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/gates/test_gate_cas.py",
+          "packages/ai-parrot/tests/flows/gates/test_gate_host.py",
+          "packages/ai-parrot/tests/flows/gates/test_store_contract.py",
+          "packages/ai-parrot/tests/flows/gates/test_store_redis.py",
+          "packages/ai-parrot/tests/flows/gates/test_gate_models.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_runner_gate_store.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_gate_upgrade_inflight.py",
+          "packages/ai-parrot/tests/experts/test_stage_node.py",
+          "packages/ai-parrot/tests/experts/test_integration_stages.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:999230e3b45d08f0b1659aca2e90954840e03068877c8a81cb8e0e7665dbc4c3"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5801",
+      "slug": "atomic-gate-transitions",
+      "title": "Atomic gate transitions — compare_and_put in the GateStore contract",
+      "feature_id": "FEAT-918",
+      "feature": "fixgroup-54a7f0682918",
+      "spec": "sdd/specs/fixgroup-54a7f0682918.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "single task; files: gates/{models,host}.py, gates/stores/{sqlite,redis}.py, dev_loop/session_state.py, tests/flows/gates/test_gate_cas.py, wiki/flows/generic-gate-host.md",
+      "assigned_to": "claude-code:sdd-fix",
+      "discovered_from": "issue:b00e0323a8f8",
+      "file": "sdd/tasks/active/TASK-5801-atomic-gate-transitions.md"
+    }
+  ]
+}

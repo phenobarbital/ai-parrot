@@ -217,7 +217,7 @@ class MyAgent(BasicAgent):
 The committed [two-session example](../../examples/memory/agent_memory_e2e.py) closes one agent, creates a fresh
 agent/session, and logs the delivered profile and earlier interaction. The host-only
 [live proof](../../packages/ai-parrot/tests/e2e/test_agent_memory_live.py) and its
-[optional plan](https://github.com/phenobarbital/ai-parrot/blob/427e6a7c8a926fd57bbd31572a1914ec9a685d5a/sdd/state/FEAT-904/e2e-plan.md) require the named node to pass setup, call, and teardown. An
+[optional plan](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-904/e2e-plan.md) require the named node to pass setup, call, and teardown. An
 optional plan controls whether the proof is invoked; it does not make a skipped or failing required node successful.
 The proof checks durable retrieval after extraction, but does not claim that an LLM will deterministically extract any
 particular user statement.

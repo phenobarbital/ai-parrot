@@ -126,5 +126,5 @@ the claim-race cells are not evidence of a reuse benefit.
 - No automatic retry is added: a busy writer surfaces as `WikiStoreBusy` or a stale read warning.
 
 ## Related
-- [Measurement report](https://github.com/phenobarbital/ai-parrot/blob/427e6a7c8a926fd57bbd31572a1914ec9a685d5a/sdd/state/FEAT-902/benchmarks/report.md)
-- [Follow-up decision](https://github.com/phenobarbital/ai-parrot/blob/427e6a7c8a926fd57bbd31572a1914ec9a685d5a/sdd/state/FEAT-902/benchmarks/persistent-connections-followup.md)
+- [Measurement report](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-902/benchmarks/report.md)
+- [Follow-up decision](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-902/benchmarks/persistent-connections-followup.md)

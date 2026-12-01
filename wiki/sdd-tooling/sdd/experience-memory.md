@@ -186,5 +186,5 @@ The same lesson as `DevelopmentOutput.lessons[]` uses the `LessonDraft` shape (`
 
 - [Claude native sandbox](../dev_loop/claude-native-sandbox.md) — writable `.parrot/experience/` and the isolated
   hook control-file policy that this subsystem relies on.
-- [Worktree management rule](https://github.com/phenobarbital/ai-parrot/blob/427e6a7c8a926fd57bbd31572a1914ec9a685d5a/.claude/rules/worktree-management.md) — the same writable-directory rule for
+- [Worktree management rule](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/.claude/rules/worktree-management.md) — the same writable-directory rule for
   worktree agents.
