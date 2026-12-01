@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-924 — Keep governed frames out of shared REPL state
 **Spec**: `sdd/specs/dataset-manager-tool-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -150,3 +150,23 @@ responses and retain existing semantic completeness/denial/cache/slot-isolation 
 
 Implement in the FEAT-924 worktree, set PYTHONPATH to that worktree's core source, record test
 logs under artifacts/logs, commit only scoped code and SDD state, and finalize with real evidence.
+
+## Completion Note
+
+- Task: TASK-5818
+- Feature: dataset-manager-tool-tech-debt
+- Implementation SHA: 087bdb2be14b4efc226c8e1a29f4f1f7e7a3fe29
+- Closed at (UTC): 2026-12-01T02:56:13+00:00
+- Fix commits: 5af9aa91978587b8cb30b2e30f50535739a30444, 087bdb2be14b4efc226c8e1a29f4f1f7e7a3fe29
+
+| Metric | Value |
+|---|---|
+| validation_refs | 4 |
+| fix_commits | 2 |
+| compaction | unsupported_host; fresh independent reviewer used |
+| e2e | optional, missing plan; allowed by closeout gate |
+| implementation | Governed frames excluded from shared bulk exports and cached guide; truthful fetch response hints; ordinary constructor aliases preserved. |
+| integration_tests | 99 passed; 2 pre-existing failures reproduced on unchanged main checkout |
+| lint | Ruff passed; Black formatted scoped files |
+| review | Independent fresh reviewer approved final HEAD, R1 resolved |
+| targeted_tests | 52 passed |
