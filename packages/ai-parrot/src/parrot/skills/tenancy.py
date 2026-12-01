@@ -14,45 +14,22 @@ from pathlib import Path
 from typing import Dict, Final, List, NamedTuple, Optional, Iterator
 
 from parrot.observability.context import current_tenant
-from parrot.utils.paths import secure_path, validate_path_segment
+from parrot.utils.paths import secure_path
+from parrot.utils.tenancy import (
+    RESERVED_TENANT_NAMES,
+    bind_request_tenant,
+    current_request_tenant,
+    reset_request_tenant,
+    validate_tenant_id,
+)
 
 from .file_registry import SkillFileRegistry
 from .models import SkillDefinition
 
 _LOGGER = logging.getLogger(__name__)
 
-RESERVED_TENANT_NAMES: frozenset[str] = frozenset(
-    {
-        "skills",
-        "learned",
-        "tenants",
-        "prompts",
-        "queries",
-        "kb",
-        "documents",
-        "flows",
-        "routes",
-        "_drafts",
-        "_shared",
-        "experts",  # FEAT-778: AGENTS_DIR/experts bundles
-        "knowledge",  # FEAT-778: AGENTS_DIR/knowledge Tier-2 shared knowledge
-        "governance",  # FEAT-778: AGENTS_DIR/governance rules chain
-    }
-)
 TENANTS_DIRNAME: Final[str] = "tenants"
 SKILLS_DIRNAME: Final[str] = "skills"
-
-
-def validate_tenant_id(value: str) -> str:
-    """Return ``value`` when it is a safe, non-reserved tenant id.
-
-    Raises:
-        ValueError: If ``value`` is not a safe single path segment or is reserved.
-    """
-    validate_path_segment(value, name="tenant id")
-    if value.lower() in RESERVED_TENANT_NAMES:
-        raise ValueError(f"Reserved tenant id: {value!r}")
-    return value
 
 
 def tenant_skills_dir(agent_root: Path, tenant: str) -> Path:
@@ -100,17 +77,17 @@ _turn_skill: ContextVar[Optional[SkillDefinition]] = ContextVar("parrot_turn_ski
 
 def current_skill_tenant() -> Optional[str]:
     """Return the tenant bound to the current asyncio task, if any."""
-    return _skill_tenant.get()
+    return current_request_tenant()
 
 
 def bind_skill_tenant(tenant: Optional[str]) -> Token:
     """Bind ``tenant`` for the current task and return its reset token."""
-    return _skill_tenant.set(tenant)
+    return bind_request_tenant(tenant)
 
 
 def reset_skill_tenant(token: Token) -> None:
     """Undo a prior :func:`bind_skill_tenant` call."""
-    _skill_tenant.reset(token)
+    reset_request_tenant(token)
 
 
 def current_active_skill() -> Optional[SkillDefinition]:
