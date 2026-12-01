@@ -126,8 +126,12 @@ def test_cli_gaps(tmp_path: Path) -> None:
     svc = GlossaryService.from_dir(plane, read_only=False)
     asyncio.run(svc.record_gaps(["TROC", "TROC", "KPI2"]))
     assert _cli("gaps", "list", "--dir", str(plane)).output.splitlines()[0].startswith("TROC")
-    assert _cli("gaps", "promote", "TROC", "--name", "T-ROC", "--definition", "The company.",
-                "--dir", str(plane)).exit_code == 0
+    assert (
+        _cli(
+            "gaps", "promote", "TROC", "--name", "T-ROC", "--definition", "The company.", "--dir", str(plane)
+        ).exit_code
+        == 0
+    )
     assert _cli("gaps", "dismiss", "KPI2", "--dir", str(plane)).exit_code == 0
     assert _cli("gaps", "list", "--dir", str(plane)).output.strip() == ""
 
@@ -137,8 +141,10 @@ def test_cli_gaps_promote_keeps_token_as_alias(tmp_path: Path) -> None:
     plane = str(tmp_path / "plane")
     svc = GlossaryService.from_dir(tmp_path / "plane", read_only=False)
     asyncio.run(svc.record_gaps(["TROC"]))
-    assert _cli("gaps", "promote", "TROC", "--name", "T-ROC", "--definition", "The company.",
-                "--dir", plane).exit_code == 0
+    assert (
+        _cli("gaps", "promote", "TROC", "--name", "T-ROC", "--definition", "The company.", "--dir", plane).exit_code
+        == 0
+    )
     assert "Name: T-ROC" in _cli("show", "TROC", "--dir", plane).output
 
 
