@@ -42,7 +42,7 @@ Resolve `issue:ca325f05ae53`. Although `FEAT-789` (`TASK-5102`, PR #1920, commit
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:e0623351ccbd7f0c4df1495f2caeb8ae7cc3b4305b59951df268275beeb72eaa evaluation_digest=sha256:de2ba6a1d0b5af3c265876f14027e7c9cb44224d523812855f4c1909a36fb59f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:43e22f78f1f6d5fdd2b4a64291154cef0c2be3bdc430a9fa8731c6d921dd1459 evaluation_digest=sha256:b160dc1f13746995569ef28a012d342a88f3ce5ccadc04a0c758ead0c745715d rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -120,8 +120,6 @@ tests:
   - packages/ai-parrot/tests/flows/checkpoint/test_checkpointer.py
 markers:
 
----
-
 ## 5. Acceptance Criteria
 
 - [ ] `pytest packages/ai-parrot/tests/tools/execution_plan/test_integration_recovery.py -v` collects and passes standalone without pre-importing `parrot.bots.flows.flow`, including `test_fresh_process_recovery_chain` and `test_execution_plan_imports_cleanly_in_fresh_process`.
@@ -180,7 +178,7 @@ Verified against: `02ee292eee4c2841408df090f1c36d3c4d64f031`
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:e0623351ccbd7f0c4df1495f2caeb8ae7cc3b4305b59951df268275beeb72eaa evaluation_digest=sha256:de2ba6a1d0b5af3c265876f14027e7c9cb44224d523812855f4c1909a36fb59f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:43e22f78f1f6d5fdd2b4a64291154cef0c2be3bdc430a9fa8731c6d921dd1459 evaluation_digest=sha256:b160dc1f13746995569ef28a012d342a88f3ce5ccadc04a0c758ead0c745715d rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -223,10 +221,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/execution-plan-test-integration-recovery-fixes-2.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:de2ba6a1d0b5af3c265876f14027e7c9cb44224d523812855f4c1909a36fb59f",
+  "evaluation_digest": "sha256:b160dc1f13746995569ef28a012d342a88f3ce5ccadc04a0c758ead0c745715d",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:e0623351ccbd7f0c4df1495f2caeb8ae7cc3b4305b59951df268275beeb72eaa",
+  "input_digest": "sha256:43e22f78f1f6d5fdd2b4a64291154cef0c2be3bdc430a9fa8731c6d921dd1459",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
