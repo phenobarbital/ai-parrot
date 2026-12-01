@@ -71,6 +71,7 @@ docs:
 - Removing any Python method from `DatasetManager` — excluded methods remain fully callable from Python code (`await dm.add_table_source(...)`, etc.).
 - Modifying `IntentRouterMixin` or FEAT-224 embedding-based `OutputMode` routing (the new `DatasetManager` router composes cleanly alongside it).
 - Removing `combined_call_prefixes` configurability introduced by FEAT-193.
+- Committing a `dataset_router = True` opt-in for `PokemonFinance`. `agents/pokemon_finance.py` is gitignored (`/agents/*`) and untracked; it is opted in only locally for the manual live check in §4, never with `git add -f`.
 
 ---
 
@@ -429,6 +430,17 @@ class GoogleGenAIClient(AbstractClient):
 | `test_pandas_agent_deferred_tool_policy_denial` | Configure a real TOOL_CALL denial for `python_repl_pandas` and a DatasetManager tool; model tool requests on both agent entry points must not reach either callable |
 | `test_agenttalk_router_session_tools` | Session clones/attached DatasetManagers resolve through deferred accessors, retain enforcement, and restore on success/error; neither analytical nor subsequent non-data requests persist the session REPL in ToolManager |
 
+### Live Validation (manual, not a CI gate)
+`PokemonFinance` (`agents/pokemon_finance.py`, `gemini-3.8-flash`) is the agent the 30–43s baseline was measured on. The file is gitignored and untracked, so the opt-in is a local edit only: after the implementation tasks pass, set `dataset_router = True` on it locally (no tracked file changes, never `git add -f`) and run the same prompts with the router off and on:
+
+| Prompt | Expected route | Expected tool surface |
+|---|---|---|
+| The self-introduction greeting from §1 | `conversational` | 0 tool declarations, no `PandasAgentResponse` schema |
+| A non-data question that needs a skill or episodic-memory lookup | `non_data_tools` | Skill / memory tools present; no `dataset_*`, REPL, Prophet or ToJson tools |
+| An analytical P&L question against `pokemon_projections_exec_detail` | `data_analysis` | DatasetManager + REPL tools, `PandasAgentResponse` |
+
+For each prompt and router setting, record the route, tool-declaration count, prompt tokens, TTFT and total latency in `artifacts/logs/feat-931-pokemon-finance-live.log`. The check makes billable Gemini calls and reads the agent's live data sources, so the operator runs it from the host. It never runs in CI or in a worker sandbox, and it is not part of the Validation Contract.
+
 ### Validation Contract
 
 tests:
@@ -470,6 +482,7 @@ def sample_sales_df():
 - [ ] AgentTalk session overrides never persist deferred data tools into the shared manager and retain session-appropriate data access and enforcement
 - [ ] Documentation page `wiki/bots/pandas-agent-capabilities.md` updated and passes `parrot sdd techwiki check`
 - [ ] With `dataset_router=False`, existing registration and streaming behavior remain intact except the documented global schema strategy, conversational schema exemption, and default-tool hygiene changes; `expose_admin_tools=True` restores the excluded admin surface
+- [ ] Manual live check (§4 Live Validation) on `PokemonFinance` with a local, uncommitted `dataset_router = True`: each prompt reaches its expected route and tool surface, the greeting no longer shows the 27–40s TTFT stall, and the router-off/router-on evidence is saved to `artifacts/logs/feat-931-pokemon-finance-live.log`
 
 ---
 
@@ -642,7 +655,7 @@ Audit status: **not completed**. `parrot sdd spec consequences sdd/specs/pandas-
 
 ## 8. Open Questions
 
-- [ ] Should `PokemonFinance` (`agents/pokemon_finance.py`) opt in to `dataset_router = True` immediately as part of this feature, or in a follow-up agent-config PR? — *Owner: Jesus Lara*
+- [x] Should `PokemonFinance` (`agents/pokemon_finance.py`) opt in to `dataset_router = True` immediately as part of this feature, or in a follow-up agent-config PR? — *Owner: Jesus Lara*. **Resolved 2026-12-01: in this feature, as a manual live check only.** The file is gitignored and untracked, so no PR ships the opt-in. It is set locally after implementation, and before/after evidence is recorded per §4 Live Validation and the last §5 criterion.
 - [x] `NON_DATA_TOOLS` withholds REPL alongside DatasetManager/Prophet/ToJson; analytical requests retain them. This is required for route isolation.
 
 ---
@@ -684,3 +697,4 @@ Ledger issues remain open until runtime implementation and verification; editing
 |---|---|---|---|
 | 0.1 | 2026-12-01 | Jesus Lara | Initial draft from live PandasAgent / gemini-3.8-flash latency investigation |
 | 0.2 | 2026-12-01 | Codex | Address all five review findings; specify enforced overlays, provider gating, streaming/session integration, split invoke execution, caller precedence, and regression coverage |
+| 0.3 | 2026-12-01 | Claude Code | Resolve §8 PokemonFinance question (owner decision): local opt-in as a manual live check; add §4 Live Validation, a §5 criterion and a Non-Goal |
