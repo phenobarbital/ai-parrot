@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-01T01:45:48+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-01T01:56:21+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,7 +39,7 @@
       "feature_id": "FEAT-896",
       "feature": "groq-client-fixes",
       "spec": "sdd/specs/groq-client-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "assigned_to": "claude-code:sdd-fix",
       "priority": "high",
       "effort": "S",
@@ -47,7 +47,10 @@
       "parallel": false,
       "parallelism_notes": "shares groq/client.py with TASK-5778; serialized",
       "discovered_from": "issue:9e15f2e959fe",
-      "file": "sdd/tasks/active/TASK-5777-groq-model-resolution.md"
+      "file": "sdd/tasks/completed/TASK-5777-groq-model-resolution.md",
+      "started_at": "2026-12-01T01:46:39+00:00",
+      "completed_at": "2026-12-01T01:48:48+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5778",
@@ -56,7 +59,7 @@
       "feature_id": "FEAT-896",
       "feature": "groq-client-fixes",
       "spec": "sdd/specs/groq-client-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "assigned_to": "claude-code:sdd-fix",
       "priority": "high",
       "effort": "M",
@@ -66,7 +69,10 @@
       "parallel": false,
       "parallelism_notes": "shares groq/client.py with TASK-5777; serialized",
       "discovered_from": "issue:3e76568cae48",
-      "file": "sdd/tasks/active/TASK-5778-groq-stream-tool-loop.md"
+      "file": "sdd/tasks/completed/TASK-5778-groq-stream-tool-loop.md",
+      "started_at": "2026-12-01T01:49:12+00:00",
+      "completed_at": "2026-12-01T01:53:36+00:00",
+      "verification": "verified"
     }
   ]
 }

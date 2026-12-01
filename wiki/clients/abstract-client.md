@@ -152,7 +152,8 @@ Readers of this flag include:
   refuses the client.
 
 There is **no streaming capability flag**. `ask_stream()` may skip the tool loop that `ask()` runs.
-Known gaps are tracked as ledger issues (Groq, Grok, Meta Responses API).
+Known gaps are tracked as ledger issues (Grok, Meta Responses API). `GroqClient.ask_stream()` runs its own
+streaming tool loop (FEAT-896).
 
 ## Configuration & Parameters
 
@@ -276,8 +277,8 @@ distribution's `pyproject.toml`, the same way the satellite packages do.
 - **A `supports_tool_loop = False` client ignores offered tools.** `TransformersClient` logs nothing when
   tools arrive through `tool_manager`; check the flag first. An agent-mode `AbstractBot` logs one warning at
   `configure()` and never refuses the client.
-- **There is no streaming capability flag.** `ask_stream()` may skip the tool loop `ask()` runs — Groq,
-  Grok and Meta's Responses path today, tracked as ledger issues.
+- **There is no streaming capability flag.** `ask_stream()` may skip the tool loop `ask()` runs — Grok
+  and Meta's Responses path today, tracked as ledger issues. Groq streams its tool loop since FEAT-896.
 
 ## Related
 
