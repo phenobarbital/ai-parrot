@@ -4,13 +4,26 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from typing import Any, AsyncIterator, ClassVar, Dict, List, Optional
+from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 import pytest
+from pydantic import BaseModel
 
-from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent
+from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent, PandasAgentResponse
+from parrot.bots.guardrails.base import (
+    Guardrail,
+    GuardrailAction,
+    GuardrailContext,
+    GuardrailResult,
+    GuardrailStage,
+)
+from parrot.clients.base import AbstractClient
+from parrot.clients.google.client import GoogleGenAIClient
+from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig
 from parrot.models.outputs import OutputMode
+from parrot.tools.abstract import AbstractTool
 from parrot.tools.pythonpandas import PythonPandasTool
 from parrot_tools.prophetforecast import ProphetForecastTool
 
@@ -36,6 +49,135 @@ def _agent(df: pd.DataFrame, **kwargs) -> PandasAgent:
 
 def _registered_names(agent: PandasAgent) -> list:
     return [tool.name for tool in agent.tool_manager.get_tools()]
+
+
+class _Payload(BaseModel):
+    """Explicit response contract used by routing precedence tests."""
+
+    value: str
+
+
+class _NonDataTool(AbstractTool):
+    """Persistent non-data tool used to prove route isolation."""
+
+    async def _execute(self) -> str:
+        """Return a deterministic result."""
+        return "ok"
+
+
+class _CapturingGoogleClient(AbstractClient):
+    """Google-compatible in-memory client that records all request options."""
+
+    client_type = "capturing-google"
+    supported_models = ["stub"]
+    supports_enforced_request_tools = True
+
+    def __init__(self, decision: Optional[DataRouteDecision] = None) -> None:
+        super().__init__(model="stub")
+        self.decision = decision or DataRouteDecision(route=DataToolRoute.CONVERSATIONAL, reason="test")
+        self.calls: List[Dict[str, Any]] = []
+        self.invoke_calls: List[Dict[str, Any]] = []
+
+    async def get_client(self) -> "_CapturingGoogleClient":
+        """Return this in-memory client."""
+        return self
+
+    async def _ensure_client(self, *args: Any, **kwargs: Any) -> "_CapturingGoogleClient":
+        """Avoid constructing a provider SDK client."""
+        return self
+
+    async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
+        """Record one provider request and return a canned message."""
+        self.calls.append({"prompt": prompt, **kwargs})
+        return AIMessage(
+            input=prompt,
+            output="ok",
+            response="ok",
+            model="stub",
+            provider="capturing-google",
+            usage=CompletionUsage(),
+        )
+
+    async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+        """Satisfy the abstract streaming contract."""
+        yield "ok"
+
+    async def invoke(self, prompt: str, **kwargs: Any) -> Any:
+        """Record classifier calls and return the configured route."""
+        self.invoke_calls.append({"prompt": prompt, **kwargs})
+        return SimpleNamespace(output=self.decision)
+
+    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> Any:
+        """Satisfy the abstract resume contract."""
+        raise NotImplementedError
+
+
+class _UnsupportedClient(_CapturingGoogleClient):
+    """Capturing client without enforced request-tool support."""
+
+    supports_enforced_request_tools = False
+
+
+class _ReplacingClient(_CapturingGoogleClient):
+    """Client context that substitutes another client on entry."""
+
+    def __init__(self, replacement: AbstractClient) -> None:
+        super().__init__()
+        self.replacement = replacement
+
+    async def __aenter__(self) -> AbstractClient:
+        """Return the replacement client."""
+        return self.replacement
+
+
+class _BlockDeferredTools(Guardrail):
+    """Block every TOOL_CALL before a deferred tool can execute."""
+
+    name = "block_deferred_tools"
+    stages: ClassVar[set] = {GuardrailStage.TOOL_CALL}
+    priority = 10
+    on_error = "fail_closed"
+
+    async def check(self, content: str, ctx: GuardrailContext) -> GuardrailResult:
+        """Return a deterministic denial."""
+        return GuardrailResult(
+            action=GuardrailAction.BLOCK,
+            reason="blocked",
+            report={"message": "Deferred tool denied."},
+        )
+
+
+def _routed_agent(df: pd.DataFrame, client: AbstractClient, **kwargs: Any) -> PandasAgent:
+    """Build a router-enabled agent backed by an offline client."""
+    agent = PandasAgent(name="RouterAskAgent", df=df, generate_eda=False, dataset_router=True, **kwargs)
+    agent._llm = client
+    agent.sync_tools(client)
+    return agent
+
+
+def _google_response(text: str = "", function_calls: Optional[List[Any]] = None) -> SimpleNamespace:
+    """Build the subset of a Gemini response consumed by the ask tool loop."""
+    parts = [
+        SimpleNamespace(function_call=call, text=None, thought=False, thought_signature=None)
+        for call in function_calls or []
+    ]
+    if text:
+        parts.append(SimpleNamespace(function_call=None, text=text, thought=False, thought_signature=None))
+    return SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(parts=parts),
+                finish_reason=SimpleNamespace(name="STOP"),
+            )
+        ],
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=10,
+            candidates_token_count=5,
+            total_token_count=15,
+            thoughts_token_count=0,
+        ),
+        text=text,
+    )
 
 
 def test_pandas_agent_router_disabled_by_default(sample_sales_df) -> None:
@@ -214,3 +356,256 @@ def test_session_data_tool_scope_overrides_and_restores(sample_sales_df) -> None
     assert agent._get_python_pandas_tool() is default
     assert default in agent._collect_deferred_data_tools()
     assert list(agent.tool_manager.get_tools()) == before
+
+
+def test_dataset_catalog_summary_is_bounded() -> None:
+    """A large catalog remains one line and preserves a primary dataset list."""
+    dataframes = {f"sales_{index}": pd.DataFrame({"amount": [index]}) for index in range(10)}
+    agent = PandasAgent(name="CatalogAgent", df=dataframes, generate_eda=False, dataset_router=True)
+
+    summary = agent._dataset_catalog_summary()
+
+    assert summary is not None
+    assert "\n" not in summary
+    assert "sales_0" in summary
+    assert "sales_5" in summary
+    assert "sales_6" not in summary
+    assert "+4 more" in summary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question",
+    ["Hi, my name is Jesus Lara, I'm testing this bot, is OK?", "what can you do?"],
+)
+async def test_pandas_agent_router_conversational_skips_tools_and_schema(
+    sample_sales_df: pd.DataFrame, question: str
+) -> None:
+    """Conversational requests send no tools or forced PandasAgentResponse schema."""
+    client = _CapturingGoogleClient()
+    agent = _routed_agent(sample_sales_df, client)
+    registry_before = dict(agent.tool_manager._tools)
+
+    await agent.ask(question, use_conversation_history=False)
+
+    call = client.calls[-1]
+    assert call["use_tools"] is False
+    assert "tools" not in call
+    assert "structured_output" not in call
+    assert "Available datasets:" in call["system_prompt"]
+    assert next(iter(agent._dataset_manager.list_dataframes())) in call["system_prompt"]
+    assert client.invoke_calls == []
+    assert dict(agent.tool_manager._tools) == registry_before
+
+
+@pytest.mark.asyncio
+async def test_pandas_agent_router_data_analysis_injects_dm_tools(sample_sales_df: pd.DataFrame) -> None:
+    """Analytical requests inject the deferred data bundle without persistent registration."""
+    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
+    agent = _routed_agent(sample_sales_df, client)
+    registry_before = dict(agent.tool_manager._tools)
+
+    await agent.ask("total sales by month", use_conversation_history=False)
+
+    call = client.calls[-1]
+    request_tools = call["tools"]
+    request_names = {tool.name for tool in request_tools}
+    assert call["use_tools"] is True
+    assert "python_repl_pandas" in request_names
+    assert any(name.startswith("dataset_") or name == "list_datasets" for name in request_names)
+    assert call["structured_output"].output_type is PandasAgentResponse
+    assert len(client.invoke_calls) == 1
+    assert dict(agent.tool_manager._tools) == registry_before
+
+
+@pytest.mark.asyncio
+async def test_pandas_agent_router_non_data_tools_omits_dm_tools(sample_sales_df: pd.DataFrame) -> None:
+    """NON_DATA_TOOLS keeps persistent tools but omits the deferred overlay and forced schema."""
+    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.NON_DATA_TOOLS, reason="glossary"))
+    glossary_tool = _NonDataTool(name="glossary_lookup", description="Look up a glossary term")
+    agent = _routed_agent(sample_sales_df, client, tools=[glossary_tool])
+    registry_before = dict(agent.tool_manager._tools)
+
+    await agent.ask("what does EBITDA mean in the glossary?", use_conversation_history=False)
+
+    call = client.calls[-1]
+    assert call["use_tools"] is True
+    assert "tools" not in call
+    assert "structured_output" not in call
+    assert "glossary_lookup" in agent.tool_manager._tools
+    assert len(client.invoke_calls) == 1
+    assert dict(agent.tool_manager._tools) == registry_before
+
+
+@pytest.mark.asyncio
+async def test_router_rejects_unsupported_effective_client(sample_sales_df: pd.DataFrame) -> None:
+    """Every unsupported effective client is rejected before routing or provider dispatch."""
+    configured = _UnsupportedClient()
+    configured_agent = _routed_agent(sample_sales_df, configured)
+    configured_registry = dict(configured_agent.tool_manager._tools)
+
+    with pytest.raises(ValueError, match="requires an LLM client with enforced request tools"):
+        await configured_agent.ask("hello", use_tools=False, use_conversation_history=False)
+    assert configured.calls == []
+    assert configured.invoke_calls == []
+    assert dict(configured_agent.tool_manager._tools) == configured_registry
+
+    primary = _CapturingGoogleClient()
+    override = _UnsupportedClient()
+    override_agent = _routed_agent(sample_sales_df, primary)
+    override_registry = dict(override_agent.tool_manager._tools)
+    with pytest.raises(ValueError, match="requires an LLM client with enforced request tools"):
+        await override_agent.ask("hello", llm=override, use_conversation_history=False)
+    assert primary.calls == []
+    assert override.calls == []
+    assert override.invoke_calls == []
+    assert dict(override_agent.tool_manager._tools) == override_registry
+
+    replacement = _UnsupportedClient()
+    replacing = _ReplacingClient(replacement)
+    replacing_agent = _routed_agent(sample_sales_df, replacing)
+    with pytest.raises(ValueError, match="requires an LLM client with enforced request tools"):
+        await replacing_agent.ask("hello", use_tools=False, use_conversation_history=False)
+    assert replacement.calls == []
+
+    disabled = PandasAgent(name="RouterDisabled", df=sample_sales_df, generate_eda=False, dataset_router=False)
+    disabled._llm = configured
+    disabled.sync_tools(configured)
+    await disabled.ask(
+        "hello",
+        use_tools=False,
+        return_structured=False,
+        use_conversation_history=False,
+    )
+    assert configured.calls[-1]["use_tools"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", ["hello", "what does EBITDA mean in the glossary?", "total sales by month"])
+async def test_router_respects_caller_tool_disable(sample_sales_df: pd.DataFrame, question: str) -> None:
+    """Caller tool disable skips all classification and request overlays."""
+    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="unused"))
+    agent = _routed_agent(sample_sales_df, client)
+    ask_kwargs: Dict[str, Any] = {}
+    if question.startswith("what does"):
+        ask_kwargs["structured_output"] = _Payload
+    elif question.startswith("total"):
+        ask_kwargs["output_mode"] = OutputMode.STRUCTURED_CHART
+
+    await agent.ask(
+        question,
+        use_tools=False,
+        use_conversation_history=False,
+        **ask_kwargs,
+    )
+
+    call = client.calls[-1]
+    assert call["use_tools"] is False
+    assert "tools" not in call
+    assert client.invoke_calls == []
+    if "structured_output" in ask_kwargs:
+        assert isinstance(call["structured_output"], StructuredOutputConfig)
+        assert call["structured_output"].output_type is _Payload
+
+
+@pytest.mark.asyncio
+async def test_router_preserves_output_overrides(sample_sales_df: pd.DataFrame) -> None:
+    """Explicit output contracts and analytical return_structured=False survive routing."""
+    explicit_client = _CapturingGoogleClient()
+    explicit_agent = _routed_agent(sample_sales_df, explicit_client)
+    await explicit_agent.ask(
+        "hello",
+        use_tools=False,
+        structured_output=_Payload,
+        use_conversation_history=False,
+    )
+    assert explicit_client.calls[-1]["structured_output"].output_type is _Payload
+
+    analytical_client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
+    analytical_agent = _routed_agent(sample_sales_df, analytical_client)
+    await analytical_agent.ask(
+        "total sales by month",
+        return_structured=False,
+        use_conversation_history=False,
+    )
+    analytical_call = analytical_client.calls[-1]
+    assert "structured_output" not in analytical_call
+    assert "tools" in analytical_call
+
+    visual_client = _CapturingGoogleClient()
+    visual_agent = _routed_agent(sample_sales_df, visual_client)
+    await visual_agent.ask(
+        "hello",
+        output_mode=OutputMode.STRUCTURED_CHART,
+        use_conversation_history=False,
+    )
+    assert "tools" in visual_client.calls[-1]
+    assert visual_client.invoke_calls == []
+
+
+@pytest.mark.asyncio
+async def test_pandas_agent_concurrent_conversational_and_analytical_turns(sample_sales_df: pd.DataFrame) -> None:
+    """Concurrent routes retain independent tool surfaces and leave the registry unchanged."""
+    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
+    agent = _routed_agent(sample_sales_df, client)
+    registry_before = dict(agent.tool_manager._tools)
+
+    await asyncio.gather(
+        agent.ask("hello", use_conversation_history=False),
+        agent.ask("total sales by month", use_conversation_history=False),
+    )
+
+    calls = {call["prompt"]: call for call in client.calls}
+    assert calls["hello"]["use_tools"] is False
+    assert "tools" not in calls["hello"]
+    assert calls["total sales by month"]["use_tools"] is True
+    assert any(tool.name == "python_repl_pandas" for tool in calls["total sales by month"]["tools"])
+    assert dict(agent.tool_manager._tools) == registry_before
+
+
+@pytest.mark.asyncio
+async def test_pandas_agent_deferred_tool_policy_denial_ask(
+    sample_sales_df: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real Google ask dispatches deferred tools through TOOL_CALL denial before their bodies."""
+    client = GoogleGenAIClient(api_key="fake", model="gemini-2.5-flash")
+    agent = _routed_agent(sample_sales_df, client)
+    agent._route_data_tools = AsyncMock(
+        return_value=DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis")
+    )
+    tools = agent._collect_deferred_data_tools()
+    python_tool = next(tool for tool in tools if tool.name == "python_repl_pandas")
+    dataset_tool = next(tool for tool in tools if tool.name.startswith("dataset_"))
+    python_execute = AsyncMock(side_effect=AssertionError("python tool body must not run"))
+    dataset_execute = AsyncMock(side_effect=AssertionError("dataset tool body must not run"))
+    monkeypatch.setattr(python_tool, "_execute", python_execute)
+    monkeypatch.setattr(dataset_tool, "_execute", dataset_execute)
+    agent.tool_manager._tool_call_pipeline.add(_BlockDeferredTools())
+    registry_before = dict(agent.tool_manager._tools)
+
+    calls = [
+        SimpleNamespace(id="python", name=python_tool.name, args={}),
+        SimpleNamespace(id="dataset", name=dataset_tool.name, args={}),
+    ]
+    chat = MagicMock()
+    chat.send_message = AsyncMock(
+        side_effect=[
+            _google_response(function_calls=calls),
+            _google_response(text="Both deferred tools were denied."),
+        ]
+    )
+    sdk = MagicMock()
+    sdk.aio.chats.create = MagicMock(return_value=chat)
+    sdk.aio.models.generate_content = AsyncMock()
+    client.get_client = AsyncMock(return_value=sdk)
+
+    await agent.ask(
+        "total sales by month",
+        return_structured=False,
+        use_conversation_history=False,
+    )
+
+    python_execute.assert_not_awaited()
+    dataset_execute.assert_not_awaited()
+    assert chat.send_message.await_count == 2
+    assert dict(agent.tool_manager._tools) == registry_before
