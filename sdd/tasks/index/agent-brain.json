@@ -1,0 +1,230 @@
+{
+  "feature": "agent-brain",
+  "feature_id": "FEAT-889",
+  "spec": "sdd/specs/agent-brain.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T02:11:46+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/memory/dream/test_brain.py",
+          "tests/memory/dream/test_models.py",
+          "tests/memory/dream/test_runner.py",
+          "tests/memory/dream/test_scheduler.py",
+          "tests/memory/dream/test_update_metadata.py",
+          "tests/memory/dream/test_integration.py",
+          "packages/ai-parrot/tests/memory/dream/test_scope.py",
+          "packages/ai-parrot/tests/memory/dream/test_eligibility.py",
+          "packages/ai-parrot/tests/memory/dream/test_runner_privacy.py",
+          "packages/ai-parrot/tests/memory/dream/test_lease.py",
+          "packages/ai-parrot/tests/memory/dream/test_service.py",
+          "packages/ai-parrot/tests/memory/dream/test_admin_toolkit.py",
+          "packages/ai-parrot-server/tests/handlers/test_brain_admin_mount.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:5fc8c32c6be774b62cca7c34424da1d4c3dc2d1ffc0f96caa90d88c51fe41e67"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5808",
+      "slug": "brain-scope-registry",
+      "title": "Brain scope and registry — one contained brain per (tenant, agent)",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates scope.py and only adds methods to brain.py (no other task touches either file).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5808-brain-scope-registry.md"
+    },
+    {
+      "id": "TASK-5809",
+      "slug": "brain-eligibility",
+      "title": "Eligibility predicate and dream model fields",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates eligibility.py and only adds fields to models.py, which no other task edits.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5809-brain-eligibility.md"
+    },
+    {
+      "id": "TASK-5810",
+      "slug": "brain-scheduler-lease",
+      "title": "SchedulerLease — one dream scheduler per agent across processes",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: lease.py is stdlib-only (fcntl/os) and imports nothing from this feature.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5810-brain-scheduler-lease.md"
+    },
+    {
+      "id": "TASK-5811",
+      "slug": "brain-runner-privacy",
+      "title": "Runner — scoped eligibility, privacy rules and redaction",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5809"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5809: imports is_eligible (memory/dream/eligibility.py) and reads DistilledKnowledge.personal_data, DreamCycleReport.tenant_id/groups_rejected_privacy (memory/dream/models.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5811-brain-runner-privacy.md"
+    },
+    {
+      "id": "TASK-5812",
+      "slug": "brain-scoped-scheduler",
+      "title": "DreamScheduler — one lease-guarded loop per agent over every tenant scope",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5808",
+        "TASK-5809",
+        "TASK-5810"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5808: imports BrainRegistry, scope_dir, STATE_FILENAME (memory/dream/scope.py); TASK-5809: reads DreamConfig.lease_retry_seconds and sets DreamCycleReport.tenant_id (models.py); TASK-5810: constructor takes SchedulerLease (memory/dream/lease.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5812-brain-scoped-scheduler.md"
+    },
+    {
+      "id": "TASK-5813",
+      "slug": "brain-service",
+      "title": "BrainService — the single facade the memory integration layer builds",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5808",
+        "TASK-5809",
+        "TASK-5810",
+        "TASK-5811",
+        "TASK-5812"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5808: BrainRegistry/has_legacy_brain/LOCK_FILENAME + BrainStore.delete_pages (scope.py, brain.py); TASK-5809: exports is_eligible (eligibility.py); TASK-5810: builds SchedulerLease (lease.py); TASK-5811: test_two_tenants_one_agent_end_to_end asserts report.tenant_id stamped by run_cycle (runner.py); TASK-5812: builds DreamScheduler with the new constructor and run_now(tenant_id) (scheduler.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5813-brain-service.md"
+    },
+    {
+      "id": "TASK-5814",
+      "slug": "brain-admin-toolkit",
+      "title": "BrainAdminToolkit — superuser-only inspection and operation of a brain",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5813"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5813: wraps BrainService (registry/scheduler properties, search, run_now) and edits the service.py and __init__.py files TASK-5813 creates/modifies.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5814-brain-admin-toolkit.md"
+    },
+    {
+      "id": "TASK-5815",
+      "slug": "brain-admin-mount-policy",
+      "title": "Mount brain admin tools per request, only when PBAC allows — plus the deny policy",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: handler reaches the toolkit duck-typed via agent.brain_service.admin_toolkit() and the fixed brain_admin_ prefix; tests use a local fake toolkit; touches handlers/agent.py and policies/tools.yaml only.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5815-brain-admin-mount-policy.md"
+    },
+    {
+      "id": "TASK-5816",
+      "slug": "brain-docs",
+      "title": "Documentation — wiki/memory/agent-brain.md and the dream-cycle page update",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5808",
+        "TASK-5809",
+        "TASK-5810",
+        "TASK-5811",
+        "TASK-5812",
+        "TASK-5813",
+        "TASK-5814",
+        "TASK-5815"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents symbols created by every other task: TASK-5808 scope layout, TASK-5809 eligibility/config fields, TASK-5810 lease, TASK-5811 privacy/redaction rules, TASK-5812 scheduler, TASK-5813 BrainService (and appends to its test_service.py), TASK-5814 BrainAdminToolkit, TASK-5815 handler mount + policy rule.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5816-brain-docs.md"
+    }
+  ]
+}
