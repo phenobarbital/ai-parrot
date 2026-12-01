@@ -10,6 +10,8 @@ from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from parrot.memory.episodic.local_embedding import EpisodicEmbeddingConfig
+
 CHAT_STORAGE_REF_PREFIX = "chatstorage/v1/"
 EVENT_REF_PREFIX = "event:"
 
@@ -53,6 +55,9 @@ class AgentMemoryConfig(BaseModel):
         default=False, description="Recall skills from an injected registry or the host's configured skill registry"
     )
     episodic_backend: Literal["sqlite"] = "sqlite"
+    episodic_embedding: EpisodicEmbeddingConfig | None = Field(
+        default=None, description="Opt-in local semantic recall; the model is shared and preloaded during configuration"
+    )
     storage_path: str | None = None
     enable_reflection: bool = Field(
         default=True, description="Unsupported compatibility setting; non-default values warn and have no effect"
