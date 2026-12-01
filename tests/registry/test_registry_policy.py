@@ -10,6 +10,8 @@ Tests cover:
 import pytest
 from unittest.mock import MagicMock, patch
 
+from navigator_auth.abac.policies.resources import ResourceType
+
 from parrot.registry.registry import AgentRegistry, BotConfig
 from parrot.bots.abstract import AbstractBot
 from parrot.auth.models import PolicyRuleConfig
@@ -110,8 +112,11 @@ class TestRegistryPolicyCollection:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 1
-        assert loaded[0]["actions"] == ["agent:chat"]
-        assert loaded[0]["resources"] == ["agent:test_bot"]
+        # register() hands the evaluator ResourcePolicy objects (via PolicyLoader), not dicts.
+        assert loaded[0].covers_action("agent:chat")
+        assert not loaded[0].covers_action("agent:list")
+        assert loaded[0].covers_resource(ResourceType.AGENT, "test_bot")
+        assert not loaded[0].covers_resource(ResourceType.AGENT, "other_bot")
 
     def test_register_collects_botconfig_policies(self):
         """register() reads bot_config.policies and loads into evaluator."""
@@ -131,7 +136,8 @@ class TestRegistryPolicyCollection:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 1
-        assert loaded[0]["actions"] == ["agent:configure"]
+        assert loaded[0].covers_action("agent:configure")
+        assert loaded[0].covers_resource(ResourceType.AGENT, "config_bot")
 
     def test_register_no_evaluator_skips(self):
         """register() skips policy loading when evaluator is None."""
@@ -194,6 +200,5 @@ class TestRegistryPolicyCollection:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 2
-        actions = {p["actions"][0] for p in loaded}
-        assert "agent:chat" in actions
-        assert "agent:configure" in actions
+        assert any(p.covers_action("agent:chat") for p in loaded)
+        assert any(p.covers_action("agent:configure") for p in loaded)
