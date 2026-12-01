@@ -1,4 +1,5 @@
 """PandasAgent dataset router — core behaviour (FEAT-931). Provider calls are mocked."""
+
 from __future__ import annotations
 
 import asyncio
