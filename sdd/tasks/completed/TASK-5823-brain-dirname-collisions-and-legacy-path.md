@@ -101,7 +101,7 @@ Close with `scripts/sdd/close_task.sh TASK-5823 agent-brain verified`.
 - Feature: agent-brain
 - Implementation SHA: 6bdb87be56
 - Closed at (UTC): 2026-12-01T13:12:01+00:00
-- Fix commits: none
+- Fix commits: 657d7cd302
 - Resolves: `issue:ec3e783f15ec` (claimed by `/sdd-fix`)
 
 Implemented as specified. `_agent_dirname` returns a safe name unchanged, so existing brains of agents with
@@ -121,3 +121,10 @@ Validation:
 - `ruff check` / `black --check -l 120`: clean on the changed files.
 - The new tests were not run against the pre-change code; by construction they fail there (old code maps both
   names to `Sales-Bot`, raises on a non-Latin name, and never probes the raw-name directory).
+
+Review fixes (codex review of 6bdb87be56..d15a3e65de, finding 7, CONFIRM): a safe name spelled like a
+hashed one (`Sales-Bot-<12 hex>`) took the brain of `Sales Bot`. Every hashed name ends in `-<12 hex>`, so a
+safe name ending that way is now hashed too (657d7cd302); `test_default_root_for_display_name` covers it.
+
+Review round 2 (codex): the directory change was confirmed; the remark that a 48-bit hash is only
+probabilistically unique is REJECTED (the issue asked for a short hash; a collision needs ~2^24 hashed names).

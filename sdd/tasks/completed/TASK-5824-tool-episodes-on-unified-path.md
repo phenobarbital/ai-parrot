@@ -112,7 +112,7 @@ Close with `scripts/sdd/close_task.sh TASK-5824 agent-brain verified`.
 - Feature: agent-brain
 - Implementation SHA: 2fddeed8c1
 - Closed at (UTC): 2026-12-01T13:13:13+00:00
-- Fix commits: none
+- Fix commits: 657d7cd302, ed9c8e4a8d, 63fa2ebbf6
 - Resolves: `issue:7fcd5d52f2be` (R8 half; claimed by `/sdd-fix`, closed with TASK-5825)
 
 Implemented as specified. `_record_tool_event` records the tool episode first, then runs the unchanged
@@ -131,4 +131,18 @@ Validation:
 - The new test fails against the pre-change `manager.py` (no tool episode is recorded).
 - FEAT-889 Validation Contract (13 targets) at d15a3e65de: 124 passed. `ruff` clean; `black` clean on the changed lines
   (`bots/base.py` was already unformatted at HEAD and was not reformatted).
-- Independent review: a codex review of the three commits was still running when this task was closed.
+- Independent review: codex, two rounds (below).
+
+Review fixes (codex review of 6bdb87be56..d15a3e65de):
+- Finding 4 (CONFIRM): the episode id came from the tool event id alone, which hashes only turn id, attempt
+  position and tool name, so two scopes reusing a turn id collided under `INSERT OR IGNORE`. It now hashes
+  the full request scope too (657d7cd302); the test runs a second user on the same turn id.
+- Finding 5, privacy (owner decision 2026-12-01, "drop the question"): tool episodes no longer store the
+  user's question — the situation is `Tool execution: <tool>` — so no user text reaches the tenant brain
+  through them. The query plumbing (`flush_tool_events(query=)`, `bots/base.py`) is reverted (ed9c8e4a8d).
+
+Review round 2 (codex, on 439502f2fa..ed9c8e4a8d), finding 1: the result summary (first 200 characters) and
+the error message are still recorded and can echo what the user supplied. The owner's decision kept the
+tool's outcome and error, so this is REJECTED as a defect, but the docstring and the wiki claimed no user text
+reaches tool episodes; that wording is corrected (63fa2ebbf6). Whether to also drop the result summary is an
+open question for the owner.
