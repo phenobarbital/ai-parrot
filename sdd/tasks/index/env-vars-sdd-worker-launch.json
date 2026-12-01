@@ -81,7 +81,7 @@
       "feature_id": "FEAT-929",
       "feature": "env-vars-sdd-worker-launch",
       "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -91,8 +91,9 @@
       "parallelism_notes": "Consumes launch(extra_env=) from TASK-5837 and parse_env_assignments from its TASK-5836 dependency; TASK-5837 also modifies test_sdd_launch_env.py, so CLI test additions serialize after it.",
       "assigned_to": null,
       "started_at": "2026-12-01T18:44:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5838-worker-env-cli-option.md"
+      "completed_at": "2026-12-01T20:01:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5838-worker-env-cli-option.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5839",

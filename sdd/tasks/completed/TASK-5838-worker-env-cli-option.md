@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-929 - Worker environment variables for SDD launch
 **Spec**: `sdd/specs/env-vars-sdd-worker-launch.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5837
@@ -216,4 +216,7 @@ Work only in the feature worktree and declared files. Follow `$sdd-start` for st
 
 ## Completion Note
 
-Populated by task finalization from implementation and validation evidence.
+Implemented via sequential fallback; closed with `parrot sdd task close`.
+- `--env NAME[=VALUE]` (repeatable) on `launch worker`; parsed inside the existing try against the pre-import snapshot; errors exit 2 name-only.
+- Deviation: `parse_env_assignments` is only called when `--env` is given (else `{}`), because the existing test `test_cli_snapshots_environment_before_importing_parrot_flows` fakes the launcher module without that attribute and must pass unchanged.
+- Tests: 148 pass (env + existing launch suites); ruff/black clean.
