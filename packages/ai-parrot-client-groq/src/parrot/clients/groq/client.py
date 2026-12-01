@@ -758,16 +758,55 @@ class GroqClient(OpenAIBaseClient):
         system_prompt: Optional[str] = None,
         history: Optional[Sequence[HistoryMessage]] = None,
         tools: Optional[List[dict]] = None,
+        use_tools: Optional[bool] = None,
         deep_research: bool = False,
         agent_config: Optional[dict] = None,
         lazy_loading: bool = False,
+        **kwargs: Any,
     ) -> AsyncIterator[Union[str, AIMessage]]:
-        """Stream Groq's response with optional conversation memory.
+        """Stream Groq's response, running the tool loop between rounds.
 
-        Yields successive string chunks followed by a final
-        :class:`~parrot.models.responses.AIMessage` with metadata.
-        ``model=None`` resolves explicit > the configured ``self.model`` >
-        ``_default_model``.
+        Yields text chunks as they arrive (across all rounds), then one final
+        :class:`~parrot.models.responses.AIMessage` whose ``output`` is the full
+        streamed text and whose ``tool_calls`` lists every executed
+        :class:`~parrot.models.ToolCall` (FEAT-896).
+
+        Each round streams one completion. Streamed ``delta.tool_calls``
+        fragments are merged by index; when the round ends with tool calls they
+        are executed through ``_execute_tool`` and their results are fed back in
+        the next round. At most 10 rounds run: the last one is sent with
+        ``tool_choice="none"`` and no ``tools`` so the model must answer in text.
+
+        Args:
+            prompt: The user prompt.
+            model: Explicit model; ``None`` resolves explicit > the configured
+                ``self.model`` > ``_default_model``.
+            max_tokens: Completion budget; ``None`` uses ``_resolve_max_tokens()``.
+            temperature: Sampling temperature.
+            top_p: Top-p sampling.
+            files: Optional files attached to the user message.
+            system_prompt: Optional system prompt.
+            history: Already-rendered conversation history (FEAT-524).
+            tools: Inline tools to register before the call; passing any implies
+                ``use_tools`` when it is ``None``.
+            use_tools: Offer the registered tools. ``None`` resolves to
+                ``self.enable_tools or bool(tools)``.
+            deep_research: Accepted for interface parity; unused by Groq.
+            agent_config: Accepted for interface parity; unused by Groq.
+            lazy_loading: Accepted for interface parity; unused by Groq.
+            **kwargs: Extra keywords callers such as ``BaseBot.ask_stream`` send
+                (``structured_output``, ``tool_type``, ...). Accepted and ignored;
+                a truthy ``structured_output`` logs a warning because Groq does not
+                support structured output while streaming.
+
+        Yields:
+            Text chunks (``str``), then one final ``AIMessage``.
+
+        Raises:
+            HumanInteractionInterrupt: Raised by a tool, annotated with
+                ``session_id``, ``messages``, ``tool_call_id`` and ``agent_name``.
+            Exception: Any ``_chat_completion`` failure, after
+                ``_emit_failed_call_safe``.
         """
         max_tokens = self._resolve_max_tokens(max_tokens)
 
@@ -775,9 +814,24 @@ class GroqClient(OpenAIBaseClient):
         turn_id = str(uuid.uuid4())
         model = self._resolve_model(model)
 
+        if kwargs.get("structured_output"):
+            self.logger.warning(
+                "GroqClient.ask_stream: Groq does not support structured output while streaming; "
+                "structured_output is ignored."
+            )
+
         messages = self._build_messages(prompt, files, history)
         if system_prompt:
             messages.insert(0, {"role": "system", "content": system_prompt})
+
+        # Inline tools are registered first; register_tool() does not set
+        # enable_tools, so passing them implies use when use_tools is None.
+        if tools and isinstance(tools, list):
+            for tool in tools:
+                self.register_tool(tool)
+        _use_tools = use_tools if use_tools is not None else (self.enable_tools or bool(tools))
+        groq_tools = self._prepare_groq_tools() if _use_tools else []
+        offer_tools = bool(groq_tools)
 
         # FEAT-176: lifecycle event — BeforeClientCallEvent for stream
         import time as _lc_time_groqs
@@ -788,75 +842,121 @@ class GroqClient(OpenAIBaseClient):
             model=model,
             temperature=temperature if temperature is not None else self.temperature,
             system_prompt=system_prompt,
-            has_tools=False,
+            has_tools=offer_tools,
             parent_trace=None,
         )
         _lc_t0_groqs = _lc_time_groqs.perf_counter()
         _lc_has_chunk_subs_groq = self.events.has_subscribers(_GroqStreamChunkEvent)
         _lc_chunk_idx_groq = 0
 
-        # Prepare request arguments
-        request_args = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "top_p": top_p,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-
-        # Note: For streaming, we don't handle tools in this version
-        # You might want to implement a more sophisticated streaming + tools handler
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
-        # Prepare tools for the request
-        tools = self._prepare_groq_tools()
-        if tools:
-            request_args["tools"] = tools
-            request_args["tool_choice"] = "auto"
-
-        try:
-            response_stream = await self._chat_completion(**request_args, use_tools=bool(tools))
-        except Exception as _lc_stream_exc:
-            # FEAT-548 Finding #1: emit ClientCallFailedEvent
-            await self._emit_failed_call_safe(
-                _lc_tc_groqs, client_name="groq", model=model,
-                t0=_lc_t0_groqs, exc=_lc_stream_exc,
-            )
-            raise
-
+        max_turns = 10  # Same cap as ask()
         assistant_content = ""
-        usage_data = None
-        async for chunk in response_stream:
-            if chunk.choices and chunk.choices[0].delta.content:
-                text_chunk = chunk.choices[0].delta.content
-                assistant_content += text_chunk
-                # FEAT-176: per-chunk event
-                if _lc_has_chunk_subs_groq:
-                    await self.events.emit(
-                        _GroqStreamChunkEvent(
-                            trace_context=_lc_tc_groqs,
-                            client_name="groq",
-                            model=model,
-                            chunk_index=_lc_chunk_idx_groq,
-                            chunk_size_bytes=len(text_chunk.encode("utf-8")),
-                            source_type="client",
-                            source_name="groq",
-                        )
-                    )
-                    _lc_chunk_idx_groq += 1
-                yield text_chunk
-            # Capture usage from the final chunk (present when stream_options.include_usage=True)
-            if hasattr(chunk, "usage") and chunk.usage is not None:
-                usage_data = chunk.usage
+        all_tool_calls: List[ToolCall] = []
+        accumulated_usage: Optional[CompletionUsage] = None
+        rounds = 0
+        finish_reason: Optional[str] = None
 
-        # Build and yield final AIMessage
-        if usage_data is not None:
-            usage = CompletionUsage.from_groq(usage_data)
+        for round_index in range(max_turns):
+            rounds += 1
+            request_args = {
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "top_p": top_p,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            # Tools are offered on every round but the last allowed one, which
+            # forces a text answer (same semantics as ask()).
+            tools_this_round = offer_tools and round_index < max_turns - 1
+            if tools_this_round:
+                request_args["tools"] = groq_tools
+                request_args["tool_choice"] = "auto"
+                if model != GroqModel.GEMMA2_9B_IT.value:
+                    request_args["parallel_tool_calls"] = True
+            elif offer_tools:
+                request_args["tool_choice"] = "none"
+
+            try:
+                response_stream = await self._chat_completion(**request_args, use_tools=tools_this_round)
+            except Exception as _lc_stream_exc:
+                # FEAT-548 Finding #1: emit ClientCallFailedEvent
+                await self._emit_failed_call_safe(
+                    _lc_tc_groqs,
+                    client_name="groq",
+                    model=model,
+                    t0=_lc_t0_groqs,
+                    exc=_lc_stream_exc,
+                )
+                raise
+
+            round_text = ""
+            tool_call_accum: dict[int, dict[str, str]] = {}
+            round_finish: Optional[str] = None
+            round_usage: Any = None
+            async for chunk in response_stream:
+                choices = getattr(chunk, "choices", None)
+                if choices:
+                    choice = choices[0]
+                    delta = getattr(choice, "delta", None)
+                    text_chunk = getattr(delta, "content", None) if delta is not None else None
+                    if text_chunk:
+                        round_text += text_chunk
+                        assistant_content += text_chunk
+                        # FEAT-176: per-chunk event
+                        if _lc_has_chunk_subs_groq:
+                            await self.events.emit(
+                                _GroqStreamChunkEvent(
+                                    trace_context=_lc_tc_groqs,
+                                    client_name="groq",
+                                    model=model,
+                                    chunk_index=_lc_chunk_idx_groq,
+                                    chunk_size_bytes=len(text_chunk.encode("utf-8")),
+                                    source_type="client",
+                                    source_name="groq",
+                                )
+                            )
+                            _lc_chunk_idx_groq += 1
+                        yield text_chunk
+                    if delta is not None:
+                        self._accumulate_tool_call_deltas(tool_call_accum, getattr(delta, "tool_calls", None))
+                    round_finish = getattr(choice, "finish_reason", None) or round_finish
+                # Usage arrives on the final chunk (stream_options.include_usage=True)
+                if getattr(chunk, "usage", None) is not None:
+                    round_usage = chunk.usage
+
+            finish_reason = round_finish
+            if round_usage is not None:
+                per_round = CompletionUsage.from_groq(round_usage)
+                accumulated_usage = per_round if accumulated_usage is None else accumulated_usage + per_round
+
+            if not tool_call_accum:
+                if round_text:
+                    messages.append({"role": "assistant", "content": round_text})
+                    # FEAT-524: no memory write — AbstractBot.save_conversation_turn is the single writer.
+                break
+
+            if not tools_this_round or round_finish not in ("tool_calls", "stop"):
+                self.logger.warning(
+                    "GroqClient.ask_stream: %d tool call(s) in round %d not executed "
+                    "(finish_reason=%s, tools offered=%s); ending the stream.",
+                    len(tool_call_accum),
+                    rounds,
+                    round_finish,
+                    tools_this_round,
+                )
+                break
+
+            all_tool_calls.extend(await self._execute_streamed_tool_calls(tool_call_accum, round_text, messages, model))
+
+        if accumulated_usage is not None:
+            usage = accumulated_usage
+            if rounds > 1:
+                usage.extra_usage["rounds"] = rounds
         else:
             usage = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+
         ai_message = AIMessage(
             input=prompt,
             output=assistant_content,
@@ -868,13 +968,7 @@ class GroqClient(OpenAIBaseClient):
             session_id=current_session_id.get(),
             turn_id=turn_id,
         )
-        # Update conversation memory BEFORE yielding the final AIMessage so the
-        # memory write executes even if the consumer stops iterating after receiving
-        # the sentinel (generators are not fully drained once the caller exits the
-        # async-for loop).
-        if assistant_content:
-            messages.append({"role": "assistant", "content": assistant_content})
-            # FEAT-524: no memory write — AbstractBot.save_conversation_turn is the single writer.
+        ai_message.tool_calls = all_tool_calls
 
         # FEAT-176: lifecycle event — AfterClientCallEvent (stream)
         _lc_groqs_usage = getattr(ai_message, "usage", None)
@@ -885,10 +979,158 @@ class GroqClient(OpenAIBaseClient):
             duration_ms=(_lc_time_groqs.perf_counter() - _lc_t0_groqs) * 1000,
             input_tokens=getattr(_lc_groqs_usage, "prompt_tokens", None) if _lc_groqs_usage else None,
             output_tokens=getattr(_lc_groqs_usage, "completion_tokens", None) if _lc_groqs_usage else None,
-            finish_reason=None,
+            finish_reason=finish_reason,
             usage=_lc_groqs_usage,
         )
         yield ai_message
+
+    @staticmethod
+    def _accumulate_tool_call_deltas(accum: dict[int, dict[str, str]], deltas: Optional[Sequence[Any]]) -> None:
+        """Merge one stream chunk's ``delta.tool_calls`` into ``accum``.
+
+        Fragments are keyed by their ``index``: the first fragment of a call
+        usually carries ``id`` and ``function.name``, later ones append to
+        ``function.arguments``.
+
+        Args:
+            accum: Accumulator mapping index → ``{"id", "name", "arguments"}``;
+                updated in place.
+            deltas: The chunk's ``delta.tool_calls`` (``None`` or empty is a no-op).
+        """
+        if not deltas:
+            return
+        for position, tc_delta in enumerate(deltas):
+            index = getattr(tc_delta, "index", None)
+            if index is None:
+                index = position
+            entry = accum.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            tc_id = getattr(tc_delta, "id", None)
+            if tc_id:
+                entry["id"] = tc_id
+            function = getattr(tc_delta, "function", None)
+            if function is None:
+                continue
+            name = getattr(function, "name", None)
+            if name:
+                entry["name"] = name
+            arguments = getattr(function, "arguments", None)
+            if arguments:
+                entry["arguments"] += arguments
+
+    def _parse_streamed_tool_arguments(self, raw: str) -> dict[str, Any]:
+        """Parse a streamed tool call's accumulated JSON arguments.
+
+        Args:
+            raw: The concatenated ``function.arguments`` fragments.
+
+        Returns:
+            The arguments object (``{}`` for an empty string).
+
+        Raises:
+            ValueError: If ``raw`` is not a JSON object.
+        """
+        if not raw or not raw.strip():
+            return {}
+        try:
+            parsed = self._json.loads(raw)
+        except Exception:  # pylint: disable=broad-except
+            try:
+                parsed = json_decoder(raw)
+            except Exception as exc:  # pylint: disable=broad-except
+                raise ValueError(f"tool arguments are not valid JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"tool arguments must be a JSON object, got {type(parsed).__name__}")
+        return parsed
+
+    async def _execute_streamed_tool_calls(
+        self,
+        accum: dict[int, dict[str, str]],
+        round_text: str,
+        messages: list[dict],
+        model: str,
+    ) -> list[ToolCall]:
+        """Execute one streamed round's tool calls and feed the results back.
+
+        Appends the assistant message carrying ``tool_calls`` (OpenAI wire
+        shape) and one ``tool`` message per call, in index order, then returns
+        the :class:`ToolCall` records. A call whose arguments do not parse is
+        recorded with an error and answered with an error tool message, but not
+        executed.
+
+        Args:
+            accum: Accumulated calls, index → ``{"id", "name", "arguments"}``.
+            round_text: Text the model streamed in this round (may be empty).
+            messages: The conversation sent to Groq; extended in place.
+            model: The resolved model id (used as the interrupt's ``agent_name``).
+
+        Returns:
+            One ``ToolCall`` per accumulated call, with ``result`` or ``error``
+            and ``execution_time`` set.
+
+        Raises:
+            HumanInteractionInterrupt: Re-raised from a tool after setting
+                ``session_id``, ``messages``, ``tool_call_id`` and ``agent_name``.
+        """
+        from parrot.core.exceptions import HumanInteractionInterrupt
+
+        ordered = [accum[index] for index in sorted(accum)]
+        for entry in ordered:
+            if not entry["id"]:
+                entry["id"] = f"call_{uuid.uuid4().hex[:24]}"
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": round_text or "",
+                "tool_calls": [
+                    {
+                        "id": entry["id"],
+                        "type": "function",
+                        "function": {"name": entry["name"], "arguments": entry["arguments"] or "{}"},
+                    }
+                    for entry in ordered
+                ],
+            }
+        )
+
+        results: list[ToolCall] = []
+        for entry in ordered:
+            tool_name = entry["name"]
+            tool_call_id = entry["id"]
+            try:
+                tool_args = self._parse_streamed_tool_arguments(entry["arguments"])
+            except ValueError as exc:
+                tc = ToolCall(id=tool_call_id, name=tool_name, arguments={}, error=str(exc))
+                self.logger.warning("GroqClient.ask_stream: not executing %s: %s", tool_name, exc)
+                messages.append(
+                    {"role": "tool", "tool_call_id": tool_call_id, "name": tool_name, "content": f"Error: {exc}"}
+                )
+                results.append(tc)
+                continue
+
+            tc = ToolCall(id=tool_call_id, name=tool_name, arguments=tool_args)
+            start_time = time.time()
+            try:
+                tool_result = await self._execute_tool(tool_name, tool_args)
+                tc.result = tool_result
+                messages.append(
+                    {"role": "tool", "tool_call_id": tool_call_id, "name": tool_name, "content": str(tool_result)}
+                )
+            except Exception as e:  # pylint: disable=broad-except
+                if isinstance(e, HumanInteractionInterrupt):
+                    e.session_id = current_session_id.get()
+                    e.messages = messages.copy()
+                    e.tool_call_id = tool_call_id
+                    e.agent_name = model
+                    raise
+                tc.error = str(e)
+                messages.append(
+                    {"role": "tool", "tool_call_id": tool_call_id, "name": tool_name, "content": f"Error: {e}"}
+                )
+            finally:
+                tc.execution_time = time.time() - start_time
+            results.append(tc)
+        return results
 
     async def resume(self, session_id: str, user_input: str, state: dict) -> AIMessage:
         """Resume a suspended model execution after HandoffTool pause.
