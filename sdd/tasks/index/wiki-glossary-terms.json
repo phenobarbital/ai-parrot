@@ -236,7 +236,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -248,8 +248,9 @@
       "parallelism_notes": "Uses GlossaryView/render_glossary_block from TASK-5784, GlossaryService.list_gaps from TASK-5785 and write_through from TASK-5786.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5787-glossary-operations.md"
+      "completed_at": "2026-12-01T12:03:39+00:00",
+      "file": "sdd/tasks/completed/TASK-5787-glossary-operations.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5788",
@@ -321,7 +322,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -333,8 +334,9 @@
       "parallelism_notes": "Edits wiki cli.py and golden/cli_surface.json after TASK-5790 (same files); uses GlossaryView from TASK-5784 and write_through/term_file_name from TASK-5786.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5791-glossary-cli-terms.md"
+      "completed_at": "2026-12-01T12:03:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5791-glossary-cli-terms.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5792",
@@ -385,7 +387,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -395,8 +397,9 @@
       "parallelism_notes": "Test asserts assets.GLOSSARY_HOOK_SUBCOMMAND == HOOK_SUBCOMMAND from TASK-5790 (glossary/hook.py), the command it installs.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5794-glossary-install-claude.md"
+      "completed_at": "2026-12-01T12:03:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5794-glossary-install-claude.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5795",
@@ -405,7 +408,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -415,8 +418,9 @@
       "parallelism_notes": "Test imports HOOK_SUBCOMMAND from TASK-5790 (glossary/hook.py) to check the installed command.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5795-glossary-install-codex-agy.md"
+      "completed_at": "2026-12-01T12:03:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5795-glossary-install-codex-agy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5796",
