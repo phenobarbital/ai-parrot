@@ -454,7 +454,7 @@ tests:
 - packages/ai-parrot-server/tests/test_agenttalk_dataset_router.py
 markers: none
 
-New test files above are implementation deliverables, not existing tests. Provider responses must be mocked; ordinary validation requires no provider credentials or billable calls. Run the existing tool-enforcement and bot-streaming regression suites selected by the repository test selector alongside these targeted tests. Capture validation logs under `artifacts/logs/`.
+> New test files above are implementation deliverables, not existing tests. Provider responses must be mocked; ordinary validation requires no provider credentials or billable calls. Run the existing tool-enforcement and bot-streaming regression suites selected by the repository test selector alongside these targeted tests. Capture validation logs under `artifacts/logs/`.
 
 ### Test Data / Fixtures
 ```python
