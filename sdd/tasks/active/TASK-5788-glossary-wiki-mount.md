@@ -332,10 +332,14 @@ async def test_glossary_namespace_federated(tmp_path):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**BLOCKED - not implemented** (sdd-worker, 2026-12-01).
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+Two seats (gpt-5.6-terra, gpt-5.6-luna) delivered nothing for the same reason, verified by the orchestrator:
+`packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:77` `_BARE_ID_KIND_RE` is a fixed kind list that does not
+contain `term`, so `_route_bare_overlay_id` never routes a bare `term:` id to the glossary overlay. The acceptance
+criterion "`wiki_query` / `wiki_page` return a term page through the `glossary` namespace with a bare `term:` id"
+(spec integration test `test_glossary_namespace_federated`) cannot be met inside this task's file list.
 
-**Deviations from spec**: none | describe if any
+Proposed change (needs approval, or a task/spec update): add `federation.py` to this task's files and add `term` to
+`_BARE_ID_KIND_RE`. The same list also omits `source`, `schema` and `table` (issue:608c334fe494).
+Blocks: TASK-5789, TASK-5798.
