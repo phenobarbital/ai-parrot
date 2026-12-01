@@ -1,4 +1,5 @@
 """FEAT-917 documentation checks."""
+
 from __future__ import annotations
 
 import importlib
@@ -16,11 +17,14 @@ def test_page_exists_with_title():
     assert text.startswith("---") or text.lstrip().startswith("# ")
 
 
-@pytest.mark.parametrize("module, symbol", [
-    ("parrot.knowledge.wiki.glossary", "GlossaryService"),
-    ("parrot.bots.mixins", "GlossaryMixin"),
-    ("parrot.utils.tenancy", "resolve_request_tenant"),
-])
+@pytest.mark.parametrize(
+    "module, symbol",
+    [
+        ("parrot.knowledge.wiki.glossary", "GlossaryService"),
+        ("parrot.bots.mixins", "GlossaryMixin"),
+        ("parrot.utils.tenancy", "resolve_request_tenant"),
+    ],
+)
 def test_page_names_existing_symbols(module, symbol):
     assert symbol in PAGE.read_text(encoding="utf-8")
     assert getattr(importlib.import_module(module), symbol)
