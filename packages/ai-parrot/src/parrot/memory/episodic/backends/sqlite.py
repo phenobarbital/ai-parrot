@@ -805,16 +805,42 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
         score_threshold: float = 0.3,
         include_failures_only: bool = False,
     ) -> list[EpisodeSearchResult]:
+        """Search scoped vectors through the generic backend contract."""
+        return await self.search_semantic(embedding, namespace_filter, top_k, score_threshold, include_failures_only)
+
+    async def search_semantic(
+        self,
+        embedding: list[float],
+        namespace_filter: dict[str, Any],
+        top_k: int = 5,
+        score_threshold: float = 0.3,
+        include_failures_only: bool = False,
+        *,
+        interaction_mode: bool = False,
+        exclude_session_id: str | None = None,
+        embedding_identity: str | None = None,
+    ) -> list[EpisodeSearchResult]:
         """Filter before ranking and expose vector-ceiling degradation explicitly.
 
         The first ``vector_ceiling`` candidates are the most recent scoped rows
         when the measured exact-search ceiling is exceeded. Candidates are scored
-        in a worker thread, and only the winning rows have their payload read.
+        in a worker thread. SQLite evaluates metadata predicates; only winning
+        payloads are materialized in Python.
         """
         self._validate_search_arguments(embedding, top_k, score_threshold)
         if top_k == 0:
             return []
         where_sql, params = self._build_where(namespace_filter, include_failures_only)
+        if interaction_mode:
+            where_sql += " AND is_failure = 0"
+            if exclude_session_id is not None:
+                where_sql += " AND (session_id IS NULL OR session_id != ?)"
+                params.append(exclude_session_id)
+        if interaction_mode or embedding_identity is not None:
+            where_sql += " AND COALESCE(json_extract(payload, '$.metadata.coder_feedback_retracted'), 0) = 0"
+        if embedding_identity is not None:
+            where_sql += " AND json_extract(payload, '$.metadata.embedding_identity') = ?"
+            params.append(embedding_identity)
         database = self._require_database()
         cursor = await database.execute(
             f"SELECT episode_id, embedding, embedding_dim FROM episodes WHERE {where_sql} "
@@ -849,6 +875,52 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
             if payload is not None:
                 results.append(EpisodeSearchResult(**payload, score=min(max(score, 0.0), 1.01)))
         return results
+
+    async def embedding_backfill_page(
+        self,
+        namespace_filter: dict[str, Any],
+        embedding_identity: str,
+        *,
+        after_id: str = "",
+        limit: int = 32,
+    ) -> list[tuple[EpisodicMemory, str]]:
+        """Read a bounded, scoped page needing vectors, retaining payloads for compare-and-swap."""
+        if limit <= 0:
+            raise ValueError("backfill page size must be positive")
+        where_sql, params = self._build_where(namespace_filter)
+        cursor = await self._require_database().execute(
+            f"SELECT payload, embedding, embedding_dim FROM episodes WHERE {where_sql} "
+            "AND episode_id > ? AND (embedding IS NULL OR "
+            "COALESCE(json_extract(payload, '$.metadata.embedding_identity'), '') != ?) "
+            "ORDER BY episode_id LIMIT ?",
+            [*params, after_id, embedding_identity, limit],
+        )
+        return [(EpisodicMemory.from_dict(_decode_episode(*row)), row[0]) for row in await cursor.fetchall()]
+
+    async def update_episode_embedding(
+        self,
+        episode_id: str,
+        namespace_filter: dict[str, Any],
+        *,
+        expected_payload: str,
+        embedding: list[float],
+        embedding_identity: str,
+    ) -> bool:
+        """Update derived vectors only if the scoped episode still exists with the same payload.
+
+        Concurrent metadata edits or deletion cause a miss, never an overwrite or resurrection.
+        Content, citations, dynamics and full-text index entries are unchanged.
+        """
+        blob, dimension = _pack_embedding(embedding)
+        where_sql, params = self._build_where(namespace_filter)
+        async with self._write_lock:
+            cursor = await self._require_database().execute(
+                "UPDATE episodes SET embedding = ?, embedding_dim = ?, "
+                "payload = json_set(json_remove(payload, '$.embedding'), '$.metadata.embedding_identity', ?) "
+                f"WHERE {where_sql} AND episode_id = ? AND payload = ?",
+                [blob, dimension, embedding_identity, *params, episode_id, expected_payload],
+            )
+            return cursor.rowcount == 1
 
     async def review_status(self, namespace_filter: dict[str, Any]) -> dict[str, int | str]:
         """Verify storage availability before reporting this backend's transactional review state.

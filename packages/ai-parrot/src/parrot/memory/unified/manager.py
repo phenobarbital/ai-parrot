@@ -811,6 +811,17 @@ class UnifiedMemoryManager:
         query: str,
         scope: MemoryRequestScope,
     ) -> list[MemoryCandidate]:
+        """Share query inference across warnings and interaction searches for this invocation."""
+        if isinstance(self.episodic, EpisodicMemoryStore):
+            async with self.episodic.recall_context():
+                return await self._collect_episodic_candidates(query, scope)
+        return await self._collect_episodic_candidates(query, scope)
+
+    async def _collect_episodic_candidates(
+        self,
+        query: str,
+        scope: MemoryRequestScope,
+    ) -> list[MemoryCandidate]:
         """Retrieve the experiential candidates visible to one request without mutating manager state.
 
         Visibility is the requester's own episodes across sessions plus the agent-level ones (see

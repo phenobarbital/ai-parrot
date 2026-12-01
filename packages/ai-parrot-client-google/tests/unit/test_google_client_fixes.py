@@ -135,3 +135,48 @@ def test_vocabulary_alias():
     hints = get_type_hints(GoogleGenAIClient._computer_use_vocabulary)
     assert hints["return"] is ComputerUseVocabulary
     assert set(get_args(ComputerUseVocabulary)) == {"legacy", "v3_8"}
+
+
+class TestClosedToolManifestExtraction:
+    """Closed tool manifest must unpack FunctionDeclaration names, never repr(types.Tool)."""
+
+    def test_extracts_function_declaration_names(self):
+        client = _bare_client()
+        sdk_tool = types.Tool(
+            function_declarations=[
+                types.FunctionDeclaration(name="python_repl_pandas", description="Run pandas code " * 50),
+                types.FunctionDeclaration(name="dataset_list_datasets", description="List datasets " * 50),
+            ]
+        )
+        names = client._extract_manifest_tool_names([sdk_tool])
+        assert names == ["python_repl_pandas", "dataset_list_datasets"]
+
+        manifest = client._build_closed_tool_manifest(names)
+        assert "``dataset_list_datasets``, ``python_repl_pandas``" in manifest
+        assert "FunctionDeclaration(" not in manifest
+        assert "function_declarations=" not in manifest
+
+    def test_extracts_builtin_tool_slots_and_direct_names(self):
+        def custom_fn() -> None:
+            pass
+
+        sdk_tools = [
+            types.Tool(google_search=types.GoogleSearch()),
+            types.Tool(function_declarations=[types.FunctionDeclaration(name="lookup", description="Look up")]),
+            types.Tool(),  # empty wrapper must not fall back to str(tool)
+            custom_fn,
+        ]
+        names = GoogleGenAIClient._extract_manifest_tool_names(sdk_tools)
+        assert names == ["google_search", "lookup", "custom_fn"]
+
+    def test_deduplicates_names(self):
+        sdk_tools = [
+            types.Tool(
+                function_declarations=[
+                    types.FunctionDeclaration(name="alpha", description="First"),
+                    types.FunctionDeclaration(name="alpha", description="Duplicate"),
+                    types.FunctionDeclaration(name="beta", description="Second"),
+                ]
+            )
+        ]
+        assert GoogleGenAIClient._extract_manifest_tool_names(sdk_tools) == ["alpha", "beta"]

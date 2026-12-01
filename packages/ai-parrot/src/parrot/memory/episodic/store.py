@@ -6,13 +6,16 @@ a unified API for recording, recalling, and maintaining agent episodes.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
@@ -46,6 +49,10 @@ from .scoring import ImportanceScorer
 from .visibility import recall_scopes, visible_to_scope
 
 logger = logging.getLogger(__name__)
+
+_QUERY_EMBEDDINGS: ContextVar[dict[tuple[int, str], asyncio.Task[list[float] | None]] | None] = ContextVar(
+    "episodic_query_embeddings", default=None
+)
 
 # Citations kept in process only for backends that cannot persist them; least recently cited go first.
 _MAX_LOCAL_CITATIONS = 1024
@@ -209,6 +216,52 @@ class EpisodicMemoryStore:
         self._review_revisions: dict[str, int] = {}
         self._review_expected_revisions: dict[str, int] = {}
 
+    @asynccontextmanager
+    async def recall_context(self) -> AsyncIterator[None]:
+        """Reuse query embeddings only within one invocation, including concurrent scope searches."""
+        pending: dict[tuple[int, str], asyncio.Task[list[float] | None]] = {}
+        token = _QUERY_EMBEDDINGS.set(pending)
+        try:
+            yield
+        finally:
+            _QUERY_EMBEDDINGS.reset(token)
+            for task in pending.values():
+                if not task.done():
+                    task.cancel()
+            if pending:
+                await asyncio.gather(*pending.values(), return_exceptions=True)
+
+    async def _embed_query(self, query: str) -> list[float] | None:
+        """Share in-flight inference and degrade to lexical retrieval if inference fails."""
+        if self._embedding is None:
+            return None
+
+        async def generate() -> list[float] | None:
+            try:
+                return await self._embedding.embed(query)
+            except Exception as exc:
+                logger.warning("Episodic query embedding failed; using lexical recall: %s", type(exc).__name__)
+                return None
+
+        pending = _QUERY_EMBEDDINGS.get()
+        if pending is None:
+            return await generate()
+        key = (id(self), query)
+        if key not in pending:
+            pending[key] = asyncio.create_task(generate())
+        return await asyncio.shield(pending[key])
+
+    @staticmethod
+    def _merge_recall_results(*groups: list[EpisodeSearchResult]) -> list[EpisodeSearchResult]:
+        """Keep the strongest score per episode when merging semantic and lexical candidates."""
+        merged: dict[str, EpisodeSearchResult] = {}
+        for group in groups:
+            for result in group:
+                previous = merged.get(result.episode_id)
+                if previous is None or result.score > previous.score:
+                    merged[result.episode_id] = result
+        return list(merged.values())
+
     # ── Recording API ──
 
     async def record_episode(
@@ -334,6 +387,9 @@ class EpisodicMemoryStore:
             try:
                 text = EpisodeEmbeddingProvider.get_searchable_text(episode)
                 episode.embedding = await self._embedding.embed(text)
+                identity = getattr(self._embedding, "identity", None)
+                if isinstance(identity, str):
+                    episode.metadata["embedding_identity"] = identity
             except Exception as e:
                 logger.warning("Embedding generation failed: %s", e)
 
@@ -1093,7 +1149,7 @@ class EpisodicMemoryStore:
         exclude_session_id: str | None = None,
         null_dimensions: tuple[str, ...] = (),
     ) -> list[EpisodeSearchResult]:
-        """Recall nonfailure interactions lexically, independent of vector/index candidate limits.
+        """Recall nonfailure interactions with scoped semantic and lexical candidates.
 
         Args:
             query: Natural language query to search for.
@@ -1126,6 +1182,21 @@ class EpisodicMemoryStore:
             interaction_mode=True,
             exclude_session_id=exclude_session_id,
         )
+        semantic_search = getattr(self._backend, "search_semantic", None)
+        if self._embedding is not None and callable(semantic_search):
+            embedding = await self._embed_query(query)
+            if embedding is not None:
+                semantic = await semantic_search(
+                    embedding=embedding,
+                    namespace_filter=namespace.build_filter(null_dimensions=null_dimensions),
+                    top_k=top_k,
+                    score_threshold=score_threshold,
+                    interaction_mode=True,
+                    exclude_session_id=exclude_session_id,
+                    embedding_identity=getattr(self._embedding, "identity", None),
+                )
+                results = self._merge_recall_results(results, semantic)
+        results = _exclude_retracted(results)
         ranked = rank_episodes(results, namespace=namespace, states=await self._resolve_dynamics_states(results))
         return [result for result in ranked if isinstance(result, EpisodeSearchResult)][:top_k]
 
@@ -1158,9 +1229,14 @@ class EpisodicMemoryStore:
             List of episodes ranked by similarity score.
         """
         ns_filter = namespace.build_filter(null_dimensions=null_dimensions)
+        if top_k < 0 or not 0.0 <= score_threshold <= 1.0:
+            raise ValueError("top_k must be non-negative and score_threshold must be between zero and one")
+        if top_k == 0:
+            return []
         effective_top_k = top_k * 2 if category else top_k  # over-fetch for post-filter
-        if self._embedding is None:
-            logger.info("No embedding provider; using local lexical recall fallback")
+        embedding = await self._embed_query(query)
+        if embedding is None:
+            logger.debug("No query embedding; using local lexical recall fallback")
             results = await self._fallback_lexical_search(
                 query,
                 namespace,
@@ -1170,7 +1246,6 @@ class EpisodicMemoryStore:
                 null_dimensions=null_dimensions,
             )
         else:
-            embedding = await self._embedding.embed(query)
             if self._recall_strategy is not None:
                 # Use pluggable recall strategy
                 results = await self._recall_strategy.search(
@@ -1182,6 +1257,24 @@ class EpisodicMemoryStore:
                     score_threshold=score_threshold,
                     include_failures_only=include_failures_only,
                 )
+            elif callable(semantic_search := getattr(self._backend, "search_semantic", None)):
+                semantic = await semantic_search(
+                    embedding=embedding,
+                    namespace_filter=ns_filter,
+                    top_k=effective_top_k,
+                    score_threshold=score_threshold,
+                    include_failures_only=include_failures_only,
+                    embedding_identity=getattr(self._embedding, "identity", None),
+                )
+                lexical = await self._fallback_lexical_search(
+                    query,
+                    namespace,
+                    top_k=effective_top_k,
+                    score_threshold=score_threshold,
+                    include_failures_only=include_failures_only,
+                    null_dimensions=null_dimensions,
+                )
+                results = self._merge_recall_results(semantic, lexical)
             else:
                 # Default: direct backend call (unchanged behavior)
                 results = await self._backend.search_similar(

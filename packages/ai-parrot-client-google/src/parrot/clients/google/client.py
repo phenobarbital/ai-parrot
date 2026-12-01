@@ -3429,6 +3429,57 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return self._scrubber.scrub(result, tool_name="gemini_client")
         return result
 
+    @staticmethod
+    def _extract_manifest_tool_names(tools: Sequence[Any]) -> List[str]:
+        """Extract concise tool names from Gemini SDK ``types.Tool`` wrappers.
+
+        ``types.Tool`` containers do not define ``.name``; falling back to
+        ``str(tool)`` dumps the full Python ``repr`` of every embedded
+        ``FunctionDeclaration`` into ``system_instruction``. Unpack
+        ``function_declarations`` and known builtin tool slots instead.
+
+        Args:
+            tools: Sequence of ``types.Tool`` instances or callable/named tool objects.
+
+        Returns:
+            Deduplicated list of concise tool names.
+        """
+        names: List[str] = []
+        seen: set[str] = set()
+        builtin_slots = (
+            "google_search",
+            "google_maps",
+            "code_execution",
+            "computer_use",
+            "file_search",
+            "url_context",
+            "enterprise_web_search",
+            "retrieval",
+        )
+        for tool in tools:
+            decls = getattr(tool, "function_declarations", None)
+            matched = False
+            if isinstance(decls, (list, tuple)):
+                for fd in decls:
+                    fd_name = getattr(fd, "name", None)
+                    if isinstance(fd_name, str) and fd_name and fd_name not in seen:
+                        seen.add(fd_name)
+                        names.append(fd_name)
+                        matched = True
+            if types is not None and isinstance(tool, types.Tool):
+                for slot in builtin_slots:
+                    if getattr(tool, slot, None) is not None:
+                        if slot not in seen:
+                            seen.add(slot)
+                            names.append(slot)
+                        matched = True
+            if not matched:
+                direct_name = getattr(tool, "name", None) or getattr(tool, "__name__", None)
+                if isinstance(direct_name, str) and direct_name and direct_name not in seen:
+                    seen.add(direct_name)
+                    names.append(direct_name)
+        return names
+
     def _build_closed_tool_manifest(self, tool_names: Optional[List[str]] = None) -> str:
         """Build the closed tool manifest instruction for the system prompt.
 
@@ -3956,7 +4007,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # FEAT-252 (TASK-1613): append closed tool manifest to system prompt so the
         # model knows exactly which tools are available and cannot hallucinate default_api.
         if _use_tools and tools:
-            _tool_names = [getattr(t, "name", None) or getattr(t, "__name__", str(t)) for t in tools]
+            _tool_names = self._extract_manifest_tool_names(tools)
             _manifest = self._build_closed_tool_manifest(_tool_names)
             system_prompt = f"{system_prompt}\n\n{_manifest}" if system_prompt else _manifest
 
