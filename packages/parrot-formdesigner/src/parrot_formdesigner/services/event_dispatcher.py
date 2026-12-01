@@ -109,6 +109,8 @@ async def dispatch(
     payload: Mapping[str, Any] | None = None,
     schema_dump: Mapping[str, Any] | None = None,
     error: BaseException | None = None,
+    submission_id: str | None = None,
+    llm_validation: Mapping[str, Any] | None = None,
 ) -> EventResolution:
     """Resolve and run the handler bound to ``event`` for ``form``.
 
@@ -125,6 +127,11 @@ async def dispatch(
         payload: Submission data (present for submit events).
         schema_dump: Rendered schema dict (present for open / schema_loaded).
         error: The exception that triggered ``onError`` (if applicable).
+        submission_id: Id of the committed submission (``onAfterSubmit``
+            only).
+        llm_validation: The persisted ``context["llm_validation"]``
+            plausibility verdict, or ``None`` when no check was configured
+            or requested (``onAfterSubmit`` only).
 
     Returns:
         An ``EventResolution``. If no binding is declared for ``event`` on
@@ -181,6 +188,8 @@ async def dispatch(
         payload=payload,
         schema_dump=schema_dump,
         error=error,
+        submission_id=submission_id,
+        llm_validation=llm_validation,
     )
 
     logger.debug(

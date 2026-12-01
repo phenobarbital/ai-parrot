@@ -493,6 +493,9 @@ class SubmissionPipeline:
                 tenant=tenant,
                 auth_context=auth,
                 payload=after_submit_payload,
+                # FEAT-920: the committed id + the persisted verdict, for supervisory consumers (issue:acdbcd466eec).
+                submission_id=submission.submission_id,
+                llm_validation=(submission.context or {}).get("llm_validation"),
             )
 
             return SubmitOutcome(
