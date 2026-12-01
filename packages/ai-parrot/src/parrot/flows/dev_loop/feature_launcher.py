@@ -8,6 +8,8 @@ Standard library only: the tmux child runs this file as a script with ``python -
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import logging
@@ -21,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Literal, Mapping, Sequence
+from typing import Iterator, Literal, Mapping, Sequence
 
 if __package__:
     from . import native_claude_sandbox, worktree_environment
@@ -246,10 +248,17 @@ def _run(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str] | None = None
         cwd: Working directory.
         env: Explicit environment; ``None`` inherits ``os.environ``.
     """
+    command: Sequence[str] = argv
+    run_env = None if env is None else dict(env)
+    transport = _TMUX_TRANSPORT.get()
+    if transport is not None and argv and argv[0] == "tmux":
+        # Isolated launch: never let a tmux client inherit a value that was forwarded to the worker.
+        executable, sanitized, names = transport
+        run_env = {name: value for name, value in (sanitized if env is None else env).items() if name not in names}
+        if executable:
+            command = [executable, *argv[1:]]
     try:
-        return subprocess.run(
-            argv, cwd=cwd, check=False, capture_output=True, text=True, env=None if env is None else dict(env)
-        )
+        return subprocess.run(command, cwd=cwd, check=False, capture_output=True, text=True, env=run_env)
     except OSError as exc:
         raise LaunchError(1, str(exc)) from exc
 
@@ -790,11 +799,41 @@ def _dead_worker_error(name: str, ended: str) -> LaunchError:
 
 def _attach_session(name: str) -> int:
     """Attach or switch to the requested tmux session."""
+    transport = _TMUX_TRANSPORT.get()
     if os.environ.get("TMUX"):
-        _require(_run(["tmux", "switch-client", "-t", name], cwd=Path.cwd()))
+        # -E: do not apply tmux's update-environment from the (forwarded-value-bearing) client.
+        flags = ["-E"] if transport is not None else []
+        _require(_run(["tmux", "switch-client", *flags, "-t", name], cwd=Path.cwd()))
         return 0
+    if transport is not None:
+        executable, sanitized, names = transport
+        env = {key: value for key, value in sanitized.items() if key not in names}
+        os.execvpe(executable or "tmux", ["tmux", "attach-session", "-E", "-t", name], env)
+        return 1
     os.execvp("tmux", ["tmux", "attach-session", "-t", name])
     return 1
+
+
+_TMUX_TRANSPORT: ContextVar[tuple[str | None, Mapping[str, str], frozenset[str]] | None] = ContextVar(
+    "sdd_tmux_transport", default=None
+)
+
+
+@contextmanager
+def _isolated_tmux_transport(base_env: Mapping[str, str], extra_env: Mapping[str, str]) -> Iterator[None]:
+    """Scope explicit, sanitized tmux client environments without mutating ``os.environ``.
+
+    Every tmux client this launch creates (probes, polls, new-session, switch, attach) runs with the
+    operator snapshot minus the forwarded names, and with the tmux executable resolved up front.
+    """
+    executable = shutil.which("tmux", path=base_env.get("PATH") or os.defpath)
+    names = frozenset(extra_env)
+    sanitized = {name: value for name, value in base_env.items() if name not in names}
+    token = _TMUX_TRANSPORT.set((executable, sanitized, names))
+    try:
+        yield
+    finally:
+        _TMUX_TRANSPORT.reset(token)
 
 
 def _tmux_environment(env: Mapping[str, str]) -> list[str]:
@@ -832,6 +871,40 @@ def launch(
     base_env: Mapping[str, str] | None = None,
     gh_token: bool = True,
     host: Literal["claude", "google"] = "claude",
+    extra_env: Mapping[str, str] | None = None,
+) -> int:
+    """Launch a worker; ``extra_env`` overrides reach only that worker, isolated from tmux and ``os.environ``."""
+    arguments = dict(
+        tmux=tmux,
+        detach=detach,
+        sandbox=sandbox,
+        allowed_domains=allowed_domains,
+        no_upstream=no_upstream,
+        claude_args=claude_args,
+        base_env=base_env,
+        gh_token=gh_token,
+        host=host,
+        extra_env=extra_env,
+    )
+    if not extra_env:
+        return _launch(key, **arguments)
+    with _isolated_tmux_transport(dict(os.environ if base_env is None else base_env), extra_env):
+        return _launch(key, **arguments)
+
+
+def _launch(
+    key: str,
+    *,
+    tmux: bool,
+    detach: bool,
+    sandbox: str | None,
+    allowed_domains: Sequence[str],
+    no_upstream: bool,
+    claude_args: Sequence[str],
+    base_env: Mapping[str, str] | None = None,
+    gh_token: bool = True,
+    host: Literal["claude", "google"] = "claude",
+    extra_env: Mapping[str, str] | None = None,
 ) -> int:
     """Prepare and launch or attach to the worker for one feature.
 
@@ -842,6 +915,7 @@ def launch(
     into ``os.environ``. The worker and the tmux client get ``base_env``, never the loaded
     ``os.environ``. ``None`` falls back to ``os.environ`` for callers that never imported parrot.
     """
+    extra_env = dict(extra_env or {})
     if host == "google":
         agy = resolve_agy()
         require_official_agy(agy)
@@ -862,6 +936,11 @@ def launch(
         if not tmux:
             raise LaunchError(
                 2, f"a worker for {ref.feature_id} already runs in tmux session {name}; use --tmux to attach"
+            )
+        if extra_env:
+            sys.stderr.write(
+                f"launch-worker: WARNING a worker already runs in tmux session {name}; ignoring --env "
+                f"{', '.join(sorted(extra_env))} (relaunch the worker to change its environment)\n"
             )
         if detach:
             status = _dead_worker_status(name)
@@ -898,25 +977,31 @@ def launch(
 
         print(stale_base_summary(worktree), file=sys.stderr)
     print(_enable_push_protection(worktree), file=sys.stderr)
+    if extra_env:
+        sys.stderr.write(f"launch-worker: worker environment overrides: {', '.join(sorted(extra_env))}\n")
     domain_args = (
         [] if host == "google" else [item for domain in allowed_domains for item in ("--sandbox-allow-domain", domain)]
     )
     token_args = [] if host == "google" or gh_token else ["--no-gh-token"]
     if not tmux:
+        worker_env = {**env, **extra_env}
         if host == "google":
             return launch_agy_worker(
-                list(claude_args), cwd=worktree, initial_prompt=f"run {ref.prompt_id}", base_env=env
+                list(claude_args), cwd=worktree, initial_prompt=f"run {ref.prompt_id}", base_env=worker_env
             )
         return native_claude_sandbox.launch_worker(
             [*token_args, *domain_args, *claude_args],
             cwd=worktree,
             initial_prompt=f"run {ref.prompt_id}",
-            base_env=env,
+            base_env=worker_env,
         )
     if native_claude_sandbox.sandbox_platform() == "windows":
         raise LaunchError(1, "--tmux is not available on native Windows")
     if shutil.which("tmux") is None:
         raise LaunchError(1, "tmux is not available on PATH")
+    for forwarded in extra_env:  # never transmit a forwarded name through the tmux client or -e pairs
+        env.pop(forwarded, None)
+    handoff = write_env_handoff(extra_env) if extra_env else None
     desktop_keys = (
         "PATH",
         "HOME",
@@ -944,19 +1029,27 @@ def launch(
             *(("--host", "google") if host == "google" else ()),
             *domain_args,
             *token_args,
+            *(("--env-file", str(handoff)) if handoff is not None else ()),
         ]
     )
     if claude_args:
         command.extend(("--", *claude_args))
+    for forwarded in sorted(extra_env):  # name-only: keep inherited server defaults out of the new session
+        command.extend((";", "set-environment", "-t", f"={name}:", "-r", forwarded))
     # Same tmux invocation, so the option is set before the child's exit can be processed: a worker
     # that fails keeps its pane (and output) instead of silently taking the session with it.
     command.extend((";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "failed"))
-    # The tmux client's environment seeds a new server's global environment, which the pane inherits.
-    _require(_run(command, cwd=worktree, env=env))
-    if detach:
-        _await_worker_start(name)
-        print(f"launch-worker: attach with: tmux attach -t {name}", file=sys.stderr)
-        return 0
+    try:
+        # The tmux client's environment seeds a new server's global environment, which the pane inherits.
+        _require(_run(command, cwd=worktree, env=env))
+        if detach:
+            _await_worker_start(name)
+            print(f"launch-worker: attach with: tmux attach -t {name}", file=sys.stderr)
+            return 0
+    except BaseException:
+        if handoff is not None:
+            _discard_env_handoff(handoff)
+        raise
     return _attach_session(name)
 
 
@@ -1111,10 +1204,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--host", choices=("claude", "google"), default="claude")
     parser.add_argument("--sandbox-allow-domain", action="append", default=[])
     parser.add_argument("--no-gh-token", action="store_true", default=False)
+    parser.add_argument("--env-file", type=Path, default=None)
     parser.add_argument("claude_args", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.in_session is None:
         parser.error("--in-session is required")
+    if args.env_file is not None:
+        # Consume (and delete) the private handoff before any host is resolved or launched.
+        try:
+            os.environ.update(read_env_handoff(args.env_file))
+        except LaunchError as exc:
+            sys.stderr.write(f"launch-worker: {exc}\n")
+            return exc.exit_code
     forwarded = list(args.claude_args)
     if forwarded[:1] == ["--"]:
         forwarded.pop(0)

@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import pytest
 from parrot.flows.dev_loop import feature_launcher as launcher
 
@@ -207,3 +209,261 @@ def test_read_env_handoff_refuses_unsafe_files(
     # Oversized payload.
     big = make("big.json", json.dumps({"A": "x" * (launcher._ENV_HANDOFF_MAX_BYTES + 1)}))
     refuse(big)
+
+
+# --- launcher transport ------------------------------------------------------------------------------------
+
+_SRC = str(Path(__file__).resolve().parents[2] / "src")
+
+
+def _result(argv: list[str], code: int = 0, stdout: str = "") -> subprocess.CompletedProcess[str]:
+    """Build a scripted subprocess result."""
+    return subprocess.CompletedProcess(argv, code, stdout, "")
+
+
+def _primary(tmp_path: Path) -> Path:
+    """Create a minimal primary checkout with one feature index."""
+    primary = tmp_path / "primary"
+    (primary / ".git").mkdir(parents=True, exist_ok=True)
+    index = primary / "sdd" / "tasks" / "index" / "sandbox.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text(
+        json.dumps({"feature": "sandbox", "feature_id": "FEAT-768", "spec": "sdd/specs/sandbox.md"}), encoding="utf-8"
+    )
+    return primary
+
+
+def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, session: bool | None) -> Path:
+    """Stub the host boundary; ``session=None`` leaves ``tmux_session_exists`` real."""
+    primary = _primary(tmp_path)
+    worktree = tmp_path / "feature"
+    worktree.mkdir(exist_ok=True)
+    monkeypatch.chdir(primary)
+    monkeypatch.setenv("PWD", str(primary))
+    monkeypatch.delenv("TMUX", raising=False)
+    if session is not None:
+        monkeypatch.setattr(launcher, "tmux_session_exists", lambda name: session)
+    monkeypatch.setattr(launcher, "ensure_feature_worktree", lambda checkout, ref: worktree)
+    monkeypatch.setattr(launcher, "resolve_agy", lambda: tmp_path / "agy")
+    monkeypatch.setattr(launcher, "require_official_agy", lambda agy: None)
+    monkeypatch.setattr(launcher, "google_worker_sandbox", lambda sandbox, domains: "bubblewrap")
+    monkeypatch.setattr(launcher, "_require_agy_hooks", lambda checkout: None)
+    monkeypatch.setattr(launcher.shutil, "which", lambda name, path=None: "/opt/bin/tmux" if name == "tmux" else None)
+    monkeypatch.setattr(launcher.native_claude_sandbox, "sandbox_platform", lambda: "linux")
+    return worktree
+
+
+def _go(*, tmux: bool = True, detach: bool = True, host: str = "claude", **kwargs: object) -> int:
+    """Launch FEAT-768 with the shared test arguments."""
+    return launcher.launch(
+        "FEAT-768",
+        tmux=tmux,
+        detach=detach,
+        sandbox=None,
+        allowed_domains=(),
+        no_upstream=True,
+        claude_args=(),
+        host=host,  # type: ignore[arg-type]
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def _tmux_spy(
+    monkeypatch: pytest.MonkeyPatch, *, pane: str = "0|||claude", new_session_code: int = 0
+) -> list[tuple[list[str], dict[str, str] | None]]:
+    """Intercept subprocess.run at the lowest level, recording (argv, env) of every call."""
+    calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+    def fake(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append((list(argv), kwargs.get("env")))  # type: ignore[arg-type]
+        verb = argv[1] if len(argv) > 1 else ""
+        if verb == "has-session":
+            return _result(argv, 1)
+        if verb == "display-message":
+            return _result(argv, stdout=pane + "\n")
+        if verb == "new-session":
+            return _result(argv, new_session_code)
+        return _result(argv)
+
+    monkeypatch.setattr(launcher.subprocess, "run", fake)
+    return calls
+
+
+def _leftover_handoffs(root: Path) -> list[Path]:
+    return sorted(root.glob("parrot-sdd-env-*"))
+
+
+@pytest.mark.parametrize("host", ["claude", "google"])
+def test_launch_non_tmux_merges_extra_env_into_worker_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str
+) -> None:
+    """Both hosts get overrides without parent mutation or value diagnostics."""
+    _host(tmp_path, monkeypatch, session=False)
+    monkeypatch.delenv("SCRATCH_DSN", raising=False)
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(launcher.native_claude_sandbox, "launch_worker", lambda argv, **kw: seen.update(kw) or 0)
+    monkeypatch.setattr(launcher, "launch_agy_worker", lambda argv, **kw: seen.update(kw) or 0)
+    extra = {"SCRATCH_DSN": SECRET, "A_NAME": "1", "PATH": "/forwarded"}
+    assert _go(tmux=False, detach=False, host=host, base_env={"PATH": "/usr/bin", "K": "v"}, extra_env=extra) == 0
+    assert seen["base_env"] == {"PATH": "/forwarded", "K": "v", "SCRATCH_DSN": SECRET, "A_NAME": "1"}
+    assert "SCRATCH_DSN" not in os.environ
+    err = capsys.readouterr().err
+    assert "A_NAME, PATH, SCRATCH_DSN" in err and SECRET not in err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX tmux transport")
+def test_tmux_launch_hands_off_env_without_argv_or_client_env(
+    handoff_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Probe, start, poll and attach never transmit forwarded inherited values."""
+    _host(handoff_dir, monkeypatch, session=None)
+    calls = _tmux_spy(monkeypatch)
+    execs: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(launcher.os, "execvpe", lambda file, argv, env: execs.append((file, list(argv), env)))
+    base = {
+        "PATH": "/usr/bin:/bin",
+        "VIRTUAL_ENV": "/v",
+        "HOME": "/home/x",
+        "DISPLAY": ":7",
+        "SCRATCH_DSN": SECRET,
+        "PARROT_SDD_OPERATOR": "kept",
+    }
+    extra = {"SCRATCH_DSN": SECRET, "DISPLAY": ":9", "SITE_ROOT": "/srv/site"}
+    handoffs: list[dict[str, str]] = []
+    original_run = launcher.subprocess.run
+
+    def watch(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "--env-file" in argv:
+            handoffs.append(json.loads(Path(argv[argv.index("--env-file") + 1]).read_text()))
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(launcher.subprocess, "run", watch)
+    assert _go(detach=True, base_env=base, extra_env=extra) == 0
+    assert _go(detach=False, base_env=base, extra_env=extra) == 1  # execvpe stub returns
+    assert handoffs and handoffs[0] == extra
+    assert calls[0][0][0] == "/opt/bin/tmux"
+    new_session = [argv for argv, _ in calls if argv[1] == "new-session"][0]
+    assert not any(SECRET in item or "/srv/site" in item for item in new_session)
+    assert "PATH=/usr/bin:/bin" in new_session and "VIRTUAL_ENV=/v" in new_session
+    assignments = dict(item.split("=", 1) for item in new_session if item.startswith("PARROT_SDD_"))
+    assert json.loads(assignments["PARROT_SDD_NOTIFY_DESKTOP"]) == {"PATH": "/usr/bin:/bin", "HOME": "/home/x"}
+    assert not any("DISPLAY" in item for item in new_session if item.startswith("PARROT_SDD_NOTIFY"))
+    for name in extra:
+        marker = ["set-environment", "-t", "=sdd-feat-768-sandbox:", "-r", name]
+        assert any(new_session[i : i + 5] == marker for i in range(len(new_session)))
+    for argv, env in calls:
+        assert env is not None and not set(extra) & set(env)
+        assert all(SECRET not in item for item in argv)
+        assert env.get("PATH") == "/usr/bin:/bin"
+    assert execs and execs[0][0] == "/opt/bin/tmux" and "-E" in execs[0][1]
+    assert not set(extra) & set(execs[0][2]) and execs[0][2]["PATH"] == "/usr/bin:/bin"
+    assert "--env-file" in new_session
+
+
+@pytest.mark.parametrize("host", ["claude", "google"])
+def test_tmux_child_applies_env_file_and_deletes_it(
+    handoff_dir: Path, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    """Both child hosts see values only after the private handoff has been deleted."""
+    worktree = handoff_dir / "wt"
+    worktree.mkdir()
+    monkeypatch.setattr(launcher.os, "environ", os.environ.copy())
+    path = launcher.write_env_handoff({"SCRATCH_DSN": SECRET})
+    seen: dict[str, object] = {}
+
+    def host_launch(argv: object, **kw: object) -> int:
+        seen["value"] = os.environ.get("SCRATCH_DSN")
+        seen["file"] = path.exists() or path.parent.exists()
+        return 0
+
+    monkeypatch.setattr(launcher.native_claude_sandbox, "launch_worker", host_launch)
+    monkeypatch.setattr(launcher, "launch_agy_worker", host_launch)
+    argv = ["--in-session", "FEAT-768", "--cwd", str(worktree), "--env-file", str(path), "--host", host]
+    assert launcher.main(argv) == 0
+    assert seen == {"value": SECRET, "file": False}
+    # An invalid handoff launches neither host and reports no value.
+    bad = handoff_dir / "bad.json"
+    bad.write_text(json.dumps({"PYTHONPATH": SECRET}))
+    bad.chmod(0o600)
+    seen.clear()
+    assert launcher.main(["--in-session", "FEAT-768", "--cwd", str(worktree), "--env-file", str(bad)]) == 2
+    assert not seen
+
+
+def test_tmux_new_session_failure_removes_handoff(
+    handoff_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Creation failure and detached dead-worker failure leave no owned handoff."""
+    _host(handoff_dir, monkeypatch, session=False)
+    _tmux_spy(monkeypatch, new_session_code=1)
+    with pytest.raises(launcher.LaunchError):
+        _go(base_env={"PATH": "/usr/bin"}, extra_env={"A": SECRET})
+    assert _leftover_handoffs(handoff_dir) == []
+    _tmux_spy(monkeypatch, pane="1|3||python")
+    with pytest.raises(launcher.LaunchError, match="exited"):
+        _go(base_env={"PATH": "/usr/bin"}, extra_env={"A": SECRET})
+    assert _leftover_handoffs(handoff_dir) == []
+    assert SECRET not in capsys.readouterr().err
+
+
+def test_tmux_transport_context_restored(
+    handoff_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Subsequent launches do not retain exclusions after returns or exceptions."""
+    _host(handoff_dir, monkeypatch, session=False)
+    calls = _tmux_spy(monkeypatch)
+    base = {"PATH": "/usr/bin"}
+    assert _go(base_env=base, extra_env={"A": "1"}) == 0
+    assert launcher._TMUX_TRANSPORT.get() is None
+    _tmux_spy(monkeypatch, new_session_code=1)
+    with pytest.raises(launcher.LaunchError):
+        _go(base_env=base, extra_env={"A": "1"})
+    assert launcher._TMUX_TRANSPORT.get() is None
+    # None and empty extras build exactly the same, handoff-free command.
+    commands = []
+    for extra in (None, {}):
+        calls = _tmux_spy(monkeypatch)
+        assert _go(base_env=base, extra_env=extra) == 0
+        commands.append([argv for argv, _ in calls if argv[1] == "new-session"][0])
+        assert calls[0][0][0] == "tmux"
+    assert commands[0] == commands[1]
+    assert "--env-file" not in commands[0] and "set-environment" not in commands[0]
+    for leftover in _leftover_handoffs(handoff_dir):  # detached launches leave the handoff to the (stubbed) child
+        launcher._discard_env_handoff(leftover / launcher.ENV_HANDOFF_NAME)
+    # Reattach: warn, write no handoff, rewrite nothing.
+    _host(handoff_dir, monkeypatch, session=True)
+    calls = _tmux_spy(monkeypatch)
+    capsys.readouterr()
+    assert _go(base_env=base, extra_env={"A": SECRET}) == 0
+    err = capsys.readouterr().err
+    assert "ignoring --env A" in err and SECRET not in err
+    assert _leftover_handoffs(handoff_dir) == []
+    assert not any(argv[1] in {"new-session", "set-environment"} for argv, _ in calls)
+    assert launcher._TMUX_TRANSPORT.get() is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX handoff")
+def test_env_file_child_runs_under_python_dash_s(handoff_dir: Path) -> None:
+    """The real script-mode child (python -S, no parrot import) consumes the handoff before launching."""
+    worktree = handoff_dir / "wt"
+    worktree.mkdir()
+    path = launcher.write_env_handoff({"SCRATCH_DSN": SECRET})
+    directory = str(Path(launcher.__file__).resolve().parent)
+    code = (
+        "import os, sys; sys.path.insert(0, %r); import feature_launcher as fl; seen = {}; "
+        "fl.native_claude_sandbox.launch_worker = lambda argv, **kw: seen.update("
+        "value=os.environ.get('SCRATCH_DSN'), gone=not os.path.exists(%r)) or 0; "
+        "rc = fl.main(['--in-session', 'FEAT-768', '--cwd', %r, '--env-file', %r]); "
+        "assert rc == 0 and seen == {'value': %r, 'gone': True}, seen; "
+        "assert 'parrot' not in sys.modules"
+    ) % (directory, str(path.parent), str(worktree), str(path), SECRET)
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", code],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={"PATH": "/usr/bin"},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert not path.parent.exists()
