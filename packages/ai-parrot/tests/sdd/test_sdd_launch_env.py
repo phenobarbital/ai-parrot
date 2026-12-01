@@ -553,3 +553,29 @@ def test_cli_env_help_and_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 0, result.output
     assert seen["extra_env"] == {"A": "1"}
     assert list(seen["claude_args"]) == ["--verbose", "--env", "X=1"]
+
+
+def test_worker_environment_techwiki() -> None:
+    """Require the declared wiki page to pass the real documentation check."""
+    root = Path(__file__).resolve().parents[4]
+    result = subprocess.run(
+        [
+            "parrot",
+            "sdd",
+            "techwiki",
+            "check",
+            "--spec",
+            "sdd/specs/env-vars-sdd-worker-launch.spec.md",
+            "--root",
+            ".",
+            "--json",
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    decision = json.loads(result.stdout)
+    assert decision["status"] == "ok", decision
