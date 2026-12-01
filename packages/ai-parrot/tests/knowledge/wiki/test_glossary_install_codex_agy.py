@@ -11,7 +11,10 @@ from parrot.knowledge.wiki.google import installer as google_installer
 CODEX_FOREIGN = {
     "hooks": {
         "PreToolUse": [
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": "sh scripts/sdd/codex_hook.sh", "timeout": 10}]}
+            {
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": "sh scripts/sdd/codex_hook.sh", "timeout": 10}],
+            }
         ],
         "PostToolUse": [{"hooks": [{"type": "command", "command": "sh scripts/sdd/codex_post.sh — é", "timeout": 10}]}],
     }
