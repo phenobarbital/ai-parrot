@@ -7,9 +7,9 @@ summary: Claude models, backend selection, request capabilities and refusal beha
 
 ## Purpose
 
-Use [AnthropicClient](ref:parrot.clients.anthropic.client.AnthropicClient) for Claude calls through
+Use [AnthropicClient](ref:parrot.clients.anthropic.client) for Claude calls through
 the direct Anthropic API, Amazon Bedrock, or a Claude-on-AWS workspace. The client accepts
-[ClaudeModel](ref:parrot.clients.anthropic.models.ClaudeModel) values or model-id strings, including
+[ClaudeModel](ref:parrot.clients.anthropic.models) values or model-id strings, including
 `ClaudeModel.FABLE_5_2` / `"claude-fable-5-2"`.
 
 It normalizes requests for the Anthropic API version used by the SDK, routes beta-only requests to
@@ -18,11 +18,11 @@ an empty response.
 
 ## Public API
 
-- [AnthropicClient](ref:parrot.clients.anthropic.client.AnthropicClient) — asynchronous Claude
+- [AnthropicClient](ref:parrot.clients.anthropic.client) — asynchronous Claude
   client with `ask`, `ask_stream`, `invoke`, and `batch_ask`.
-- [ClaudeModel](ref:parrot.clients.anthropic.models.ClaudeModel) — supported Claude model enum,
+- [ClaudeModel](ref:parrot.clients.anthropic.models) — supported Claude model enum,
   including `FABLE_5_2`.
-- [ResponseRefusedError](ref:parrot.exceptions.ResponseRefusedError) — typed `InvokeError` raised
+- [ResponseRefusedError](ref:parrot.exceptions) — typed `InvokeError` raised
   when a call promised parsed or invoked output and the provider refuses it.
 
 ## Configuration & Parameters
@@ -249,4 +249,4 @@ async def request_with_fallbacks() -> None:
 
 - [Client API](ref:parrot.clients.anthropic.client)
 - [Model API](ref:parrot.clients.anthropic.models)
-- [Context-window resolver](ref:parrot.memory.compaction.budget.resolve_window)
+- [Context-window resolver](ref:parrot.memory.compaction.budget)
