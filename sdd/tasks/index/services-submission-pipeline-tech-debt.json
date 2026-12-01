@@ -42,14 +42,15 @@
       "feature_id": "FEAT-920",
       "feature": "services-submission-pipeline-tech-debt",
       "spec": "sdd/specs/services-submission-pipeline-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "single task; files: parrot_formdesigner core/events.py, services/event_dispatcher.py, services/submission_pipeline.py, one new test module, two docs pages; no shared resources",
       "assigned_to": "claude-code:sdd-fix",
-      "file": "sdd/tasks/active/TASK-5802-after-submit-plausibility-verdict.md"
+      "file": "sdd/tasks/active/TASK-5802-after-submit-plausibility-verdict.md",
+      "started_at": "2026-12-01T01:48:35+00:00"
     }
   ]
 }
