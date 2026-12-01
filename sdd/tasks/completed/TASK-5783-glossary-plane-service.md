@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5780, TASK-5782
@@ -392,10 +392,8 @@ async def test_read_only_from_dir_creates_nothing(tmp_path):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder gpt-5.6-luna
+**Date**: 2026-12-01
+**Notes**: Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 2 (gpt-5.6-terra delivered nothing, citing the read-only constructor) · Duration: 637s · Tokens: n/a. Review fixes aa5df76e10: real-constructor handle for a missing plane, name-before-alias lookup, source_file kept on deprecate-by-name; 10 plane tests pass. Feedback recorded: bypass-constructor-private-state, ref-resolution-precedence.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: adds GlossaryStore.unbuilt() so from_dir(read_only=True) works on a missing plane

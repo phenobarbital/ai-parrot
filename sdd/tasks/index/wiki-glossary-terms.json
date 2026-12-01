@@ -150,7 +150,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -161,8 +161,9 @@
       "parallelism_notes": "Imports GlossaryTerm/term_to_page/page_to_term from TASK-5780 (models.py); write_bank, DB_NAME and WikiProjectConfig.glossary_path from TASK-5782 (bank.py, locations.py, project.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5783-glossary-plane-service.md"
+      "completed_at": "2026-12-01T03:22:19+00:00",
+      "file": "sdd/tasks/completed/TASK-5783-glossary-plane-service.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5784",
@@ -171,7 +172,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -182,8 +183,9 @@
       "parallelism_notes": "Wraps GlossaryMatcher from TASK-5781; uses load_bank/merge_banks/BANK_NAME from TASK-5782 (bank.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5784-glossary-view-render.md"
+      "completed_at": "2026-12-01T03:22:19+00:00",
+      "file": "sdd/tasks/completed/TASK-5784-glossary-view-render.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5785",
