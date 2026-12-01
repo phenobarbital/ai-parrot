@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5786, TASK-5787, TASK-5793, TASK-5798
@@ -127,4 +127,14 @@ New cases in the files above; each fails on the pre-task source (mutation-checke
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: /sdd-fix (agent:sdd-fix:12586d4e), folded into FEAT-917 at the user's request
+**Date**: 2026-12-01
+**Implementation**: 4a6bf7b458
+**Notes**: Resolves `issue:41a71fff5fa7` and `issue:a7889a40ab23`. Validation command: 87 passed; the full
+glossary suite (tests/knowledge/wiki/test_glossary_*.py + tests/unit/bots/test_glossary_*.py) 197 passed; ruff and
+black clean. Mutation check: with the source reverted, all 19 new cases fail.
+Design choices: the term-id rule stays accent-folded (spec §2); only `_spelling_key` became accent-sensitive, so
+`test_respelling_the_same_name_is_an_update` now covers case/spacing/hyphenation and accent respelling goes
+through the term file. Owner decision on `issue:a7889a40ab23`: a missing source directory is an empty source; the
+build syncs it only when the plane directory (`.parrot/glossary`) exists, so a repository without a glossary
+still gets no plane.
