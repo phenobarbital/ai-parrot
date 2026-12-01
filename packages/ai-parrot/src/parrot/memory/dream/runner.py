@@ -11,9 +11,12 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from parrot.security.redaction import redact_text
+
 from ..episodic.models import EpisodicMemory, MemoryNamespace
 from ..episodic.store import EpisodicMemoryStore
 from .brain import BrainStore
+from .eligibility import is_eligible
 from .models import DistilledKnowledge, DreamConfig, DreamCycleReport, DreamState
 
 logger = logging.getLogger(__name__)
@@ -30,6 +33,12 @@ Respond with a JSON object with exactly these fields:
 - "body": the distilled knowledge in markdown (what to remember and why)
 - "category": one of "lesson", "decision", "concept", "note"
 - "confidence": 0.0-1.0 — how well-supported this knowledge is by the episodes
+- "personal_data": true when the knowledge cannot be written without personal data, otherwise false
+
+## Privacy rules
+Never include names of people, user or account identifiers, email addresses, phone numbers,
+postal addresses, or anything about a specific person. Write operational knowledge that holds for
+any user of this agent. If that is impossible, set "personal_data" to true.
 
 Respond ONLY with the JSON object, no markdown or extra text."""
 
@@ -115,6 +124,7 @@ class DreamCycleRunner:
             A structured report of what happened this cycle.
         """
         report = DreamCycleReport(started_at=datetime.now(UTC))
+        report.tenant_id = self._namespace.tenant_id
         try:
             episodes = await self._collect(state)
             report.episodes_collected = len(episodes)
@@ -157,15 +167,32 @@ class DreamCycleRunner:
                     _note_pending(group)
                     continue
 
+                if distilled is None:
+                    report.groups_skipped += 1
+                    self.logger.debug(
+                        "Distill skipped for a group of %d episode(s): no lesson available",
+                        len(group),
+                    )
+                    _note_pending(group)
+                    continue
+                if distilled.personal_data:
+                    report.groups_rejected_privacy += 1
+                    self.logger.info(
+                        "Distill rejected for a group of %d episode(s) in tenant %s due to personal data",
+                        len(group),
+                        self._namespace.tenant_id,
+                    )
+                    _note_pending(group)
+                    continue
+
                 category = distilled.category
                 if distilled.confidence < _LOW_CONFIDENCE_THRESHOLD:
                     category = "note"
-                body = distilled.body[:_MAX_BODY_CHARS]
+                body = redact_text(distilled.body)[:_MAX_BODY_CHARS]
+                title = redact_text(distilled.title)
 
                 try:
-                    result = await self._brain.remember(
-                        body, title=distilled.title, category=category
-                    )
+                    result = await self._brain.remember(body, title=title, category=category)
                 except Exception as e:  # noqa: BLE001 - abort clean, don't raise
                     report.aborted = True
                     report.abort_reason = f"archive failed: {e}"
@@ -255,15 +282,7 @@ class DreamCycleRunner:
             limit=_COLLECT_LIMIT,
             since=state.last_run,
         )
-        eligible = [
-            ep
-            for ep in episodes
-            if (
-                ep.importance >= self._config.importance_threshold
-                or bool(ep.lesson_learned)
-            )
-            and "consolidated_into" not in ep.metadata
-        ]
+        eligible = [ep for ep in episodes if is_eligible(ep, self._config)]
         eligible.sort(key=lambda ep: ep.created_at)
         return eligible
 
@@ -357,9 +376,7 @@ class DreamCycleRunner:
             buckets[key].append(episode)
         return [buckets[key] for key in order]
 
-    async def _distill(
-        self, group: list[EpisodicMemory]
-    ) -> DistilledKnowledge:
+    async def _distill(self, group: list[EpisodicMemory]) -> DistilledKnowledge | None:
         """Distill one group of episodes into a single piece of knowledge.
 
         Uses the configured LLM client when available (one call per
@@ -371,7 +388,8 @@ class DreamCycleRunner:
             group: Episodes belonging to the same cluster.
 
         Returns:
-            The distilled knowledge for this group.
+            The distilled knowledge for this group, or ``None`` when the
+            heuristic path finds no lesson in the group.
         """
         if self._llm_client is None:
             return self._heuristic_distill(group)
@@ -471,26 +489,24 @@ class DreamCycleRunner:
         return ""
 
     @staticmethod
-    def _heuristic_distill(group: list[EpisodicMemory]) -> DistilledKnowledge:
-        """Deterministic distillation without an LLM: concatenate lessons.
+    def _heuristic_distill(group: list[EpisodicMemory]) -> DistilledKnowledge | None:
+        """Deterministic distillation without an LLM using lessons only.
 
-        Title is derived from the dominant category among the group.
+        Title is derived from the dominant category among the group. Returns
+        ``None`` when the group carries no lesson; never copies situation or
+        action_taken text.
 
         Args:
             group: Episodes belonging to the same cluster.
 
         Returns:
-            A ``DistilledKnowledge`` built heuristically.
+            A ``DistilledKnowledge`` built heuristically, or ``None``.
         """
         lessons = [ep.lesson_learned for ep in group if ep.lesson_learned]
-        if lessons:
-            body = "\n".join(f"- {lesson}" for lesson in lessons)
-            category = "lesson"
-        else:
-            body = "\n".join(
-                f"- {ep.situation}: {ep.action_taken}" for ep in group
-            )
-            category = "note"
+        if not lessons:
+            return None
+        body = "\n".join(f"- {lesson}" for lesson in lessons)
+        category = "lesson"
 
         counts: dict[str, int] = {}
         for ep in group:
