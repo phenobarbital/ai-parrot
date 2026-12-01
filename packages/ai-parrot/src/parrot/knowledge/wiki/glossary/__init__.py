@@ -3,6 +3,7 @@
 Exports resolve lazily (PEP 562) so the prompt hook can import ``matcher`` / ``bank`` / ``render``
 without loading pydantic models or the SQLite store.
 """
+
 from __future__ import annotations
 
 import importlib

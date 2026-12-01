@@ -1,4 +1,5 @@
 """Transport-neutral glossary operations (FEAT-917)."""
+
 from __future__ import annotations
 
 import logging
@@ -145,11 +146,7 @@ async def op_glossary_resolve(service: GlossaryService, params: GlossaryResolveI
                 "surface": match["surface"],
                 "alias": match["alias"],
                 "lane": match["lane"],
-                "term_ids": [
-                    sense["term_id"]
-                    for sense in match["senses"]
-                    if isinstance(sense.get("term_id"), str)
-                ],
+                "term_ids": [sense["term_id"] for sense in match["senses"] if isinstance(sense.get("term_id"), str)],
             }
             for match in matches
         ]
