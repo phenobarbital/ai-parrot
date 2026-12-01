@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-929 - Worker environment variables for SDD launch
 **Spec**: `sdd/specs/env-vars-sdd-worker-launch.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5836, TASK-5837, TASK-5838
@@ -247,4 +247,6 @@ Work only in the feature worktree and declared files. Follow `$sdd-start` for st
 
 ## Completion Note
 
-Populated by task finalization from implementation and validation evidence.
+Documented via sequential fallback; closed with `parrot sdd task close`.
+- Added command-row option, "Worker environment variables (`--env`)" subsection, and qualified the notification paragraph and tmux `-e` wording in `wiki/sdd-tooling/dev_loop/claude-native-sandbox.md`.
+- `test_worker_environment_techwiki` passes (techwiki check status ok); 149 tests pass across the env and launch suites.

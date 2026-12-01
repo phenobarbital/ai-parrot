@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-929 - Worker environment variables for SDD launch
 **Spec**: `sdd/specs/env-vars-sdd-worker-launch.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5836
@@ -297,4 +297,23 @@ Work only in the feature worktree and declared files. Follow `$sdd-start` for st
 
 ## Completion Note
 
-Populated by task finalization from implementation and validation evidence.
+Implemented via sequential fallback (MCP coder unavailable); closed with `parrot sdd task close`.
+- `launch` now wraps `_launch` and activates a ContextVar tmux transport only for nonempty extras; `_run` and `_attach_session` consult it (explicit sanitized env, resolved tmux path, `-E` on switch/attach). None/empty extras build byte-identical commands (tested).
+- Forwarded names are removed from the launch env before `-e` and the desktop JSON are built; new sessions get name-only `set-environment -r`; handoff passed as private `--env-file`, consumed by `main` before either host starts; discarded on new-session/poll failure.
+- Tests: 21 in test_sdd_launch_env.py + existing test_sdd_launch.py = 136 pass; ruff/black clean; includes a real `python -S` child test.
+- NOT done by the worker: manual AC15 against a live tmux server (not run in its sandbox). Brief-key variant of the foreground test not added (feature key only).
+- AC15 manual evidence (host, 2026-12-01, tmux 3.8, recorded during /sdd-codereview after commit 81168ad5d0):
+  launched from the worktree venv against an already-running server (an unrelated `ac15-keepalive`
+  session was up first) with `--tmux --detach --env SCRATCH_DSN=<dummy sentinel>`.
+  - Launcher stderr: `launch-worker: worker environment: SCRATCH_DSN` (name only).
+  - Worker Bash tool: `printenv SCRATCH_DSN` printed the sentinel, rc=0. The `claude` process and its
+    `socat` child both carry it in `/proc/<pid>/environ`.
+  - `tmux show-environment -t <session> SCRATCH_DSN` → `-SCRATCH_DSN` (removed);
+    `tmux show-environment -g SCRATCH_DSN` → unknown variable; the keepalive pane does not have it.
+  - No process argv carried the sentinel; `$XDG_RUNTIME_DIR/parrot-sdd-env-*` was gone about a second
+    after launch.
+  - Newly-started-server variant (no tmux server running before the launch, second dummy sentinel):
+    worker Bash tool `printenv SCRATCH_DSN` exits 0 with the value; the `claude` process and its `socat`
+    child carry it; `show-environment -t` → `-SCRATCH_DSN`, `show-environment -g` → unknown variable;
+    a new window opened in the same session does not have it; the handoff directory was gone.
+  - Coder-seat observation: not separately exercised (the worker was interrupted before dispatching coders).
