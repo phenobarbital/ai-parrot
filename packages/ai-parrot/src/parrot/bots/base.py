@@ -8,6 +8,7 @@ abstract base class. It implements all required abstract methods.
 from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Tuple
 from collections.abc import Callable
 from contextvars import Token
+from dataclasses import dataclass
 from datetime import UTC, datetime
 import functools
 import inspect
@@ -103,6 +104,25 @@ class CallIdentityTokens(NamedTuple):
 
     agent: Token
     tenant: Optional[Token]
+
+
+@dataclass
+class RequestToolPreparation:
+    """Request-local tool/output options a bot decides before a streamed LLM call is built (FEAT-931).
+
+    Attributes:
+        use_tools: Effective tool switch for this call (drives ``tools_enabled`` and the client kwarg).
+        structured_output: Structured-output request to forward; the caller's value when unchanged.
+        request_tools: Request-only tools sent as the client ``tools=`` overlay. ``None`` = send no overlay key.
+        prompt_addition: Extra system-prompt text for this call (e.g. a dataset catalog line), or ``None``.
+        route: Label of the decision, for logging only.
+    """
+
+    use_tools: bool
+    structured_output: Any = None
+    request_tools: Optional[List[Any]] = None
+    prompt_addition: Optional[str] = None
+    route: Optional[str] = None
 
 
 def with_call_identity(method: Callable[..., Any]) -> Callable[..., Any]:
@@ -2138,6 +2158,24 @@ class BaseBot(AbstractBot):
                 current_user_id.reset(_user_token)
             current_agent_name.reset(_agent_token)  # FEAT-228
 
+    async def _prepare_stream_request(
+        self,
+        question: str,
+        *,
+        llm: Any,
+        rendered_history: Any,
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Any,
+        ctx: Optional[RequestContext] = None,
+    ) -> RequestToolPreparation:
+        """Decide request-local tool and output options for one ``ask_stream()`` call.
+
+        Called after the effective client, the rendered history and the output mode are resolved and
+        before the system prompt is built. The default returns the caller's options unchanged.
+        """
+        return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
+
     async def ask_stream(
         self,
         question: str,
@@ -2341,6 +2379,21 @@ class BaseBot(AbstractBot):
                 else:
                     user_context += OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
 
+            llm = self._llm
+            if new_llm := kwargs.pop("llm", None):
+                llm = self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
+            _prep = await self._prepare_stream_request(
+                question,
+                llm=llm,
+                rendered_history=rendered_history,
+                output_mode=output_mode,
+                use_tools=use_tools,
+                structured_output=structured_output,
+                ctx=ctx,
+            )
+            use_tools = _prep.use_tools
+            structured_output = _prep.structured_output
+
             system_prompt_addition = system_prompt
             system_prompt = await self.create_system_prompt(
                 kb_context=kb_context,
@@ -2352,6 +2405,8 @@ class BaseBot(AbstractBot):
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            if _prep.prompt_addition:
+                system_prompt = self._with_prompt_addition(system_prompt, _prep.prompt_addition)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -2364,10 +2419,6 @@ class BaseBot(AbstractBot):
                 memory_context=_routed_skill_context,
                 vector_metadata=vector_metadata,
             )
-
-            llm = self._llm
-            if new_llm := kwargs.pop("llm", None):
-                llm = self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
 
             async with llm as client:
                 # FEAT-266: forward caller identity to the tool manager so
@@ -2393,6 +2444,9 @@ class BaseBot(AbstractBot):
                         "history": rendered_history,
                         "use_tools": use_tools,
                     }
+
+                    if _prep.request_tools is not None:
+                        llm_kwargs["tools"] = _prep.request_tools
 
                     if "tool_type" in kwargs:
                         llm_kwargs["tool_type"] = kwargs["tool_type"]
