@@ -1,0 +1,164 @@
+"""Tests for glossary layer views and prompt-block rendering."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from parrot.knowledge.wiki.glossary.bank import write_bank
+from parrot.knowledge.wiki.glossary.render import estimate_tokens, render_glossary_block
+from parrot.knowledge.wiki.glossary.view import GlossaryView
+
+
+def _entry(
+    term_id: str,
+    name: str,
+    aliases: list[str],
+    layer: str = "shared",
+    **overrides: Any,
+) -> dict[str, Any]:
+    """Build a compiled glossary entry for a test."""
+    return {
+        "term_id": term_id,
+        "name": name,
+        "definition": f"{name} means x.",
+        "aliases": aliases,
+        "case_sensitive": overrides.get("case_sensitive", False),
+        "status": overrides.get("status", "active"),
+        "replaced_by": overrides.get("replaced_by"),
+        "related": overrides.get("related", []),
+        "layer": layer,
+    }
+
+
+def _match(entry: dict[str, Any], lane: str = "exact", alias: str | None = None) -> dict[str, Any]:
+    """Build a glossary match for one entry."""
+    return {
+        "surface": entry["name"],
+        "alias": alias or entry["aliases"][0],
+        "lane": lane,
+        "confidence": 1.0,
+        "senses": [entry],
+    }
+
+
+def test_render_budget_order_and_tail() -> None:
+    """Render the configured number of terms and name the omitted matches in the tail."""
+    entries = [_entry(f"term:t{index}", f"Term {index}", [f"term {index}"]) for index in range(15)]
+    bank = {"schema_version": 1, "version": "1", "entries": entries}
+
+    block = render_glossary_block([_match(entry) for entry in entries], bank, max_terms=12)
+
+    assert block.count("\n- ") == 12
+    assert "call define_term: Term 12, Term 13, Term 14" in block
+
+
+def test_render_precedence_lane_alias_order_and_deduplication() -> None:
+    """Sort by layer, lane, and alias length while rendering a repeated term once."""
+    shared = _entry("term:shared", "Shared", ["very long shared"], "shared")
+    fuzzy = _entry("term:fuzzy", "Fuzzy", ["fuzzy alias"], "agent")
+    short = _entry("term:short", "Short", ["short"], "agent")
+    long = _entry("term:long", "Long", ["a longer alias"], "agent")
+    matches = [_match(shared), _match(fuzzy, "fuzzy"), _match(short), _match(long), _match(long)]
+    bank = {"schema_version": 1, "version": "1", "entries": [shared, fuzzy, short, long]}
+
+    block = render_glossary_block(matches, bank, max_terms=3)
+
+    assert block.index("- Long") < block.index("- Short") < block.index("- Fuzzy")
+    assert block.count("- Long") == 1
+    assert "call define_term: Shared" in block
+
+
+def test_render_multiple_senses_fuzzy_deprecated_and_aliases() -> None:
+    """Render ambiguous, fuzzy, deprecated, and alias-qualified entries."""
+    first = _entry("term:lane.a", "Lane", ["lane"])
+    second = _entry("term:lane.b", "Lane", ["lane"])
+    replacement = _entry("term:new", "New Thing", ["new thing"])
+    old = _entry(
+        "term:old",
+        "Old Thing",
+        ["old thing"],
+        status="deprecated",
+        replaced_by="term:new",
+    )
+    aliased = _entry("term:alias", "Canonical", ["canonical", "nickname", "other", "third", "fourth"])
+    bank = {
+        "schema_version": 1,
+        "version": "1",
+        "entries": [first, second, replacement, old, aliased],
+    }
+
+    block = render_glossary_block(
+        [{**_match(first), "senses": [first, second]}, _match(old, lane="fuzzy"), _match(aliased)],
+        bank,
+    )
+
+    assert "Lane — 2 senses" in block
+    assert 'possible match for "Old Thing"' in block
+    assert "deprecated, use New Thing" in block
+    assert "Canonical (also: nickname, other, third)" in block
+    assert "fourth" not in block
+
+
+def test_one_hop_expansion_cap_and_token_budget() -> None:
+    """Expand related entries once, within both the expansion cap and token budget."""
+    related = [_entry(f"term:r{index}", f"Rel {index}", [f"rel {index}"]) for index in range(5)]
+    root = _entry("term:root", "Root", ["root"], related=[entry["term_id"] for entry in related])
+    bank = {"schema_version": 1, "version": "1", "entries": [root, *related]}
+
+    block = render_glossary_block([_match(root)], bank, max_expansion=3)
+    constrained = render_glossary_block([_match(root)], bank, max_expansion=5, max_tokens=60)
+
+    assert sum(f"Rel {index}" in block for index in range(5)) == 3
+    assert estimate_tokens(constrained) <= 60
+
+
+def test_render_empty_and_tail_disabled() -> None:
+    """Return no block for no matches and omit the tail when no tool is available."""
+    entries = [_entry(f"term:t{index}", f"Term {index}", [f"term {index}"]) for index in range(2)]
+    bank = {"schema_version": 1, "version": "1", "entries": entries}
+
+    assert render_glossary_block([], bank) == ""
+    block = render_glossary_block([_match(entry) for entry in entries], bank, max_terms=1, tool_hint=None)
+    assert "Also known, not shown" not in block
+    assert render_glossary_block([_match(entries[0])], bank, max_terms=0, tool_hint=None) == ""
+
+
+def test_view_refresh_render_and_missing_bank(tmp_path: Path) -> None:
+    """Refresh a changed bank and keep missing layers empty."""
+    plane = tmp_path / "shared"
+    plane.mkdir()
+    view = GlossaryView([("shared", plane)], refresh_seconds=0)
+    assert view.resolve("the sabana") == []
+
+    entry = _entry("term:sabana", "Sábana", ["sabana"])
+    write_bank(plane, {"schema_version": 1, "version": "2", "entries": [entry]})
+
+    matches = view.resolve("the sabana")
+    assert matches[0]["senses"][0]["term_id"] == "term:sabana"
+    budget = SimpleNamespace(max_terms=12, max_tokens=600, max_expansion=3)
+    assert "Sábana" in view.render(matches, budget)
+
+
+def test_view_merge_lookup_and_layers_copy(tmp_path: Path) -> None:
+    """Merge layers by precedence and look up ids, normalized names, and aliases."""
+    agent_plane = tmp_path / "agent"
+    shared_plane = tmp_path / "shared"
+    agent_plane.mkdir()
+    shared_plane.mkdir()
+    agent_entry = _entry("term:lane.agent", "Láne", ["lane", "T-ROC"], "agent", case_sensitive=True)
+    shared_entry = _entry("term:lane.shared", "Lane", ["lane"], "shared")
+    write_bank(agent_plane, {"schema_version": 1, "version": "a", "entries": [agent_entry]})
+    write_bank(shared_plane, {"schema_version": 1, "version": "s", "entries": [shared_entry]})
+    layers = [("agent", agent_plane), ("shared", shared_plane)]
+    view = GlossaryView(layers, refresh_seconds=0)
+
+    assert [entry["term_id"] for entry in view.bank["entries"]] == ["term:lane.agent"]
+    assert view.lookup("term:lane.agent")[0]["name"] == "Láne"
+    assert view.lookup("lane")[0]["term_id"] == "term:lane.agent"
+    assert view.lookup("T-ROC")[0]["term_id"] == "term:lane.agent"
+    assert view.lookup("t-roc") == []
+    copied_layers = view.layers
+    copied_layers.clear()
+    assert view.layers == layers
