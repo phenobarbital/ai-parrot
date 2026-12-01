@@ -315,7 +315,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -325,11 +325,11 @@
       "parallel": false,
       "parallelism_notes": "Edits test_service.py and wiki/memory/agent-brain.md after TASK-5823; unified/manager.py, episodic/store.py, attribution.py and bots/base.py are FEAT-892 code no other FEAT-889 task touches. Ledger follow-up issue:7fcd5d52f2be (R8 half).",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-5824-tool-episodes-on-unified-path.md",
+      "file": "sdd/tasks/completed/TASK-5824-tool-episodes-on-unified-path.md",
       "discovered_from": "issue:7fcd5d52f2be",
       "started_at": "2026-12-01T13:06:26+00:00",
-      "completed_at": null,
-      "verification": null
+      "completed_at": "2026-12-01T13:13:13+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5825",
@@ -338,7 +338,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -349,11 +349,11 @@
       "parallel": false,
       "parallelism_notes": "Edits unified/manager.py and episodic/store.py after TASK-5824, eligibility.py and test_eligibility.py (TASK-5809, TASK-5811), test_service.py and wiki/memory/agent-brain.md. Ledger follow-up issue:7fcd5d52f2be (R7 half).",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-5825-user-forget-reaches-derived-pages.md",
+      "file": "sdd/tasks/completed/TASK-5825-user-forget-reaches-derived-pages.md",
       "discovered_from": "issue:7fcd5d52f2be",
       "started_at": "2026-12-01T13:06:26+00:00",
-      "completed_at": null,
-      "verification": null
+      "completed_at": "2026-12-01T13:13:13+00:00",
+      "verification": "verified"
     }
   ]
 }

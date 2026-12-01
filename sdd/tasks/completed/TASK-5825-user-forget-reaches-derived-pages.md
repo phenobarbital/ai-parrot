@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5809, TASK-5822, TASK-5824
@@ -93,12 +93,12 @@ from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeComma
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: Through the toolkit, forgetting a fact deletes the brain page its cited, consolidated episode
+- [x] **AC-1**: Through the toolkit, forgetting a fact deletes the brain page its cited, consolidated episode
   was distilled into.
-- [ ] **AC-2**: A cited episode not consolidated yet is marked `forgotten` and a later cycle does not consolidate it.
-- [ ] **AC-3**: An episode of another user cited by the forget command is neither resolved nor marked.
-- [ ] **AC-4**: The forget's queue entries are cleared after success; the receipt is the user store's.
-- [ ] **AC-5**: `is_eligible` rejects an episode with `metadata["forgotten"]`.
+- [x] **AC-2**: A cited episode not consolidated yet is marked `forgotten` and a later cycle does not consolidate it.
+- [x] **AC-3**: An episode of another user cited by the forget command is neither resolved nor marked.
+- [x] **AC-4**: The forget's queue entries are cleared after success; the receipt is the user store's.
+- [x] **AC-5**: `is_eligible` rejects an episode with `metadata["forgotten"]`.
 
 ## Validation Commands
 
@@ -118,4 +118,31 @@ Close with `scripts/sdd/close_task.sh TASK-5825 agent-brain verified`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-5825
+- Feature: agent-brain
+- Implementation SHA: d15a3e65de
+- Closed at (UTC): 2026-12-01T13:13:13+00:00
+- Fix commits: none
+- Resolves: `issue:7fcd5d52f2be` (R7 half, with TASK-5824's R8; claimed by `/sdd-fix`)
+
+Implemented as specified. Decision recorded in Context: no per-turn episode ref on auto-extracted facts,
+because `_has_new_evidence` would then re-admit a forgotten explicit claim on every re-extraction. So a forget
+reaches the pages of the episodes its fact or the forget command cites explicitly; facts extracted from
+conversation turns cite none.
+
+Behaviour to know:
+- `forget_derived` deletes whole pages, so a page that also distilled another user's lesson goes with it
+  (spec §7, accepted for Phase 1). The test shows two users' lessons in one page.
+- Queue entries of episodes outside the requester's scope are cleared without action: they are never honoured.
+- On a backend without `get_by_ids` (FAISS, pgvector, Redis) `get_episodes` logs a WARNING and returns none,
+  so nothing is deleted; `create_memory_manager` always uses SQLite.
+- The toolkit reaches only a brain at the agent's default root; an injected brain with a custom `brain_root`
+  is not reachable from it.
+
+Validation:
+- `pytest packages/ai-parrot/tests/memory/dream/test_service.py packages/ai-parrot/tests/memory/dream/test_eligibility.py -q`:
+  passed (dream suite 53 passed).
+- The forget test fails against the pre-change `toolkit.py` (the page survives).
+- Regression suites as in TASK-5824: same single pre-existing failure.
+- FEAT-889 Validation Contract (13 targets): 124 passed. `ruff` / `black --check -l 120`: clean on the changed files.
+- Independent review: a codex review of the three commits was still running when this task was closed.

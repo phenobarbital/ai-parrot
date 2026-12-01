@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5822, TASK-5823
@@ -84,12 +84,12 @@ from parrot.tools.abstract import ToolResult
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: Through the mixin, a returned and a raised tool attempt each become one `tool_execution` episode
+- [x] **AC-1**: Through the mixin, a returned and a raised tool attempt each become one `tool_execution` episode
   under the request's tenant, user and session, with the turn's question as situation.
-- [ ] **AC-2**: The returned attempt's explicit success is recorded as `success`; the raised one as `failure` with
+- [x] **AC-2**: The returned attempt's explicit success is recorded as `success`; the raised one as `failure` with
   the exception in `error_message`, and it is eligible for the brain.
-- [ ] **AC-3**: A cancelled attempt records nothing; flushing the same turn again records nothing new.
-- [ ] **AC-4**: The cited-failure review behaves as before (existing `memory/` suites pass).
+- [x] **AC-3**: A cancelled attempt records nothing; flushing the same turn again records nothing new.
+- [x] **AC-4**: The cited-failure review behaves as before (existing `memory/` suites pass).
 
 ## Validation Commands
 
@@ -108,4 +108,27 @@ Close with `scripts/sdd/close_task.sh TASK-5824 agent-brain verified`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-5824
+- Feature: agent-brain
+- Implementation SHA: 2fddeed8c1
+- Closed at (UTC): 2026-12-01T13:13:13+00:00
+- Fix commits: none
+- Resolves: `issue:7fcd5d52f2be` (R8 half; claimed by `/sdd-fix`, closed with TASK-5825)
+
+Implemented as specified. `_record_tool_event` records the tool episode first, then runs the unchanged
+cited-failure review (`_review_tool_failure`); the receipt combines both statuses, so a tool event is now
+`applied` when its episode was written even if no review applied. A plain (non-`ToolResult`) return value is
+recorded as `partial` with `outcome_verified=False` by the existing `_tool_outcome`; at importance 5 it is
+eligible for the brain, like a failure (importance 7). An explicit success scores 3 and is not, unless it has
+a lesson. `flush_tool_events` skips every event when the exposure cannot be re-activated (unchanged), so tool
+episodes of such a turn are not recorded either.
+
+Validation:
+- `pytest packages/ai-parrot/tests/memory/dream/test_service.py -q`: passed (TASK-5824 tree state: dream suite 51 passed).
+- Regression: `packages/ai-parrot/tests/memory/{agent_memory,unified,dynamics,user,episodic}` + `tests/test_episodic_memory.py`:
+  580 passed, 7 skipped, 1 failed — `test_cross_session_recall.py::test_user_knowledge_reaches_new_session`, which also fails
+  with this task's files reverted to 125e953745 and passes on `dev` (fixed there by f5ec8fb561, TASK-5819).
+- The new test fails against the pre-change `manager.py` (no tool episode is recorded).
+- FEAT-889 Validation Contract (13 targets) at d15a3e65de: 124 passed. `ruff` clean; `black` clean on the changed lines
+  (`bots/base.py` was already unformatted at HEAD and was not reformatted).
+- Independent review: a codex review of the three commits was still running when this task was closed.
