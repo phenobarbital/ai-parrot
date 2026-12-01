@@ -43,7 +43,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -51,8 +51,9 @@
       "parallelism_notes": "No prerequisites: adds request_tools= to ToolManager.execute_tool/_execute_tool_impl in tools/manager.py and creates tests/tools/test_request_tool_enforcement.py; no other task declares manager.py.",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5840-toolmanager-request-tool-lookup.md"
+      "completed_at": "2026-12-01T21:48:45+00:00",
+      "file": "sdd/tasks/completed/TASK-5840-toolmanager-request-tool-lookup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5841",
@@ -141,7 +142,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -149,8 +150,9 @@
       "parallelism_notes": "No prerequisites: only tools/dataset_manager/tool.py and tests/test_dataset_manager.py, declared by no other task.",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5845-datasetmanager-tool-hygiene.md"
+      "completed_at": "2026-12-01T21:48:47+00:00",
+      "file": "sdd/tasks/completed/TASK-5845-datasetmanager-tool-hygiene.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5846",
@@ -159,7 +161,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -167,8 +169,9 @@
       "parallelism_notes": "No prerequisites: adds RequestToolPreparation and BaseBot._prepare_stream_request to bots/base.py and creates tests/bots/test_pandasagent_dataset_router_stream.py.",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5846-basebot-stream-preparation-hook.md"
+      "completed_at": "2026-12-01T21:48:48+00:00",
+      "file": "sdd/tasks/completed/TASK-5846-basebot-stream-preparation-hook.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5847",
@@ -177,7 +180,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -185,8 +188,9 @@
       "parallelism_notes": "No prerequisites: adds DataToolRoute, DataRouteDecision, deferred tools and _route_data_tools to bots/data.py using only AbstractClient.invoke(), which already exists; creates tests/bots/test_pandasagent_dataset_router.py.",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5847-pandasagent-router-core.md"
+      "completed_at": "2026-12-01T21:48:50+00:00",
+      "file": "sdd/tasks/completed/TASK-5847-pandasagent-router-core.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5848",
