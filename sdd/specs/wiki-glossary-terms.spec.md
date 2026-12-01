@@ -82,7 +82,7 @@ before the LLM call.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:a11a9bfa17dde77deb399ce6c6b85941d26c2282845a892843f8eff1e9cac80e evaluation_digest=sha256:f81880d7e0c81ca2731546bad67dac3935ddda181ed6f5c11fa604e684bb5b6d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:72e0c19eb07ff91eb6fdad57d40b0b30a323e1674f3f3797ae92abad05f005dc evaluation_digest=sha256:17f8ec3a810a92c5542c0d8d277bc81e8afee244da5f99d0578d20548331c802 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -855,11 +855,13 @@ tests:
 - packages/ai-parrot/tests/knowledge/wiki/test_claude_installer_portable.py
 - packages/ai-parrot/tests/knowledge/wiki/test_codex_installer_conventions.py
 - packages/ai-parrot/tests/knowledge/wiki/test_google_installer_conventions.py
+- packages/ai-parrot/tests/knowledge/wiki/test_project_roots.py
+- packages/ai-parrot/tests/knowledge/wiki/test_cli_build_storage_dir.py
 markers: none
 
-Glossary tests live flat in `packages/ai-parrot/tests/knowledge/wiki/` with a `test_glossary_`
-prefix (no new test package, so no shared `__init__.py` / `conftest.py` to own); each file
-defines its own fixtures.
+> Glossary tests live flat in `packages/ai-parrot/tests/knowledge/wiki/` with a `test_glossary_`
+> prefix (no new test package, so no shared `__init__.py` / `conftest.py` to own); each file
+> defines its own fixtures.
 
 ### Test Data / Fixtures
 ```python
@@ -1262,7 +1264,7 @@ No new dependency is added.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:a11a9bfa17dde77deb399ce6c6b85941d26c2282845a892843f8eff1e9cac80e evaluation_digest=sha256:f81880d7e0c81ca2731546bad67dac3935ddda181ed6f5c11fa604e684bb5b6d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:72e0c19eb07ff91eb6fdad57d40b0b30a323e1674f3f3797ae92abad05f005dc evaluation_digest=sha256:17f8ec3a810a92c5542c0d8d277bc81e8afee244da5f99d0578d20548331c802 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1316,10 +1318,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/wiki-glossary-terms.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:f81880d7e0c81ca2731546bad67dac3935ddda181ed6f5c11fa604e684bb5b6d",
+  "evaluation_digest": "sha256:17f8ec3a810a92c5542c0d8d277bc81e8afee244da5f99d0578d20548331c802",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:a11a9bfa17dde77deb399ce6c6b85941d26c2282845a892843f8eff1e9cac80e",
+  "input_digest": "sha256:72e0c19eb07ff91eb6fdad57d40b0b30a323e1674f3f3797ae92abad05f005dc",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
