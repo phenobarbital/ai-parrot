@@ -84,14 +84,21 @@ class DreamScheduler:
                 await self._task
             self._task = None
 
-        if self._lease.held:
-            try:
-                for tenant_id, state in self._states.items():
-                    state.running = False
-                    state.running_since = None
-                    save_state(state, self.state_path(tenant_id))
-            finally:
-                self._lease.release()
+        # Wait for an in-flight run_now() cycle: releasing mid-cycle would let a standby run too.
+        async with self._cycle_lock:
+            if self._lease.held:
+                try:
+                    known = set(self._registry.known_tenants())
+                    for tenant_id, state in self._states.items():
+                        if tenant_id not in known:
+                            continue
+                        state.running = False
+                        state.running_since = None
+                        save_state(state, self.state_path(tenant_id))
+                finally:
+                    # The next holder may advance the files; reload them after any restart.
+                    self._states.clear()
+                    self._lease.release()
 
     async def run_now(self, tenant_id: str | None = None) -> list[DreamCycleReport]:
         """Run one cycle per requested scope, or return lease-denied reports."""
@@ -227,7 +234,13 @@ class DreamScheduler:
 
     def _seconds_until_next_wake(self, now: datetime) -> float:
         """Return seconds to the next due scope, capped at the lease retry interval."""
-        due_times = [state.next_due for state in self._states.values() if state.next_due is not None]
+        # Only scopes still on disk: a removed one is never visited, so its past due date would spin.
+        known = set(self._registry.known_tenants())
+        due_times = [
+            state.next_due
+            for tenant_id, state in self._states.items()
+            if tenant_id in known and state.next_due is not None
+        ]
         if not due_times:
             return float(self._config.lease_retry_seconds)
         earliest = min(due_times)

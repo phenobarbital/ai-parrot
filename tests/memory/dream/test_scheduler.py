@@ -261,3 +261,39 @@ async def test_scheduler_visits_due_scopes(tmp_path: Path) -> None:
         assert load_state(t3 / STATE_FILENAME, agent_id="a1").next_due is not None
     finally:
         await scheduler.stop()
+
+
+async def test_removed_scope_does_not_busy_loop(tmp_path: Path) -> None:
+    """A cached past-due scope whose directory is gone no longer drives the wake-up interval."""
+    scheduler = _scheduler(tmp_path, StubRunner(), lease_retry_seconds=60)
+    now = datetime.now(UTC)
+    scheduler._states["gone"] = DreamState(agent_id="a1", next_due=now - timedelta(hours=1))
+
+    assert scheduler._seconds_until_next_wake(now) == 60.0
+
+
+async def test_stop_waits_for_in_flight_run_now(tmp_path: Path) -> None:
+    """The lease is held until a running cycle finishes, and cached states are dropped."""
+    _scope(tmp_path, "t1")
+    release_cycle = asyncio.Event()
+
+    class SlowRunner(StubRunner):
+        async def run_cycle(self, state: DreamState) -> DreamCycleReport:
+            self.ran.set()
+            await release_cycle.wait()
+            return await super().run_cycle(state)
+
+    runner = SlowRunner()
+    scheduler = _scheduler(tmp_path, runner)
+    cycle = asyncio.create_task(scheduler.run_now("t1"))
+    await asyncio.wait_for(runner.ran.wait(), timeout=5)
+
+    stopping = asyncio.create_task(scheduler.stop())
+    await asyncio.sleep(0.05)
+    assert not stopping.done()
+    assert scheduler.lease_held is True
+
+    release_cycle.set()
+    await asyncio.wait_for(asyncio.gather(cycle, stopping), timeout=5)
+    assert scheduler.lease_held is False
+    assert scheduler._states == {}
