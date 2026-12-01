@@ -159,14 +159,17 @@ byte-identical to before and `parts` is unset. Native provider tool blocks are n
 | `memory_type` (bot kwarg) | `"auto"` | `"auto"` selects Redis only with `REDIS_HISTORY_EXPLICIT` or an injected `redis_url`; else in-memory |
 | `REDIS_HISTORY_URL` | host/port default | when set by the operator it is used as-is; `REDIS_HISTORY_EXPLICIT` records that it was set |
 | `CHAT_HOT_TTL_HOURS` | `48` | hot-tier TTL; `0` disables it |
-| `PARROT_TURN_BUS_REDIS_URL` | unset (required) | Redis for the turn bus |
-| `PARROT_TURN_BUS_OUTBOX_DIR` | unset (required) | writable directory; one SQLite outbox per pod/pid |
+| `PARROT_TURN_BUS_REDIS_URL` | unset (required to enable) | Redis for the turn bus |
+| `PARROT_TURN_BUS_OUTBOX_DIR` | unset (required to enable) | writable directory; one SQLite outbox per pod/pid |
 | `PARROT_TURN_BUS_CHANNEL_PREFIX` | `parrot:turns:` | Redis stream prefix |
 | `PARROT_TURN_BUS_DLQ_DSN` | unset | optional Postgres dead-letter store |
 
 Enable persistence in a host with `BotManager.setup_registry_only(app, turn_persistence=True)` (the standard
-`on_startup` path starts it too); the handle lives in `app["turn_persistence"]`. A bus that fails to start is
-logged at ERROR and the server runs without persistence. Hosts that own their bus call
+`on_startup` path starts it too); the handle lives in `app["turn_persistence"]`. With neither
+`PARROT_TURN_BUS_REDIS_URL` nor `PARROT_TURN_BUS_OUTBOX_DIR` set, the standard startup treats persistence as disabled
+and logs one WARNING without a traceback; a partial configuration, an unreachable Redis, an unwritable outbox
+directory, or an unconfigured explicit `turn_persistence=True` opt-in is logged at ERROR and the server runs without
+persistence. Hosts that own their bus call
 `setup_turn_persistence(chat_storage, bus=...)` (it returns a `TurnPersistence` handle) and
 `shutdown_turn_persistence(handle)` themselves.
 Agents without conversations (CLI, code, sub-agents) work unchanged and unconfigured.
