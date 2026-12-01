@@ -85,7 +85,7 @@
       "feature_id": "FEAT-911",
       "feature": "anthropic-upgrade",
       "spec": "sdd/specs/anthropic-upgrade.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "TASK-5751 writes packages/ai-parrot/tests/test_claude_model_guards.py first; preserve its new ClaudeModel.FABLE_5_2 test. This task starts the serialized client.py writer chain.",
       "assigned_to": null,
       "started_at": "2026-11-30T21:08:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5752-anthropic-capability-guards.md"
+      "completed_at": "2026-12-01T00:03:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5752-anthropic-capability-guards.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5753",
