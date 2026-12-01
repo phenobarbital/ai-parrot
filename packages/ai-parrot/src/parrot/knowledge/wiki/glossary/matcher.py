@@ -49,9 +49,7 @@ def _tokenize(text: str) -> list[tuple[str, int, int]]:
 
     for offset, character in enumerate(text):
         decomposed = unicodedata.normalize("NFKD", character.casefold())
-        normalized = "".join(
-            part for part in decomposed if not unicodedata.combining(part) and part.isalnum()
-        )
+        normalized = "".join(part for part in decomposed if not unicodedata.combining(part) and part.isalnum())
         if normalized:
             if token_start is None:
                 token_start = offset
@@ -108,9 +106,7 @@ class GlossaryMatcher:
                 if not alias:
                     continue
                 alias_index = self._case_sensitive_aliases if case_sensitive else self._aliases
-                token_index = (
-                    self._case_sensitive_by_token_count if case_sensitive else self._aliases_by_token_count
-                )
+                token_index = self._case_sensitive_by_token_count if case_sensitive else self._aliases_by_token_count
                 labels = self._case_sensitive_labels if case_sensitive else self._alias_labels
                 senses = alias_index.setdefault(alias, [])
                 if not any(existing is entry for existing in senses):
@@ -229,11 +225,7 @@ class GlossaryMatcher:
                 if best_distance is None:
                     continue
 
-                tied_entries = {
-                    id(entry): entry
-                    for alias in tied_aliases
-                    for entry in self._aliases[alias]
-                }
+                tied_entries = {id(entry): entry for alias in tied_aliases for entry in self._aliases[alias]}
                 senses = [entry for entry in self._entries if id(entry) in tied_entries]
                 alias = tied_aliases[0]
                 span = (tokens[start][1], tokens[stop - 1][2])
