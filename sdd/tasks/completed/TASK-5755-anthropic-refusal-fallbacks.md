@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-911 — Anthropic SDK upgrade and Claude Fable 5.2 in AnthropicClient
 **Spec**: `sdd/specs/anthropic-upgrade.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5754
@@ -232,4 +232,16 @@ Implement the six named tests plus caller-provided fallbacks, duplicate/existing
 
 ## Completion Note
 
-Pending. The task finalizer writes this section from verified completion evidence.
+
+- Task: TASK-5755
+- Feature: anthropic-upgrade
+- Implementation SHA: 994290c89501efa539aa6939c7933c4eb9e980e1
+- Closed at (UTC): 2026-12-01T00:30:23+00:00
+- Fix commits: 994290c89501efa539aa6939c7933c4eb9e980e1
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:c0fd0d1e90bdff85fc336c26 (fake-sdk-shape): fallback hops now report model ids; verified against a real BetaFallbackBlock |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 377.1s · Tokens: n/a |

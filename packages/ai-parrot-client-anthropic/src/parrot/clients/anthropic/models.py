@@ -10,7 +10,8 @@ class ClaudeModel(Enum):
     """
 
     # ── Claude 5 family (2026) ───────────────────────────────────────────────
-    FABLE_5_1 = "claude-fable-5-1"  # latest Fable (5.1)
+    FABLE_5_2 = "claude-fable-5-2"  # latest Fable (5.2)
+    FABLE_5_1 = "claude-fable-5-1"  # Fable 5.1
     FABLE_5 = "claude-fable-5"  # Fable 5.0
     OPUS_5_5 = "claude-opus-5-5"  # latest Opus (5.5)
     OPUS_5 = "claude-opus-5"  # Opus 5

@@ -308,7 +308,7 @@ def validate_descriptor_datasets(
                 }
             )
     if deficits:
-        logger.error("SectionDescriptor validation failed: %s", deficits)
+        logger.warning("SectionDescriptor validation failed: %s", deficits)
         raise InfographicValidationError("sections_unmet", {"sections": deficits})
 
 

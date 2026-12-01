@@ -69,6 +69,7 @@ def test_bundled_tables_price_the_published_roster_models() -> None:
         ("aws.bedrock", "minimax.minimax-m2.5"),
         ("aws.bedrock", "mistral.devstral-2-123b"),
         ("aws.bedrock", "qwen.qwen3-coder-480b-a35b-instruct"),
+        ("anthropic", "claude-fable-5-2"),
         ("anthropic", "claude-fable-5-1"),
         ("anthropic", "claude-opus-5-5"),
         ("anthropic", "claude-sonnet-5-5"),
@@ -89,3 +90,41 @@ def test_anthropic_models_carry_a_cache_creation_tier() -> None:
     assert models
     for name, entry in models.items():
         assert entry["cache_creation_per_1m"] == round(entry["input_per_1m"] * 1.25, 6), name
+
+
+def test_fable_5_2_token_audit_prices() -> None:
+    """Audit and bundled prices preserve the fresh/write/read tier ordering."""
+    from parrot.observability.cost.calculator import CostCalculator, _BUNDLED_DIR
+    from scripts.sdd.token_audit import PRICES
+
+    assert PRICES["claude-fable-5-2"] == (8.0, 40.0, 10.0, 16.0, 0.2)
+    models = json.loads((_BUNDLED_DIR / "anthropic.json").read_text(encoding="utf-8"))["models"]
+    assert models["claude-fable-5-2"] == {
+        "input_per_1m": 8.0,
+        "output_per_1m": 40.0,
+        "cached_input_per_1m": 0.2,
+        "cache_creation_per_1m": 10.0,
+    }
+
+    calc = CostCalculator()
+    assert calc.cost_usd(provider="anthropic", model="claude-fable-5-2", input_tokens=1000, output_tokens=1000) == 0.048
+    assert (
+        calc.cost_usd(
+            provider="anthropic",
+            model="claude-fable-5-2",
+            input_tokens=0,
+            output_tokens=0,
+            cached_input_tokens=1000,
+        )
+        == 0.0002
+    )
+    assert (
+        calc.cost_usd(
+            provider="anthropic",
+            model="claude-fable-5-2",
+            input_tokens=0,
+            output_tokens=0,
+            cache_creation_tokens=1000,
+        )
+        == 0.01
+    )
