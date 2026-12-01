@@ -27,60 +27,147 @@ Usage:
         content="# How to query efficiently...",
         agent_id="my_agent",
     )
+
+Every export resolves lazily on first access (PEP 562): importing a submodule such as
+``parrot.skills.models`` runs this package first, and the eager imports pulled ``parrot.bots`` and the
+navconfig bootstrap into import-light consumers such as the ``parrot sdd`` helpers (issue:f82571ff889e).
 """
 
-from .models import (
-    Skill,
-    SkillVersion,
-    SkillMetadata,
-    SkillCategory,
-    SkillStatus,
-    ContentType,
-    SkillSource,
-    SkillDefinition,
-    SkillSearchResult,
-    UploadSkillArgs,
-    SearchSkillArgs,
-    ReadSkillArgs,
-    ExtractedSkill,
-    SkillLoadReport,
-    SkillLoadReject,
-    SkillTokenLimitError,
-)
+from __future__ import annotations
 
-from .parsers import parse_skill_file, parse_skill_directory
-from .file_registry import SkillFileRegistry
-from .loader import SkillsDirectoryLoader
-from .prompt import render_skills_prompt_layer
-from .middleware import create_skill_trigger_middleware
+import importlib
+from typing import TYPE_CHECKING, Any
 
-from .store import (
-    SkillRegistry,
-    create_skill_registry,
-    compute_unified_diff,
-    apply_unified_diff,
-)
+if TYPE_CHECKING:
+    from .models import (
+        Skill,
+        SkillVersion,
+        SkillMetadata,
+        SkillCategory,
+        SkillStatus,
+        ContentType,
+        SkillSource,
+        SkillDefinition,
+        SkillSearchResult,
+        UploadSkillArgs,
+        SearchSkillArgs,
+        ReadSkillArgs,
+        ExtractedSkill,
+        SkillLoadReport,
+        SkillLoadReject,
+        SkillTokenLimitError,
+    )
+    from .parsers import (
+        parse_skill_file,
+        parse_skill_directory,
+    )
+    from .file_registry import (
+        SkillFileRegistry,
+    )
+    from .loader import (
+        SkillsDirectoryLoader,
+    )
+    from .prompt import (
+        render_skills_prompt_layer,
+    )
+    from .middleware import (
+        create_skill_trigger_middleware,
+    )
+    from .store import (
+        SkillRegistry,
+        create_skill_registry,
+        compute_unified_diff,
+        apply_unified_diff,
+    )
+    from .tools import (
+        SkillRegistryToolkit,
+        SkillFileToolkit,
+        create_skill_tools,
+    )
+    from .tenancy import (
+        SkillView,
+        TenantTreeReport,
+        current_active_skill,
+        current_skill_tenant,
+        set_active_skill,
+        validate_tenant_id,
+    )
+    from .mixin import (
+        SkillRegistryMixin,
+        SkillRegistryHooks,
+    )
+    from .resolver import (
+        SkillTurn,
+        SkillTurnResolver,
+        detect_trigger,
+    )
+    from .routing import (
+        RoutedSkill,
+        SkillRouter,
+        SkillRoutingIndex,
+    )
 
-from .tools import (
-    SkillRegistryToolkit,
-    SkillFileToolkit,
-    create_skill_tools,
-)
+_LAZY_EXPORTS: dict[str, str] = {
+    "Skill": ".models",
+    "SkillVersion": ".models",
+    "SkillMetadata": ".models",
+    "SkillCategory": ".models",
+    "SkillStatus": ".models",
+    "ContentType": ".models",
+    "SkillSource": ".models",
+    "SkillDefinition": ".models",
+    "SkillSearchResult": ".models",
+    "UploadSkillArgs": ".models",
+    "SearchSkillArgs": ".models",
+    "ReadSkillArgs": ".models",
+    "ExtractedSkill": ".models",
+    "SkillLoadReport": ".models",
+    "SkillLoadReject": ".models",
+    "SkillTokenLimitError": ".models",
+    "parse_skill_file": ".parsers",
+    "parse_skill_directory": ".parsers",
+    "SkillFileRegistry": ".file_registry",
+    "SkillsDirectoryLoader": ".loader",
+    "render_skills_prompt_layer": ".prompt",
+    "create_skill_trigger_middleware": ".middleware",
+    "SkillRegistry": ".store",
+    "create_skill_registry": ".store",
+    "compute_unified_diff": ".store",
+    "apply_unified_diff": ".store",
+    "SkillRegistryToolkit": ".tools",
+    "SkillFileToolkit": ".tools",
+    "create_skill_tools": ".tools",
+    "SkillView": ".tenancy",
+    "TenantTreeReport": ".tenancy",
+    "current_active_skill": ".tenancy",
+    "current_skill_tenant": ".tenancy",
+    "set_active_skill": ".tenancy",
+    "validate_tenant_id": ".tenancy",
+    "SkillRegistryMixin": ".mixin",
+    "SkillRegistryHooks": ".mixin",
+    "SkillTurn": ".resolver",
+    "SkillTurnResolver": ".resolver",
+    "detect_trigger": ".resolver",
+    "RoutedSkill": ".routing",
+    "SkillRouter": ".routing",
+    "SkillRoutingIndex": ".routing",
+}
 
-from .tenancy import (
-    SkillView,
-    TenantTreeReport,
-    current_active_skill,
-    current_skill_tenant,
-    set_active_skill,
-    validate_tenant_id,
-)
-from .mixin import (
-    SkillRegistryMixin,
-    SkillRegistryHooks,
-)
-from .resolver import SkillTurn, SkillTurnResolver, detect_trigger
-from .routing import RoutedSkill, SkillRouter, SkillRoutingIndex
+
+def __getattr__(name: str) -> Any:
+    """Resolve a package export on first access and cache it."""
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module_name, __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """Expose the lazy exports to :func:`dir`."""
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
+
 
 __all__ = [
     # Models
