@@ -680,13 +680,15 @@ class TestDatasetFilteringIntegration:
     """Source-code verification of dataset filtering integration."""
 
     def test_dataset_filter_called_before_attach_dm(self):
-        """Verify _filter_datasets_for_user is called before agent.attach_dm()."""
+        """Verify _filter_datasets_for_user runs before the session DatasetManager is bound to the request."""
         path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
         source = path.read_text()
         filter_idx = source.index("await self._filter_datasets_for_user(")
-        attach_idx = source.index("agent.attach_dm(user_dataset_manager)")
+        attach_idx = source.index("agent.session_dataset_manager_scope(user_dataset_manager)")
         assert filter_idx < attach_idx, \
-            "_filter_datasets_for_user should be called before agent.attach_dm()"
+            "_filter_datasets_for_user should be called before agent.session_dataset_manager_scope()"
+        assert "agent.attach_dm(user_dataset_manager)" not in source, \
+            "the session DatasetManager must stay request-local, never attached to the shared agent"
 
     def test_dataset_filter_uses_remove_dataset(self):
         """Verify _filter_datasets_for_user uses dataset_manager.remove_dataset()."""

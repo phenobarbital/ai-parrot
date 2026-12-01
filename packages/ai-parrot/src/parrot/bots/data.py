@@ -621,6 +621,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         self._session_pandas_tool_var: ContextVar[Optional[PythonPandasTool]] = ContextVar(
             f"pandas_agent_session_repl_{id(self)}", default=None
         )
+        # A request's session DatasetManager (see session_dataset_manager_scope), never stored on the shared agent.
+        self._session_dataset_manager_var: ContextVar[Optional[DatasetManager]] = ContextVar(
+            f"pandas_agent_session_dm_{id(self)}", default=None
+        )
         self._output_routing_enabled = output_routing
         self._output_routing_config = output_routing_config
         self._python_repl_execution_mode = python_repl_execution_mode
@@ -668,12 +672,73 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         )
         self.description = "A specialized agent for data analysis using pandas DataFrames"
 
+    def _bound_session_dataset_manager(self) -> Optional[DatasetManager]:
+        """Return the session DatasetManager bound to the current request, or ``None``."""
+        session_var = self.__dict__.get("_session_dataset_manager_var")
+        return session_var.get() if session_var is not None else None
+
+    @property
+    def _dataset_manager(self) -> Optional[DatasetManager]:
+        """The DatasetManager the current call reads.
+
+        Inside :meth:`session_dataset_manager_scope` this is the request's session DatasetManager; everywhere
+        else it is the agent's own. The session value lives in a ContextVar, so concurrent requests on one
+        shared agent never read each other's catalog.
+        """
+        session_dm = self._bound_session_dataset_manager()
+        if session_dm is not None:
+            return session_dm
+        return self.__dict__.get("_agent_dataset_manager")
+
+    @_dataset_manager.setter
+    def _dataset_manager(self, dm: Optional[DatasetManager]) -> None:
+        """Replace the agent's own DatasetManager; a bound session DatasetManager still wins in its request."""
+        self.__dict__["_agent_dataset_manager"] = dm
+
+    @contextlib.contextmanager
+    def session_dataset_manager_scope(self, dm: DatasetManager) -> Iterator[DatasetManager]:
+        """Use ``dm`` as this request's DatasetManager without attaching it to the shared agent.
+
+        Every read of ``self._dataset_manager`` in the current context (the per-request data tool bundle, the
+        prompt catalog, drained artifacts) returns ``dm`` until the block exits; other requests keep their own.
+        The caller wires ``dm``'s change callbacks. On exit the agent-level mirrors (``dataframes``,
+        ``df_metadata``, Prophet, the prompt) are re-derived from the agent's own DatasetManager, as the
+        former ``attach_dm(original)`` restore did.
+
+        Args:
+            dm: The session-scoped DatasetManager for this request.
+
+        Yields:
+            ``dm``.
+        """
+        token = self._session_dataset_manager_var.set(dm)
+        try:
+            yield dm
+        finally:
+            self._session_dataset_manager_var.reset(token)
+            try:
+                self._sync_dataframes_from_dm()
+            except Exception:  # the restore must never mask the request's own outcome
+                self.logger.warning(
+                    "Could not re-sync agent '%s' from its own DatasetManager.", self.name, exc_info=True
+                )
+
+    def _request_dataframes(self) -> Dict[str, pd.DataFrame]:
+        """Return the active DataFrames for this call: the bound session DatasetManager's, else ``dataframes``."""
+        session_dm = self._bound_session_dataset_manager()
+        if session_dm is not None:
+            return session_dm.get_active_dataframes()
+        return self.dataframes
+
     def attach_dm(self, dm: DatasetManager) -> None:
         """
         Attach a DatasetManager to this agent.
 
         The DatasetManager provides the data catalog. Active datasets
         will be registered to PythonPandasTool when the agent is configured.
+        This replaces the agent's own DatasetManager for every caller; to
+        give one request a session DatasetManager on a shared agent, use
+        :meth:`session_dataset_manager_scope` instead.
 
         Args:
             dm: DatasetManager instance
@@ -944,8 +1009,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             if rules and rules.strip():
                 df_info_parts.extend([rules.strip(), ""])
 
-        loaded_nonempty = {n: df for n, df in self.dataframes.items() if not df.empty}
-        loaded_empty = {n: df for n, df in self.dataframes.items() if df.empty}
+        # The request's own frames: the shared ``self.dataframes`` mirror may hold a concurrent session's.
+        frames = self._request_dataframes()
+        loaded_nonempty = {n: df for n, df in frames.items() if not df.empty}
+        loaded_empty = {n: df for n, df in frames.items() if df.empty}
 
         # ── Loaded DataFrames (compact: name, shape, column names) ────
         if loaded_nonempty:
@@ -989,7 +1056,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 alias_tag = f" (alias: `{alias}`)" if alias else ""
                 df_info_parts.append(f"- `{df_name}`{alias_tag}: 0×{df.shape[1]}")
 
-        if not self.dataframes and not (
+        if not frames and not (
             self._dataset_manager and any(not e.loaded for e in self._dataset_manager._datasets.values())
         ):
             return "No DataFrames loaded. Use `add_dataframe` to register data."
@@ -1529,7 +1596,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 structured_output=structured_output,
             )
 
-        # Snapshot the data bundle before any await: a concurrent request may re-attach the shared DatasetManager.
+        # Collected before the classifier await. The session DatasetManager and REPL are request-local
+        # (session_dataset_manager_scope / session_data_tool_scope), so this is this request's own bundle.
         deferred_tools = self._collect_deferred_data_tools()
         decision = await self._route_data_tools(
             question,

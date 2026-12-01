@@ -680,6 +680,14 @@ For router-enabled agents, AgentTalk does not swap the per-user session `PythonP
 persistent `ToolManager`. The clone is bound to the request through `PandasAgent.session_data_tool_scope()` and
 restored when the turn scope closes, so concurrent sessions never see each other's REPL.
 
+The per-user session `DatasetManager` is request-local too, for every PandasAgent. AgentTalk binds it with
+`PandasAgent.session_dataset_manager_scope()` instead of `attach_dm()`, so `agent._dataset_manager` (a
+ContextVar-backed property) returns it only inside that request. The data tool bundle, the prompt's dataset
+catalog and drained artifacts never cross sessions, and one request's restore can no longer swap the
+DatasetManager out from under another. `attach_dm()` still replaces the agent's own DatasetManager for
+every caller. The agent-level mirrors (`dataframes`, `df_metadata`, the Prophet tool's frames) are still
+shared across requests.
+
 ---
 
 ## 10. Overview of capabilities and potential

@@ -24,6 +24,7 @@ from parrot.clients.google.client import GoogleGenAIClient
 from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig
 from parrot.models.outputs import OutputMode
 from parrot.tools.abstract import AbstractTool
+from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.pythonpandas import PythonPandasTool
 from parrot_tools.prophetforecast import ProphetForecastTool
 
@@ -370,6 +371,69 @@ def test_session_data_tool_scope_overrides_and_restores(sample_sales_df) -> None
     assert agent._get_python_pandas_tool() is default
     assert default in agent._collect_deferred_data_tools()
     assert list(agent.tool_manager.get_tools()) == before
+
+
+def _session_dataset_manager(dataset: str) -> DatasetManager:
+    """Build a session DatasetManager holding one loaded, uniquely named dataset."""
+    dm = DatasetManager()
+    dm.add_dataframe(dataset, pd.DataFrame({"amount": [1.0, 2.0]}), is_active=True)
+    return dm
+
+
+@pytest.mark.asyncio
+async def test_session_dataset_manager_scope_is_request_local(sample_sales_df) -> None:
+    """A bound session DatasetManager is visible only in its own context, catalog and data bundle included."""
+    agent = _agent({"sales_own": sample_sales_df}, dataset_router=True)
+    own_dm = agent._dataset_manager
+    session_dm = _session_dataset_manager("sales_session")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def session_request() -> None:
+        with agent.session_dataset_manager_scope(session_dm):
+            assert agent._dataset_manager is session_dm
+            assert all(tool in agent._collect_deferred_data_tools() for tool in session_dm.get_tools())
+            catalog = agent._build_dataframe_info()
+            assert "sales_session" in catalog
+            assert "sales_own" not in catalog
+            assert "sales_session" in (agent._dataset_catalog_summary() or "")
+            entered.set()
+            await release.wait()
+            assert agent._dataset_manager is session_dm
+
+    async def other_request() -> None:
+        await entered.wait()
+        try:
+            assert agent._dataset_manager is own_dm
+            catalog = agent._build_dataframe_info()
+            assert "sales_own" in catalog
+            assert "sales_session" not in catalog
+        finally:
+            release.set()
+
+    await asyncio.wait_for(asyncio.gather(session_request(), other_request()), timeout=10)
+    assert agent._dataset_manager is own_dm
+
+
+def test_session_dataset_manager_scope_restores_agent_state(sample_sales_df) -> None:
+    """attach_dm() inside a scope replaces only the agent's own DatasetManager; exit re-derives the mirrors."""
+    agent = _agent({"sales_own": sample_sales_df}, dataset_router=True)
+    session_dm = _session_dataset_manager("sales_session")
+    replacement = _session_dataset_manager("sales_replacement")
+
+    with agent.session_dataset_manager_scope(session_dm):
+        agent._sync_dataframes_from_dm()  # what AgentTalk's session sync does mid-request
+        assert "sales_session" in agent.dataframes
+        agent.attach_dm(replacement)
+        assert agent._dataset_manager is session_dm
+    assert agent._dataset_manager is replacement
+    assert "sales_session" not in agent.dataframes
+    assert "sales_replacement" in agent.dataframes
+
+    with pytest.raises(RuntimeError, match="fail inside scope"):
+        with agent.session_dataset_manager_scope(session_dm):
+            raise RuntimeError("fail inside scope")
+    assert agent._dataset_manager is replacement
 
 
 def test_dataset_catalog_summary_is_bounded() -> None:
