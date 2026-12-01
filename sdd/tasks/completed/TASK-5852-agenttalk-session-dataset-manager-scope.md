@@ -161,7 +161,7 @@ at feature HEAD 8e43f79039; implementation commit b3b00f61d2.
 **Date**: 2026-12-02
 **Notes**: Still shared across concurrent requests (pre-existing, out of scope): the agent-level mirrors
 `dataframes`, `df_metadata` and the Prophet tool's frames, which `_sync_session_pandas` and the scope exit still
-write. Filed as a follow-up ledger issue.
+write. Filed as follow-up `issue:9f6387f6dd77`.
 
 **Deviations from spec**: `tests/auth/test_pbac.py` is not in the feature's cached `test_contract`; it was run in
 addition to the Validation Command because its source-text assertion pinned the removed `attach_dm` call.

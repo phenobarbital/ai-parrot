@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-931 — PandasAgent Latency Reduction & Optional DatasetManager Router
 **Spec**: `sdd/specs/pandas-agent-latency-and-dataset-router.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (<1h)
 **Depends-on**: TASK-5852
@@ -107,4 +107,26 @@ self._dataset_router_timeout: float            # read by _route_data_tools (time
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix issue:edfc35a915bf` (group with issue:2108c191e522; Claude Opus 5.5, actor
+`agent:sdd-fix:9baee69f`) in a baseline tree on top of TASK-5852; implementation commit f4ac00b2c3.
+
+- (1) `reset_request_tools`: the cross-context fallback restores `token.old_value` (`None` for `Token.MISSING`).
+- (2) `dataset_router_timeout: Optional[float] = None`; `None` → class attribute.
+- (3) Both `finally: pass` blocks removed from the Google client (`invoke()` body dedented; `git diff -w` shows only
+  the removed `try:`/`finally:`/`pass` lines).
+- Items (4) and (5) re-filed as `issue:f3dd7d88c9b3` (manager.py / bots/base.py design changes, outside this
+  issue's files).
+- Validation: the whole feature `test_contract` (8 files) plus `tests/auth/test_pbac.py` → 192 passed, 9 skipped
+  (skips in `test_pbac.py`). Mutation check: with the pre-fix `clients/base.py` and `bots/data.py`,
+  `test_reset_request_tools_cross_context_restores_previous_overlay` and
+  `test_dataset_router_timeout_explicit_value_overrides_class_attribute` fail; the `Token.MISSING` test guards a
+  naive `var.set(token.old_value)`.
+- `ruff check`: the same 30 findings as HEAD on these five files (none new). `black --check`: the Google client and
+  `test_request_tool_enforcement.py` were already unformatted at HEAD; same diff size after this change.
+
+**Completed by**: Claude Opus 5.5 (`/sdd-fix`)
+**Date**: 2026-12-02
+**Notes**: `clients/base.py` is a discuss-first file; the change is confined to `reset_request_tools`, which
+FEAT-931 (TASK-5841) added and which no released code uses yet.
+
+**Deviations from spec**: none
