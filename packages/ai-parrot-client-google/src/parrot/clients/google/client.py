@@ -6432,9 +6432,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             if not fcs:
                 return current_response
             results = await asyncio.gather(
-                *(
-                    self._execute_tool(fc.name, dict(fc.args) if hasattr(fc.args, "items") else fc.args) for fc in fcs
-                ),
+                *(self._execute_tool(fc.name, dict(fc.args) if hasattr(fc.args, "items") else fc.args) for fc in fcs),
                 return_exceptions=True,
             )
             response_parts = []

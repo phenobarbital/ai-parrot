@@ -272,9 +272,7 @@ async def test_split_invoke_denial_and_iteration_exhaustion(monkeypatch: pytest.
     client.register_tool(denied_tool)
     denied_execute = AsyncMock(side_effect=AssertionError("denied tools must not execute"))
     monkeypatch.setattr(denied_tool, "_execute", denied_execute)
-    manager_execute = AsyncMock(
-        return_value=ToolResult(success=False, status="forbidden", error="denied", result=None)
-    )
+    manager_execute = AsyncMock(return_value=ToolResult(success=False, status="forbidden", error="denied", result=None))
     monkeypatch.setattr(client.tool_manager, "execute_tool", manager_execute)
     chat = _configure_invoke_client(
         client,
