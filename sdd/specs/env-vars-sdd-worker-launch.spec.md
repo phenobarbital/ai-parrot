@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-929
 **Date**: 2026-12-01
 **Author**: Jesus Lara (with Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---
