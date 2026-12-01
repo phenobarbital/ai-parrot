@@ -4,6 +4,7 @@ A non-blocking exclusive ``flock`` on ``<brain_root>/dream.lock``. The holder ru
 other processes stay on standby and retry. The kernel releases the lock when the holder exits, so
 no stale-lock heuristics are needed. Single-host and Linux-only by construction.
 """
+
 from __future__ import annotations
 
 import fcntl
@@ -39,9 +40,7 @@ class SchedulerLease:
             # Permission denied, ENOSPC, etc. — log and treat as "not held"
             if fd is not None:
                 os.close(fd)
-            self.logger.warning(
-                "SchedulerLease: failed to acquire %s: %s", self.lock_path, exc
-            )
+            self.logger.warning("SchedulerLease: failed to acquire %s: %s", self.lock_path, exc)
             return False
         else:
             # Success: optionally write PID for informational purposes
@@ -62,9 +61,7 @@ class SchedulerLease:
         try:
             fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError as exc:
-            self.logger.warning(
-                "SchedulerLease: unlock of %s failed: %s", self.lock_path, exc
-            )
+            self.logger.warning("SchedulerLease: unlock of %s failed: %s", self.lock_path, exc)
         finally:
             os.close(fd)
 
