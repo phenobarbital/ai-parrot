@@ -98,3 +98,61 @@ def test_non_creating_verbs_leave_a_missing_plane_alone(tmp_path: Path, args: tu
     assert result.exit_code != 0
     assert "no glossary yet" in result.output
     assert not plane.exists()
+
+
+def test_cli_import_export(tmp_path: Path) -> None:
+    """Terms exported from one plane import unchanged into another."""
+    a, b, files = str(tmp_path / "a"), str(tmp_path / "b"), str(tmp_path / "files")
+    _cli("add", "Fast Lane", "--definition", "Quick path.", "--dir", a)
+    assert "exported 1" in _cli("export", files, "--dir", a).output
+    assert "imported 1" in _cli("import", files, "--dir", b).output
+    assert "term:fast-lane" in _cli("list", "--dir", b).output
+
+
+def test_cli_import_reports_bad_files_and_exits_one(tmp_path: Path) -> None:
+    """A broken term file is reported by name and makes the import exit 1."""
+    source = tmp_path / "files"
+    source.mkdir()
+    (source / "broken.md").write_text("no frontmatter here\n", encoding="utf-8")
+    result = _cli("import", str(source), "--dir", str(tmp_path / "plane"))
+    assert result.exit_code == 1
+    assert "imported 0 term(s)" in result.output
+    assert "broken.md" in result.output
+
+
+def test_cli_gaps(tmp_path: Path) -> None:
+    """Gap candidates list by frequency, promote to a term, dismiss and vanish from the list."""
+    plane = tmp_path / "plane"
+    svc = GlossaryService.from_dir(plane, read_only=False)
+    asyncio.run(svc.record_gaps(["TROC", "TROC", "KPI2"]))
+    assert _cli("gaps", "list", "--dir", str(plane)).output.splitlines()[0].startswith("TROC")
+    assert (
+        _cli(
+            "gaps", "promote", "TROC", "--name", "T-ROC", "--definition", "The company.", "--dir", str(plane)
+        ).exit_code
+        == 0
+    )
+    assert _cli("gaps", "dismiss", "KPI2", "--dir", str(plane)).exit_code == 0
+    assert _cli("gaps", "list", "--dir", str(plane)).output.strip() == ""
+
+
+def test_cli_gaps_promote_keeps_token_as_alias(tmp_path: Path) -> None:
+    """The promoted term resolves through the original gap token."""
+    plane = str(tmp_path / "plane")
+    svc = GlossaryService.from_dir(tmp_path / "plane", read_only=False)
+    asyncio.run(svc.record_gaps(["TROC"]))
+    assert (
+        _cli("gaps", "promote", "TROC", "--name", "T-ROC", "--definition", "The company.", "--dir", plane).exit_code
+        == 0
+    )
+    assert "Name: T-ROC" in _cli("show", "TROC", "--dir", plane).output
+
+
+def test_cli_gaps_purge_reports_count(tmp_path: Path) -> None:
+    """A fresh gap is kept and purge reports zero removed rows."""
+    plane = tmp_path / "plane"
+    svc = GlossaryService.from_dir(plane, read_only=False)
+    asyncio.run(svc.record_gaps(["FRESH"]))
+    result = _cli("gaps", "purge", "--dir", str(plane))
+    assert result.exit_code == 0
+    assert "purged 0 gap candidate(s)" in result.output
