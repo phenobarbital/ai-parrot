@@ -139,6 +139,7 @@ async def test_empty_overlay_and_name_collision(monkeypatch: pytest.MonkeyPatch)
 
     inherited = client.bind_request_tools([request])
     try:
+
         async def _empty(*args: Any, **kwargs: Any) -> set[str]:
             return _declaration_names(client)
 
