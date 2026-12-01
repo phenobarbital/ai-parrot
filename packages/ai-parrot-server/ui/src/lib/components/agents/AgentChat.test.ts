@@ -84,6 +84,7 @@ vi.mock("$lib/stores/connections.svelte", () => ({
 
 import AgentChat from "./AgentChat.svelte";
 import * as chatLayout from "$lib/stores/agentchat-layout.svelte";
+import { toastStore } from "$lib/stores/toast.svelte";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -487,5 +488,64 @@ describe("AgentChat — suggestions trailer (stream)", () => {
     await waitFor(() => expect(screen.getAllByText("Final answer")).toHaveLength(1));
     expect(screen.queryByTestId("suggestion-chips")).toBeNull();
     await waitFor(() => expect(chatService.saveMessage).toHaveBeenCalled());
+  });
+});
+
+describe("AgentChat — long-running skill notification", () => {
+  it("notifies the user while a slash-command skill is running and clears on completion", async () => {
+    let resolveReply!: (value: any) => void;
+    chatWithAgent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    render(AgentChat, { agentId: "pokemon_finance", variant: "compact" });
+    await sendMessage("/pnl_summary");
+
+    const notice = await screen.findByTestId("skill-long-running-notice");
+    expect(notice).toHaveTextContent("/pnl_summary");
+    expect(notice).toHaveTextContent(/long-running/i);
+    expect(toastStore.info).toHaveBeenCalledWith(
+      expect.stringContaining("/pnl_summary"),
+      8000,
+    );
+
+    resolveReply({
+      response: "Summary complete",
+      metadata: { session_id: "s1", turn_id: "t1" },
+      sources: [],
+      tool_calls: [],
+    });
+
+    await screen.findByText("Summary complete");
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-long-running-notice")).toBeNull(),
+    );
+  });
+
+  it("does not show the skill notice for ordinary non-slash prompts", async () => {
+    let resolveReply!: (value: any) => void;
+    chatWithAgent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    render(AgentChat, { agentId: "pokemon_finance", variant: "compact" });
+    await sendMessage("What is staffing revenue this month?");
+
+    await waitFor(() => expect(chatWithAgent).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("skill-long-running-notice")).toBeNull();
+
+    resolveReply({
+      response: "Staffing revenue is $1,200,000.00.",
+      metadata: { session_id: "s1", turn_id: "t2" },
+      sources: [],
+      tool_calls: [],
+    });
+    await screen.findByText("Staffing revenue is $1,200,000.00.");
   });
 });
