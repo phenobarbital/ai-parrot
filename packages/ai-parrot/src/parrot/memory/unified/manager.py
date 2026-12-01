@@ -378,8 +378,9 @@ class UnifiedMemoryManager:
         The episode is stored under the request's namespace with a stable id, so a retried turn is
         written once. A raised attempt is recorded as an explicit failure; a cancelled one has no
         outcome and is skipped. The situation is the tool's name, never the user's question, and the
-        tool's arguments are not part of the observed attempt. The result summary and the error message
-        are kept: a tool that echoes its input can still carry user text into them.
+        tool's arguments are not part of the observed attempt. Neither the tool's result nor its error
+        message is stored: only the exception class and classified error type are retained, so text a
+        tool echoes from its input never reaches readers that serve other users (issue:80222ad2ca22).
 
         Args:
             event: A ``tool`` event carrying the observed ``ToolAttempt``.
@@ -395,8 +396,10 @@ class UnifiedMemoryManager:
             or attempt.terminal == "cancelled"
         ):
             return [], [], []
+        error_class: str | None = None
         if attempt.terminal == "raised":
-            error = attempt.exception_class or "Exception"
+            error_class = attempt.exception_class or "Exception"
+            error = error_class
             if attempt.exception_message:
                 error = f"{error}: {attempt.exception_message}"
             tool_result: Any = ToolResult(success=False, status="error", result=None, error=error)
@@ -409,6 +412,8 @@ class UnifiedMemoryManager:
                 tool_args={},
                 tool_result=tool_result,
                 episode_id=self._tool_episode_id(event),
+                redact_text=True,
+                error_class=error_class,
             )
         except Exception as exc:  # noqa: BLE001 - memory recording never changes the tool result
             self.logger.warning("tool episode recording failed: %s", type(exc).__name__)
