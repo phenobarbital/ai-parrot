@@ -170,8 +170,7 @@ async def dispatch(
                 "starting the application."
             )
         logger.warning(
-            "no handler registered for %r (form=%r, event=%r, tenant=%r); "
-            "skipping (binding.required=False)",
+            "no handler registered for %r (form=%r, event=%r, tenant=%r); " "skipping (binding.required=False)",
             handler_ref,
             form.form_id,
             event,
@@ -325,8 +324,7 @@ async def dispatch_visit(
             return EventResolution()
         except Exception:  # noqa: BLE001 — fire-and-forget by design
             logger.exception(
-                "handler %r failed for post-hook %r (visit=%r, tenant=%r); "
-                "ignoring (fire-and-forget)",
+                "handler %r failed for post-hook %r (visit=%r, tenant=%r); " "ignoring (fire-and-forget)",
                 ref,
                 event,
                 visit_id,
