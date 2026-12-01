@@ -281,6 +281,8 @@ async def test_groq_ask_stream_real_implementation():
     client = GroqClient.__new__(GroqClient)
     client.logger = MagicMock()
     client.model = "llama-3.3-70b-versatile"
+    # __new__ skips AbstractClient.__init__; ask_stream reads enable_tools (FEAT-896).
+    client.enable_tools = False
 
     # Mock internal helpers so ask_stream can run without a real backend.
     # FEAT-524: _prepare_conversation_context/_update_conversation_memory are
@@ -337,6 +339,7 @@ async def test_groq_ask_stream_no_usage_data():
     client = GroqClient.__new__(GroqClient)
     client.logger = MagicMock()
     client.model = "llama-3.3-70b-versatile"
+    client.enable_tools = False  # __new__ skips __init__; ask_stream reads it (FEAT-896)
     client._build_messages = MagicMock(return_value=[{"role": "user", "content": "hi"}])
     client._prepare_groq_tools = MagicMock(return_value=[])
 

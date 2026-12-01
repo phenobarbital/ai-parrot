@@ -15,6 +15,7 @@ import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from aiohttp import web
+from navigator_auth.abac.policies.resources import ResourceType
 
 from parrot.auth.models import PolicyRuleConfig
 from parrot.registry.registry import AgentRegistry, BotConfig
@@ -290,7 +291,9 @@ class TestScenario3PolicyRegistration:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 1
-        assert loaded[0]["resources"] == ["agent:finance_bot"]
+        # register() hands the evaluator ResourcePolicy objects (via PolicyLoader), not dicts.
+        assert loaded[0].covers_resource(ResourceType.AGENT, "finance_bot")
+        assert not loaded[0].covers_resource(ResourceType.AGENT, "other_bot")
 
     def test_botconfig_policies_registered_on_register(self):
         """Policies from BotConfig.policies are loaded into evaluator."""
@@ -307,7 +310,8 @@ class TestScenario3PolicyRegistration:
 
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
-        assert loaded[0]["actions"] == ["agent:list"]
+        assert loaded[0].covers_action("agent:list")
+        assert not loaded[0].covers_action("agent:chat")
 
 
 # ---------------------------------------------------------------------------
