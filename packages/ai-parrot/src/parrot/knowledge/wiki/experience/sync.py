@@ -16,7 +16,7 @@ from uuid import uuid4
 from parrot.knowledge.wiki.experience.fastpath import append_event, is_current_file, lock_exclusive, safe_open
 from parrot.knowledge.wiki.experience.models import ExperienceEvent, Lesson, validate_event
 from parrot.knowledge.wiki.experience.reducer import reduce_events
-from parrot.knowledge.wiki.project import find_shared_root, load_project_config
+from parrot.knowledge.wiki.project import find_shared_root, load_effective_config
 from parrot.launcher import parrot_home
 
 SHARED_DIR = Path("sdd") / "experience" / "lessons"
@@ -144,7 +144,7 @@ def export_shared(repo_plane: Path, checkout: Path) -> Path | None:
 
     try:
         shared_root = find_shared_root(checkout)
-        config = load_project_config(shared_root or checkout).experience
+        config = load_effective_config(shared_root or checkout).config.experience
     except Exception:
         logger.debug("experience export config lookup failed", exc_info=True)
         return None

@@ -136,6 +136,8 @@ def _make_google_client(response_text: str = '{"name": "John", "age": 30}'):
     client._fallback_model = None
     # __new__ skips __init__, which sets the reformat-recovery model.
     client._reformat_model = GoogleGenAIClient._default_reformat_model
+    # __init__ also sets the combined tools+schema prefixes invoke() gates on.
+    client._combined_call_prefixes = GoogleGenAIClient._default_combined_call_prefixes
     client.logger = MagicMock()
     client._tool_manager = MagicMock()
     client._tool_manager.get_tool_schemas.return_value = []

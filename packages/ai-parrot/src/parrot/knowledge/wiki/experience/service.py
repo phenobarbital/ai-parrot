@@ -29,7 +29,7 @@ from parrot.knowledge.wiki.experience.models import (
 )
 from parrot.knowledge.wiki.experience.reducer import match_score, reduce_events
 from parrot.knowledge.wiki.identity import authoring_identity
-from parrot.knowledge.wiki.project import WikiProjectConfig, find_shared_root, load_project_config
+from parrot.knowledge.wiki.project import WikiProjectConfig, find_shared_root, load_effective_config
 
 logger = logging.getLogger(__name__)
 _MAX_BRIEF_ENTRIES = 5
@@ -72,7 +72,7 @@ class ExperienceService:
             shared_root = find_shared_root(root)
             if shared_root is None:
                 return cls(root=None, plane_dir=None, config=ExperienceConfig(enabled=False))
-            project_config: WikiProjectConfig = load_project_config(shared_root)
+            project_config: WikiProjectConfig = load_effective_config(shared_root).config
             plane_dir = shared_root / ".parrot" / "experience"
             return cls(root=shared_root, plane_dir=plane_dir, config=project_config.experience)
         except Exception:
