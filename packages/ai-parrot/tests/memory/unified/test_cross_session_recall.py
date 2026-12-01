@@ -15,12 +15,13 @@ from parrot.memory.unified.manager import UnifiedMemoryManager
 
 
 class FakeExtractionClient:
-    """Return fixed explicit knowledge and record extraction prompts."""
+    """Return fixed knowledge and record extraction prompts."""
 
     model = "fixture"
 
-    def __init__(self) -> None:
-        """Initialize the recorded extraction-call list."""
+    def __init__(self, value: str = "respuestas cortas") -> None:
+        """Initialize the recorded extraction-call list and candidate value."""
+        self.value = value
         self.calls: list[dict[str, Any]] = []
 
     async def ask(self, prompt: str, **kwargs: Any) -> SimpleNamespace:
@@ -32,7 +33,7 @@ class FakeExtractionClient:
                     {
                         "kind": "preference",
                         "normalized_key": "response_length",
-                        "value": "Prefiere respuestas cortas",
+                        "value": self.value,
                         "provenance": "explicit",
                     }
                 ]
@@ -101,7 +102,33 @@ async def test_user_knowledge_reaches_new_session(tmp_path: Path) -> None:
         context = await second_manager.prepare_context(
             "¿Cuál es la capital de Australia?", scope=_scope("acme", "alice", "session-b", "turn-b")
         )
-        assert "Prefiere respuestas cortas" in context.user_knowledge
+        assert "respuestas cortas" in context.user_knowledge
+    finally:
+        await second_manager.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_inferred_user_knowledge_does_not_reach_new_session(tmp_path: Path) -> None:
+    """Non-verbatim extracted preferences stay pending and are excluded from new sessions."""
+    database = tmp_path / "memory.sqlite3"
+    session_a = _scope("acme", "alice", "session-a", "turn-a")
+    extractor = FakeExtractionClient(value="Prefiere respuestas cortas")
+    first_manager = await _manager(database, "acme")
+    first_manager.extraction_client = extractor
+    try:
+        receipt = await first_manager.record_event(
+            _response_event("event-a", session_a, "Me gustan las respuestas cortas.")
+        )
+        assert receipt.knowledge_ids
+    finally:
+        await first_manager.cleanup()
+
+    second_manager = await _manager(database, "acme")
+    try:
+        context = await second_manager.prepare_context(
+            "¿Cuál es la capital de Australia?", scope=_scope("acme", "alice", "session-b", "turn-b")
+        )
+        assert context.user_knowledge == ""
     finally:
         await second_manager.cleanup()
 
@@ -149,17 +176,27 @@ async def test_same_session_episode_is_not_recalled(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_other_user_sees_nothing(tmp_path: Path) -> None:
-    """Another user or tenant receives neither private facts nor episodes."""
+    """Another user or tenant receives neither active private facts nor episodes."""
     database = tmp_path / "memory.sqlite3"
     source_manager = await _manager(database, "acme")
     source_manager.extraction_client = FakeExtractionClient()
-    query = "La capital de Australia es Canberra"
+    query = "La capital de Australia es Canberra; me gustan las respuestas cortas."
     try:
         await source_manager.record_event(
             _response_event("event-a", _scope("acme", "alice", "session-a", "turn-a"), query)
         )
     finally:
         await source_manager.cleanup()
+
+    same_user_manager = await _manager(database, "acme")
+    try:
+        same_user_context = await same_user_manager.prepare_context(
+            query, scope=_scope("acme", "alice", "session-b", "turn-b")
+        )
+        assert "respuestas cortas" in same_user_context.user_knowledge
+        assert query in same_user_context.episodic_recall
+    finally:
+        await same_user_manager.cleanup()
 
     other_user_manager = await _manager(database, "acme")
     try:

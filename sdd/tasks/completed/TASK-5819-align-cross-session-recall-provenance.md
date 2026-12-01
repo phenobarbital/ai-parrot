@@ -3,7 +3,7 @@
 **Feature**: FEAT-925 — Cross-Session Recall Provenance Alignment
 **Spec**: `sdd/specs/user-extraction-fixes.spec.md`
 **Discovered-from**: `issue:23138187a8dc`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -199,10 +199,8 @@ class FakeExtractionClient:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: pending
-**Date**: YYYY-MM-DD
-**Notes**: pending
+**Completed by**: agent:sdd-fix:cb5b0e0a
+**Date**: 2026-12-01
+**Notes**: Parameterized `FakeExtractionClient` to default to the verbatim value `"respuestas cortas"`, aligned `test_user_knowledge_reaches_new_session` with `_cap_provenance()`, added `test_inferred_user_knowledge_does_not_reach_new_session` proving non-verbatim model-asserted explicit candidates stay pending and excluded across sessions, and strengthened `test_other_user_sees_nothing` to verify active user-knowledge isolation. Validated with 18/18 passing tests, `ruff check`, and `black --check`.
 
 **Deviations from spec**: none
