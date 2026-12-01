@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-920 — `onAfterSubmit` carries the plausibility verdict and the submission id
 **Spec**: `sdd/specs/services-submission-pipeline-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -223,4 +223,19 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix` (claude-code, 2026-12-01) in commit `59c0621e30`, for the parrot-formdesigner half of
+`issue:acdbcd466eec` (the issue stays open for the FieldSync consumer and widget; not closed here).
+
+- `FormEventContext.submission_id` / `.llm_validation` (`# onAfterSubmit only`, default `None`), documented in
+  `Attributes:`; `dispatch()` takes them keyword-only and copies them into the context.
+- `SubmissionPipeline.submit` passes `submission_id=submission.submission_id` and
+  `llm_validation=(submission.context or {}).get("llm_validation")` to `onAfterSubmit`; `payload` unchanged.
+- Tests: `test_after_submit_plausibility.py` (10 tests) green. Mutation check: reverting the pipeline call site fails
+  5 of them (annotated / skipped / rate-limited / acknowledged / no-plausibility). The Validation Contract suites:
+  125 passed (115 on base + 10 new). The adjacent lifecycle suites (`test_lifecycle_events_e2e.py`,
+  `test_submit_a2ui.py`, `test_form_schema_events.py`, `test_html5_lifecycle.py`): 39 passed.
+- Docs: `packages/parrot-formdesigner/docs/lifecycle-events.md` (two context rows + an `onAfterSubmit` section) and
+  `wiki/outputs/formdesigner-llm-validation-enforcement.md` (§4.6, plus a §9 bullet).
+- Lint: `ruff check` reports only the pre-existing `B904` at `event_dispatcher.py:166` (present on base, out of scope).
+  `black` drift in `event_dispatcher.py` and `submission_pipeline.py` predates this task (the line counts are the same on
+  base), so those files were not reformatted. `events.py` and the new test file are black-clean.
