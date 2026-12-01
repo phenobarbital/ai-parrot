@@ -10,6 +10,7 @@ from parrot.knowledge.wiki.glossary.models import GlossaryTerm
 from parrot.knowledge.wiki.glossary.service import GlossaryService
 from parrot.knowledge.wiki.glossary.toolkit import GlossaryToolkit
 from parrot.knowledge.wiki.glossary.view import GlossaryView
+from parrot.tools.manager import ToolManager
 
 
 class _ToolManager:
@@ -80,3 +81,23 @@ async def test_no_shared_plane_no_gap(tmp_path):
     await bot.ask("ask TROC")
 
     assert not (tmp_path / "_glossary").exists()
+
+
+async def test_define_term_reads_a_plane_curated_with_the_default_layer(tmp_path):
+    """``wikitoolkit glossary --dir`` compiles banks as "repo"; the view's layer must win."""
+    plane = tmp_path / "_glossary"
+    await GlossaryService.from_dir(plane, read_only=False).add_term(GlossaryTerm(name="Lane", definition="A path."))
+    view = GlossaryView([("shared", plane)], refresh_seconds=0)
+
+    assert view.bank["entries"][0]["layer"] == "shared"
+    assert "Meaning: A path." in await GlossaryToolkit(lambda: view).define_term("lane")
+
+
+async def test_tool_registers_in_an_empty_real_tool_manager(shared):
+    agents, _ = shared
+    bot = Bot(agents)
+    bot.tool_manager = ToolManager()
+
+    await bot.ask("la sabana")
+
+    assert bot.tool_manager.get_tool("define_term") is not None

@@ -179,7 +179,8 @@ class GlossaryMixin:
         toolkit = GlossaryToolkit(self._glossary_request_view)
         tools = toolkit.get_tools()
         tool_manager = getattr(self, "tool_manager", None)
-        if tool_manager and hasattr(tool_manager, "register_tool"):
+        # ToolManager defines __len__, so an empty manager is falsy: test for presence.
+        if tool_manager is not None and hasattr(tool_manager, "register_tool"):
             for tool in tools:
                 tool_manager.register_tool(tool)
         elif hasattr(self, "_tools"):

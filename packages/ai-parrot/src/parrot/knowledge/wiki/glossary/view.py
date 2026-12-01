@@ -65,7 +65,13 @@ class GlossaryView:
         if current_mtimes == self._mtimes:
             return
 
-        banks = [bank for _, plane_dir in self._layers if (bank := load_bank(plane_dir)) is not None]
+        # The view knows which layer each plane is; a bank may say otherwise (the CLI compiles every
+        # ``--dir`` plane as "repo"), and precedence and define_term both key on the entry's layer.
+        banks = [
+            {**bank, "entries": [{**entry, "layer": layer} for entry in bank["entries"] if isinstance(entry, Mapping)]}
+            for layer, plane_dir in self._layers
+            if (bank := load_bank(plane_dir)) is not None
+        ]
         self._bank = merge_banks(banks)
         self._matcher = GlossaryMatcher(self._bank, fuzzy=self._fuzzy)
         self._mtimes = current_mtimes
