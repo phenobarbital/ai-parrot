@@ -233,3 +233,31 @@ async def test_retried_bot_turn_persists_one_real_episode(tmp_path: Path) -> Non
         assert rows[0].situation == "retry"
     finally:
         await manager.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_still_completes_agent_memory() -> None:
+    """Cancelling the awaiting caller mid-completion leaves the completion running to the end (issue:f36630fccd91 i)."""
+    bot, recorder = await _bot()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_complete(event: MemoryEvent) -> None:
+        """Block inside completion until the test releases it."""
+        started.set()
+        await release.wait()
+        await recorder.complete(event)
+
+    bot.complete_memory = slow_complete  # type: ignore[attr-defined]
+    scope = bot._memory_request_scope(user_id="u", session_id="s", turn_id="turn-1")
+    caller = asyncio.create_task(bot._complete_agent_memory(scope=scope, question="q", response_text="a"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    release.set()
+    for _ in range(50):
+        if recorder.events:
+            break
+        await asyncio.sleep(0.01)
+    assert [event.payload["response"] for event in recorder.events] == ["a"]
