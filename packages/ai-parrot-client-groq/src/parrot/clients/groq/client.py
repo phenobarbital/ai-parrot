@@ -85,7 +85,10 @@ class GroqClient(OpenAIBaseClient):
     provider_keys: tuple[str, ...] = ("groq",)
     models: type[Enum] = GroqModel
     tool_format: ToolFormat = ToolFormat.GROQ
-    model: str = GroqModel.LLAMA_3_3_70B_VERSATILE
+    # No class-level model: AbstractClient.__init__ sets the instance attribute from
+    # the constructor's ``model=`` (FEAT-896). Calls resolve explicit > self.model >
+    # _default_model through OpenAIBaseClient._resolve_model().
+    model: Optional[str] = None
     _default_model: str = "openai/gpt-oss-120b"
     _lightweight_model: str = "kimi-k2-instruct"
     # Groq caps completion tokens at 4096 for most hosted models and rejects an
@@ -333,7 +336,7 @@ class GroqClient(OpenAIBaseClient):
     async def ask(
         self,
         prompt: str,
-        model: str = GroqModel.LLAMA_3_3_70B_VERSATILE,
+        model: Optional[Union[GroqModel, str]] = None,
         max_tokens: Optional[int] = None,
         temperature: float = 0.1,
         top_p: float = 0.9,
@@ -345,9 +348,13 @@ class GroqClient(OpenAIBaseClient):
         use_tools: Optional[bool] = None,
         use_code_interpreter: Optional[bool] = None,
     ) -> AIMessage:
-        """Ask Groq a question with optional conversation memory."""
+        """Ask Groq a question with optional conversation memory.
+
+        ``model=None`` resolves explicit > the configured ``self.model`` >
+        ``_default_model`` (``openai/gpt-oss-120b``); ``model=None`` is never sent.
+        """
         max_tokens = self._resolve_max_tokens(max_tokens)
-        model = model.value if isinstance(model, GroqModel) else model
+        model = self._resolve_model(model)
         max_tokens = self._resolve_max_tokens(max_tokens, model, for_invoke=True)
         # Generate unique turn ID for tracking
         turn_id = str(uuid.uuid4())
@@ -743,7 +750,7 @@ class GroqClient(OpenAIBaseClient):
     async def ask_stream(
         self,
         prompt: str,
-        model: str = GroqModel.LLAMA_3_3_70B_VERSATILE,
+        model: Optional[Union[GroqModel, str]] = None,
         max_tokens: Optional[int] = None,
         temperature: float = 0.1,
         top_p: float = 0.9,
@@ -759,12 +766,14 @@ class GroqClient(OpenAIBaseClient):
 
         Yields successive string chunks followed by a final
         :class:`~parrot.models.responses.AIMessage` with metadata.
+        ``model=None`` resolves explicit > the configured ``self.model`` >
+        ``_default_model``.
         """
         max_tokens = self._resolve_max_tokens(max_tokens)
 
         # Generate unique turn ID for tracking
         turn_id = str(uuid.uuid4())
-        model = model.value if isinstance(model, GroqModel) else model
+        model = self._resolve_model(model)
 
         messages = self._build_messages(prompt, files, history)
         if system_prompt:
@@ -1010,7 +1019,7 @@ class GroqClient(OpenAIBaseClient):
     async def summarize_text(
         self,
         text: str,
-        model: str = GroqModel.LLAMA_3_3_70B_VERSATILE,
+        model: Optional[Union[GroqModel, str]] = None,
         max_tokens: Optional[int] = None,
         temperature: float = 0.1,
         system_prompt: Optional[str] = None,
@@ -1022,7 +1031,8 @@ class GroqClient(OpenAIBaseClient):
 
         Args:
             text (str): The text to be summarized.
-            model (str): The Groq model to use.
+            model: The Groq model to use. ``None`` resolves explicit > the
+                configured ``self.model`` > ``_default_model``.
             max_tokens (Optional[int]): Maximum tokens for the response.
                 ``None`` (the default) resolves via ``_resolve_max_tokens()``
                 — the per-instance ``max_tokens``, then
@@ -1037,7 +1047,7 @@ class GroqClient(OpenAIBaseClient):
         # Generate unique turn ID for tracking
         turn_id = str(uuid.uuid4())
         original_prompt = text
-        model = model.value if isinstance(model, GroqModel) else model
+        model = self._resolve_model(model)
 
         system_prompt = system_prompt or "Summarize the following text:"
 
