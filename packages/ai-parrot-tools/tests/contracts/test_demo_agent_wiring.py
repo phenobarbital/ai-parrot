@@ -2,7 +2,7 @@
 
 The module lives in ``AGENTS_DIR`` (repo ``agents/``), outside any
 distribution, so it is loaded by path. Nothing here needs Postgres, ArangoDB
-or a model: the tests cover settings/roles, the ArangoDB query adapter, and
+or a model: the tests cover settings/roles, the SQLite projection wiring, and
 the rendering of released outcomes into the ``AIMessage`` AgentTalk expects.
 """
 
@@ -63,7 +63,8 @@ def test_roles_come_from_configuration_never_from_the_request(wiring):
 def test_from_env_reads_contracts_variables(wiring, monkeypatch):
     monkeypatch.setenv("CONTRACTS_TENANT", "acme")
     monkeypatch.setenv("CONTRACTS_PG_DSN", "postgresql://u:p@h:5432/db")
-    monkeypatch.setenv("CONTRACTS_ARANGO_HOST", "")
+    monkeypatch.setenv("CONTRACTS_GRAPH_ENABLED", "false")
+    monkeypatch.setenv("CONTRACTS_GRAPH_PATH", "/tmp/contracts-test.sqlite")
     monkeypatch.setenv("CONTRACTS_OWNERS", "bob@acme, carol@acme")
     monkeypatch.setenv("CONTRACTS_TODAY", "2026-09-09")
     settings = wiring.ContractsSettings.from_env()
@@ -72,35 +73,42 @@ def test_from_env_reads_contracts_variables(wiring, monkeypatch):
     assert settings.graph_enabled is False
     assert settings.owners == ("bob@acme", "carol@acme")
     assert settings.today_clock()().isoformat() == "2026-09-09"
-    assert settings.arango_database == "contracts_acme"
+    assert settings.graph_path == Path("/tmp/contracts-test.sqlite")
 
 
-# -- ArangoDB adapter --------------------------------------------------------------
+# -- SQLite deployment -------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_query_adapter_maps_rows_and_errors(wiring):
-    class Driver:
-        async def query(self, aql, bind_vars=None):
-            if "boom" in aql:
-                return None, "AQL Query Error: boom"
-            if "empty" in aql:
-                return None, "[HTTP 404] No Data Found"
-            return [{"ok": bind_vars["x"]}], None
+async def test_default_services_open_sqlite_without_arango(wiring, monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
 
-    adapter = wiring.ArangoQueryAdapter({"host": "h"})
-    object.__setattr__(adapter, "_driver", Driver())
-    assert await adapter.execute_query("RETURN 1", bind_vars={"x": 1}) == [{"ok": 1}]
-    assert await adapter.execute_query("empty") == []
-    with pytest.raises(RuntimeError):
-        await adapter.execute_query("boom")
+    import asyncdb
+
+    def reject_arango(*args, **kwargs):
+        raise AssertionError("the contracts graph must not construct AsyncDB")
+
+    monkeypatch.setattr(asyncdb, "AsyncDB", reject_arango)
+    settings = wiring.ContractsSettings(pg_dsn="postgresql://unused", graph_path=tmp_path / "graph.sqlite")
+    services = wiring.build_contract_services(settings, adapter=SimpleNamespace(client=None))
+    assert isinstance(services.graph_store, wiring.SQLiteContractGraphStore)
+    monkeypatch.setattr(services.catalog, "setup", AsyncMock())
+    monkeypatch.setattr(services.catalog, "close", AsyncMock())
+    await services.open()
+    assert settings.graph_path.is_file()
+    assert services.retrieval.tenant_context is services.tenant_context
+    assert services.retrieval.ontology is services.tenant_context.ontology
+    await services.close()
+    assert not services.opened
 
 
-def test_query_adapter_refuses_attribute_access_before_connect(wiring):
-    adapter = wiring.ArangoQueryAdapter({"host": "h"})
-    assert adapter.connected is False
-    with pytest.raises(RuntimeError):
-        _ = adapter.use
+def test_graph_can_be_disabled_explicitly(wiring, tmp_path):
+    settings = wiring.ContractsSettings(
+        pg_dsn="postgresql://unused", graph_path=tmp_path / "graph.sqlite", graph_enabled=False
+    )
+    services = wiring.build_contract_services(settings, adapter=SimpleNamespace(client=None))
+    assert services.graph_store is None and services.graph_loader is None
+    assert not settings.graph_path.exists()
 
 
 # -- rendering the released outcome ------------------------------------------------
