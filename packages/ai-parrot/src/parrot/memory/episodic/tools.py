@@ -109,6 +109,10 @@ class EpisodicMemoryToolkit(AbstractToolkit):
         Returns:
             Confirmation that the lesson was recorded.
         """
+        namespace = self._lesson_namespace()
+        if namespace is None:
+            logger.warning("record_lesson refused: runtime memory scope does not match the toolkit namespace")
+            return "Error recording lesson: this request is outside the agent's memory scope."
         try:
             # Map category string to enum
             category_map = {
@@ -123,7 +127,7 @@ class EpisodicMemoryToolkit(AbstractToolkit):
             cat = category_map.get(category.lower(), EpisodeCategory.DECISION)
 
             episode = await self._store.record_episode(
-                namespace=self._namespace,
+                namespace=namespace,
                 situation=situation,
                 action_taken=f"Recorded lesson: {lesson[:200]}",
                 outcome=EpisodeOutcome.SUCCESS,
@@ -213,6 +217,32 @@ class EpisodicMemoryToolkit(AbstractToolkit):
             return row.ranking_score if row.ranking_score is not None else row.score
 
         return sorted(visible.values(), key=lambda row: (-_rank(row), row.episode_id))[:top_k]
+
+    def _lesson_namespace(self) -> MemoryNamespace | None:
+        """Pick the namespace an explicit lesson is written under.
+
+        Inside a request the bound memory scope decides, never the configured namespace alone: a
+        request outside the configured namespace (another tenant of the same agent, say) gets None
+        and nothing is written, the way ``cite_memory`` refuses it. A request inside it writes under
+        the request's tenant, agent, room, crew and model. The lesson stays agent-level, with no
+        user or session, unless the toolkit itself is configured for one; that is the visibility
+        :func:`.visibility.recall_scopes` gives explicit lessons. Outside a request the configured
+        namespace is the caller's own choice and is used as is.
+        """
+        scope = current_memory_scope()
+        if scope is None:
+            return self._namespace
+        if not self._request_allowed(scope):
+            return None
+        return MemoryNamespace(
+            tenant_id=scope.tenant_id,
+            agent_id=scope.agent_id,
+            model_id=scope.model_id,
+            room_id=scope.room_id,
+            crew_id=scope.crew_id,
+            user_id=self._namespace.user_id,
+            session_id=self._namespace.session_id,
+        )
 
     def _warnings_namespace(self) -> MemoryNamespace | None:
         """Pick the namespace whose failures the caller may read as warnings.

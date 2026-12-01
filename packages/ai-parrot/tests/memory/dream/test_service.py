@@ -12,12 +12,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from parrot.memory.agent_memory import AgentMemoryMixin
+from parrot.memory.agent_memory.models import MemoryRequestScope
+from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
 from parrot.memory.dream import BrainService, DreamConfig
 from parrot.memory.dream.lease import SchedulerLease
 from parrot.memory.dream.scope import LOCK_FILENAME, TENANTS_DIRNAME
 from parrot.memory.episodic.backends.faiss import FAISSBackend
-from parrot.memory.episodic.models import EpisodeOutcome, EpisodicMemory
+from parrot.memory.episodic.models import EpisodeOutcome, EpisodicMemory, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
+from parrot.memory.episodic.tools import EpisodicMemoryToolkit
 
 
 @pytest.fixture
@@ -256,6 +259,110 @@ async def test_mixin_constructs_real_service(monkeypatch: pytest.MonkeyPatch, tm
 
     assert not brain_service.scheduler.lease_held
     assert agent.host_cleaned is True
+
+
+class _ToolRecorder:
+    """Keep the tools the mixin registers, the way a bot's ToolManager does."""
+
+    def __init__(self) -> None:
+        self.tools: dict[str, Any] = {}
+
+    def register_tool(self, tool: Any) -> None:
+        """Keep one registered tool by name."""
+        self.tools[tool.name] = tool
+
+    def unregister_tool(self, name: str) -> bool:
+        """Drop one registered tool."""
+        return self.tools.pop(name, None) is not None
+
+
+class _MockToolBrainAgent(_MockBrainAgent):
+    """Brain agent that owns a tool manager, so the mixin registers the episodic tools."""
+
+    def __init__(self, storage_path: Path) -> None:
+        super().__init__(storage_path)
+        self.tool_manager = _ToolRecorder()
+
+
+async def _record_lesson(agent: _MockToolBrainAgent, tenant_id: str, lesson: str) -> str:
+    """Call the mixin-registered ``record_lesson`` tool inside one request of ``tenant_id``."""
+    tool = next(tool for name, tool in agent.tool_manager.tools.items() if name.endswith("record_lesson"))
+    scope = MemoryRequestScope(
+        tenant_id=tenant_id,
+        agent_id="mixin-agent",
+        user_id="user-1",
+        session_id="session-1",
+        turn_id="turn-1",
+        identity_provenance="server_resolved",
+    )
+    token = bind_memory_scope(scope)
+    try:
+        result = await tool.execute(situation=f"Handling a request for {tenant_id}", lesson=lesson, importance=8)
+    finally:
+        reset_memory_scope(token)
+    return str(result.result)
+
+
+async def test_record_lesson_follows_the_request_tenant_through_the_mixin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A foreign tenant's lesson never reaches the agent's static-tenant brain (issue:eb779cdc4439).
+
+    The mixin binds the toolkit to the agent's static tenant. A request of another tenant on the same
+    agent is refused instead of being written under the static tenant, and the static tenant's own
+    lesson stays agent-level and is consolidated into its own brain only.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockToolBrainAgent(tmp_path / "memory.sqlite3")
+    await agent.configure()
+    try:
+        foreign = await _record_lesson(agent, "other-tenant", "Cobalt zephyr handling belongs to other-tenant")
+        own = await _record_lesson(agent, "test-tenant", "Tungsten quasar handling belongs to test-tenant")
+
+        assert foreign.startswith("Error recording lesson")
+        assert "test-tenant" not in foreign
+        assert own.startswith("Lesson recorded")
+        backend = agent._memory_manager.episodic._backend
+        stored = await backend.get_recent({"agent_id": "mixin-agent"}, limit=10)
+        assert [(ep.tenant_id, ep.user_id, ep.session_id) for ep in stored] == [("test-tenant", None, None)]
+
+        brain_service = agent.brain_service
+        await brain_service.run_now("test-tenant")
+        await brain_service.run_now("other-tenant")
+        assert "Tungsten quasar" in await brain_service.search("tungsten quasar", "test-tenant")
+        assert await brain_service.search("cobalt zephyr", "test-tenant") == ""
+        assert await brain_service.search("cobalt zephyr", "other-tenant") == ""
+    finally:
+        await agent.cleanup()
+
+
+async def test_record_lesson_takes_its_narrowing_dimensions_from_the_request(
+    fake_episodic_store: EpisodicMemoryStore,
+) -> None:
+    """Inside a request the lesson carries the request's room, stays agent-level, and outside one keeps the
+    configured namespace."""
+    toolkit = EpisodicMemoryToolkit(
+        store=fake_episodic_store, namespace=MemoryNamespace(tenant_id="acme", agent_id="agent-a")
+    )
+    scope = MemoryRequestScope(
+        tenant_id="acme",
+        agent_id="agent-a",
+        user_id="user-1",
+        session_id="session-1",
+        room_id="room-7",
+        turn_id="turn-1",
+        identity_provenance="server_resolved",
+    )
+    token = bind_memory_scope(scope)
+    try:
+        assert (await toolkit.record_lesson("inside a room", "Roomed lesson")).startswith("Lesson recorded")
+    finally:
+        reset_memory_scope(token)
+    assert (await toolkit.record_lesson("no request", "Unscoped lesson")).startswith("Lesson recorded")
+
+    stored = await fake_episodic_store._backend.get_recent({"tenant_id": "acme", "agent_id": "agent-a"}, limit=10)
+    by_lesson = {ep.lesson_learned: (ep.user_id, ep.session_id, ep.room_id) for ep in stored}
+    assert by_lesson == {"Roomed lesson": (None, None, "room-7"), "Unscoped lesson": (None, None, None)}
 
 
 class TestBrainDocs:

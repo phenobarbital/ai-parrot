@@ -152,11 +152,15 @@ deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 - **Legacy brains are orphaned**: A FEAT-390 `wiki.db` directly under `brain_root` is detected, logged once as a WARNING, and never read or written — move it under `tenants/<tenant>/` by hand
 - **`redact_text` covers secrets, not personal data**: personal data is handled only by the distill prompt and the `personal_data` flag
 
-### Known limitation: lesson tenant
+### Explicit lessons and the request tenant
 
-`record_lesson` writes under the agent's static tenant, not the request tenant, so such lessons are
-consolidated into the static tenant's brain. Do not enable the brain for a multi-tenant agent until
-this is fixed in the memory integration layer.
+`record_lesson` (the `EpisodicMemoryToolkit` tool the memory mixin registers) follows the request's
+memory scope, the way `cite_memory` and the search tools do. The mixin binds that toolkit to the
+agent's static tenant, so a request of another tenant on the same agent is refused: it gets an error
+and nothing is written, and its lesson can never reach the static tenant's brain. A request of the
+static tenant writes the lesson under its own tenant, agent, room, crew and model, as an agent-level
+episode with no user or session. Outside a request the toolkit's configured namespace is used as is.
+A multi-tenant agent therefore records explicit lessons for its static tenant only.
 
 ## Related
 
