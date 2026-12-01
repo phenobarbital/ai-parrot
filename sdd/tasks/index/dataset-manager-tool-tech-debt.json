@@ -36,14 +36,14 @@
       "feature_id": "FEAT-924",
       "feature": "dataset-manager-tool-tech-debt",
       "spec": "sdd/specs/dataset-manager-tool-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single atomic change to dataset manager exports and its governed-source regression tests; no shared external resources.",
-      "assigned_to": null,
-      "started_at": null,
+      "assigned_to": "agent:sdd-fix:bc44bcbd",
+      "started_at": "2026-12-01T02:44:01.715620+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5818-governed-shared-surfaces.md"
     }
