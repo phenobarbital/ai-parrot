@@ -602,3 +602,27 @@ async def test_zero_limits_and_empty_render_skip_embedding() -> None:
         ).count("complete body")
         == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_registry_persistence_round_trip(tmp_path: Path) -> None:
+    """Concurrent saves leave complete files that reload, with no temporary files behind."""
+
+    async def embed(_text: str) -> list[float]:
+        return [1.0, 0.0]
+
+    registry = SkillRegistry(dimension=2, persistence_path=tmp_path)
+    await registry.configure(embedding_model=embed)
+    await asyncio.gather(
+        *(
+            registry.upload_skill(name=f"skill-{index}", content=f"body {index}", agent_id="probe", description="d")
+            for index in range(5)
+        )
+    )
+
+    reloaded = SkillRegistry(dimension=2, persistence_path=tmp_path)
+    await reloaded.configure(embedding_model=embed)
+
+    assert sorted(skill.metadata.name for skill in reloaded._skills.values()) == [f"skill-{i}" for i in range(5)]
+    assert set(reloaded._versions) == set(reloaded._skills)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["skills.json", "versions.json"]

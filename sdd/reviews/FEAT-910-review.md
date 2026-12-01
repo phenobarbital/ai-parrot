@@ -25,7 +25,7 @@ An earlier review of `15d5d9cce5` found two critical defects (list system prompt
 - A request during an index rebuild can cache a resolver without a router.
 - Tenant-bound routing never considers global DB-registry skills.
 - `DatabaseAgent`, `VoiceBot` and `conversation()` do not detect triggers.
-- `ruff check` still reports new warnings at `skills/store.py:80` (B004) and `tests/skills/test_routing.py:537` (ASYNC110); `black` would reformat some `skills/` files.
+- `ruff` warnings on touched files: cleared in `ba75132f58` (see Follow-up). `black` would still reformat some `skills/` files.
 
 ## Deferred Findings
 
@@ -35,7 +35,7 @@ An earlier review of `15d5d9cce5` found two critical defects (list system prompt
 | major | Bare `/trigger` sends an empty prompt (fixed here, close after merge) | `issue:af7592da1bef` | feature review |
 | minor | Tool-saved skills not re-indexed or reported (fixed here, close after merge) | `issue:5de7215cccab` | feature review |
 | low | Routing embeds an empty question after a bare trigger (fixed here, close after merge) | `issue:fc9f5f908842` | task review |
-| major | Cached prompt treated as a string in `PandasAgent.ask` and `invoke` (pre-existing) | `issue:3123716b379b` | feature review |
+| major | Cached prompt treated as a string in `PandasAgent.ask` and `invoke` (pre-existing; fixed in `ba75132f58`, close after merge) | `issue:3123716b379b` | feature review |
 | minor | Rebuild race leaves routing off | `issue:594f1d2f5d24` | review |
 | minor | Tenant routing skips the global registry | `issue:d68337099cbf` | review |
 | minor | Some ask paths never resolve triggers | `issue:6aa36bbe7be7` | review |
@@ -63,7 +63,7 @@ Status after `5b7d1120a0`.
 | Routing, budget, tenant isolation, fail-open | ✅ | Stub embedder |
 | Docs (`techwiki check`) | ✅ | ok |
 | Live suite | ❌ not verified | No provider keys or network; the Haiku cache minimum may exceed the test prefix (unverified) |
-| `ruff check` on touched files | ❌ | See minor findings; other errors predate the feature |
+| `ruff check` on touched files | ✅ | Clean since `ba75132f58` |
 | `clients/base.py` unchanged; layer-ordering issue exists | ✅ | |
 
 Also not verified: real embedding-model routing end to end, Studio's error response, Telegram and MS Teams preset skills, and the data agent's trigger path end to end.
@@ -85,3 +85,12 @@ Router and ontology tests run with this change: 7 failures in `test_intent_route
 - Routing is opt-in and fails open.
 - Cache eligibility is opt-in and the skill layer stays last.
 - The offline suite drives a real probe agent with only the client and embedder stubbed.
+
+## Follow-up (`ba75132f58`, not independently reviewed)
+
+- **Cached system prompts:** output-mode text, the structured-output addendum and `invoke()` memory are appended as segments, and the compaction token estimate accepts a segment list.
+- **Ruff:** all 17 warnings on touched files cleared, 15 of which predated the feature. Registry persistence now writes atomically in a worker thread, one save at a time.
+- **Test left broken by this feature:** `test_get_skill_context_tenant_then_global` relied on routing being on by default; it now opts in.
+- **Tests:** 243 skill tests passed before the persistence round-trip test was added; `test_routing.py` then passed with 15.
+- **Comparison with base sources:** the same 13 files give the same 18 failures and 5 errors with base sources and at `ba75132f58`. Nine further failures (configure override guards, infographic render and e2e, authoring mixin) appeared only in a 43-file run; they pass in the 13-file run and were not compared against base in the larger set.
+
