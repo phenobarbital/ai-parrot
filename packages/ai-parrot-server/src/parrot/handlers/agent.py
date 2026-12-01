@@ -1952,8 +1952,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     session_pandas_tool = original_pandas_tool.create_session_clone(
                         dataset_manager=dm,
                     )
-                    # Swap in the ToolManager
-                    agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
+                    if getattr(agent, "_dataset_router_enabled", False):
+                        # FEAT-931: router-enabled agents keep data tools out of the persistent registry.
+                        # The clone is bound to this request only and restored when turn_scope closes.
+                        turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
+                    else:
+                        # Swap in the ToolManager
+                        agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
                     # Point the sync callback and repl_locals at the session tool
                     if dm:
                         dm.set_on_change(lambda: self._sync_session_pandas(agent, session_pandas_tool, dm))
@@ -2166,7 +2171,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return web.json_response(paused.model_dump(), status=200)
         finally:
             # Restore session-isolated PythonPandasTool
-            if original_pandas_tool and session_pandas_tool:
+            if original_pandas_tool and session_pandas_tool and not getattr(agent, "_dataset_router_enabled", False):
                 agent.tool_manager._tools[original_pandas_tool.name] = original_pandas_tool
                 self.logger.debug(
                     "Restored agent '%s' original PythonPandasTool.",
