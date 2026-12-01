@@ -7,7 +7,7 @@ abstract base class. It implements all required abstract methods.
 
 from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Tuple
 from collections.abc import Callable
-from contextvars import Token
+from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 import functools
 import inspect
@@ -139,6 +139,9 @@ def with_call_identity(method: Callable[..., Any]) -> Callable[..., Any]:
 
 #: FEAT-611 linked-surface results and FEAT-753 ``render_mermaid_diagram`` results share the dict-lift shape.
 _LIFTABLE_SURFACE_ARTIFACT_TYPES = frozenset({"a2ui_linked_surface", "a2ui_surface"})
+
+
+_skill_direct_response: ContextVar[Optional[str]] = ContextVar("_skill_direct_response", default=None)
 
 
 class BaseBot(AbstractBot):
@@ -1114,15 +1117,51 @@ class BaseBot(AbstractBot):
 
     async def _skill_turn_for(self, question: str) -> Tuple[str, str]:
         """Return model-facing text and routing tail, failing open without a resolver."""
+        _skill_direct_response.set(None)
         resolver = getattr(self, "_resolve_skill_turn", None)
         if resolver is None:
             return question, ""
         try:
             turn = await resolver(question)
+            _skill_direct_response.set(getattr(turn, "direct_response", None))
             return turn.question, turn.routed_context
         except Exception as exc:
+            _skill_direct_response.set(None)
             self.logger.debug("Skill resolution failed: %s", exc)
             return question, ""
+
+    @staticmethod
+    def _consume_direct_skill_response() -> Optional[str]:
+        """Return and clear any direct listing reply produced by ``_skill_turn_for``."""
+        direct = _skill_direct_response.get()
+        if direct is not None:
+            _skill_direct_response.set(None)
+        return direct
+
+    @staticmethod
+    def _build_direct_skill_response(
+        *,
+        question: str,
+        content: str,
+        user_id: str,
+        session_id: str,
+        turn_id: str,
+    ) -> AIMessage:
+        """Build a zero-token AIMessage for deterministic slash commands like ``/skills``."""
+        return AIMessage(
+            input=question,
+            output=content,
+            response=content,
+            model="system",
+            provider="skills",
+            usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            user_id=user_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            finish_reason="completed",
+            stop_reason="completed",
+            metadata={"skill_command": True},
+        )
 
     async def _on_post_ask(
         self,
@@ -1399,17 +1438,26 @@ class BaseBot(AbstractBot):
                     output_mode = self._apply_default_output_mode(output_mode)
             # After output-mode routing: its internal LLM call must not take the /trigger skill.
             _skill_question, _routed_skill_context = await self._skill_turn_for(question)
+            _direct_skill_reply = self._consume_direct_skill_response()
             # Retain transport identity before the history-only anonymous fallback.
             _memory_user_id = user_id
             # Generate session ID if not provided
             session_id = session_id or str(uuid.uuid4())
             user_id = user_id or "anonymous"
+            turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
+            if _direct_skill_reply is not None:
+                return self._build_direct_skill_response(
+                    question=question,
+                    content=_direct_skill_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
             # FEAT-538: bracket the whole turn. Inert (returns None) when
             # task memory is disabled; the matching reset lives in this
             # method's existing `finally`, so scope cannot survive an
             # exception or a cancelled stream.
             _task_turn = self._enter_task_turn(user_id, session_id)
-            turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
             _memory_scope = self._memory_request_scope(
                 user_id=_memory_user_id,
                 session_id=session_id,
@@ -2194,6 +2242,7 @@ class BaseBot(AbstractBot):
             if _enter is not None:
                 _tenant_token = _enter(tenant, ctx)
             _skill_question, _routed_skill_context = await self._skill_turn_for(question)
+            _direct_skill_reply = self._consume_direct_skill_response()
             # Agent-level default output mode (constructor output_mode=...)
             # applies when the caller did not specify one. ask_stream has no
             # router pass, so the agent default is the only fallback here.
@@ -2201,6 +2250,18 @@ class BaseBot(AbstractBot):
             _memory_user_id = user_id
             session_id = session_id or str(uuid.uuid4())
             user_id = user_id or "anonymous"
+            # Maintain turn identifier generation for parity with ask()
+            _turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
+            if _direct_skill_reply is not None:
+                yield _direct_skill_reply
+                yield self._build_direct_skill_response(
+                    question=question,
+                    content=_direct_skill_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=_turn_id,
+                )
+                return
             # FEAT-538: bracket the whole turn. Inert (returns None) when
             # task memory is disabled; the matching reset lives in this
             # method's existing `finally`, so scope cannot survive an
@@ -2211,8 +2272,6 @@ class BaseBot(AbstractBot):
             _user_token = current_user_id.set(user_id)
             _session_token = current_session_id.set(session_id)
             _memkey_token = current_memory_key_id.set(self.memory_key_id)
-            # Maintain turn identifier generation for parity with ask()
-            _turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
             _memory_scope = self._memory_request_scope(
                 user_id=_memory_user_id,
                 session_id=session_id,

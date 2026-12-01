@@ -296,3 +296,60 @@ def test_prompt_token_estimate_accepts_segments() -> None:
     segments = [CacheableSegment(text="alpha ", cacheable=True), CacheableSegment(text="beta", cacheable=False)]
 
     assert bot.estimate_prompt_tokens([], segments, "q") == bot.estimate_prompt_tokens([], "alpha beta", "q")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/skills", "/help"])
+async def test_reserved_listing_short_circuits_without_calling_llm(command: str, tmp_path: Path) -> None:
+    """/skills and /help return the listing directly on BaseBot.ask, ask_stream, and PandasAgent.ask."""
+    from parrot.skills.file_registry import SkillFileRegistry
+    from parrot.skills.models import SkillDefinition
+    from parrot.skills.tenancy import SkillView
+
+    registry = SkillFileRegistry(tmp_path)
+    registry.add(
+        SkillDefinition(
+            name="pnl_contract_summary",
+            description="Monthly P&L summary.",
+            triggers=["/pnl_summary"],
+            template_body="Run P&L checks.",
+            token_count=4,
+            file_path=tmp_path / "pnl_contract_summary" / "SKILL.md",
+        )
+    )
+    view = SkillView(registry)
+    expected = "Available skills:\n- /pnl_summary: Monthly P&L summary."
+
+    # 1. BaseBot.ask() and BaseBot.ask_stream()
+    client = _RecordingClient()
+    bot = _SkillBot(name="skill-listing-bot", llm="google:gemini-2.5-flash", injection_detection=False)
+    bot._llm = client
+    bot.conversation_memory = InMemoryConversation()
+    bot._global_view = view
+
+    ask_reply = await bot.ask(command, user_id="u1", session_id="s1")
+    assert ask_reply.output == expected
+    assert ask_reply.response == expected
+    assert ask_reply.metadata.get("skill_command") is True
+    assert client.calls == []
+
+    streamed = [item async for item in bot.ask_stream(command, user_id="u1", session_id="s1")]
+    assert streamed[0] == expected
+    assert isinstance(streamed[-1], AIMessage)
+    assert streamed[-1].output == expected
+    assert client.calls == []
+
+    # 2. PandasAgent.ask()
+    class _SkillPandasAgent(SkillRegistryMixin, PandasAgent):
+        enable_skill_registry = False
+
+    pandas_client = _RecordingClient()
+    agent = _SkillPandasAgent(name="skill-listing-pandas", llm="google:gemini-2.5-flash", injection_detection=False)
+    agent._llm = pandas_client
+    agent._global_view = view
+
+    pandas_reply = await agent.ask(command, user_id="u1", session_id="s1", use_conversation_history=False)
+    assert pandas_reply.output == expected
+    assert pandas_reply.response == expected
+    assert pandas_reply.metadata.get("skill_command") is True
+    assert pandas_client.calls == []

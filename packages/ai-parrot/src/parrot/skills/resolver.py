@@ -19,6 +19,7 @@ class TriggerMatch:
 
     skill: Optional[SkillDefinition]
     question: str
+    is_direct: bool = False
 
 
 def detect_trigger(query: str, view: Any) -> TriggerMatch:
@@ -33,9 +34,9 @@ def detect_trigger(query: str, view: Any) -> TriggerMatch:
     if trigger in ("/skills", "/help"):
         skills = view.list_skills()
         if not skills:
-            return TriggerMatch(skill=None, question="No skills available.")
+            return TriggerMatch(skill=None, question="No skills available.", is_direct=True)
         listing = "\n".join(f"- {', '.join(skill.triggers)}: {skill.description}" for skill in skills if skill.triggers)
-        return TriggerMatch(skill=None, question=f"Available skills:\n{listing}")
+        return TriggerMatch(skill=None, question=f"Available skills:\n{listing}", is_direct=True)
 
     skill = view.get(trigger)
     if skill is not None:
@@ -50,6 +51,7 @@ class SkillTurn(BaseModel):
     triggered: str | None
     routed: list[RoutedSkill]
     routed_context: str
+    direct_response: Optional[str] = None
 
 
 class SkillTurnResolver:
@@ -75,9 +77,12 @@ class SkillTurnResolver:
         reserved_listing = bool(parts and parts[0] in ("/skills", "/help"))
         bare_trigger = False
 
+        direct_response: Optional[str] = None
         if active_skill is None:
             match = detect_trigger(question, self._view_provider())
             resolved_question = match.question
+            if match.is_direct:
+                direct_response = match.question
             if match.skill is not None:
                 active_skill = match.skill
                 set_active_skill(active_skill)
@@ -96,4 +101,5 @@ class SkillTurnResolver:
             triggered=active_skill.name if active_skill is not None else None,
             routed=routed,
             routed_context=render_routed_skills(routed),
+            direct_response=direct_response,
         )

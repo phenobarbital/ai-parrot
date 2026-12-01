@@ -548,4 +548,29 @@ describe("AgentChat — long-running skill notification", () => {
     });
     await screen.findByText("Staffing revenue is $1,200,000.00.");
   });
+
+  it.each(["/skills", "/help"])("does not show the long-running notice for built-in %s command", async (cmd) => {
+    let resolveReply!: (value: any) => void;
+    chatWithAgent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    render(AgentChat, { agentId: "pokemon_finance", variant: "compact" });
+    await sendMessage(cmd);
+
+    await waitFor(() => expect(chatWithAgent).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("skill-long-running-notice")).toBeNull();
+    expect(toastStore.info).not.toHaveBeenCalled();
+
+    resolveReply({
+      response: "Available skills:\n- /pnl_summary: Monthly P&L summary.",
+      metadata: { session_id: "s1", turn_id: "t3" },
+      sources: [],
+      tool_calls: [],
+    });
+    await screen.findByText(/Available skills/);
+  });
 });

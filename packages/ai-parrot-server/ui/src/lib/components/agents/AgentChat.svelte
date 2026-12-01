@@ -203,10 +203,12 @@
   >(new Map());
 
   const SKILL_TRIGGER_RE = /^\s*(\/[a-zA-Z0-9_-]+)(?:\s|$)/;
+  const INSTANT_SKILL_COMMANDS = new Set(["/skills", "/help"]);
 
   function extractSkillTrigger(text: string): string | null {
     const match = SKILL_TRIGGER_RE.exec(text);
-    return match ? match[1] : null;
+    if (!match) return null;
+    return INSTANT_SKILL_COMMANDS.has(match[1].toLowerCase()) ? null : match[1];
   }
 
   let activeSkillTrigger = $derived.by(() => {
