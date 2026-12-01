@@ -935,3 +935,92 @@ async def test_another_users_forget_never_reaches_an_episode_a_user_queued(
         assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == ()
     finally:
         await manager.cleanup()
+
+
+async def test_a_failed_hand_off_is_finished_by_the_users_next_forget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A committed forget whose hand-off failed is finished by the user's next, different forget (issue:2504ff930098).
+
+    The first forget commits but cannot mark its episode; its entry stays queued. A later forget of another fact,
+    under another event id, hands over every entry the user has queued, so both episodes end up ``forgotten``.
+    """
+    manager = await _forget_manager(tmp_path / "memory.sqlite3")
+    try:
+        first = _user_episode("user-1", "Saffron nebula routing suits user-1")
+        second = _user_episode("user-1", "Quartz meteor routing suits user-1")
+        for episode in (first, second):
+            await _store_episode(manager.episodic, episode)
+
+        async def _refuse(_episode_ids: list[str]) -> int:
+            raise RuntimeError("episode store unavailable")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(manager.episodic, "mark_forgotten", _refuse)
+            assert await _forget_fact(manager, "user-1", "forget-1", first) == "applied"
+        assert await _forgotten(manager, first) == {first.episode_id: False}
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == (first.episode_id,)
+
+        assert await _forget_fact(manager, "user-1", "forget-2", second) == "applied"
+
+        assert await _forgotten(manager, first, second) == {first.episode_id: True, second.episode_id: True}
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == ()
+    finally:
+        await manager.cleanup()
+
+
+async def test_configure_hands_over_what_a_failed_hand_off_left_queued(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Queued forgets are handed over without the user forgetting again (issue:2504ff930098).
+
+    Two users' hand-offs fail and stay queued. A sweep over every principal finishes user 2's while user 1's
+    episode store keeps failing; a manager configured after a restart then finishes user 1's.
+    """
+    storage = tmp_path / "memory.sqlite3"
+    manager = await _forget_manager(storage)
+    try:
+        episodes = {
+            user_id: _user_episode(user_id, f"Saffron nebula routing suits {user_id}")
+            for user_id in ("user-1", "user-2")
+        }
+        for episode in episodes.values():
+            await _store_episode(manager.episodic, episode)
+
+        async def _refuse(_episode_ids: list[str]) -> int:
+            raise RuntimeError("episode store unavailable")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(manager.episodic, "mark_forgotten", _refuse)
+            for user_id, episode in episodes.items():
+                assert await _forget_fact(manager, user_id, f"forget-{user_id}", episode) == "applied"
+        assert await manager.user_memory_store.derivative_forget_principals() == (
+            _principal("user-1"),
+            _principal("user-2"),
+        )
+
+        read_episodes = manager.episodic.get_episodes
+
+        async def _fail_for_user_one(episode_ids: list[str], namespace_filter: dict[str, Any]) -> list[EpisodicMemory]:
+            if namespace_filter.get("user_id") == "user-1":
+                raise RuntimeError("user-1 episodes unavailable")
+            return await read_episodes(episode_ids, namespace_filter)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(manager.episodic, "get_episodes", _fail_for_user_one)
+            assert await manager.process_pending_forgets() == 1
+        assert await _forgotten(manager, *episodes.values()) == {
+            episodes["user-1"].episode_id: False,
+            episodes["user-2"].episode_id: True,
+        }
+        assert await manager.user_memory_store.derivative_forget_principals() == (_principal("user-1"),)
+    finally:
+        await manager.cleanup()
+
+    restarted = await _forget_manager(storage)
+    try:
+        await restarted.configure()
+        assert await _forgotten(restarted, episodes["user-1"]) == {episodes["user-1"].episode_id: True}
+        assert await restarted.user_memory_store.derivative_forget_principals() == ()
+    finally:
+        await restarted.cleanup()

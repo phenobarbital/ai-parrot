@@ -133,10 +133,14 @@ class UnifiedMemoryManager:
     # ------------------------------------------------------------------
 
     async def configure(self, **kwargs: Any) -> None:
-        """Initialise all non-None subsystems.
+        """Initialise all non-None subsystems, then hand over the forgets still queued.
 
         Calls ``configure(**kwargs)`` on each subsystem that exposes it.
         Subsystems that lack a ``configure`` method are silently skipped.
+        Derived-page invalidations a committed forget left queued — its
+        hand-off failed, or the process stopped before it ran — are then
+        processed (:meth:`process_pending_forgets`); that step never fails
+        the configuration.
 
         Args:
             **kwargs: Forwarded verbatim to each subsystem's ``configure``.
@@ -146,6 +150,7 @@ class UnifiedMemoryManager:
             if callable(method):
                 self.logger.debug("Configuring subsystem: %s", name)
                 await method(**kwargs)
+        await self.process_pending_forgets()
 
     async def cleanup(self) -> None:
         """Release resources held by all non-None subsystems.
@@ -477,8 +482,8 @@ class UnifiedMemoryManager:
         (:meth:`_forget_source_episodes`): the principal's own episodes are marked ``forgotten``, so they
         are never consolidated again, and the agent's own brain deletes the pages they were consolidated
         into on its next drain (:meth:`BrainService.drain_forgotten`), under its scheduler lease. A failure
-        there leaves the entries queued for the principal's next forget, and never undoes or fails the
-        committed forget. Entries are keyed by the
+        there leaves the entries queued for the principal's next forget or the next
+        :meth:`configure`, and never undoes or fails the committed forget. Entries are keyed by the
         principal that queued them, so another user's forget never reaches them.
 
         Args:
@@ -494,9 +499,31 @@ class UnifiedMemoryManager:
         if self.user_memory_store is None:
             raise ValueError("user memory is not explicitly enabled")
         receipt = await self.user_memory_store.forget(command, scope=scope)
-        if receipt.status in {"applied", "duplicate"} and scope.user_id is not None:
+        if scope.user_id is not None:
             await self._forget_source_episodes(ForgetPrincipal(scope.tenant_id, scope.agent_id, scope.user_id))
         return receipt
+
+    async def process_pending_forgets(self) -> int:
+        """Hand over every principal's queued derived-page invalidations (FEAT-889 R7). Never raises.
+
+        Recovers the hand-offs a committed forget could not finish — a transient failure, or a stop
+        before it ran — without waiting for the same user to forget again. Each principal is handled
+        on its own, so one whose episodes keep failing never holds up another.
+
+        Returns:
+            Number of episodes marked ``forgotten``.
+        """
+        if self.episodic is None or self.user_memory_store is None:
+            return 0
+        try:
+            principals = await self.user_memory_store.derivative_forget_principals()
+        except Exception as exc:  # noqa: BLE001 - the queue keeps the work for the next sweep
+            self.logger.warning("queued forgets could not be listed: %s", type(exc).__name__)
+            return 0
+        marked = 0
+        for principal in principals:
+            marked += await self._forget_source_episodes(principal)
+        return marked
 
     async def _forget_source_episodes(self, principal: ForgetPrincipal) -> int:
         """Mark the episodes this principal's committed forgets queued as ``forgotten``. Never raises.

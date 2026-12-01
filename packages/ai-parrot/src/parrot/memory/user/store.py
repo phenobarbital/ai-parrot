@@ -688,6 +688,24 @@ class UserMemoryStore:
                 await self._rollback(database)
                 raise
 
+    async def derivative_forget_principals(self) -> tuple[ForgetPrincipal, ...]:
+        """Return every principal with derived-page invalidations still queued.
+
+        Returns:
+            The distinct principals of the queue, in a stable order. Empty when nothing is pending.
+        """
+        async with self._lock:
+            database = await self._configure_locked()
+            cursor = await database.execute(
+                "SELECT DISTINCT tenant_id, agent_id, user_id FROM user_derivative_forgets "
+                "ORDER BY tenant_id, agent_id, user_id"
+            )
+            try:
+                rows = await cursor.fetchall()
+            finally:
+                await self._close_cursor(cursor)
+        return tuple(ForgetPrincipal(str(row[0]), str(row[1]), str(row[2])) for row in rows)
+
     async def derivative_forgets(self, principal: ForgetPrincipal, *, limit: int = _ID_BATCH) -> tuple[str, ...]:
         """Return the source episodes this principal's committed forgets queued for derived-page invalidation.
 

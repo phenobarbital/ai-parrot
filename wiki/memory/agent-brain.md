@@ -166,7 +166,9 @@ queued, whichever forget queued it:
 
 Only the principal that queued an entry reads it, so a user who cites another user's episode never
 gets it marked, whatever forget event id either of them uses. A hand-off that fails leaves the
-entries queued, and the principal's next forget finishes them.
+entries queued. The principal's next forget finishes them, and so does
+`UnifiedMemoryManager.process_pending_forgets()`, which every `configure()` runs. It sweeps each
+principal on its own, so one whose episodes keep failing never holds up another.
 
 User-memory schema 3 brought this keying. Opening a schema-2 database moves each queued entry to the
 one principal that recorded an applied forget under its event id. An entry whose event id names
@@ -183,7 +185,8 @@ so one failing scope never holds up another. So:
 - a derived page stays readable until the next drain, a few minutes, and only while the agent runs;
 - the brain's own root is used, wherever it lives;
 - a failure on either side never undoes the committed forget: the queue (forget side, retried on the
-  principal's next forget) or the episode flags (brain side) keep the work for a retry.
+  principal's next forget or the next `configure()`) or the episode flags (brain side) keep the work
+  for a retry.
 
 Listing forgotten episodes needs the SQLite episode backend, the one `create_memory_manager` builds;
 another backend logs one WARNING and its derived pages are not removed.
