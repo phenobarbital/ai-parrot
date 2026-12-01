@@ -12,13 +12,13 @@ def test_repo_runner_config_loads_and_has_valid_vitest_cwd():
     registry = load_registry(repo_root)
 
     # Check that settings were loaded via settings_for
-    assert registry.settings_for("pytest")["timeout_s"] == "60"
+    assert registry.settings_for("pytest")["timeout_s"] == "600"
     assert registry.settings_for("vitest")["timeout_s"] == "120"
     assert registry.settings_for("cargo")["timeout_s"] == "300"
     assert registry.settings_for("parrot-e2e")["timeout_s"] == "900"
 
     # Check timeout_for helper
-    assert registry.timeout_for("pytest") == 60
+    assert registry.timeout_for("pytest") == 600
     assert registry.timeout_for("vitest") == 120
     assert registry.timeout_for("cargo") == 300
     assert registry.timeout_for("parrot-e2e") == 900
