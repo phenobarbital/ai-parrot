@@ -29,8 +29,8 @@ from parrot.knowledge.wiki.ledger.events import (
     compute_issue_id,
 )
 from parrot.knowledge.wiki.ledger.index import LedgerIndex, _decode_issue_body
-from parrot.knowledge.wiki.ledger.log import LedgerLog
-from parrot.knowledge.wiki.ledger.store import LedgerStore
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
+from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid, LedgerStore
 from parrot.knowledge.wiki.project import (
     find_shared_root,
     load_effective_config,
@@ -282,7 +282,7 @@ class LedgerService:
             about=about or [],
         )
         event = LedgerEvent(kind="issue.opened", subject=issue_id, actor=actor, payload=payload.model_dump())
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         await self._sync_best_effort()
         return issue_id
 
@@ -421,7 +421,7 @@ class LedgerService:
             actor=actor,
             payload={"acknowledged_by": actor, "reason": reason},
         )
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         await self._sync_best_effort()
         return True
 
@@ -659,13 +659,30 @@ class LedgerService:
         return await self.index.compact(older_than_days)
 
     async def audit(self) -> dict[str, Any]:
-        """Return log size, per-kind event counts, cursor lag, broken edges, and SQLite settings."""
-        offset, last_event_id = await self.store.read_cursor()
+        """Return log size, per-kind event counts, cursor state and lag, broken edges, and SQLite settings.
+
+        An invalid persisted cursor (partial, non-integer, negative, or an empty event id) is reported,
+        never raised: ``cursor_valid`` is ``False``, ``cursor_error`` carries the reason, and every event
+        counts as lag because the next locked sync rebuilds the index from the log. Real database errors
+        still propagate.
+        """
+        cursor_valid = True
+        cursor_error: str | None = None
+        try:
+            offset, last_event_id = await self.store.read_cursor()
+        except LedgerCursorInvalid as exc:
+            # issue:9e0be4e742b2 — audit is the diagnostic for exactly this state: report it, never raise.
+            logger.warning("Ledger cursor is invalid (%s); the next locked sync rebuilds the index from the log.", exc)
+            offset, last_event_id = 0, None
+            cursor_valid, cursor_error = False, str(exc)
 
         event_counts, total_events, applied_count, log_size = await asyncio.to_thread(
             _scan_log_for_audit, self.log, offset
         )
-        lag = 0 if last_event_id is None and offset == 0 else max(0, total_events - applied_count)
+        if not cursor_valid:
+            lag = total_events
+        else:
+            lag = 0 if last_event_id is None and offset == 0 else max(0, total_events - applied_count)
         if log_size > 50 * 1024 * 1024:
             logger.warning("events.jsonl is over 50 MiB (%d bytes); consider `ledger compact`.", log_size)
 
@@ -683,6 +700,8 @@ class LedgerService:
             "event_counts": event_counts,
             "total_events": total_events,
             "cursor_offset": offset,
+            "cursor_valid": cursor_valid,
+            "cursor_error": cursor_error,
             "cursor_lag_events": lag,
             "broken_edges": broken_edges,
             "shared_log": await asyncio.to_thread(self._shared_log_audit, issues),

@@ -989,6 +989,37 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
         rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
         return [EpisodicMemory.from_dict(_decode_episode(*row[2:])) for row in rows]
 
+    async def get_forgotten_derivations(
+        self,
+        namespace_filter: dict[str, Any],
+        limit: int = 500,
+    ) -> list[EpisodicMemory]:
+        """Return forgotten episodes whose derived brain page is not removed yet, oldest first.
+
+        An episode qualifies when its metadata has ``forgotten`` true, a ``consolidated_into`` page and
+        no ``forgotten_page_removed`` flag (FEAT-889 R7).
+
+        Args:
+            namespace_filter: Scope dimensions every returned episode must match.
+            limit: Maximum number of episodes to return.
+
+        Returns:
+            The matching episodes.
+        """
+        if limit < 0:
+            raise ValueError("limit must be non-negative")
+        where_sql, params = self._build_where(namespace_filter)
+        cursor = await self._require_database().execute(
+            f"SELECT payload, embedding, embedding_dim FROM episodes WHERE {where_sql} "
+            "AND json_extract(payload, '$.metadata.forgotten') = 1 "
+            "AND json_extract(payload, '$.metadata.consolidated_into') IS NOT NULL "
+            "AND COALESCE(json_extract(payload, '$.metadata.forgotten_page_removed'), 0) = 0 "
+            "ORDER BY created_at, episode_id LIMIT ?",
+            [*params, limit],
+        )
+        rows = await cursor.fetchall()
+        return [EpisodicMemory.from_dict(_decode_episode(*row)) for row in rows]
+
     async def get_recent_matching(
         self,
         namespace_filter: dict[str, Any],

@@ -1,4 +1,5 @@
 """Smoke-test the public asynchronous cursor example published in the wiki."""
+
 from pathlib import Path
 
 import pytest
@@ -37,3 +38,21 @@ async def test_published_cursor_example(tmp_path: Path) -> None:
 
     with pytest.raises(LedgerCursorInvalid):
         await read_ledger_cursor(db_path)
+
+
+def test_cancellation_guarantee_names_every_durable_append() -> None:
+    """The Cancellation guarantee names append_durably and every operation that uses it (FEAT-919)."""
+    root = Path(__file__).resolve().parents[5]
+    text = (root / "wiki/wiki/sqlite-ledger-concurrency.md").read_text(encoding="utf-8")
+    guarantee = text.split("- **Cancellation.**", 1)[1].split("\n- **", 1)[0]
+    assert "append_durably" in guarantee
+    for operation in (
+        "open_issue",
+        "acknowledge",
+        "claim, close and unclaim",
+        "CoderFeedbackStore",
+        "CoderReviewStore.record",
+        "CoderSuspensionStore.record",
+        "close_task.py",
+    ):
+        assert operation in guarantee, operation

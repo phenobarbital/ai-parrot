@@ -1,0 +1,51 @@
+{
+  "feature": "tool-episode-user-text",
+  "feature_id": "BRIEF-80222ad2ca22",
+  "spec": "sdd/briefs/tool-episode-user-text.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T14:27:39+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "tasks": [
+    {
+      "id": "HOTFIX-80222ad2ca22-1",
+      "slug": "redact-tool-episode-text",
+      "title": "Redact tool-episode free text on the unified path",
+      "feature_id": "BRIEF-80222ad2ca22",
+      "feature": "tool-episode-user-text",
+      "spec": "sdd/briefs/tool-episode-user-text.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Shares manager.py with HOTFIX-80222ad2ca22-2",
+      "assigned_to": null,
+      "started_at": "2026-12-01T14:33:31+00:00",
+      "completed_at": "2026-12-01T14:41:58+00:00",
+      "file": "sdd/briefs/tool-episode-user-text/tasks/HOTFIX-80222ad2ca22-1-redact-tool-episode-text.md"
+    },
+    {
+      "id": "HOTFIX-80222ad2ca22-2",
+      "slug": "scope-legacy-failure-warnings",
+      "title": "Scope the legacy get_context_for_query failure warnings to the requesting user",
+      "feature_id": "BRIEF-80222ad2ca22",
+      "feature": "tool-episode-user-text",
+      "spec": "sdd/briefs/tool-episode-user-text.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "HOTFIX-80222ad2ca22-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Shares manager.py with HOTFIX-80222ad2ca22-1",
+      "assigned_to": null,
+      "started_at": "2026-12-01T14:33:31+00:00",
+      "completed_at": "2026-12-01T14:48:21+00:00",
+      "file": "sdd/briefs/tool-episode-user-text/tasks/HOTFIX-80222ad2ca22-2-scope-legacy-failure-warnings.md"
+    }
+  ]
+}

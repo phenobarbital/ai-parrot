@@ -74,7 +74,7 @@ SELECTOR_LOCAL = "local"
 
 #: Pattern to extract the kind prefix from a bare id (e.g., "issue" from "issue:xyz")
 #: (FEAT-566 M13 for overlay routing).
-_BARE_ID_KIND_RE = re.compile(r"^(issue|task|spec|insight|file|dir|mod|pkg|doc|func|class|concept|page|sym):")
+_BARE_ID_KIND_RE = re.compile(r"^(issue|task|spec|insight|term|file|dir|mod|pkg|doc|func|class|concept|page|sym):")
 
 
 class NamespaceSkip(BaseModel):

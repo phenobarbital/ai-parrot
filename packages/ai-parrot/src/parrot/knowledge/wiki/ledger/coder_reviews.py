@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedbackReceipt
 from parrot.knowledge.wiki.ledger.events import InsightRecordedPayload, LedgerEvent
-from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.memory.dynamics.models import CheckedPattern
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ class CoderReviewStore:
         event = LedgerEvent(
             kind="insight.recorded", subject=subject, actor="agent:sdd-worker", payload=payload.model_dump()
         )
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         return CoderFeedbackReceipt(feedback_id=subject)
 
     def _report(self) -> CoderReviewReport:

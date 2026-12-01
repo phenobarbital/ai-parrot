@@ -14,7 +14,7 @@
     "reference_section": "API Reference",
     "site_url": "https://phenobarbital.github.io/ai-parrot/docs/",
     "source_url": "https://github.com/phenobarbital/ai-parrot",
-    "exclude": [],
+    "exclude": ["glossary/*.md"],
     "packages": [
       {"dist": "ai-parrot", "src": "packages/ai-parrot/src", "roots": ["parrot"]},
       {"dist": "ai-parrot-advisors", "src": "packages/ai-parrot-advisors/src", "roots": ["parrot"]},

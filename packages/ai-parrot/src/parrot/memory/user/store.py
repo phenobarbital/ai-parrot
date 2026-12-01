@@ -6,24 +6,52 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import aiosqlite
+from pydantic import ValidationError
 
-from parrot.memory.agent_memory.models import ChatStorageEvidenceRef, MemoryRequestScope
+from parrot.memory.agent_memory.models import (
+    EVENT_REF_PREFIX,
+    ChatStorageEvidenceRef,
+    MemoryRequestScope,
+    response_episode_id,
+)
 from parrot.memory.lexical import query_terms
 
 from .models import UserKnowledge, UserKnowledgeCandidate, UserKnowledgeCommand, UserMemoryReceipt
 
-_MAX_QUERY_CHARS = 2_048
+MAX_QUERY_CHARS = 2_048
+"""Longest profile or recall query, in characters, that the store accepts."""
+_MAX_QUERY_CHARS = MAX_QUERY_CHARS
 _MAX_RESULT_LIMIT = 100
 _PROFILE_KIND_ORDER = {"constraint": 0, "preference": 0, "goal": 1, "fact": 1}
-_SCHEMA_VERSION = 2
+_UNKNOWN_KIND_RANK = max(_PROFILE_KIND_ORDER.values()) + 1
+_ACTIVE_VALID_SELECT = (
+    "SELECT knowledge_id, payload, searchable_text FROM user_knowledge "
+    "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
+    "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)"
+)
+_SCHEMA_VERSION = 3
 _EPISODE_REF_PREFIXES = ("episode:", "episode/v1/")
+_ID_BATCH = 500
 EvidenceTenantResolver = Callable[[ChatStorageEvidenceRef], Awaitable[str | None]]
-_SCHEMA = """
+# Schema 3 keys every derived-page invalidation by the principal whose committed forget queued it, so an entry
+# is only ever honoured for that principal (issue:88963719257b). Schema 2 keyed it by (tenant, episode) alone.
+_DERIVATIVE_FORGETS_COLUMNS = """(
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    source_episode_id TEXT NOT NULL,
+    forget_event_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, user_id, source_episode_id)
+)"""
+_LEGACY_DERIVATIVE_FORGETS = "user_derivative_forgets_schema2"
+_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS user_memory_schema (
     component TEXT PRIMARY KEY,
     version INTEGER NOT NULL
@@ -69,14 +97,22 @@ CREATE TABLE IF NOT EXISTS user_knowledge_suppressions (
     blocked_evidence_hashes TEXT NOT NULL,
     PRIMARY KEY (tenant_id, agent_id, user_id, claim_key)
 );
-CREATE TABLE IF NOT EXISTS user_derivative_forgets (
-    tenant_id TEXT NOT NULL,
-    source_episode_id TEXT NOT NULL,
-    forget_event_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (tenant_id, source_episode_id)
-);
+CREATE TABLE IF NOT EXISTS user_derivative_forgets {_DERIVATIVE_FORGETS_COLUMNS};
 """
+
+
+class ForgetPrincipal(NamedTuple):
+    """The trusted principal whose committed forget queued a derived-page invalidation.
+
+    Attributes:
+        tenant_id: Tenant of the forget.
+        agent_id: Agent whose user memory held the forgotten fact.
+        user_id: User who forgot the fact.
+    """
+
+    tenant_id: str
+    agent_id: str
+    user_id: str
 
 
 class UserMemoryStore:
@@ -150,26 +186,7 @@ class UserMemoryStore:
             return []
 
         terms = query_terms(normalized_query)
-        async with self._lock:
-            database = await self._configure_locked()
-            now = datetime.now(timezone.utc).isoformat()
-            cursor = await database.execute(
-                "SELECT payload, searchable_text FROM user_knowledge "
-                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
-                "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)",
-                (*identity, now, now),
-            )
-            winners: list[tuple[UserKnowledge, int]] = []
-            try:
-                while rows := await cursor.fetchmany(100):
-                    for row in rows:
-                        knowledge = UserKnowledge.model_validate_json(row[0])
-                        searchable_text = str(row[1]).casefold()
-                        overlap = sum(term in searchable_text for term in terms)
-                        self._insert_profile_winner(winners, knowledge, overlap, limit)
-            finally:
-                await self._close_cursor(cursor)
-        return [knowledge for knowledge, _ in winners]
+        return await self._scan_ranked(identity, terms, limit, self._insert_profile_winner)
 
     async def recall(
         self,
@@ -201,24 +218,58 @@ class UserMemoryStore:
         if not terms:
             return await self._recall_literal(normalized_query, identity, limit)
 
+        return await self._scan_ranked(
+            identity,
+            terms,
+            limit,
+            self._insert_recall_winner,
+            order_by=" ORDER BY updated_at DESC, knowledge_id DESC",
+        )
+
+    async def _scan_ranked(
+        self,
+        identity: tuple[str, str, str],
+        terms: Sequence[str],
+        limit: int,
+        insert_winner: Callable[[list[tuple[UserKnowledge, int]], UserKnowledge, int, int], None],
+        *,
+        order_by: str = "",
+    ) -> list[UserKnowledge]:
+        """Scan every active, valid record of one identity and keep the best ``limit`` of them.
+
+        A stored row whose payload no longer validates (for example a ``kind`` this version does not
+        know) is logged and skipped, so one bad row cannot fail the whole profile or recall call.
+
+        Args:
+            identity: Trusted ``(tenant_id, agent_id, user_id)`` tuple.
+            terms: Casefolded query terms counted against each record's searchable text.
+            limit: Maximum number of winners to keep.
+            insert_winner: Bounded inserter that applies the profile or recall ordering.
+            order_by: Optional SQL ``ORDER BY`` suffix for the scan.
+
+        Returns:
+            The winning records in final delivery order.
+        """
         async with self._lock:
             database = await self._configure_locked()
             now = datetime.now(timezone.utc).isoformat()
-            cursor = await database.execute(
-                "SELECT payload, searchable_text FROM user_knowledge "
-                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
-                "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)"
-                " ORDER BY updated_at DESC, knowledge_id DESC",
-                (*identity, now, now),
-            )
+            cursor = await database.execute(f"{_ACTIVE_VALID_SELECT}{order_by}", (*identity, now, now))
             winners: list[tuple[UserKnowledge, int]] = []
             try:
                 while rows := await cursor.fetchmany(100):
-                    for row in rows:
-                        knowledge = UserKnowledge.model_validate_json(row[0])
-                        searchable_text = str(row[1]).casefold()
+                    for knowledge_id, payload, stored_text in rows:
+                        try:
+                            knowledge = UserKnowledge.model_validate_json(payload)
+                        except ValidationError as exc:
+                            self.logger.warning(
+                                "Skipping unreadable user knowledge %s: %d validation error(s)",
+                                knowledge_id,
+                                exc.error_count(),
+                            )
+                            continue
+                        searchable_text = str(stored_text).casefold()
                         overlap = sum(term in searchable_text for term in terms)
-                        self._insert_recall_winner(winners, knowledge, overlap, limit)
+                        insert_winner(winners, knowledge, overlap, limit)
             finally:
                 await self._close_cursor(cursor)
         return [knowledge for knowledge, _ in winners]
@@ -319,8 +370,9 @@ class UserMemoryStore:
     ) -> bool:
         """Return whether one record precedes another under the applicable stable order."""
         if profile:
-            candidate_group = _PROFILE_KIND_ORDER[candidate.kind]
-            current_group = _PROFILE_KIND_ORDER[current.kind]
+            # An unknown kind ranks after every known group instead of failing the whole call.
+            candidate_group = _PROFILE_KIND_ORDER.get(candidate.kind, _UNKNOWN_KIND_RANK)
+            current_group = _PROFILE_KIND_ORDER.get(current.kind, _UNKNOWN_KIND_RANK)
             if candidate_group != current_group:
                 return candidate_group < current_group
         if candidate_overlap != current_overlap:
@@ -601,10 +653,11 @@ class UserMemoryStore:
                     for episode_id in self._source_episode_ids(evidence_refs):
                         await database.execute(
                             "INSERT INTO user_derivative_forgets "
-                            "(tenant_id, source_episode_id, forget_event_id, created_at) VALUES (?, ?, ?, ?) "
-                            "ON CONFLICT(tenant_id, source_episode_id) DO UPDATE SET "
+                            "(tenant_id, agent_id, user_id, source_episode_id, forget_event_id, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(tenant_id, agent_id, user_id, source_episode_id) DO UPDATE SET "
                             "forget_event_id = excluded.forget_event_id, created_at = excluded.created_at",
-                            (scope.tenant_id, episode_id, command.event_id, now.isoformat()),
+                            (*identity, episode_id, command.event_id, now.isoformat()),
                         )
                     receipt = UserMemoryReceipt(
                         knowledge_id=current.knowledge_id,
@@ -618,6 +671,89 @@ class UserMemoryStore:
                 await self._rollback(database)
                 raise
 
+    async def derivative_forget_principals(self) -> tuple[ForgetPrincipal, ...]:
+        """Return every principal with derived-page invalidations still queued.
+
+        Returns:
+            The distinct principals of the queue, in a stable order. Empty when nothing is pending.
+        """
+        async with self._lock:
+            database = await self._configure_locked()
+            cursor = await database.execute(
+                "SELECT DISTINCT tenant_id, agent_id, user_id FROM user_derivative_forgets "
+                "ORDER BY tenant_id, agent_id, user_id"
+            )
+            try:
+                rows = await cursor.fetchall()
+            finally:
+                await self._close_cursor(cursor)
+        return tuple(ForgetPrincipal(str(row[0]), str(row[1]), str(row[2])) for row in rows)
+
+    async def derivative_forgets(
+        self, principal: ForgetPrincipal, *, after: str | None = None, limit: int = _ID_BATCH
+    ) -> tuple[str, ...]:
+        """Return the source episodes this principal's committed forgets queued for derived-page invalidation.
+
+        Only the principal's own entries are returned, whatever forget event queued them: an entry another
+        principal queued is never handed to this one, even under a shared forget event id.
+
+        Args:
+            principal: Principal whose queue is read.
+            after: Return only episode ids after this one, to page past entries still waiting.
+            limit: Maximum number of entries returned.
+
+        Returns:
+            Queued source-episode ids in id order. Empty when nothing more is pending for the principal.
+
+        Raises:
+            ValueError: If ``limit`` is not between 1 and 500.
+        """
+        if limit < 1 or limit > _ID_BATCH:
+            raise ValueError(f"limit must be between 1 and {_ID_BATCH}")
+        async with self._lock:
+            database = await self._configure_locked()
+            cursor = await database.execute(
+                "SELECT source_episode_id FROM user_derivative_forgets "
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND source_episode_id > ? "
+                "ORDER BY source_episode_id LIMIT ?",
+                (*principal, after or "", limit),
+            )
+            try:
+                rows = await cursor.fetchall()
+            finally:
+                await self._close_cursor(cursor)
+        return tuple(str(row[0]) for row in rows)
+
+    async def complete_derivative_forgets(self, principal: ForgetPrincipal, episode_ids: Sequence[str]) -> int:
+        """Drop this principal's queued derived-page invalidations once they were handled.
+
+        Args:
+            principal: Principal whose queue is updated; another principal's entries are never removed.
+            episode_ids: Source episodes whose invalidation was carried out or can never apply.
+
+        Returns:
+            Number of queue entries removed.
+        """
+        unique_ids = tuple(dict.fromkeys(episode_ids))
+        if not unique_ids:
+            return 0
+        removed = 0
+        async with self._lock:
+            database = await self._configure_locked()
+            for start in range(0, len(unique_ids), _ID_BATCH):
+                batch = unique_ids[start : start + _ID_BATCH]
+                placeholders = ", ".join("?" for _ in batch)
+                cursor = await database.execute(
+                    "DELETE FROM user_derivative_forgets WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
+                    f"AND source_episode_id IN ({placeholders})",
+                    (*principal, *batch),
+                )
+                try:
+                    removed += int(cursor.rowcount or 0)
+                finally:
+                    await self._close_cursor(cursor)
+        return removed
+
     async def _configure_locked(self) -> aiosqlite.Connection:
         """Open and migrate the user-owned schema while the lifecycle lock is held."""
         if self._db is not None:
@@ -630,20 +766,113 @@ class UserMemoryStore:
             await database.execute("PRAGMA secure_delete=ON")
             await database.executescript(_SCHEMA)
             cursor = await database.execute("SELECT version FROM user_memory_schema WHERE component = 'user_knowledge'")
-            row = await cursor.fetchone()
+            try:
+                row = await cursor.fetchone()
+            finally:
+                await self._close_cursor(cursor)
             if row is not None and int(row[0]) > _SCHEMA_VERSION:
                 raise ValueError(f"unsupported user memory schema version: {row[0]}")
-            await database.execute(
-                "INSERT INTO user_memory_schema (component, version) VALUES ('user_knowledge', ?) "
-                "ON CONFLICT(component) DO UPDATE SET version = excluded.version "
-                "WHERE user_memory_schema.version < excluded.version",
-                (_SCHEMA_VERSION,),
-            )
+            await database.execute("BEGIN IMMEDIATE")
+            try:
+                await self._migrate_derivative_forgets(database)
+                await database.execute(
+                    "INSERT INTO user_memory_schema (component, version) VALUES ('user_knowledge', ?) "
+                    "ON CONFLICT(component) DO UPDATE SET version = excluded.version "
+                    "WHERE user_memory_schema.version < excluded.version",
+                    (_SCHEMA_VERSION,),
+                )
+                await database.execute("COMMIT")
+            except BaseException:
+                await self._rollback(database)
+                raise
         except BaseException:
             await database.close()
             raise
         self._db = database
         return database
+
+    async def _migrate_derivative_forgets(self, database: aiosqlite.Connection) -> None:
+        """Give each schema-2 derived-page invalidation the principals that queued it, inside the caller's transaction.
+
+        Schema 2 keyed an entry by (tenant, source episode) only, so any user who later forgot under the same
+        event id could honour it. An entry moves to every principal of its tenant whose forget suppression holds
+        the hash of the episode's ``episode:`` or ``episode/v1/`` reference: a forget hashes into its own
+        principal's suppression exactly the evidence it queues, so that hash proves the principal cited the
+        episode. Each principal later honours the entry only for its own episode. An entry no suppression
+        proves — its suppression was since replaced, or it came from ``event:`` evidence, whose reference the
+        episode id does not reveal — is dropped with a WARNING rather than honoured for whoever owns the
+        episode. A table already in the schema-3 shape is left as it is, so concurrent openers migrate once.
+
+        Args:
+            database: Connection holding an immediate transaction.
+        """
+        cursor = await database.execute("PRAGMA table_info(user_derivative_forgets)")
+        try:
+            columns = {str(row[1]) for row in await cursor.fetchall()}
+        finally:
+            await self._close_cursor(cursor)
+        if "agent_id" in columns and "user_id" in columns:
+            return
+        await database.execute(f"ALTER TABLE user_derivative_forgets RENAME TO {_LEGACY_DERIVATIVE_FORGETS}")
+        await database.execute(f"CREATE TABLE user_derivative_forgets {_DERIVATIVE_FORGETS_COLUMNS}")
+        citers = await self._evidence_citers(database)
+        cursor = await database.execute(
+            f"SELECT tenant_id, source_episode_id, forget_event_id, created_at FROM {_LEGACY_DERIVATIVE_FORGETS}"
+        )
+        try:
+            legacy_rows = await cursor.fetchall()
+        finally:
+            await self._close_cursor(cursor)
+        unproven = 0
+        for tenant_id, episode_id, forget_event_id, created_at in legacy_rows:
+            principals: set[tuple[str, str]] = set()
+            for prefix in _EPISODE_REF_PREFIXES:
+                principals |= citers.get((str(tenant_id), self._evidence_hash(f"{prefix}{episode_id}")), set())
+            if not principals:
+                unproven += 1
+            for agent_id, user_id in sorted(principals):
+                await database.execute(
+                    "INSERT OR IGNORE INTO user_derivative_forgets "
+                    "(tenant_id, agent_id, user_id, source_episode_id, forget_event_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (tenant_id, agent_id, user_id, episode_id, forget_event_id, created_at),
+                )
+        await database.execute(f"DROP TABLE {_LEGACY_DERIVATIVE_FORGETS}")
+        if unproven:
+            self.logger.warning(
+                "user memory schema 3: dropped %d queued derived-page invalidation(s) no forget suppression cites",
+                unproven,
+            )
+
+    @staticmethod
+    async def _evidence_citers(database: aiosqlite.Connection) -> dict[tuple[str, str], set[tuple[str, str]]]:
+        """Map each (tenant, evidence hash) a forget suppression holds to the (agent, user) principals holding it.
+
+        Args:
+            database: Open connection.
+
+        Returns:
+            The principals whose recorded forgets blocked each hashed evidence reference, per tenant.
+        """
+        citers: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        cursor = await database.execute(
+            "SELECT tenant_id, agent_id, user_id, blocked_evidence_hashes FROM user_knowledge_suppressions"
+        )
+        try:
+            rows = await cursor.fetchall()
+        finally:
+            await UserMemoryStore._close_cursor(cursor)
+        for tenant_id, agent_id, user_id, hashes_json in rows:
+            try:
+                hashes = json.loads(hashes_json)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(hashes, list):
+                continue
+            for evidence_hash in hashes:
+                if isinstance(evidence_hash, str):
+                    citers.setdefault((str(tenant_id), evidence_hash), set()).add((str(agent_id), str(user_id)))
+        return citers
 
     @staticmethod
     def _require_identity(scope: MemoryRequestScope) -> tuple[str, str, str]:
@@ -772,9 +1001,18 @@ class UserMemoryStore:
 
     @staticmethod
     def _source_episode_ids(references: tuple[str, ...]) -> tuple[str, ...]:
-        """Extract explicit source-episode lineage without importing brain internals."""
+        """Extract source-episode lineage without importing brain internals.
+
+        ``episode:<id>`` names an episode directly; ``event:<id>`` — the evidence extraction gives a fact
+        drawn from a turn — names the response episode that turn was recorded under.
+        """
         episode_ids: list[str] = []
         for reference in references:
+            if reference.startswith(EVENT_REF_PREFIX):
+                event_id = reference[len(EVENT_REF_PREFIX) :]
+                if event_id:
+                    episode_ids.append(response_episode_id(event_id))
+                continue
             for prefix in _EPISODE_REF_PREFIXES:
                 if reference.startswith(prefix):
                     episode_id = reference[len(prefix) :]

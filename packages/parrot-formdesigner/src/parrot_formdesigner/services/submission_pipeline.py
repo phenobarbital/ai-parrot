@@ -493,6 +493,9 @@ class SubmissionPipeline:
                 tenant=tenant,
                 auth_context=auth,
                 payload=after_submit_payload,
+                # FEAT-920: the committed id + the persisted verdict, for supervisory consumers (issue:acdbcd466eec).
+                submission_id=submission.submission_id,
+                llm_validation=(submission.context or {}).get("llm_validation"),
             )
 
             return SubmitOutcome(
@@ -556,9 +559,7 @@ class SubmissionPipeline:
                 unique_value=unique_value,
             )
         except ResponseLimitReached as exc:
-            raise SubmissionRejected(
-                "response_limit_reached", "This form is no longer accepting responses."
-            ) from exc
+            raise SubmissionRejected("response_limit_reached", "This form is no longer accepting responses.") from exc
         except DuplicateResponse as exc:
             raise SubmissionRejected(
                 "duplicate_response", "A response with this value was already submitted.", field_id=exc.field_id

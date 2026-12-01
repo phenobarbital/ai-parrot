@@ -18,6 +18,8 @@ import logging
 from contextvars import Token
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from parrot.utils.tenancy import select_request_tenant
+
 from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport
 from .parsers import resolve_skill_max_tokens
 from .resolver import SkillTurn, SkillTurnResolver
@@ -149,17 +151,11 @@ class SkillRegistryMixin:
         Raises:
             ValueError: the first non-empty candidate is not a valid tenant id.
         """
-        ctx_tenant = None
-        ctx_kwargs = getattr(ctx, "kwargs", None) if ctx is not None else None
-        if isinstance(ctx_kwargs, dict):
-            ctx_tenant = ctx_kwargs.get("tenant")
-        candidates = (
+        chosen = select_request_tenant(
             explicit,
-            ctx_tenant,
-            current_skill_tenant(),
+            ctx,
             getattr(self, "_tenant_id", None) or type(self).tenant_id,
         )
-        chosen = next((c for c in candidates if c is not None), None)
         if not self.tenant_based:
             if chosen and "ignored" not in self.__dict__.get("_warned_flags", set()):
                 self.__dict__.setdefault("_warned_flags", set()).add("ignored")

@@ -18,7 +18,12 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 from parrot.memory.abstract import ConversationMemory
 from parrot.memory.agent_memory.attribution import ToolAttempt, build_tool_signal, validate_citation
-from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope, MemoryWriteReceipt
+from parrot.memory.agent_memory.models import (
+    MemoryEvent,
+    MemoryRequestScope,
+    MemoryWriteReceipt,
+    response_episode_id,
+)
 from parrot.memory.dynamics.models import MemoryExposure, MemoryRef
 from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
@@ -26,13 +31,16 @@ from parrot.memory.episodic.visibility import recall_scopes, visible_to_scope
 from parrot.memory.unified.models import MemoryCandidate
 from parrot.memory.user.extraction import extract_user_knowledge
 from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand, UserMemoryReceipt
-from parrot.memory.user.store import _MAX_QUERY_CHARS, UserMemoryStore
+from parrot.memory.user.store import MAX_QUERY_CHARS, ForgetPrincipal, UserMemoryStore
+from parrot.tools.abstract import ToolResult
 
 from .context import ContextAssembler
 from .models import MemoryConfig, MemoryContext
 from .routing import CrossDomainRouter
 
 logger = logging.getLogger(__name__)
+_FORGET_SWEEP_BATCH = 500
+"""Queued forget entries handed over per page (the user-memory store's largest page)."""
 
 
 @runtime_checkable
@@ -69,7 +77,10 @@ class UnifiedMemoryManager:
     When ``cross_domain_router`` is provided, ``get_context_for_query`` also
     queries episodic memories from relevant agent namespaces identified by the
     router. Cross-domain results are labeled and appended to the episodic
-    warnings text. Cross-domain failures never break the main retrieval flow.
+    warnings text. Warnings are limited to the requesting user's failures;
+    anonymous calls receive none because the cached lookup cannot require an
+    unset user, so agent-level failures are excluded on this legacy path.
+    Cross-domain failures never break the main retrieval flow.
 
     Args:
         namespace: Scoping dimensions for episodic memory queries.
@@ -127,10 +138,14 @@ class UnifiedMemoryManager:
     # ------------------------------------------------------------------
 
     async def configure(self, **kwargs: Any) -> None:
-        """Initialise all non-None subsystems.
+        """Initialise all non-None subsystems, then hand over the forgets still queued.
 
         Calls ``configure(**kwargs)`` on each subsystem that exposes it.
         Subsystems that lack a ``configure`` method are silently skipped.
+        Derived-page invalidations a committed forget left queued — its
+        hand-off failed, or the process stopped before it ran — are then
+        processed (:meth:`process_pending_forgets`); that step never fails
+        the configuration.
 
         Args:
             **kwargs: Forwarded verbatim to each subsystem's ``configure``.
@@ -140,6 +155,7 @@ class UnifiedMemoryManager:
             if callable(method):
                 self.logger.debug("Configuring subsystem: %s", name)
                 await method(**kwargs)
+        await self.process_pending_forgets()
 
     async def cleanup(self) -> None:
         """Release resources held by all non-None subsystems.
@@ -174,7 +190,10 @@ class UnifiedMemoryManager:
 
         All three retrieval calls run concurrently via ``asyncio.gather``.
         If a subsystem is ``None`` or raises an exception its section is
-        returned as an empty string.
+        returned as an empty string. Episodic warnings include only this
+        requesting user's failures across sessions; an anonymous call gets no
+        warning text because the cached lookup cannot require an unset user,
+        so agent-level failures are excluded on this legacy path.
 
         Args:
             query: Current user query — used for semantic similarity search.
@@ -184,7 +203,7 @@ class UnifiedMemoryManager:
         Returns:
             ``MemoryContext`` assembled within the configured token budget.
         """
-        episodic_task = self._get_episodic_warnings(query)
+        episodic_task = self._get_episodic_warnings(query, user_id)
         skills_task = self._get_relevant_skills(query)
         conversation_task = self._get_conversation(user_id, session_id)
         brain_task = self._get_brain_knowledge(query)
@@ -300,10 +319,10 @@ class UnifiedMemoryManager:
         """Route an observed event to its owning stores without replaying tool attempts.
 
         A response without verified outcome evidence becomes one PARTIAL episodic
-        record.  Tool observations remain owned by their execution hook, so they are
-        never replayed as either tool or response episodes here.  User extraction is
-        independent of episodic recording and preserves any durable write failures in
-        the returned receipt.
+        record.  An executed tool attempt becomes one TOOL_EXECUTION episode (FEAT-889
+        R8) and, when it failed while citing delivered memory, a review of that memory.
+        User extraction is independent of episodic recording and preserves any durable
+        write failures in the returned receipt.
 
         Args:
             event: Validated, scoped observation from one request lifecycle.
@@ -345,6 +364,69 @@ class UnifiedMemoryManager:
         )
 
     async def _record_tool_event(self, event: MemoryEvent) -> MemoryWriteReceipt:
+        """Record the attempt as a tool episode, then apply a cited runtime failure to delivered memory."""
+        episode_ids, statuses, failures = await self._record_tool_episode(event)
+        review = await self._review_tool_failure(event)
+        if review.status != "ignored":
+            statuses.append(review.status)
+        return MemoryWriteReceipt(
+            event_id=event.event_id,
+            scope=event.scope,
+            status=self._receipt_status(statuses),
+            episode_ids=tuple(episode_ids),
+            review_ids=review.review_ids,
+            failures=(*failures, *review.failures),
+        )
+
+    async def _record_tool_episode(self, event: MemoryEvent) -> tuple[list[str], list[str], list[str]]:
+        """Persist one executed tool attempt as a TOOL_EXECUTION episode (FEAT-889 R8).
+
+        The episode is stored under the request's namespace with a stable id, so a retried turn is
+        written once. A raised attempt is recorded as an explicit failure; a cancelled one has no
+        outcome and is skipped. The situation is the tool's name, never the user's question, and the
+        tool's arguments are not part of the observed attempt. Neither the tool's result nor its error
+        message is stored: only the exception class and classified error type are retained, so text a
+        tool echoes from its input never reaches readers that serve other users (issue:80222ad2ca22).
+
+        Args:
+            event: A ``tool`` event carrying the observed ``ToolAttempt``.
+
+        Returns:
+            The recorded episode ids, the component statuses and the recorded failures.
+        """
+        attempt = event.payload.get("attempt")
+        if (
+            not self.config.enable_episodic
+            or self.episodic is None
+            or not isinstance(attempt, ToolAttempt)
+            or attempt.terminal == "cancelled"
+        ):
+            return [], [], []
+        error_class: str | None = None
+        if attempt.terminal == "raised":
+            error_class = attempt.exception_class or "Exception"
+            error = error_class
+            if attempt.exception_message:
+                error = f"{error}: {attempt.exception_message}"
+            tool_result: Any = ToolResult(success=False, status="error", result=None, error=error)
+        else:
+            tool_result = attempt.returned
+        try:
+            episode = await self.episodic.record_tool_episode(
+                namespace=self._namespace_for_scope(event.scope),
+                tool_name=attempt.tool_name,
+                tool_args={},
+                tool_result=tool_result,
+                episode_id=self._tool_episode_id(event),
+                redact_text=True,
+                error_class=error_class,
+            )
+        except Exception as exc:  # noqa: BLE001 - memory recording never changes the tool result
+            self.logger.warning("tool episode recording failed: %s", type(exc).__name__)
+            return [], ["storage_unavailable"], [f"episodic:{type(exc).__name__}"]
+        return [episode.episode_id], ["applied"], []
+
+    async def _review_tool_failure(self, event: MemoryEvent) -> MemoryWriteReceipt:
         """Apply only cited runtime failures against the active delivered manifest."""
         ignored = MemoryWriteReceipt(event_id=event.event_id, scope=event.scope, status="ignored")
         if self.episodic is None or not event.evidence_refs:
@@ -399,6 +481,125 @@ class UnifiedMemoryManager:
             ),
         )
 
+    async def forget_user_knowledge(
+        self,
+        command: UserKnowledgeCommand,
+        *,
+        scope: MemoryRequestScope,
+    ) -> UserMemoryReceipt:
+        """Forget one user fact and hand the brain knowledge derived from it to the brain (FEAT-889 R7).
+
+        The forget commits first, queuing its source episodes — the fact's ``episode:`` evidence and the
+        response episode of each ``event:`` evidence — under the requesting principal. Every entry that
+        principal has queued, this forget's and any an earlier hand-off left behind, is then handed over
+        (:meth:`_forget_source_episodes`): the principal's own episodes are marked ``forgotten``, so they
+        are never consolidated again, and the agent's own brain deletes the pages they were consolidated
+        into on its next drain (:meth:`BrainService.drain_forgotten`), under its scheduler lease. A failure
+        there leaves the entries queued for the principal's next forget or the next
+        :meth:`configure`, and never undoes or fails the committed forget. Entries are keyed by the
+        principal that queued them, so another user's forget never reaches them.
+
+        Args:
+            command: Revision-checked forget command.
+            scope: Trusted principal of the request.
+
+        Returns:
+            The durable user-memory receipt.
+
+        Raises:
+            ValueError: If user memory is not enabled or the command is not a forget.
+        """
+        if self.user_memory_store is None:
+            raise ValueError("user memory is not explicitly enabled")
+        receipt = await self.user_memory_store.forget(command, scope=scope)
+        if scope.user_id is not None:
+            await self._forget_source_episodes(ForgetPrincipal(scope.tenant_id, scope.agent_id, scope.user_id))
+        return receipt
+
+    async def process_pending_forgets(self) -> int:
+        """Hand over every principal's queued derived-page invalidations (FEAT-889 R7). Never raises.
+
+        Recovers the hand-offs a committed forget could not finish — a transient failure, or a stop
+        before it ran — without waiting for the same user to forget again. Each principal is handled
+        on its own, so one whose episodes keep failing never holds up another.
+
+        Returns:
+            Number of episodes marked ``forgotten``.
+        """
+        if self.episodic is None or self.user_memory_store is None:
+            return 0
+        try:
+            principals = await self.user_memory_store.derivative_forget_principals()
+        except Exception as exc:  # noqa: BLE001 - the queue keeps the work for the next sweep
+            self.logger.warning("queued forgets could not be listed: %s", type(exc).__name__)
+            return 0
+        marked = 0
+        for principal in principals:
+            marked += await self._forget_source_episodes(principal)
+        return marked
+
+    async def _forget_source_episodes(self, principal: ForgetPrincipal) -> int:
+        """Mark the episodes this principal's committed forgets queued as ``forgotten``. Never raises.
+
+        An entry is honoured only when its episode is the principal's own (same tenant, agent and user):
+        the episode is marked, then the entry cleared. An entry whose episode exists but is another
+        user's (cited as evidence) can never be honoured, since no other principal ever reads it, and is
+        dropped. An entry whose episode is not found stays queued: the episode may still be written (a
+        response episode recorded after the forget), and is handed over by a later sweep. Entries are
+        read a page at a time in id order, so entries still waiting never hold up the rest. A failure
+        leaves the current page queued.
+
+        Args:
+            principal: Principal whose queue is handed over.
+
+        Returns:
+            Number of episodes marked ``forgotten``.
+        """
+        if self.episodic is None or self.user_memory_store is None:
+            return 0
+        marked = 0
+        dropped = 0
+        waiting = 0
+        after: str | None = None
+        try:
+            while True:
+                queued = await self.user_memory_store.derivative_forgets(
+                    principal, after=after, limit=_FORGET_SWEEP_BATCH
+                )
+                if not queued:
+                    break
+                # Look for the episode in any scope first: one written between the two reads is then the
+                # principal's own (marked) or not found (waiting), never mistaken for another user's.
+                present_ids = {episode.episode_id for episode in await self.episodic.get_episodes(queued, {})}
+                owned = await self.episodic.get_episodes(
+                    queued,
+                    {"tenant_id": principal.tenant_id, "agent_id": principal.agent_id, "user_id": principal.user_id},
+                )
+                owned_ids = [episode.episode_id for episode in owned]
+                foreign_ids = sorted(present_ids.difference(owned_ids))
+                await self.episodic.mark_forgotten(owned_ids)
+                await self.user_memory_store.complete_derivative_forgets(principal, [*owned_ids, *foreign_ids])
+                marked += len(owned_ids)
+                dropped += len(foreign_ids)
+                waiting += len(set(queued).difference(owned_ids, foreign_ids))
+                if len(queued) < _FORGET_SWEEP_BATCH:
+                    break
+                after = queued[-1]
+        except Exception as exc:  # noqa: BLE001 - the forget is committed; the queue keeps the work
+            self.logger.warning(
+                "forgotten source episodes were not marked for tenant %s: %s", principal.tenant_id, type(exc).__name__
+            )
+        if marked or dropped or waiting:
+            self.logger.info(
+                "forget marked %d source episode(s), dropped %d of other users and left %d not found yet "
+                "for tenant %s",
+                marked,
+                dropped,
+                waiting,
+                principal.tenant_id,
+            )
+        return marked
+
     @staticmethod
     def _delivered_memory_ref(
         delivered_ref: str, scope: MemoryRequestScope, memory_refs: tuple[MemoryRef, ...]
@@ -451,25 +652,30 @@ class UnifiedMemoryManager:
     # Private retrieval helpers
     # ------------------------------------------------------------------
 
-    async def _get_episodic_warnings(self, query: str) -> str:
-        """Retrieve failure warnings from episodic store.
+    async def _get_episodic_warnings(self, query: str, user_id: str | None = None) -> str:
+        """Retrieve the requesting user's failure warnings from episodic store.
 
         When a ``cross_domain_router`` is configured, also retrieves warnings
-        from relevant agent namespaces and appends them with a
+        for that user from relevant agent namespaces and appends them with a
         ``[cross-domain: <agent_id>]`` label.
 
         Cross-domain retrieval failures are caught and logged at WARNING level
-        without breaking the main retrieval path.
+        without breaking the main retrieval path. Anonymous calls receive no
+        warnings because the cached lookup cannot require an unset user, so
+        agent-level failures are excluded on this legacy path.
 
         Returns empty string when episodic store is ``None`` or on error.
         """
         if self.episodic is None:
             return ""
+        namespace = self._legacy_warnings_namespace(user_id)
+        if namespace is None:
+            return ""
 
-        # Primary episodic warnings for current namespace
+        # Primary episodic warnings for the requesting user.
         try:
             local_warnings = await self.episodic.get_failure_warnings(
-                namespace=self.namespace,
+                namespace=namespace,
                 current_query=query,
                 max_warnings=self.config.episodic_max_warnings,
             )
@@ -501,6 +707,7 @@ class UnifiedMemoryManager:
                         namespace=MemoryNamespace(
                             tenant_id=self.namespace.tenant_id,
                             agent_id=agent_id,
+                            user_id=namespace.user_id,
                         ),
                         current_query=query,
                         max_warnings=2,  # Limit cross-domain results
@@ -762,7 +969,7 @@ class UnifiedMemoryManager:
         try:
             knowledge = await self.user_memory_store.profile(
                 scope=scope,
-                query=query[:_MAX_QUERY_CHARS],
+                query=query[:MAX_QUERY_CHARS],
                 limit=self.config.user_max_records,
             )
         except Exception as exc:  # noqa: BLE001
@@ -877,6 +1084,19 @@ class UnifiedMemoryManager:
             crew_id=scope.crew_id,
         )
 
+    def _legacy_warnings_namespace(self, user_id: str | None) -> MemoryNamespace | None:
+        """Pick the namespace whose failures ``get_context_for_query`` may render as warnings.
+
+        The requesting user's own failures across sessions (issue:80222ad2ca22). A call without a user
+        gets none, and so does a user outside a user-bound manager namespace: the cached failure lookup
+        cannot require an unset user, so agent-level failures are not included on this legacy path.
+        """
+        if not user_id:
+            return None
+        if self.namespace.user_id is not None and self.namespace.user_id != user_id:
+            return None
+        return self.namespace.model_copy(update={"user_id": user_id, "session_id": None})
+
     @staticmethod
     def _recall_scopes(scope: MemoryRequestScope) -> list[tuple[MemoryNamespace, tuple[str, ...]]]:
         """Return the namespace filters of one request's episodic recall visibility.
@@ -901,7 +1121,30 @@ class UnifiedMemoryManager:
     @staticmethod
     def _response_episode_id(event_id: str) -> str:
         """Derive a stable episode ID from the response event so a retried turn is written once (spec F3)."""
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:response-episode:{event_id}"))
+        return response_episode_id(event_id)
+
+    @staticmethod
+    def _tool_episode_id(event: MemoryEvent) -> str:
+        """Derive a stable episode ID from the tool event and its full scope.
+
+        A retried attempt is written once, and two scopes that reuse a turn id never share an episode:
+        the tool event id alone hashes only the turn id, the attempt's position and the tool name.
+        """
+        scope = event.scope
+        identity = json.dumps(
+            [
+                scope.tenant_id,
+                scope.agent_id,
+                scope.user_id,
+                scope.session_id,
+                scope.room_id,
+                scope.crew_id,
+                scope.model_id,
+                scope.turn_id,
+                event.event_id,
+            ]
+        )
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:tool-episode:{identity}"))
 
     @staticmethod
     def _event_text(payload: dict[str, Any], *keys: str) -> str:

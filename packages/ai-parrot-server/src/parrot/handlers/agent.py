@@ -36,6 +36,7 @@ except ImportError:
 from navigator.views import BaseView
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
+from ..memory.dream.models import brain_admin_grant
 from ..bots.search import WebSearchAgent
 from ..models.responses import AIMessage, AgentResponse
 from ..outputs import OutputMode, OutputFormatter
@@ -294,6 +295,67 @@ class AgentTalk(BaseView):
         except Exception as exc:
             self.logger.error("PBAC tool filtering failed (fail-open): %s", exc)
             # Fail open — tools remain visible
+
+    async def _sync_brain_admin_tools(self, agent: Any, tool_manager: "ToolManager") -> None:
+        """Mount the agent's BrainAdminToolkit on the session ToolManager only when PBAC allows it.
+
+        Allowed  -> every brain_admin_* tool is registered (idempotent).
+        Anything else (denied, no Guardian/PDP, no brain_service, any exception) -> every
+        brain_admin_* tool is removed. Never raises.
+
+        Args:
+            agent: The resolved bot; its ``brain_service`` (FEAT-892 mixin) may be absent or None.
+            tool_manager: Session-scoped ToolManager (never the agent's own manager).
+        """
+        brain_admin_grant.set(False)
+        prefix = "brain_admin_"
+        allowed = False
+        toolkit = None
+
+        def strip_brain_admin_tools() -> None:
+            """Remove all brain administrator tools, keeping the request fail-closed."""
+            try:
+                names = [name for name in tool_manager.list_tools() if name.startswith(prefix)]
+            except Exception as exc:  # noqa: BLE001 - fail closed, never break the request
+                self.logger.warning("Brain admin tool cleanup failed (fail-closed): %s", exc)
+                return
+            for name in names:
+                try:
+                    tool_manager.remove_tool(name)
+                except Exception as exc:  # noqa: BLE001 - fail closed, never break the request
+                    self.logger.warning("Brain admin tool removal failed for %s: %s", name, exc)
+
+        try:
+            service = getattr(agent, "brain_service", None)
+            guardian = self.request.app.get("security")
+            if (
+                service is not None
+                and guardian is not None
+                and hasattr(guardian, "filter_resources")
+                and _PBAC_DECORATORS_AVAILABLE
+            ):
+                toolkit = service.admin_toolkit()
+                names = [tool.name for tool in toolkit.get_tools_sync()]
+                filtered = await guardian.filter_resources(
+                    resources=names,
+                    request=self.request,
+                    resource_type=ResourceType.TOOL,
+                    action="tool:execute",
+                )
+                allowed = bool(names) and not (set(names) & set(filtered.denied or ()))
+        except Exception as exc:  # noqa: BLE001 - fail closed, never break the request
+            self.logger.warning("Brain admin tool check failed (fail-closed): %s", exc)
+            allowed = False
+
+        if allowed:
+            try:
+                tool_manager.register_toolkit(toolkit)
+                brain_admin_grant.set(True)
+                return
+            except Exception as exc:  # noqa: BLE001 - strip partial registrations
+                self.logger.error("Brain admin tool registration failed (fail-closed): %s", exc)
+
+        strip_brain_admin_tools()
 
     async def _filter_datasets_for_user(self, dataset_manager: Any) -> None:
         """Filter datasets in-place using PBAC policies for the current user.
@@ -1608,9 +1670,14 @@ class AgentTalk(BaseView):
                 user_tool_manager = await self._hydrate_cold_session(agent, request_session, user_id)
             user_tool_manager = await self._apply_user_toolkit_overrides(agent, request_session, user_tool_manager)
 
+        # FEAT-889: no brain admin grant unless this request's own PBAC check sets it.
+        brain_admin_grant.set(False)
+
         # PBAC tool filtering — filter session-scoped ToolManager by policy
         # Only modify the session-scoped clone, never the agent's original
         if user_tool_manager is not None and isinstance(user_tool_manager, ToolManager):
+            # FEAT-889: mount brain admin tools only when PBAC allows them (fail-closed).
+            await self._sync_brain_admin_tools(agent, user_tool_manager)
             await self._filter_tools_for_user(user_tool_manager)
 
         # Deprecation: strip inline tool config from POST body to prevent

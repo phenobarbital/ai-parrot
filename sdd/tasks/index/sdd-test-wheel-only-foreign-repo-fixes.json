@@ -1,0 +1,82 @@
+{
+  "feature": "sdd-test-wheel-only-foreign-repo-fixes",
+  "feature_id": "FEAT-922",
+  "spec": "sdd/specs/sdd-test-wheel-only-foreign-repo-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T02:40:00+00:00",
+  "completed_at": "2026-12-01T02:28:25+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_sdd_helpers_import_light.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_cli_import_light.py",
+          "packages/ai-parrot/tests/sdd/test_procedure_assets.py",
+          "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py::test_install_then_every_documented_helper_invocation",
+          "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py::test_wheel_only_procedure",
+          "packages/ai-parrot/tests/skills/test_routing.py",
+          "packages/ai-parrot/tests/unit/test_skill_turn_wiring.py",
+          "packages/ai-parrot/tests/integration/test_skill_on_demand.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:a31deff56ad687eabd998bb84e19bb7be9edc6debb817e3783fc617dccc35d8f"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5806",
+      "slug": "lazy-package-roots",
+      "title": "Lazy package roots on the parrot sdd helper import paths",
+      "feature_id": "FEAT-922",
+      "feature": "sdd-test-wheel-only-foreign-repo-fixes",
+      "spec": "sdd/specs/sdd-test-wheel-only-foreign-repo-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "touches seven package __init__ modules and creates tests/sdd/test_sdd_helpers_import_light.py; TASK-5807 extends that test file",
+      "assigned_to": "claude-code:sdd-fix",
+      "discovered_from": "issue:f82571ff889e",
+      "file": "sdd/tasks/completed/TASK-5806-lazy-package-roots.md",
+      "started_at": "2026-12-01T01:58:54+00:00",
+      "completed_at": "2026-12-01T02:27:14+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5807",
+      "slug": "procedure-plane-without-navconfig",
+      "title": "Build the procedure plane in a wheel-only install without a navconfig project",
+      "feature_id": "FEAT-922",
+      "feature": "sdd-test-wheel-only-foreign-repo-fixes",
+      "spec": "sdd/specs/sdd-test-wheel-only-foreign-repo-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5806"
+      ],
+      "parallel": false,
+      "parallelism_notes": "needs TASK-5806's lazy roots; shares tests/sdd/test_sdd_helpers_import_light.py",
+      "assigned_to": "claude-code:sdd-fix",
+      "discovered_from": "issue:0f0861c130bc",
+      "file": "sdd/tasks/completed/TASK-5807-procedure-plane-without-navconfig.md",
+      "started_at": "2026-12-01T02:27:54+00:00",
+      "completed_at": "2026-12-01T02:28:25+00:00",
+      "verification": "verified"
+    }
+  ]
+}

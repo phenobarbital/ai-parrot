@@ -1,5 +1,9 @@
 # Dream Cycle — episodic → wiki brain consolidation
 
+> **Scoped model (FEAT-889).** Brains are now scoped by `(tenant, agent)` under
+> `<brain_root>/tenants/<tenant_id>/`, only verified episodes are consolidated, and exactly one
+> process per agent runs cycles. See [Agent Brain](./agent-brain.md) for the operational model.
+
 > An offline, periodic "dream cycle" that distills an agent's episodic
 > memories into durable semantic knowledge on its personal LLM wiki (its
 > **brain**), then retro-feeds that knowledge back into `ask()`.
@@ -28,26 +32,28 @@ slightly better brain.
 | one consolidation pass | `DreamCycleRunner` | `parrot.memory.dream.runner` |
 | periodic execution + catch-up | `DreamScheduler` | `parrot.memory.dream.scheduler` |
 | retro-feed into `ask()` | `UnifiedMemoryManager` fourth section | `parrot.memory.unified.manager` |
-| opt-in wiring | `LongTermMemoryMixin` brain flags | `parrot.memory.unified.mixin` |
+| opt-in wiring | `AgentMemoryMixin` with `enable_brain` | `parrot.memory.agent_memory` |
 
 ## The pipeline (one cycle)
 
 `DreamCycleRunner.run_cycle()` runs six steps:
 
-1. **collect** — pulls episodes since the last watermark where
-   `importance >= threshold` OR the episode carries a `lesson_learned`, and
-   which are not already consolidated.
+1. **collect** — pulls the scope's episodes since its last watermark and keeps
+   the eligible ones: not already consolidated, not an excluded category, not an
+   unverified conversation turn, and either `importance >= threshold` or carrying
+   a `lesson_learned` (see [Agent Brain](./agent-brain.md#what-is-consolidated)).
 2. **cluster** — groups episodes by embedding cosine similarity when an
    embedding provider is configured; otherwise falls back to grouping by
    `(category, related_tools)`.
 3. **distill** — one LLM call per group (JSON-only contract, same pattern
    as `ReflectionEngine`) produces a title/body/category/confidence; with
    no LLM client configured, a deterministic heuristic (concatenated
-   lessons) is used instead. Low-confidence output (`< 0.3`) is archived as
-   `category="note"` rather than a `"lesson"`, so it never masquerades as a
-   learned rule.
-4. **archive** — upserts the distilled page into the agent's brain wiki via
-   `BrainStore.remember()` — a deterministic page id
+   lessons) is used instead, and a group with no lesson is skipped. A group the
+   model flags `personal_data: true` is **not archived**. Low-confidence output
+   (`< 0.3`) is archived as `category="note"` rather than a `"lesson"`, so it
+   never masquerades as a learned rule.
+4. **archive** — passes title and body through `redact_text`, then upserts the
+   page into the scope's brain via `BrainStore.remember()` — a deterministic page id
    (`mem-<sha1(title::category)>`) makes re-running a crashed cycle safe
    (idempotent, no duplicate pages).
 5. **mark** — patches the consolidated episodes with
@@ -57,66 +63,66 @@ slightly better brain.
    them on its own schedule.
 6. **promote** — a page reinforced across `org_promotion_cycles` distinct
    cycles is copied into an org-level wiki (`BrainStore.copy_page_to()`)
-   with `asserted_by` attribution preserved.
+   with `asserted_by` attribution preserved. This step does not run in Phase 1:
+   `BrainService` never passes an organisation brain to the runner.
 
 The watermark advances only to the `created_at` of the newest **consolidated**
 episode (never `datetime.now()`), so anything deferred by the per-cycle group
 cap is picked up on the next run.
 
-## Scheduling — in-process, with catch-up
+## Scheduling — one lease-guarded loop per agent
 
-`DreamScheduler` is a plain asyncio background task, not a cron job or
-external scheduler (an explicit brainstorm decision — see the spec's Open
-Questions). State (watermark, lock, reinforcement counters) persists as a
-JSON sidecar (`dream_state.json`) next to the brain's `wiki.db`, written
-atomically (temp file + `os.replace`).
+`DreamScheduler` runs exactly one dream cycle loop per agent across all processes.
+The holder of the `SchedulerLease` on `<brain_root>/dream.lock` runs cycles;
+other processes stay on standby and retry every `lease_retry_seconds` (default 300s).
 
+State (watermark, next due time, reinforcement counters) persists as a JSON sidecar
+(`dream_state.json`) in each tenant scope (`tenants/<tenant_id>/dream_state.json`),
+written atomically (temp file + `os.replace`).
+
+- **Lease protection**: The scheduler uses `fcntl.flock` for exclusive locking.
+  The kernel releases the lock when the holder exits, so no stale-lock heuristics
+  are needed. Single-host and Linux-only by construction.
 - **Catch-up**: if `next_due` is already in the past at `start()` (the
   server was down when a cycle should have run), one cycle fires
-  immediately, after a small random jitter.
-- **Stale-lock detection**: a `running`/`running_since` flag pair detects a
-  crash mid-cycle. A lock older than 2× the interval is treated as stale
-  and ignored. Two *live* processes sharing one state file is
-  unsupported — this is a single-process design, like the rest of the
-  in-process memory stack.
+  immediately, after a small random jitter (configurable via `startup_jitter_seconds`).
+  `start()` no longer runs a cycle inline — it only starts the background loop.
+- **Running flags as crash evidence only**: The `running` / `running_since` flags
+  in `dream_state.json` record whether a cycle is in progress; they are not used
+  for stale-lock detection (the lease handles that).
 - **Backoff**: an aborted cycle (e.g. the wiki store was unreachable)
   reschedules at `interval / failure_backoff_divisor` instead of the full
-  interval.
+  interval (default divisor is 4).
 
 ## Retrieval — retro-feeding `ask()`
 
-`UnifiedMemoryManager.get_context_for_query()` gains a fourth parallel
-retrieval branch, `_get_brain_knowledge()`, alongside the existing episodic
-warnings, relevant skills, and conversation history. It calls
-`BrainStore.search()` (FTS, budgeted with `pack_results`) against the
-agent's brain and, when configured, the org brain — results land in
-`MemoryContext.semantic_knowledge` and the `<brain_knowledge>` section of
-`to_prompt_string()`. Like every other subsystem in the unified layer, a
-brain failure degrades to an empty section (WARNING logged) — it never
-breaks `ask()`.
+`UnifiedMemoryManager` reads the brain through
+`BrainService.search(query, tenant_id, max_tokens)` with the server-resolved
+tenant of the request; it holds no `BrainStore`. The service runs an FTS search
+(budgeted with `pack_results`) over that tenant's scope only. A brain failure
+degrades to an empty result (WARNING logged) — it never breaks `ask()`.
+
+*Note: Organisation-level brain promotion is gated for Phase 2 (FEAT-571).*
 
 ## Turning it on
 
-Everything is opt-in via `LongTermMemoryMixin` flags — with `enable_brain=False`
-(the default) zero new objects are constructed and behavior is byte-identical
-to today:
+The brain is enabled through the FEAT-892 `AgentMemoryMixin`. `enable_brain`
+implies episodic storage, so no second flag is needed:
 
 ```python
-class MyAgent(LongTermMemoryMixin, Agent):
-    enable_long_term_memory = True
-    enable_brain = True                 # master toggle for the dream cycle
-    dream_interval_hours = 24.0         # hours between cycles
-    dream_importance_threshold = 5      # episodes below this need a lesson_learned
-    brain_storage_dir = None            # default: ~/.parrot/brains/<agent_id>
-    brain_promote_to_org = False        # also maintain + promote to an org wiki
-    org_promotion_cycles = 3            # distinct-cycle reinforcement before promotion
+from parrot.bots import BasicAgent
+
+class MyAgent(BasicAgent):
+    enable_brain = True  # brain_service is available after configure()
 ```
 
-`_configure_long_term_memory()` builds the `BrainStore`(s), a
-`DreamCycleRunner`, and starts a `DreamScheduler` when `enable_brain=True`;
-`_cleanup_long_term_memory()` stops the scheduler. Brain construction
-failures degrade the same way every other subsystem in the mixin does — a
-WARNING is logged and the agent boots without a brain.
+The `BrainService` is built lazily on `configure()` and started as part of the
+agent lifecycle. It is reachable via `agent.brain_service`. See
+[Agent Memory](./agent-memory.md) for the full integration details and
+[Agent Brain](./agent-brain.md) for the operational model.
+
+**No `LongTermMemoryMixin`**: The old FEAT-390 mixin has been removed. Use
+`AgentMemoryMixin` with `enable_brain=True` instead.
 
 ## Notes
 

@@ -1368,6 +1368,14 @@ class _SessionGateStore:
         """Persist one gate record in memory."""
         self.records[record.gate_id] = record
 
+    async def compare_and_put(self, record: GateRecord, *, expected_status: str) -> bool:
+        """Store ``record`` iff the stored record has ``expected_status`` (no await between check and write)."""
+        current = self.records.get(record.gate_id)
+        if current is None or current.status != expected_status:
+            return False
+        self.records[record.gate_id] = record
+        return True
+
     async def get(self, gate_id: str) -> Optional[GateRecord]:
         """Return a gate record by identifier."""
         return self.records.get(gate_id)

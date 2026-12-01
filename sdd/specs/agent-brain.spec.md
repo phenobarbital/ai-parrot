@@ -85,7 +85,7 @@ the same files as the six fixes above. The owner decided to move M4 into this sp
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:9ebb45c12de6c3b629d29f04ae976cb43c8b82828c6e28dd7ee901ed8da1a946 evaluation_digest=sha256:4c4c47efe623b91af9909adc27e19d6a47d4d4822d7b7c59597cdeb8a00d5aed rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:1c6ad993c53b4206060efff4e8d6e82f22a870847a5a0fb7f23940ef74e82a47 evaluation_digest=sha256:9ed80025b216399e92388b14899c669a056fb55313b3fdc9108b82c680f20d19 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -505,7 +505,9 @@ Phase 1 is modules M1–M7. Phase 2 is modules M8–M9.
   It is called immediately before `_filter_tools_for_user` (agent.py:1614), so the existing filter
   remains a second check. The policy rule follows `deny_tool_configure_non_admin`
   (`policies/tools.yaml:121`): `effect: deny`, resource `tool:brain_admin_*`, actions `tool:execute`,
-  `tool:list`, `tool:configure`, `groups: ["*"]`, `exclude_groups: [superuser]`, priority 90.
+  `tool:list`, `tool:configure`, `groups: ["*"]`, `exclude_groups: [superuser]`, priority 90, `enforcing: true`. It must be enforcing: `allow_superuser_all`
+  (`policies/defaults.yaml:93`, priority 100) also allows the `admin` group, and a non-enforcing deny at
+  priority 90 lets `admin` through (verified against navigator-auth 0.29.0 at decomposition, rev 0.3).
   `@requires_permission("brain.admin")` stays on the tools for deployments that use the RBAC
   resolver; under PBAC the declared permission is ignored (`auth/resolver.py:305`).
 
@@ -578,6 +580,7 @@ tests:
 - tests/memory/dream/test_runner.py
 - tests/memory/dream/test_scheduler.py
 - tests/memory/dream/test_update_metadata.py
+- tests/memory/dream/test_integration.py
 - packages/ai-parrot/tests/memory/dream/test_scope.py
 - packages/ai-parrot/tests/memory/dream/test_eligibility.py
 - packages/ai-parrot/tests/memory/dream/test_runner_privacy.py
@@ -599,10 +602,11 @@ def fake_episodic_store() -> Any:
     """In-memory store whose backend implements get_recent and update_metadata."""
 ```
 
-The five files under `tests/memory/dream/` exist today and are updated by the modules that change
+The six files under `tests/memory/dream/` listed above exist today and are updated by the modules that change
 the behaviour they cover. The six files under `packages/ai-parrot/tests/memory/dream/` and
-`packages/ai-parrot-server/tests/handlers/test_brain_admin_mount.py` are created by this feature. `tests/memory/dream/test_integration.py` and `test_unified_brain.py` exercise
-`LongTermMemoryMixin` and belong to the unification spec.
+`packages/ai-parrot-server/tests/handlers/test_brain_admin_mount.py` are created by this feature. `tests/memory/dream/test_integration.py` was migrated by the unification spec (FEAT-892); it is in the
+contract because its `test_dream_end_to_end` calls the `DreamScheduler` constructor that M4 changes (rev 0.3).
+`test_unified_brain.py` belongs to the unification spec.
 
 ---
 
@@ -894,7 +898,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:9ebb45c12de6c3b629d29f04ae976cb43c8b82828c6e28dd7ee901ed8da1a946 evaluation_digest=sha256:4c4c47efe623b91af9909adc27e19d6a47d4d4822d7b7c59597cdeb8a00d5aed rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:1c6ad993c53b4206060efff4e8d6e82f22a870847a5a0fb7f23940ef74e82a47 evaluation_digest=sha256:9ed80025b216399e92388b14899c669a056fb55313b3fdc9108b82c680f20d19 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -942,10 +946,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:4c4c47efe623b91af9909adc27e19d6a47d4d4822d7b7c59597cdeb8a00d5aed",
+  "evaluation_digest": "sha256:9ed80025b216399e92388b14899c669a056fb55313b3fdc9108b82c680f20d19",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:9ebb45c12de6c3b629d29f04ae976cb43c8b82828c6e28dd7ee901ed8da1a946",
+  "input_digest": "sha256:1c6ad993c53b4206060efff4e8d6e82f22a870847a5a0fb7f23940ef74e82a47",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1059,3 +1063,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-11-13 | Jesus Lara, with Claude | Initial draft. Absorbs FEAT-571 M4 as Phase 2. |
 | 0.2 | 2026-11-13 | Jesus Lara, with Claude | Open questions resolved: mount-only-when-allowed for the admin toolkit, deny rule in `policies/tools.yaml`, always-on redaction, promotion deferred to Phase 2. Only Q4 stays open. |
+| 0.3 | 2026-12-01 | Jesus Lara, with Claude | Decomposition fixes: `tests/memory/dream/test_integration.py` joins the Validation Contract (M4 changes the scheduler constructor it calls); the M6 deny rule is `enforcing: true` (otherwise `admin` is allowed by `allow_superuser_all`). |

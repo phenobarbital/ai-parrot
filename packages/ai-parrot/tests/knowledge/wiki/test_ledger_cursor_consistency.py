@@ -11,6 +11,7 @@ import pytest
 from parrot.knowledge.wiki.ledger.events import LedgerEvent
 from parrot.knowledge.wiki.ledger.index import LedgerIndex
 from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid, LedgerStore
 from parrot.knowledge.wiki.store import SQLitePragmaPolicy
 
@@ -153,3 +154,66 @@ async def test_invalid_cursor_rebuild_converges(store: LedgerStore, tmp_path: Pa
     assert await index.sync() == 2
     assert await index.sync() == 0
     assert await store.read_cursor() == (second_offset, second_event.event_id)
+
+
+async def _service_with_partial_cursor(tmp_path: Path) -> LedgerService:
+    """Open one issue in a temporary ledger, then keep only ``cursor_offset`` in ``ledger_state``."""
+    service = LedgerService.from_dir(
+        tmp_path / ".parrot" / "ledger", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1)
+    )
+    await service.open_issue(
+        "Audit coverage", "Disposable test state.", discovered_from="test:TASK-5799", actor="agent:test"
+    )
+    async with service.store.ledger_transaction("test.partial_cursor") as conn:
+        await conn.execute("DELETE FROM ledger_state WHERE key = 'last_event_id'")
+    with pytest.raises(LedgerCursorInvalid):
+        await service.store.read_cursor()
+    return service
+
+
+@pytest.mark.asyncio
+async def test_audit_reports_partial_cursor(tmp_path: Path) -> None:
+    """Only cursor_offset in ledger_state: audit reports the invalid cursor and never raises (issue:9e0be4e742b2)."""
+    service = await _service_with_partial_cursor(tmp_path)
+
+    audit = await service.audit()
+
+    assert audit["cursor_valid"] is False
+    assert "incomplete" in audit["cursor_error"]
+    assert audit["cursor_offset"] == 0
+    assert audit["total_events"] == 1
+    assert audit["cursor_lag_events"] == audit["total_events"]
+
+
+@pytest.mark.asyncio
+async def test_audit_reports_valid_cursor(tmp_path: Path) -> None:
+    """A synced ledger reports a valid cursor with no error and no lag."""
+    service = LedgerService.from_dir(
+        tmp_path / ".parrot" / "ledger", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1)
+    )
+    await service.open_issue(
+        "Audit coverage", "Disposable test state.", discovered_from="test:TASK-5799", actor="agent:test"
+    )
+
+    audit = await service.audit()
+
+    assert audit["cursor_valid"] is True
+    assert audit["cursor_error"] is None
+    assert audit["cursor_lag_events"] == 0
+
+
+def test_ledger_audit_cli_prints_invalid_cursor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ledger audit` on a partial cursor exits 0 and prints the INVALID line instead of a traceback."""
+    from click.testing import CliRunner
+
+    from parrot.knowledge.wiki import cli as wiki_cli
+
+    service = asyncio.run(_service_with_partial_cursor(tmp_path))
+    monkeypatch.setattr("parrot.knowledge.wiki.remote_cli.remote_or_none", lambda path_=None: (None, None, None))
+    monkeypatch.setattr(wiki_cli.LedgerService, "from_root", classmethod(lambda cls, root=None: service))
+
+    result = CliRunner().invoke(wiki_cli.ledger, ["audit"])
+
+    assert result.exit_code == 0, result.output
+    assert "Cursor: INVALID (Persisted ledger cursor is incomplete.)" in result.output
+    assert "Cursor lag: 1 events" in result.output

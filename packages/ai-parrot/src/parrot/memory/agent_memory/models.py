@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import quote, unquote
@@ -10,6 +11,22 @@ from urllib.parse import quote, unquote
 from pydantic import BaseModel, ConfigDict, Field
 
 CHAT_STORAGE_REF_PREFIX = "chatstorage/v1/"
+EVENT_REF_PREFIX = "event:"
+
+
+def response_episode_id(event_id: str) -> str:
+    """Derive the episode ID a response event is recorded under (spec F3).
+
+    It is a pure function of the event ID, so a retried turn is written once, and an ``event:<id>``
+    evidence reference of an extracted fact names the episode of the turn it came from.
+
+    Args:
+        event_id: The response event's retry-stable ID.
+
+    Returns:
+        The episode ID, a UUID string.
+    """
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:response-episode:{event_id}"))
 
 
 class AgentMemoryConfig(BaseModel):

@@ -285,7 +285,7 @@ async def op_query(store: BaseWikiStore, params: WikiQueryInput, **context: Any)
     Args:
         store: The wiki store (possibly federated).
         params: Validated query arguments.
-        **context: Unused; accepted for a uniform operation signature.
+        **context: Uniform operation context; ``glossary_dir`` enables a definitions preamble.
 
     Returns:
         An :class:`OperationResult` whose ``text`` is the packed result text, or the
@@ -302,8 +302,17 @@ async def op_query(store: BaseWikiStore, params: WikiQueryInput, **context: Any)
     results = await scoped.search_fts(params.question, limit=_QUERY_FETCH_LIMIT)
     if not params.include_symbols:
         results = [r for r in results if r.get("category") != "symbol"]
-    packed = pack_results(results, budget_tokens=params.budget_tokens)
-    return OperationResult(text=packed.text)
+    glossary_dir = context.get("glossary_dir")
+    preamble = ""
+    if glossary_dir is not None:
+        from parrot.knowledge.wiki.glossary.operations import glossary_preamble
+
+        preamble = await asyncio.to_thread(
+            glossary_preamble, glossary_dir, params.question, budget_tokens=params.budget_tokens
+        )
+    budget = params.budget_tokens - (estimate_tokens(preamble) if preamble else 0)
+    packed = pack_results(results, budget_tokens=max(budget, 1))
+    return OperationResult(text=f"{preamble}\n\n{packed.text}" if preamble else packed.text)
 
 
 async def op_page(store: BaseWikiStore, params: WikiPageInput, **context: Any) -> OperationResult:

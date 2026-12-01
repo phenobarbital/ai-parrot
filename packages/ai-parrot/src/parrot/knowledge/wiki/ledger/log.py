@@ -294,3 +294,42 @@ class LedgerLog:
                         line_start,
                         e,
                     )
+
+
+async def append_durably(log: LedgerLog, event: LedgerEvent) -> tuple[str, int]:
+    """Append ``event`` off-thread; drain a dispatched append and fsync before propagating cancellation.
+
+    :meth:`LedgerLog.append` is a blocking open/write/fsync sequence, so it runs in a worker thread, and
+    a thread cannot be cancelled. Without this guard a cancelled caller would see ``CancelledError``
+    while its line is still being written. Every ledger append made from async code goes through here
+    (FEAT-919): ``LedgerService.open_issue``/``acknowledge``, claim/close/unclaim via
+    ``LedgerIndex._append_durably``, and the coder feedback, review and suspension stores.
+
+    Args:
+        log: The ledger log to append to.
+        event: The event to durably append.
+
+    Returns:
+        The event id and informational byte offset returned by :meth:`LedgerLog.append`.
+
+    Raises:
+        asyncio.CancelledError: If the caller is cancelled after the append is dispatched. The append is
+            still drained before cancellation is re-raised; a failed drain is chained as its cause.
+    """
+    append_task = asyncio.create_task(asyncio.to_thread(log.append, event))
+    try:
+        return await asyncio.shield(append_task)
+    except asyncio.CancelledError as cancellation:
+        while not append_task.done():
+            try:
+                await asyncio.shield(append_task)
+            except asyncio.CancelledError:
+                continue
+            except BaseException as append_error:
+                raise cancellation from append_error
+
+        try:
+            append_task.result()
+        except BaseException as append_error:
+            raise cancellation from append_error
+        raise

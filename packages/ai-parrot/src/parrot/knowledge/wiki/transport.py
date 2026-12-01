@@ -21,6 +21,14 @@ from parrot.knowledge.wiki.decisions.operations import (
     op_spec_consequences,
     op_decisions_for_symbol,
 )
+from parrot.knowledge.wiki.glossary.operations import (
+    GLOSSARY_OPERATIONS,
+    op_glossary_add,
+    op_glossary_define,
+    op_glossary_gaps,
+    op_glossary_list,
+    op_glossary_resolve,
+)
 from parrot.knowledge.wiki.ledger.operations import (
     LedgerClaimInput,
     LedgerCloseInput,
@@ -90,6 +98,14 @@ from parrot.knowledge.wiki.structural.operations import (
     op_symbol_lookup,
 )
 from parrot.knowledge.wiki.usage_operations import USAGE_REPORT_DESCRIPTION, UsageReportInput, op_usage_report
+
+_GLOSSARY_OPS = {
+    "glossary_define": op_glossary_define,
+    "glossary_resolve": op_glossary_resolve,
+    "glossary_list": op_glossary_list,
+    "glossary_add": op_glossary_add,
+    "glossary_gaps": op_glossary_gaps,
+}
 
 
 class OperationDescriptor(BaseModel):
@@ -245,6 +261,9 @@ _SPECS: dict[str, _Spec] = {
         "Ingest (or refresh) an Obsidian vault into the wiki knowledge base: one page per note, wikilink/embed/tag edges, FTS-searchable via wiki_query. Incremental — unchanged notes are skipped unless force=true. No LLM calls.",
     ),
 }
+_SPECS.update(
+    {name: _Spec("glossary", model, description) for name, (model, description) in GLOSSARY_OPERATIONS.items()}
+)
 
 
 @dataclass
@@ -258,6 +277,7 @@ class WikiOperationContext:
         config: Effective ``WikiProjectConfig``.
         ledger_service: Ledger service, or ``None`` when no ledger is mounted.
         schema_service: Schema-plane service, or ``None`` when no plane is mounted.
+        glossary_service: Glossary-plane service, or ``None`` when no plane is mounted.
         structural_service_factory: Namespace-aware ``StructuralService`` resolver.
         decision_service_factory: Namespace-aware ``DecisionService`` resolver.
         include_bulk_tools: Whether the server-only bulk/sync operations are mounted.
@@ -271,6 +291,7 @@ class WikiOperationContext:
     config: Any
     ledger_service: Any | None = None
     schema_service: Any | None = None
+    glossary_service: Any | None = None
     structural_service_factory: Callable[[str | None], Any] | None = None
     decision_service_factory: Callable[[str | None], Any] | None = None
     include_bulk_tools: bool = False
@@ -315,11 +336,13 @@ def _operation_invoke(name: str, ctx: WikiOperationContext) -> Callable[[BaseMod
     decisions = ctx.decision_service_factory
     ledger = ctx.ledger_service
     schema = ctx.schema_service
+    glossary = ctx.glossary_service
+    glossary_dir = glossary.plane_dir if glossary is not None else None
 
     if name == "wiki_query":
 
         async def invoke(params: BaseModel) -> OperationResult:
-            return await op_query(store, params)
+            return await op_query(store, params, glossary_dir=glossary_dir)
 
     elif name == "wiki_page":
 
@@ -481,6 +504,12 @@ def _operation_invoke(name: str, ctx: WikiOperationContext) -> Callable[[BaseMod
         async def invoke(params: BaseModel) -> OperationResult:
             return await op_vault_ingest(ctx.store, params, root=ctx.root, config=ctx.config)
 
+    elif name in GLOSSARY_OPERATIONS:
+        glossary_op = _GLOSSARY_OPS[name]
+
+        async def invoke(params: BaseModel) -> OperationResult:
+            return await glossary_op(glossary, params)
+
     else:
         raise ValueError(f"Unsupported wiki operation: {name}")
     return invoke
@@ -508,6 +537,8 @@ def mounted_operation_names(ctx: WikiOperationContext) -> list[str]:
         names.append("wiki_decision_generate")
     if ctx.schema_service is not None and ctx.config.schema_plane.enabled:
         names += [name for name, spec in _SPECS.items() if spec.mount == "schema"]
+    if ctx.glossary_service is not None:
+        names += [name for name, spec in _SPECS.items() if spec.mount == "glossary"]
     if procedure_plane_available(ctx.root):
         names += [name for name, spec in _SPECS.items() if spec.mount == "procedure"]
     if ctx.vault_dir is not None:

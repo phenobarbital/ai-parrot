@@ -1,4 +1,5 @@
 """FEAT-880: DatasetManager support for self-governed data sources."""
+
 from __future__ import annotations
 
 import pandas as pd
@@ -339,13 +340,15 @@ async def test_manager_accessors_hide_other_subjects_frames() -> None:
     source = _OwnerColumnSource(owner="a")
     dm.add_source(source)
     await dm.materialize("governed")
-    assert "governed" in dm.get_active_dataframes()
-    assert "secret_a" in dm._generate_dataframe_guide()
+    assert "governed" not in dm.get_active_dataframes()
+    assert "governed" not in await dm.get_active_dataframes_lazy()
+    assert "secret_a" not in dm._generate_dataframe_guide()
     source.owner = "b"
     assert "governed" not in dm.get_active_dataframes()
     result = await dm.get_dataframe("governed")
     assert result["loaded"] is False
     assert "secret_a" not in dm._generate_dataframe_guide()
+    assert "secret_a" not in dm.get_guide()
 
 
 @pytest.mark.asyncio
@@ -358,10 +361,10 @@ async def test_pandas_sync_has_no_foreign_governed_frame() -> None:
     tool = PythonPandasTool(dataset_manager=dm)
     await dm.materialize("governed")
     tool.sync_from_manager()
-    assert "governed" in tool.dataframes
-    assert "secret_a" in tool.df_locals["governed"].columns
+    assert "governed" not in tool.dataframes
+    assert "governed" not in tool.df_locals
     source.owner = "b"
-    tool.sync_from_manager()
+    # No sync after switching subjects: the prior fetch must never have bound it.
     assert "governed" not in tool.dataframes
     for value in tool.df_locals.values():
         if isinstance(value, pd.DataFrame):
@@ -369,3 +372,67 @@ async def test_pandas_sync_has_no_foreign_governed_frame() -> None:
     for value in list(tool.locals.values()) + list(tool.globals.values()):
         if isinstance(value, pd.DataFrame):
             assert "secret_a" not in value.columns
+
+
+@pytest.mark.asyncio
+async def test_governed_fetch_preserves_ordinary_repl_bindings_and_static_guide() -> None:
+    """A shared manager keeps ordinary frames but never binds either subject's data."""
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    dm = DatasetManager(generate_guide=True)
+    source = _OwnerColumnSource(owner="a")
+    dm.add_source(source)
+    ordinary = pd.DataFrame({"public_column": [1, 2]})
+    dm.add_dataframe("plain", ordinary)
+    tool = PythonPandasTool(dataset_manager=dm)
+    # Construction must preserve stable aliases even when the first entry is
+    # excluded from REPL exports. A later sync would hide a constructor defect.
+    alias_map = dm._get_alias_map()
+    for namespace in (tool.df_locals, tool.locals, tool.globals):
+        assert namespace[alias_map["plain"]] is ordinary
+        assert alias_map["governed"] not in namespace
+    dm.set_on_change(tool.sync_from_manager)
+
+    for owner in ("a", "b"):
+        source.owner = owner
+        response = await dm.fetch_dataset("governed")
+        assert response["data"] == [{f"secret_{owner}": len(source.calls)}]
+        assert response["python_variable"] is None
+        assert response["python_alias"] is None
+        assert "conditions" in response["usage_hint"]
+        assert set(dm.get_active_dataframes()) == {"plain"}
+        assert set(await dm.get_active_dataframes_lazy()) == {"plain"}
+
+        # An ordinary fetch triggers synchronization of the whole active set.
+        plain_response = await dm.fetch_dataset("plain")
+        assert plain_response["python_variable"] == "plain"
+        for namespace in (tool.dataframes, tool.df_locals, tool.locals, tool.globals):
+            assert "governed" not in namespace
+            assert namespace["plain"] is ordinary
+            for value in namespace.values():
+                if isinstance(value, pd.DataFrame):
+                    assert not any(str(column).startswith("secret_") for column in value.columns)
+
+        cached_guide = dm.get_guide()
+        source.owner = "another-subject"
+        for guide in (cached_guide, dm.get_guide(), dm._generate_dataframe_guide()):
+            assert "secret_" not in guide
+            assert "public_column" in guide
+            assert "[GOVERNED]" in guide
+            assert "governed.shape" not in guide
+
+
+@pytest.mark.asyncio
+async def test_large_governed_result_never_promises_repl_export() -> None:
+    """Incomplete semantic results direct aggregation back through the governed source."""
+    dm = DatasetManager(generate_guide=True)
+    dm.add_source(_SemanticSource(rows=600, truncated=True))
+    result = await dm.fetch_dataset("governed", conditions={"metrics": ["revenue"]})
+    assert result["python_variable"] is result["python_alias"] is None
+    assert result["semantic"]["truncated"] is True
+    assert result["complete"] is False
+    assert "conditions" in result["note"]
+    assert "loaded in memory as" not in result["note"]
+    assert "fetch_dataset conditions" in result["action_required"]
+    assert "set data_variable=" not in result["action_required"]
+    assert "revenue" not in dm.get_guide()

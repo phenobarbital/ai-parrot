@@ -1091,6 +1091,67 @@ class TestStoreIntegration:
         assert ep.error_type == "connection"
 
     @pytest.mark.asyncio
+    async def test_store_tool_episode_redacts_text(
+        self,
+        episodic_store: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """issue:80222ad2ca22: redacted episodes keep no result or raw error text."""
+        ep = await episodic_store.record_tool_episode(
+            namespace=sample_namespace,
+            tool_name="lookup_user",
+            tool_args={},
+            tool_result=ToolResult(
+                success=False,
+                status="error",
+                result="record of jane@example.com",
+                error="validation failed for jane@example.com",
+            ),
+            redact_text=True,
+        )
+
+        assert ep.error_message == "tool error (validation)"
+        assert ep.error_type == "validation"
+        assert ep.outcome_details is None
+        assert ep.metadata["text_redacted"] is True
+        assert "jane" not in ep.model_dump_json()
+
+    @pytest.mark.asyncio
+    async def test_store_tool_episode_redaction_keeps_the_exception_class(
+        self,
+        episodic_store: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """The exception class survives redaction while its raw message does not."""
+        ep = await episodic_store.record_tool_episode(
+            namespace=sample_namespace,
+            tool_name="charge_card",
+            tool_args={},
+            tool_result=ToolResult(
+                success=False,
+                status="error",
+                result=None,
+                error="TimeoutError: gateway timed out for 4111-1111",
+            ),
+            redact_text=True,
+            error_class="TimeoutError",
+        )
+
+        assert ep.error_message == "TimeoutError (timeout)"
+        assert "4111" not in ep.model_dump_json()
+
+        unclassified = await episodic_store.record_tool_episode(
+            namespace=sample_namespace,
+            tool_name="lookup_key",
+            tool_args={},
+            tool_result=ToolResult(success=False, status="error", result=None, error="missing secret key"),
+            redact_text=True,
+            error_class="KeyError",
+        )
+
+        assert unclassified.error_message == "KeyError"
+
+    @pytest.mark.asyncio
     async def test_store_namespace_isolation(
         self,
         episodic_store: EpisodicMemoryStore,
