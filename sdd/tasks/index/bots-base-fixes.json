@@ -1,0 +1,93 @@
+{
+  "feature": "bots-base-fixes",
+  "feature_id": "FEAT-921",
+  "spec": "sdd/specs/bots-base-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T03:00:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/unit/bots/test_pandasagent_early_return_persist.py",
+          "packages/ai-parrot/tests/unit/bots/test_finalize_persist_turn.py",
+          "packages/ai-parrot/tests/unit/bots/test_pandasagent_output_guardrails.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_lifecycle.py",
+          "packages/ai-parrot/tests/tools/working_memory/task_memory/test_bot_task_context.py",
+          "packages/ai-parrot/tests/memory/episodic/backends/test_redis_vector.py",
+          "packages/ai-parrot/tests/memory/episodic/backends/test_redis_vector_live.py",
+          "packages/ai-parrot/tests/memory/dynamics/test_backend_scope.py",
+          "packages/ai-parrot/tests/memory/dynamics/test_feedback.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_feedback.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f8e17661c1c9d3690dfc74bec06cda4258041275b6be0456564317a0df106f15"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5803",
+      "slug": "pandas-finalize-every-return",
+      "title": "PandasAgent persists every ask() return; single-writer test on the FEAT-886 layout; shielded memory completion",
+      "priority": "high",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "touches bots/data.py and bots/base.py",
+      "discovered_from": "issue:8c0bd89928bc, issue:d55f57be4ae6, issue:f36630fccd91",
+      "file": "sdd/tasks/active/TASK-5803-pandas-finalize-every-return.md",
+      "feature_id": "FEAT-921",
+      "feature": "bots-base-fixes",
+      "spec": "sdd/specs/bots-base-fixes.spec.md",
+      "status": "pending",
+      "effort": "M",
+      "assigned_to": "claude-code:sdd-fix"
+    },
+    {
+      "id": "TASK-5804",
+      "slug": "redis-unset-dimensions",
+      "title": "RedisVectorBackend matches unset dimensions (INDEXEMPTY + migration) and stores atomically",
+      "priority": "medium",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "redis_vector.py only; exclusive feature semantics",
+      "discovered_from": "issue:ccf7419d7d6c, issue:f36630fccd91",
+      "file": "sdd/tasks/active/TASK-5804-redis-unset-dimensions.md",
+      "feature_id": "FEAT-921",
+      "feature": "bots-base-fixes",
+      "spec": "sdd/specs/bots-base-fixes.spec.md",
+      "status": "pending",
+      "effort": "M",
+      "assigned_to": "claude-code:sdd-fix"
+    },
+    {
+      "id": "TASK-5805",
+      "slug": "feedback-hygiene",
+      "title": "Feedback import uses UTC and public accessors; max_age_days warns only on explicit use, at the caller",
+      "priority": "low",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "feedback/coder_feedback/engine/models/store; exclusive feature semantics",
+      "discovered_from": "issue:f36630fccd91",
+      "file": "sdd/tasks/active/TASK-5805-feedback-hygiene.md",
+      "feature_id": "FEAT-921",
+      "feature": "bots-base-fixes",
+      "spec": "sdd/specs/bots-base-fixes.spec.md",
+      "status": "pending",
+      "effort": "S",
+      "assigned_to": "claude-code:sdd-fix"
+    }
+  ]
+}
