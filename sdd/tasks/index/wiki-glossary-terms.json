@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-01T02:10:05.790037+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-01T13:20:51+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -70,16 +70,17 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: creates parrot/utils/tenancy.py and edits parrot/skills/{tenancy,mixin}.py, which no other task touches.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5779-request-tenant-resolver.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T02:58:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5779-request-tenant-resolver.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5780",
@@ -88,7 +89,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -97,9 +98,10 @@
       "parallel": true,
       "parallelism_notes": "Imports normalize_text from TASK-5781 (glossary/matcher.py) for term_id_for.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5780-glossary-models.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T03:08:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5780-glossary-models.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5781",
@@ -108,16 +110,17 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: stdlib-only glossary/matcher.py; consumes only the bank dict shape fixed in spec §2.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5781-glossary-matcher.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T02:58:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5781-glossary-matcher.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5782",
@@ -126,7 +129,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -135,9 +138,10 @@
       "parallel": true,
       "parallelism_notes": "bank.merge_banks imports normalize_text from TASK-5781 (glossary/matcher.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5782-glossary-locations-bank.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T03:08:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5782-glossary-locations-bank.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5783",
@@ -146,7 +150,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -156,9 +160,10 @@
       "parallel": true,
       "parallelism_notes": "Imports GlossaryTerm/term_to_page/page_to_term from TASK-5780 (models.py); write_bank, DB_NAME and WikiProjectConfig.glossary_path from TASK-5782 (bank.py, locations.py, project.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5783-glossary-plane-service.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T03:22:19+00:00",
+      "file": "sdd/tasks/completed/TASK-5783-glossary-plane-service.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5784",
@@ -167,7 +172,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -177,9 +182,10 @@
       "parallel": true,
       "parallelism_notes": "Wraps GlossaryMatcher from TASK-5781; uses load_bank/merge_banks/BANK_NAME from TASK-5782 (bank.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5784-glossary-view-render.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T03:22:19+00:00",
+      "file": "sdd/tasks/completed/TASK-5784-glossary-view-render.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5785",
@@ -188,7 +194,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -197,9 +203,10 @@
       "parallel": true,
       "parallelism_notes": "Adds methods to GlossaryService and uses GlossaryStore.glossary_transaction from TASK-5783 (service.py is the same file, so serialized).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5785-glossary-gap-queue.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T03:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5785-glossary-gap-queue.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5786",
@@ -208,7 +215,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -217,9 +224,10 @@
       "parallel": true,
       "parallelism_notes": "Calls GlossaryService.add_term/list_term_sources/remove_term from TASK-5783 (glossary/service.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5786-glossary-markdown-sync.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T03:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5786-glossary-markdown-sync.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5787",
@@ -228,7 +236,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -239,9 +247,10 @@
       "parallel": true,
       "parallelism_notes": "Uses GlossaryView/render_glossary_block from TASK-5784, GlossaryService.list_gaps from TASK-5785 and write_through from TASK-5786.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5787-glossary-operations.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T12:03:39+00:00",
+      "file": "sdd/tasks/completed/TASK-5787-glossary-operations.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5788",
@@ -250,7 +259,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -259,9 +268,10 @@
       "parallel": true,
       "parallelism_notes": "Imports GLOSSARY_OPERATIONS, op_glossary_* and glossary_preamble from TASK-5787 (glossary/operations.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5788-glossary-wiki-mount.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T13:07:13+00:00",
+      "file": "sdd/tasks/completed/TASK-5788-glossary-wiki-mount.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5789",
@@ -270,7 +280,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -279,9 +289,10 @@
       "parallel": true,
       "parallelism_notes": "Reads WikiOperationContext.glossary_service added by TASK-5788 and edits mcp_server.py after it (same file).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5789-glossary-framework-tools.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T13:16:16+00:00",
+      "file": "sdd/tasks/completed/TASK-5789-glossary-framework-tools.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5790",
@@ -290,7 +301,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -301,9 +312,10 @@
       "parallel": true,
       "parallelism_notes": "Imports GlossaryMatcher (TASK-5781), find_repo_plane_dir/load_bank (TASK-5782) and render_glossary_block (TASK-5784).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5790-glossary-prompt-hook.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T03:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5790-glossary-prompt-hook.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5791",
@@ -312,7 +324,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -323,9 +335,10 @@
       "parallel": true,
       "parallelism_notes": "Edits wiki cli.py and golden/cli_surface.json after TASK-5790 (same files); uses GlossaryView from TASK-5784 and write_through/term_file_name from TASK-5786.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5791-glossary-cli-terms.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T12:03:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5791-glossary-cli-terms.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5792",
@@ -334,7 +347,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -344,9 +357,10 @@
       "parallel": true,
       "parallelism_notes": "Extends glossary/cli.py, test_glossary_cli.py and the CLI golden left by TASK-5791 (same files); calls GlossaryService gap methods from TASK-5785.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5792-glossary-cli-io-gaps.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T12:46:19+00:00",
+      "file": "sdd/tasks/completed/TASK-5792-glossary-cli-io-gaps.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5793",
@@ -355,7 +369,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -365,9 +379,10 @@
       "parallel": true,
       "parallelism_notes": "Edits wiki cli.py after TASK-5791 (same file); imports glossary_preamble from TASK-5787 (sync_from_source from TASK-5786 is reached through it).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5793-glossary-query-build.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T12:21:06+00:00",
+      "file": "sdd/tasks/completed/TASK-5793-glossary-query-build.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5794",
@@ -376,7 +391,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -385,9 +400,10 @@
       "parallel": true,
       "parallelism_notes": "Test asserts assets.GLOSSARY_HOOK_SUBCOMMAND == HOOK_SUBCOMMAND from TASK-5790 (glossary/hook.py), the command it installs.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5794-glossary-install-claude.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T12:03:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5794-glossary-install-claude.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5795",
@@ -396,7 +412,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -405,9 +421,10 @@
       "parallel": true,
       "parallelism_notes": "Test imports HOOK_SUBCOMMAND from TASK-5790 (glossary/hook.py) to check the installed command.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5795-glossary-install-codex-agy.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T12:03:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5795-glossary-install-codex-agy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5796",
@@ -416,7 +433,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -428,9 +445,10 @@
       "parallel": true,
       "parallelism_notes": "Imports resolve_request_tenant (TASK-5779), GlossaryBudget (TASK-5780), layer_dirs (TASK-5782) and GlossaryView (TASK-5784).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5796-glossary-bot-mixin.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T11:45:44+00:00",
+      "file": "sdd/tasks/completed/TASK-5796-glossary-bot-mixin.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5797",
@@ -439,7 +457,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -449,9 +467,10 @@
       "parallel": true,
       "parallelism_notes": "Extends bots/mixins/glossary.py from TASK-5796 (same file); uses jargon_candidates and GlossaryService.record_gaps from TASK-5785.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5797-glossary-toolkit-gaps.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T12:21:06+00:00",
+      "file": "sdd/tasks/completed/TASK-5797-glossary-toolkit-gaps.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5798",
@@ -460,7 +479,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -474,9 +493,95 @@
       "parallel": true,
       "parallelism_notes": "Documents the symbols and commands of the leaf tasks TASK-5789, TASK-5792, TASK-5793, TASK-5794, TASK-5795 and TASK-5797 (every other task is upstream of them).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5798-glossary-docs.md"
+      "started_at": "2026-12-01T02:28:29+00:00",
+      "completed_at": "2026-12-01T13:20:51+00:00",
+      "file": "sdd/tasks/completed/TASK-5798-glossary-docs.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5829",
+      "slug": "glossary-hand-named-term-files",
+      "title": "Glossary write-through and remove honour a hand-named term file",
+      "feature_id": "FEAT-917",
+      "feature": "wiki-glossary-terms",
+      "spec": "sdd/specs/wiki-glossary-terms.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5791",
+        "TASK-5786"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Review-fix task filed by /sdd-fix; edits glossary/cli.py, markdown.py and operations.py.",
+      "assigned_to": "claude",
+      "started_at": "2026-12-01T14:45:27+00:00",
+      "completed_at": "2026-12-01T14:45:42+00:00",
+      "file": "sdd/tasks/completed/TASK-5829-glossary-hand-named-term-files.md",
+      "discovered_from": "issue:842a1cded1b5",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5828",
+      "slug": "glossary-markdown-fixes",
+      "title": "Glossary term files round-trip losslessly; accent-only names collide; last-file deletion syncs",
+      "feature_id": "FEAT-917",
+      "feature": "wiki-glossary-terms",
+      "spec": "sdd/specs/wiki-glossary-terms.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5786",
+        "TASK-5787",
+        "TASK-5793",
+        "TASK-5798"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Review follow-up (issue:41a71fff5fa7, issue:a7889a40ab23); edits files of TASK-5780/5783/5784/5786/5787/5793/5798.",
+      "assigned_to": null,
+      "started_at": "2026-12-01T14:47:52+00:00",
+      "completed_at": "2026-12-01T14:49:05+00:00",
+      "file": "sdd/tasks/completed/TASK-5828-glossary-markdown-fixes.md",
+      "discovered_from": [
+        "issue:41a71fff5fa7",
+        "issue:a7889a40ab23"
+      ],
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5830",
+      "slug": "glossary-service-fixes",
+      "title": "Fast, serialized glossary writes; repository-plane writes from the main checkout only",
+      "feature_id": "FEAT-917",
+      "feature": "wiki-glossary-terms",
+      "spec": "sdd/specs/wiki-glossary-terms.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5783",
+        "TASK-5785",
+        "TASK-5786",
+        "TASK-5791",
+        "TASK-5793",
+        "TASK-5828",
+        "TASK-5829"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Review follow-up (issue:2c84cdc1fd63, issue:93cc373810a4, issue:59cf4e2e9cc5, issue:828ab6a0be83, issue:bf0e13458cea); edits files of TASK-5783/5785/5786/5791/5793/5828/5829.",
+      "assigned_to": null,
+      "started_at": "2026-12-01T15:00:04+00:00",
+      "completed_at": "2026-12-01T15:00:12+00:00",
+      "file": "sdd/tasks/completed/TASK-5830-glossary-service-fixes.md",
+      "discovered_from": [
+        "issue:2c84cdc1fd63",
+        "issue:93cc373810a4",
+        "issue:59cf4e2e9cc5",
+        "issue:828ab6a0be83",
+        "issue:bf0e13458cea"
+      ],
+      "verification": "verified"
     }
   ]
 }

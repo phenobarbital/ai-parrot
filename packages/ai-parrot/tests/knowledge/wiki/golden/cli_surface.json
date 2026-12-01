@@ -219,6 +219,141 @@
       "--path"
     ]
   },
+  "wiki glossary": {
+    "arguments": [],
+    "options": []
+  },
+  "wiki glossary add": {
+    "arguments": [
+      "name"
+    ],
+    "options": [
+      "--alias",
+      "--body-file",
+      "--case-sensitive",
+      "--definition",
+      "--dir",
+      "--language",
+      "--sense"
+    ]
+  },
+  "wiki glossary deprecate": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--dir",
+      "--replaced-by"
+    ]
+  },
+  "wiki glossary edit": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--add-alias",
+      "--body-file",
+      "--definition",
+      "--dir",
+      "--remove-alias"
+    ]
+  },
+  "wiki glossary export": {
+    "arguments": [
+      "target"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary gaps": {
+    "arguments": [],
+    "options": []
+  },
+  "wiki glossary gaps dismiss": {
+    "arguments": [
+      "token"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary gaps list": {
+    "arguments": [],
+    "options": [
+      "--dir",
+      "--json",
+      "--limit"
+    ]
+  },
+  "wiki glossary gaps promote": {
+    "arguments": [
+      "token"
+    ],
+    "options": [
+      "--definition",
+      "--dir",
+      "--name"
+    ]
+  },
+  "wiki glossary gaps purge": {
+    "arguments": [],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary import": {
+    "arguments": [
+      "path"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary list": {
+    "arguments": [],
+    "options": [
+      "--dir",
+      "--json",
+      "--status"
+    ]
+  },
+  "wiki glossary rebuild-bank": {
+    "arguments": [],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary remove": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary resolve": {
+    "arguments": [
+      "text"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary show": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary-hook": {
+    "arguments": [],
+    "options": [
+      "--host"
+    ]
+  },
   "wiki google": {
     "arguments": [
       "action"
@@ -332,6 +467,7 @@
     ],
     "options": [
       "--actor",
+      "--force",
       "--reason",
       "--resolved-by"
     ]
@@ -484,6 +620,7 @@
     ],
     "options": [
       "--actor",
+      "--force",
       "--reason"
     ]
   },
@@ -538,6 +675,10 @@
       "--path",
       "--store"
     ]
+  },
+  "wiki memory": {
+    "arguments": [],
+    "options": []
   },
   "wiki note": {
     "arguments": [
@@ -869,6 +1010,19 @@
       "--path",
       "--quiet",
       "-q"
+    ]
+  },
+  "wiki usage": {
+    "arguments": [],
+    "options": []
+  },
+  "wiki usage report": {
+    "arguments": [],
+    "options": [
+      "--by",
+      "--feat",
+      "--format",
+      "--root"
     ]
   }
 }

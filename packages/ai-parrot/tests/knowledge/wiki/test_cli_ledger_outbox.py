@@ -287,3 +287,23 @@ def test_prepare_programmer_error_propagates(tmp_path: Path) -> None:
 
     assert result.exit_code != 2
     assert isinstance(result.exception, RuntimeError)
+
+
+def test_delivery_report_labels_skipped_ids_as_events(capsys: pytest.CaptureFixture[str]) -> None:
+    """issue:bf0e13458cea — skipped ids are redundant closes and unclaims, so they are not called closes."""
+    from parrot.knowledge.wiki.cli import _emit_delivery_reports
+
+    report = LedgerDeliveryReport(
+        status="delivered",
+        batch_id="123e4567-e89b-42d3-a456-426614174000",
+        attempts=1,
+        remote_head=None,
+        commit_sha=None,
+        added=0,
+        remaining=0,
+        skipped=["close-event", "unclaim-event"],
+    )
+    _emit_delivery_reports([report], False, ".")
+    output = capsys.readouterr().out
+    assert "skipped redundant event(s): close-event, unclaim-event" in output
+    assert "redundant close(s)" not in output

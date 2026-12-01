@@ -1890,6 +1890,31 @@ def build(
         # FEAT-578: refresh the ADR decision plane LAST — after ordinary
         # ingestion, export/graph generation and deletion handling above.
         _run(_refresh_adr_plane(_open_store(root, config), root, config))
+
+        # FEAT-917: mirror the tracked glossary term files into the repository plane. The plane is the main
+        # checkout's, so only a build there syncs it: a worktree's files would remove the main checkout's terms.
+        glossary_source = root / config.glossary_source
+        # Git drops the emptied directory once the last term file is deleted, so a missing source still syncs
+        # (and removes file-backed terms) when a plane exists; a repository that never had one is left alone.
+        sync_glossary = glossary_source.is_dir() or config.glossary_path(root).is_dir()
+        if sync_glossary and _glossary_in_linked_worktree(root):
+            if not quiet:
+                click.echo(f"Glossary sync skipped: {config.glossary_source} syncs from the main checkout only.")
+        elif sync_glossary:
+            try:
+                from parrot.knowledge.wiki.glossary.markdown import sync_from_source
+                from parrot.knowledge.wiki.glossary.service import GlossaryService
+
+                upserted, removed, errors = _run(sync_from_source(GlossaryService.from_root(root), glossary_source))
+                if not quiet and (upserted or removed or errors):
+                    click.echo(
+                        f"Glossary: {upserted} term(s) updated, {removed} removed from {config.glossary_source}."
+                    )
+                for error in errors:
+                    click.echo(f"  - {error}", err=True)
+            except Exception as exc:  # noqa: BLE001 — the glossary must never fail a build
+                click.echo(f"Glossary sync skipped: {exc}", err=True)
+
         push_files = [f.rel_path for f in getattr(scan, "files", [])]
 
     _push_after_local(root, config, push_files, (), no_push)
@@ -2219,6 +2244,20 @@ def query(
         click.echo(json.dumps(rows, indent=2, default=str))
         _echo_skips(store, err=True)
         return
+
+    # FEAT-917: glossary definitions for terms in the question, before the ranked pages.
+    preamble = ""
+    if not as_table and store_opt is None:
+        from parrot.knowledge.wiki.glossary.bank import find_repo_plane_dir
+        from parrot.knowledge.wiki.glossary.operations import glossary_preamble
+        from parrot.knowledge.wiki.glossary.render import estimate_tokens as _glossary_tokens
+
+        start = Path(path_) if path_ else Path.cwd()
+        preamble = glossary_preamble(find_repo_plane_dir(start), question, budget_tokens=budget)
+        if preamble:
+            click.echo(f"{preamble}\n")
+            budget = max(budget - _glossary_tokens(preamble), 1)
+
     if not rows:
         click.echo(
             f"No wiki results for {question!r}. The wiki may be stale — "
@@ -2737,6 +2776,14 @@ wiki.add_command(
         import_path="parrot.knowledge.wiki.decisions.spec_cli",
         attr="decisions",
         help="Publish approved decision batches into the decision plane.",
+    )
+)
+wiki.add_command(
+    LazyGroup(
+        name="glossary",
+        import_path="parrot.knowledge.wiki.glossary.cli",
+        attr="glossary",
+        help="Manage the glossary of internal terms.",
     )
 )
 
@@ -3831,7 +3878,8 @@ def _emit_delivery_reports(reports: list[LedgerDeliveryReport], json_output: boo
         for conflict in report.conflicts:
             click.echo(f"  conflict: {conflict.event_id} on {conflict.subject} ({conflict.reason})")
         if report.skipped:
-            click.echo(f"  skipped redundant close(s): {', '.join(report.skipped)}")
+            # report.skipped holds every event set aside: redundant closes and redundant unclaims.
+            click.echo(f"  skipped redundant event(s): {', '.join(report.skipped)}")
         if report.recovery_path:
             click.echo(f"  recovery path: {report.recovery_path}")
         if _OUTBOX_EXIT[report.status] != 0:
@@ -4214,6 +4262,13 @@ def _refuse_in_linked_worktree(root: Path) -> None:
     """Refuse schema-plane writes from a linked worktree."""
     if is_linked_worktree(root / ".git"):
         raise click.UsageError("wikitoolkit schema write verbs must run from the main checkout, not a linked worktree.")
+
+
+def _glossary_in_linked_worktree(root: Path) -> bool:
+    """Whether ``root`` lies in a linked worktree, where ``build`` leaves the shared glossary plane alone."""
+    from parrot.knowledge.wiki.glossary.service import in_linked_worktree
+
+    return in_linked_worktree(root.resolve())
 
 
 def _schema_service() -> "SchemaPlaneService":
@@ -6770,6 +6825,15 @@ def claude_hook() -> None:
     from parrot.knowledge.wiki.claude_code.hook import run_pre_tool_use_hook
 
     sys.exit(run_pre_tool_use_hook())
+
+
+@wiki.command(name="glossary-hook", hidden=True)
+@click.option("--host", type=click.Choice(["claude", "codex", "agy"]), required=True, help="Coding host.")
+def glossary_hook(host: str) -> None:
+    """Coding-host prompt hook runtime: inject glossary definitions (reads stdin JSON). Always exits 0."""
+    from parrot.knowledge.wiki.glossary.hook import run_prompt_hook
+
+    sys.exit(run_prompt_hook(host))
 
 
 def main() -> None:
