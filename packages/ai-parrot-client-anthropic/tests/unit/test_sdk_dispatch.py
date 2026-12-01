@@ -8,9 +8,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from anthropic.types.messages import MessageBatchIndividualResponse
 
 from parrot.clients.anthropic import AnthropicClient
 from parrot.clients.base import BatchRequest
+from parrot.models.responses import AIMessage
 
 
 class StopBatch(Exception):
@@ -289,3 +291,115 @@ async def test_batch_ask_without_beta_uses_stable_batches(client: AnthropicClien
     )
     # One warning for the dropped request params, one for the unavailable context_1m beta.
     assert client.logger.warning.call_count == 2
+
+
+def _batch_line(custom_id: str, result: dict[str, Any]) -> MessageBatchIndividualResponse:
+    """Build one results-file line with the SDK's own batch result type."""
+    return MessageBatchIndividualResponse.model_validate({"custom_id": custom_id, "result": result})
+
+
+def _succeeded(**message: Any) -> dict[str, Any]:
+    """Return a succeeded batch result holding a minimal Message."""
+    return {
+        "type": "succeeded",
+        "message": {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Answer"}],
+            "model": "claude-opus-5",
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            **message,
+        },
+    }
+
+
+async def _iterate(items: list[MessageBatchIndividualResponse]) -> Any:
+    """Yield results the way the SDK's AsyncJSONLDecoder does."""
+    for item in items:
+        yield item
+
+
+def _bind_ended_batch(client: AnthropicClient, lines: list[MessageBatchIndividualResponse]) -> SimpleNamespace:
+    """Bind stable batches whose batch has ended and whose results are ``lines``."""
+    batches = SimpleNamespace(
+        create=AsyncMock(return_value=SimpleNamespace(id="msgbatch_1")),
+        retrieve=AsyncMock(
+            return_value=SimpleNamespace(processing_status="ended", results_url="https://results.invalid/msgbatch_1")
+        ),
+        results=AsyncMock(return_value=_iterate(lines)),
+    )
+    _bind_sdk(client, SimpleNamespace(messages=SimpleNamespace(batches=batches), beta=None))
+    return batches
+
+
+@pytest.mark.asyncio
+async def test_batch_ask_reads_sdk_batch_results(client: AnthropicClient) -> None:
+    """Succeeded lines become AIMessages; the other result types are returned as dicts."""
+    batches = _bind_ended_batch(
+        client,
+        [
+            _batch_line("request-1", _succeeded()),
+            _batch_line(
+                "request-2",
+                {"type": "errored", "error": {"type": "error", "error": {"type": "api_error", "message": "boom"}}},
+            ),
+            _batch_line("request-3", {"type": "expired"}),
+        ],
+    )
+    request = BatchRequest(custom_id="request-1", params={"model": "claude-opus-5", "messages": []})
+
+    results = await client.batch_ask([request])
+
+    batches.results.assert_awaited_once_with("msgbatch_1")
+    assert len(results) == 3
+    answer = results[0]
+    assert isinstance(answer, AIMessage)
+    assert answer.response == "Answer"
+    assert answer.model == "claude-opus-5"
+    assert answer.metadata["custom_id"] == "request-1"
+    assert "refusal" not in answer.metadata
+    assert results[1]["custom_id"] == "request-2"
+    assert results[1]["result"]["type"] == "errored"
+    assert results[2] == {"custom_id": "request-3", "result": {"type": "expired"}}
+    assert client.logger.warning.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_batch_ask_annotates_refused_batch_results(client: AnthropicClient) -> None:
+    """A refused succeeded line carries the same refusal metadata as ask()."""
+    _bind_ended_batch(
+        client,
+        [
+            _batch_line(
+                "request-1",
+                _succeeded(
+                    content=[],
+                    stop_reason="refusal",
+                    stop_details={"type": "refusal", "category": "cyber", "explanation": "declined"},
+                ),
+            )
+        ],
+    )
+    request = BatchRequest(custom_id="request-1", params={"model": "claude-opus-5", "messages": []})
+
+    (result,) = await client.batch_ask([request])
+
+    assert isinstance(result, AIMessage)
+    assert result.metadata["custom_id"] == "request-1"
+    assert result.metadata["refusal"] == {"category": "cyber", "explanation": "declined"}
+
+
+@pytest.mark.asyncio
+async def test_batch_ask_without_results_url_raises(client: AnthropicClient) -> None:
+    """An ended batch without a results file still raises the documented RuntimeError."""
+    batches = _bind_ended_batch(client, [])
+    batches.retrieve.return_value = SimpleNamespace(processing_status="ended", results_url=None)
+    request = BatchRequest(custom_id="request-1", params={"model": "claude-opus-5", "messages": []})
+
+    with pytest.raises(RuntimeError, match="No results URL"):
+        await client.batch_ask([request])
+
+    batches.results.assert_not_awaited()

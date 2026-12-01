@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 from navconfig import config
 
 # from datamodel.exceptions import ParserError  # pylint: disable=E0611 # noqa
-from datamodel.parsers.json import json_decoder  # pylint: disable=E0611 # noqa
 from ..base import AbstractClient, BatchRequest, StreamingRetryConfig
 from ...memory.render import HistoryMessage
 
@@ -1444,7 +1443,19 @@ class AnthropicClient(AbstractClient):
         yield ai_message
 
     async def batch_ask(self, requests: List[BatchRequest], context_1m: bool = False) -> List[AIMessage]:
-        """Process multiple requests in batch."""
+        """Process multiple requests through the Message Batches API.
+
+        Args:
+            requests: Batch requests, each with a ``custom_id`` and Messages params.
+            context_1m: Create the batch with the 1M-context beta flag.
+
+        Returns:
+            One item per result line, in the order the API returns them (not
+            necessarily request order). A succeeded request becomes an
+            ``AIMessage`` whose ``metadata["custom_id"]`` names its request; an
+            errored, canceled or expired request is returned as the dumped
+            ``MessageBatchIndividualResponse`` dict.
+        """
         await self._ensure_client()
 
         dropped_keys = sorted({key for req in requests for key in req.params if key in BETA_PAYLOAD_KEYS})
@@ -1492,46 +1503,33 @@ class AnthropicClient(AbstractClient):
 
             await asyncio.sleep(5)  # Wait 5 seconds before polling again
 
-        # Retrieve results
-        results_url = batch_status.results_url
-        if results_url:
-            # Note: SDK may not have direct results download, so we use session for this
-            if not self.session:
-                import aiohttp
-
-                async with aiohttp.ClientSession() as temp_session:
-                    async with temp_session.get(results_url) as response:
-                        response.raise_for_status()
-                        results_text = await response.text()
-            else:
-                async with self.session.get(results_url) as response:
-                    response.raise_for_status()
-                    results_text = await response.text()
-
-            # Parse JSONL format and convert to AIMessage
-            results = []
-            for line in results_text.strip().split("\n"):
-                if line:
-                    batch_result = json_decoder(line)
-                    # Extract the response from batch format
-                    if "response" in batch_result and "body" in batch_result["response"]:
-                        claude_response = batch_result["response"]["body"]
-
-                        # Create AIMessage from batch result
-                        ai_message = AIMessageFactory.from_claude(
-                            response=claude_response,
-                            input_text="Batch request",
-                            model=claude_response.get("model", "unknown"),
-                            turn_id=str(uuid.uuid4()),
-                        )
-                        results.append(self._annotate_response(ai_message, claude_response))
-                    else:
-                        # Fallback for unexpected format
-                        results.append(batch_result)
-
-            return results
-        else:
+        if not batch_status.results_url:
             raise RuntimeError("No results URL provided in batch status")
+
+        # The SDK downloads the results file with the client's own credentials and
+        # decodes each JSONL line as a MessageBatchIndividualResponse
+        # ({"custom_id": ..., "result": {"type": "succeeded", "message": {...}}}).
+        results = []
+        async for entry in await self.client.messages.batches.results(batch_id):
+            result = entry.result
+            if result.type == "succeeded":
+                claude_response = result.message.model_dump()
+                ai_message = AIMessageFactory.from_claude(
+                    response=claude_response,
+                    input_text="Batch request",
+                    model=claude_response.get("model") or "unknown",
+                    turn_id=str(uuid.uuid4()),
+                )
+                ai_message.metadata["custom_id"] = entry.custom_id
+                results.append(self._annotate_response(ai_message, claude_response))
+            else:
+                # Errored, canceled and expired requests carry no Message.
+                self.logger.warning(
+                    "AnthropicClient: batch request %s did not succeed (%s)", entry.custom_id, result.type
+                )
+                results.append(entry.model_dump())
+
+        return results
 
     def _encode_image_for_claude(self, image: Union[Path, bytes, "Image.Image"]) -> Dict[str, Any]:
         """Encode image for Claude's vision API."""

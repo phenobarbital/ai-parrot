@@ -225,6 +225,10 @@ async def request_with_fallbacks() -> None:
   Batches. `betas` and `fallbacks` route direct requests to `client.beta.messages`; if the SDK
   client has no beta namespace, those beta-only keys are dropped with a warning and the stable
   endpoint is used.
+- `batch_ask` reads results through the SDK's `messages.batches.results()`, in the order the API
+  returns them, which may differ from request order. Match each `AIMessage` to its request by
+  `metadata["custom_id"]`. Errored, canceled and expired requests come back as the dumped
+  `MessageBatchIndividualResponse` dict, and each one logs a warning.
 - SDK fallback blocks use `from_` in ordinary model dumps and `from` when dumped by alias. The
   client accepts both forms and records model-id strings in `metadata["refusal_fallback"]`.
 - Fable 5.2 thinking blocks must be replayed unchanged in a continuing conversation. The client
