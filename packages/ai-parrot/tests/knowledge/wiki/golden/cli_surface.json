@@ -258,6 +258,58 @@
       "--remove-alias"
     ]
   },
+  "wiki glossary export": {
+    "arguments": [
+      "target"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary gaps": {
+    "arguments": [],
+    "options": []
+  },
+  "wiki glossary gaps dismiss": {
+    "arguments": [
+      "token"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary gaps list": {
+    "arguments": [],
+    "options": [
+      "--dir",
+      "--json",
+      "--limit"
+    ]
+  },
+  "wiki glossary gaps promote": {
+    "arguments": [
+      "token"
+    ],
+    "options": [
+      "--definition",
+      "--dir",
+      "--name"
+    ]
+  },
+  "wiki glossary gaps purge": {
+    "arguments": [],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary import": {
+    "arguments": [
+      "path"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
   "wiki glossary list": {
     "arguments": [],
     "options": [

@@ -10,7 +10,13 @@ from pathlib import Path
 import click
 
 from parrot.knowledge.wiki.glossary.locations import DB_NAME
-from parrot.knowledge.wiki.glossary.markdown import remove_source_file, term_file_name, write_through
+from parrot.knowledge.wiki.glossary.markdown import (
+    export_terms,
+    import_terms,
+    remove_source_file,
+    term_file_name,
+    write_through,
+)
 from parrot.knowledge.wiki.glossary.models import GlossaryBudget, GlossaryTerm, TermStatus
 from parrot.knowledge.wiki.glossary.service import GlossaryService
 from parrot.knowledge.wiki.glossary.view import GlossaryView
@@ -284,3 +290,104 @@ def rebuild_bank(dir_opt: str | None) -> None:
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"rebuilt {path}")
+
+
+@glossary.command("import")
+@click.argument("path", type=click.Path(exists=True))
+@_DIR_OPTION
+def import_cmd(path: str, dir_opt: str | None) -> None:
+    """Import term files (one file, or every *.md in a directory)."""
+    try:
+        service = _open_service(dir_opt, create=True, write=True)
+        imported, errors = asyncio.run(import_terms(service, Path(path), asserted_by=os.environ.get("USER")))
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"imported {imported} term(s)")
+    for error in errors:
+        click.echo(f"error: {error}")
+    if errors:
+        raise SystemExit(1)
+
+
+@glossary.command("export")
+@click.argument("target", type=click.Path(file_okay=False))
+@_DIR_OPTION
+def export_cmd(target: str, dir_opt: str | None) -> None:
+    """Export every term of the plane as term files."""
+    try:
+        count = asyncio.run(export_terms(_open_service(dir_opt, create=False), Path(target)))
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"exported {count} term(s) to {target}")
+
+
+@glossary.group("gaps")
+def gaps() -> None:
+    """Jargon-looking tokens seen in questions that match no term."""
+
+
+@gaps.command("list")
+@click.option("--limit", type=click.IntRange(min=0), default=50, show_default=True, help="Maximum rows to show.")
+@click.option("--json", "as_json", is_flag=True, help="Emit gap candidates as JSON.")
+@_DIR_OPTION
+def gaps_list(limit: int, as_json: bool, dir_opt: str | None) -> None:
+    """List open gap candidates by frequency."""
+    try:
+        candidates = asyncio.run(_open_service(dir_opt, create=False).list_gaps(limit=limit))
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        rows = [candidate.model_dump(mode="json") for candidate in candidates]
+        click.echo(json.dumps(rows, indent=2, ensure_ascii=False))
+        return
+    for candidate in candidates:
+        click.echo(f"{candidate.token} ×{candidate.count} (last {candidate.last_seen[:10]})")
+
+
+@gaps.command("promote")
+@click.argument("token")
+@click.option("--name", required=True, help="Canonical name of the new term.")
+@click.option("--definition", required=True, help="Short definition (one or two sentences).")
+@_DIR_OPTION
+def gaps_promote(token: str, name: str, definition: str, dir_opt: str | None) -> None:
+    """Create a term from a gap token; the token becomes an alias."""
+    service = _open_service(dir_opt, create=False, write=True)
+
+    async def promote() -> GlossaryTerm:
+        term = GlossaryTerm(name=name, definition=definition, aliases=[token])
+        term_id = await service.promote_gap(token, term)
+        return await _required_term(service, term_id)
+
+    try:
+        term = asyncio.run(promote())
+        _write_through(service, term, dir_opt)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"promoted {token} to {_term_id(term)}")
+
+
+@gaps.command("dismiss")
+@click.argument("token")
+@_DIR_OPTION
+def gaps_dismiss(token: str, dir_opt: str | None) -> None:
+    """Hide a gap token from future listings."""
+    service = _open_service(dir_opt, create=False, write=True)
+    try:
+        dismissed = asyncio.run(service.dismiss_gap(token))
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not dismissed:
+        raise click.ClickException(f"unknown gap token: {token}")
+    click.echo(f"dismissed {token}")
+
+
+@gaps.command("purge")
+@_DIR_OPTION
+def gaps_purge(dir_opt: str | None) -> None:
+    """Delete open gap candidates past the retention window."""
+    service = _open_service(dir_opt, create=False, write=True)
+    try:
+        removed = asyncio.run(service.purge_gaps())
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"purged {removed} gap candidate(s)")
