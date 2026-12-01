@@ -77,7 +77,10 @@ class UnifiedMemoryManager:
     When ``cross_domain_router`` is provided, ``get_context_for_query`` also
     queries episodic memories from relevant agent namespaces identified by the
     router. Cross-domain results are labeled and appended to the episodic
-    warnings text. Cross-domain failures never break the main retrieval flow.
+    warnings text. Warnings are limited to the requesting user's failures;
+    anonymous calls receive none because the cached lookup cannot require an
+    unset user, so agent-level failures are excluded on this legacy path.
+    Cross-domain failures never break the main retrieval flow.
 
     Args:
         namespace: Scoping dimensions for episodic memory queries.
@@ -187,7 +190,10 @@ class UnifiedMemoryManager:
 
         All three retrieval calls run concurrently via ``asyncio.gather``.
         If a subsystem is ``None`` or raises an exception its section is
-        returned as an empty string.
+        returned as an empty string. Episodic warnings include only this
+        requesting user's failures across sessions; an anonymous call gets no
+        warning text because the cached lookup cannot require an unset user,
+        so agent-level failures are excluded on this legacy path.
 
         Args:
             query: Current user query — used for semantic similarity search.
@@ -197,7 +203,7 @@ class UnifiedMemoryManager:
         Returns:
             ``MemoryContext`` assembled within the configured token budget.
         """
-        episodic_task = self._get_episodic_warnings(query)
+        episodic_task = self._get_episodic_warnings(query, user_id)
         skills_task = self._get_relevant_skills(query)
         conversation_task = self._get_conversation(user_id, session_id)
         brain_task = self._get_brain_knowledge(query)
@@ -646,25 +652,30 @@ class UnifiedMemoryManager:
     # Private retrieval helpers
     # ------------------------------------------------------------------
 
-    async def _get_episodic_warnings(self, query: str) -> str:
-        """Retrieve failure warnings from episodic store.
+    async def _get_episodic_warnings(self, query: str, user_id: str | None = None) -> str:
+        """Retrieve the requesting user's failure warnings from episodic store.
 
         When a ``cross_domain_router`` is configured, also retrieves warnings
-        from relevant agent namespaces and appends them with a
+        for that user from relevant agent namespaces and appends them with a
         ``[cross-domain: <agent_id>]`` label.
 
         Cross-domain retrieval failures are caught and logged at WARNING level
-        without breaking the main retrieval path.
+        without breaking the main retrieval path. Anonymous calls receive no
+        warnings because the cached lookup cannot require an unset user, so
+        agent-level failures are excluded on this legacy path.
 
         Returns empty string when episodic store is ``None`` or on error.
         """
         if self.episodic is None:
             return ""
+        namespace = self._legacy_warnings_namespace(user_id)
+        if namespace is None:
+            return ""
 
-        # Primary episodic warnings for current namespace
+        # Primary episodic warnings for the requesting user.
         try:
             local_warnings = await self.episodic.get_failure_warnings(
-                namespace=self.namespace,
+                namespace=namespace,
                 current_query=query,
                 max_warnings=self.config.episodic_max_warnings,
             )
@@ -696,6 +707,7 @@ class UnifiedMemoryManager:
                         namespace=MemoryNamespace(
                             tenant_id=self.namespace.tenant_id,
                             agent_id=agent_id,
+                            user_id=namespace.user_id,
                         ),
                         current_query=query,
                         max_warnings=2,  # Limit cross-domain results
@@ -1071,6 +1083,19 @@ class UnifiedMemoryManager:
             room_id=scope.room_id,
             crew_id=scope.crew_id,
         )
+
+    def _legacy_warnings_namespace(self, user_id: str | None) -> MemoryNamespace | None:
+        """Pick the namespace whose failures ``get_context_for_query`` may render as warnings.
+
+        The requesting user's own failures across sessions (issue:80222ad2ca22). A call without a user
+        gets none, and so does a user outside a user-bound manager namespace: the cached failure lookup
+        cannot require an unset user, so agent-level failures are not included on this legacy path.
+        """
+        if not user_id:
+            return None
+        if self.namespace.user_id is not None and self.namespace.user_id != user_id:
+            return None
+        return self.namespace.model_copy(update={"user_id": user_id, "session_id": None})
 
     @staticmethod
     def _recall_scopes(scope: MemoryRequestScope) -> list[tuple[MemoryNamespace, tuple[str, ...]]]:

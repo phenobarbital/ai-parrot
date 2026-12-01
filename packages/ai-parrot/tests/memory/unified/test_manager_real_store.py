@@ -317,6 +317,33 @@ async def _private_failure(store: EpisodicMemoryStore, secret: str, **dimensions
     )
 
 
+async def test_legacy_context_warnings_never_show_another_users_failure(recall_manager, store) -> None:
+    """issue:80222ad2ca22: get_context_for_query renders only the requester's own failures."""
+    await _private_failure(store, "alpha", user_id="u1", session_id="s1")
+    await _private_failure(store, "bravo", user_id="u2", session_id="s9")
+    await _private_failure(store, "charlie")
+
+    ctx = await recall_manager.get_context_for_query(_QUERY, "u1", "s2")
+    assert "alpha" in ctx.episodic_warnings
+    assert "bravo" not in ctx.episodic_warnings
+    assert "charlie" not in ctx.episodic_warnings
+
+    anonymous = await recall_manager.get_context_for_query(_QUERY, "", "s2")
+    assert anonymous.episodic_warnings == ""
+
+
+async def test_legacy_context_warnings_respect_a_user_bound_namespace(store) -> None:
+    """A manager bound to one user never renders warnings for another."""
+    await _private_failure(store, "bravo", user_id="u2", session_id="s9")
+    manager = UnifiedMemoryManager(
+        namespace=MemoryNamespace(tenant_id="acme", agent_id="planner", user_id="u1"),
+        episodic_store=store,
+        config=MemoryConfig(episodic_max_recall=0),
+    )
+    ctx = await manager.get_context_for_query(_QUERY, "u2", "s9")
+    assert ctx.episodic_warnings == ""
+
+
 async def test_search_tool_never_returns_another_users_episode(toolkit, store) -> None:
     """Inside a request the search tool reads the requester's episodes and the agent-level ones only."""
     await _private_failure(store, "alpha", user_id="u1", session_id="s1")
