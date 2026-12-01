@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-01T02:31:37.894884+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-01T02:52:18+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -37,7 +37,7 @@
       "feature_id": "FEAT-923",
       "feature": "bots-data-fixes-3",
       "spec": "sdd/specs/bots-data-fixes-3.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -45,8 +45,9 @@
       "parallelism_notes": "Independent repair limited to data.py and its output guardrail regression module; no shared environment mutations.",
       "assigned_to": "agent:sdd-fix:d311a32f",
       "started_at": "2026-12-01T02:33:17.167062+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5817-pandas-output-verdict-dedupe.md"
+      "completed_at": "2026-12-01T02:52:18+00:00",
+      "file": "sdd/tasks/completed/TASK-5817-pandas-output-verdict-dedupe.md",
+      "verification": "verified"
     }
   ]
 }

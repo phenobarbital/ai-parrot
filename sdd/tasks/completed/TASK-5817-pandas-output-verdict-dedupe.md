@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-923 — Reuse PandasAgent output guardrail verdicts
 **Spec**: `sdd/specs/bots-data-fixes-3.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -136,3 +136,22 @@ output verdict, not distinct wrappers. The task therefore removes this redundant
 `AIMessage` requires input/model/provider/usage (models/responses.py:98,141-144).
 `GuardrailPipeline.run(content, ctx)` and `_merge_guardrail_reports(response, reports)` already appear
 in the existing `_guard_answer` loop and remain its only guardrail execution/report interfaces.
+
+## Completion Note
+
+- Task: TASK-5817
+- Feature: bots-data-fixes-3
+- Implementation SHA: ba83186e8a01dd42c7dd38c3d668455a6acd9f7c
+- Closed at (UTC): 2026-12-01T02:52:18+00:00
+- Fix commits: ba83186e8a01dd42c7dd38c3d668455a6acd9f7c
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| behavior | One OUTPUT verdict per distinct answer text per call; preserve BLOCK/FLAG and empty transformations; persistence reuses judged answer |
+| compaction | unsupported_host; verified neutral checkpoint used |
+| lint | Black and Ruff passed on both changed files |
+| resolved_issue | issue:83c615380308 |
+| review | Independent review finding confirmed and fixed; fresh final review has no actionable findings |
+| tests | 49 passed; original baseline 2 failed / 10 passed |
