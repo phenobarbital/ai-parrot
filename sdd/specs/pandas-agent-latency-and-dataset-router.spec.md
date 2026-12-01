@@ -22,7 +22,7 @@ docs:
 
 # Feature Specification: PandasAgent Latency Reduction & Optional DatasetManager Router
 
-**Feature ID**: FEAT-TBD *(pending `parrot sdd ids reserve` once unrelated UI working-tree edits are clean)*
+**Feature ID**: FEAT-931
 **Date**: 2026-12-01
 **Author**: Jesus Lara
 **Status**: draft
@@ -71,7 +71,7 @@ docs:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:fc121731347fddff80584a58a1743bf94938bd94a7421f6ee437cd6ac5d4ffe6 evaluation_digest=sha256:3a6eb723a95bea2f635bd76ac511b33593f14a0de2604d9dced3333ee31331e0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f7d08b5637b6e5fec76a9d3843d2f5e47aa8fdb9f4401e4a82d28bc94addf9a9 evaluation_digest=sha256:91417b0053085816ffde9826c6253ebcde7343904544564c74ea040e5efee43b rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -554,7 +554,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:fc121731347fddff80584a58a1743bf94938bd94a7421f6ee437cd6ac5d4ffe6 evaluation_digest=sha256:3a6eb723a95bea2f635bd76ac511b33593f14a0de2604d9dced3333ee31331e0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f7d08b5637b6e5fec76a9d3843d2f5e47aa8fdb9f4401e4a82d28bc94addf9a9 evaluation_digest=sha256:91417b0053085816ffde9826c6253ebcde7343904544564c74ea040e5efee43b rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -601,10 +601,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:3a6eb723a95bea2f635bd76ac511b33593f14a0de2604d9dced3333ee31331e0",
+  "evaluation_digest": "sha256:91417b0053085816ffde9826c6253ebcde7343904544564c74ea040e5efee43b",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:fc121731347fddff80584a58a1743bf94938bd94a7421f6ee437cd6ac5d4ffe6",
+  "input_digest": "sha256:f7d08b5637b6e5fec76a9d3843d2f5e47aa8fdb9f4401e4a82d28bc94addf9a9",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -620,7 +620,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:981f04ecea72ab74e88129e992f54dcc2950891a7f42c28c44555934c13ff3f6",
+    "structural_revision": "sha256:cb64a9730e91d01c35de9aed4d77e0a147805a1ac4cbfe2f51e1962735f8af4e",
     "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
   },
   "status": "pass"
