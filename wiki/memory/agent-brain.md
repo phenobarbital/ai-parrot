@@ -11,12 +11,12 @@ The **Agent Brain** is a tenant-scoped operational brain that consolidates an ag
 
 The scoped model fixes six FEAT-390 defects:
 
-1. **Cross-tenant leakage** — FEAT-390 stored all tenants in one wiki, risking data exposure
-2. **No lease protection** — multiple processes could run dream cycles simultaneously, causing corruption
-3. **In-process scheduling only** — restart killed the scheduler; no standby or catch-up
-4. **Unverified episodes** — conversation turns without verified outcomes were consolidated
-5. **Personal data inclusion** — user preferences could enter shared brains
-6. **No admin tools** — operators had no way to inspect or trigger cycles
+1. **Scope** — the brain was keyed by agent only, mixing tenants
+2. **Eligibility** — every conversation turn was eligible, filling the brain with noise
+3. **Personal data** — personal content could reach a brain injected for other users
+4. **Several workers** — a pair of JSON flags let two workers run cycles on one state file
+5. **Exposure** — no limit on who could inspect the brain, and no operator surface
+6. **Forgetting** — pages distilled from a forgotten user's episodes stayed in the brain
 
 Phase 2 (page versions, dynamics, promotion) is gated on FEAT-571.
 
@@ -55,7 +55,32 @@ The default `brain_root` is `~/.parrot/brains/<agent-dir>` where `<agent-dir>` i
 | `startup_jitter_seconds` | `int` | 60 | Random jitter before catch-up cycle |
 | `failure_backoff_divisor` | `int` | 4 | Backoff divisor after failed cycles |
 | `max_groups_per_cycle` | `int` | 20 | Maximum groups distilled per cycle |
-| `org_promotion_cycles` | `int` | 3 | Cycles before page promotion (Phase 1: not implemented) |
+| `org_promotion_cycles` | `int` | 3 | Unused in Phase 1: there is no organisation brain |
+
+### What is consolidated
+
+An episode is eligible only when **all** of these hold:
+
+1. It has no `consolidated_into` metadata.
+2. Its category is not in `excluded_categories`.
+3. It is not an unverified conversation turn (`query_resolution` with outcome `partial`), unless
+   `include_unverified_turns` is true.
+4. Its importance is at least `importance_threshold`, or it has a non-empty `lesson_learned`.
+
+Distillation then applies the privacy rules:
+
+- The prompt forbids personal data. A group the model flags `personal_data: true` is **not
+  archived**: no page is written, its episodes stay unconsolidated, and the report counts it in
+  `groups_rejected_privacy`.
+- Without an LLM client, pages are built from `lesson_learned` only. A group with no lesson is
+  skipped; raw `situation` / `action_taken` text is never copied.
+- Title and body pass through `redact_text` before they are archived.
+
+### Scheduler lease
+
+One process per agent holds an exclusive `flock` on `<brain_root>/dream.lock` and runs the cycles
+for every tenant scope. Other processes stand by and retry every `lease_retry_seconds`. The kernel
+releases the lock when the holder exits.
 
 ### BrainService Constructor
 
@@ -78,16 +103,22 @@ BrainService(
 from parrot.bots import BasicAgent
 
 class MyAgent(BasicAgent):
-    enable_episodic_memory = True  # Required for brain
-    enable_brain = True            # Enable the brain service
+    enable_brain = True  # implies episodic storage
 
-# The BrainService is constructed lazily on configure() and accessible via:
+# The BrainService is built and started on configure() and accessible via:
 # agent.brain_service
 ```
 
+The mixin builds `BrainService(agent_id=<agent name>, episodic_store=...)` with the default root,
+configuration and **no LLM client**, so distillation uses the lessons-only heuristic. To use an LLM
+or other settings, assign your own `BrainService` to `brain_service` before `configure()`.
+
 ### Administrator Tools (Superuser Only)
 
-The `BrainAdminToolkit` is mounted per-request only when PBAC allows it (the `brain.admin` permission is restricted to superusers by `policies/tools.yaml`):
+The agent HTTP handler mounts `BrainAdminToolkit` on the session-scoped `ToolManager` only when PBAC
+allows it. `policies/tools.yaml` denies `tool:brain_admin_*` to every group except `superuser`, and
+each tool also requires the `brain.admin` permission. Without PBAC, on any error, and on every other
+channel, the tools are absent.
 
 ```python
 # As a superuser, you can call:
@@ -100,28 +131,25 @@ The `BrainAdminToolkit` is mounted per-request only when PBAC allows it (the `br
 
 ### Forget Derived Pages
 
-Delete pages created from specific episodes (useful when data is corrected or retracted):
+Delete the pages named by the `consolidated_into` metadata of the given episodes (useful when a
+user asks to be forgotten or data is retracted):
 
 ```python
-# Get episodes, run a cycle, then forget the derived pages
-episodes = await episodic_store.get_recent(...)
-reports = await brain_service.run_now(tenant_id)
-deleted = await brain_service.forget_derived(tenant_id, episodes)
+# `episodes` are the EpisodicMemory records being forgotten
+deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 ```
 
 ## Gotchas
 
-### Eligibility Rules (Spec §7)
-
-- **R8**: Nothing is eligible without tool/outcome episodes — conversation turns without verified outcomes are excluded
-- **Personal data is self-reported**: The LLM marks `personal_data=True` when it cannot avoid it; those groups are archived as `category="note"` and never promoted
-- **`forget_derived` deletes whole pages**: It removes the page entirely, not just the episode reference
+- **Tool and outcome episodes are required**: unverified conversation turns are excluded, so an agent that records nothing else gets an empty brain
+- **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified
+- **`forget_derived` deletes whole pages**: even when other episodes contributed; the remaining sources are not re-distilled in Phase 1
 - **Collection limit**: 5000 episodes per scope per cycle — older eligible episodes can be starved if the backlog is large
 - **`flock` is single-host/Linux only**: The scheduler lease uses `fcntl.flock`; cross-host coordination requires external coordination
 - **Admin toolkit is per-request**: It is mounted on the session-scoped ToolManager only when PBAC allows; no global registration
-- **Policy is enforcing**: `deny_brain_admin_non_superuser` has `enforcing: true` because `allow_superuser_all` also covers admin and devops groups
+- **Policy is enforcing**: `deny_brain_admin_non_superuser` has `enforcing: true` because `allow_superuser_all` also allows the `admin` group, and other rules allow `tool:*`
 - **Legacy brains are orphaned**: A FEAT-390 `wiki.db` directly under `brain_root` is detected, logged once as a WARNING, and never read or written — move it under `tenants/<tenant>/` by hand
-- **`redact_text` covers secrets, not personal data**: Use the wiki's redaction for secrets; personal data is handled through the `personal_data` flag in distillation
+- **`redact_text` covers secrets, not personal data**: personal data is handled only by the distill prompt and the `personal_data` flag
 
 ## Related
 

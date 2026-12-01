@@ -38,20 +38,22 @@ slightly better brain.
 
 `DreamCycleRunner.run_cycle()` runs six steps:
 
-1. **collect** — pulls episodes since the last watermark where
-   `importance >= threshold` OR the episode carries a `lesson_learned`, and
-   which are not already consolidated.
+1. **collect** — pulls the scope's episodes since its last watermark and keeps
+   the eligible ones: not already consolidated, not an excluded category, not an
+   unverified conversation turn, and either `importance >= threshold` or carrying
+   a `lesson_learned` (see [Agent Brain](./agent-brain.md#what-is-consolidated)).
 2. **cluster** — groups episodes by embedding cosine similarity when an
    embedding provider is configured; otherwise falls back to grouping by
    `(category, related_tools)`.
 3. **distill** — one LLM call per group (JSON-only contract, same pattern
    as `ReflectionEngine`) produces a title/body/category/confidence; with
    no LLM client configured, a deterministic heuristic (concatenated
-   lessons) is used instead. Low-confidence output (`< 0.3`) is archived as
-   `category="note"` rather than a `"lesson"`, so it never masquerades as a
-   learned rule.
-4. **archive** — upserts the distilled page into the agent's brain wiki via
-   `BrainStore.remember()` — a deterministic page id
+   lessons) is used instead, and a group with no lesson is skipped. A group the
+   model flags `personal_data: true` is **not archived**. Low-confidence output
+   (`< 0.3`) is archived as `category="note"` rather than a `"lesson"`, so it
+   never masquerades as a learned rule.
+4. **archive** — passes title and body through `redact_text`, then upserts the
+   page into the scope's brain via `BrainStore.remember()` — a deterministic page id
    (`mem-<sha1(title::category)>`) makes re-running a crashed cycle safe
    (idempotent, no duplicate pages).
 5. **mark** — patches the consolidated episodes with
@@ -61,7 +63,8 @@ slightly better brain.
    them on its own schedule.
 6. **promote** — a page reinforced across `org_promotion_cycles` distinct
    cycles is copied into an org-level wiki (`BrainStore.copy_page_to()`)
-   with `asserted_by` attribution preserved.
+   with `asserted_by` attribution preserved. This step does not run in Phase 1:
+   `BrainService` never passes an organisation brain to the runner.
 
 The watermark advances only to the `created_at` of the newest **consolidated**
 episode (never `datetime.now()`), so anything deferred by the per-cycle group
@@ -93,30 +96,24 @@ written atomically (temp file + `os.replace`).
 
 ## Retrieval — retro-feeding `ask()`
 
-`UnifiedMemoryManager.get_context_for_query()` gains a fourth parallel
-retrieval branch, `_get_brain_knowledge()`, alongside the existing episodic
-warnings, relevant skills, and conversation history. It calls
-`BrainStore.search()` (FTS, budgeted with `pack_results`) against the
-request tenant's brain scope — results land in
-`MemoryContext.semantic_knowledge` and the `<brain_knowledge>` section of
-`to_prompt_string()`. Like every other subsystem in the unified layer, a
-brain failure degrades to an empty section (WARNING logged) — it never
-breaks `ask()`.
+`UnifiedMemoryManager` reads the brain through
+`BrainService.search(query, tenant_id, max_tokens)` with the server-resolved
+tenant of the request; it holds no `BrainStore`. The service runs an FTS search
+(budgeted with `pack_results`) over that tenant's scope only. A brain failure
+degrades to an empty result (WARNING logged) — it never breaks `ask()`.
 
 *Note: Organisation-level brain promotion is gated for Phase 2 (FEAT-571).*
 
 ## Turning it on
 
-The brain is enabled through the FEAT-892 `AgentMemoryMixin`. It requires episodic
-memory to be enabled, and the `BrainService` is constructed lazily:
+The brain is enabled through the FEAT-892 `AgentMemoryMixin`. `enable_brain`
+implies episodic storage, so no second flag is needed:
 
 ```python
 from parrot.bots import BasicAgent
 
 class MyAgent(BasicAgent):
-    enable_episodic_memory = True   # Required — brain needs episodes to consolidate
-    enable_brain = True             # Enable the brain service
-    # brain_service is available after configure() as agent.brain_service
+    enable_brain = True  # brain_service is available after configure()
 ```
 
 The `BrainService` is built lazily on `configure()` and started as part of the
