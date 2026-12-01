@@ -26,13 +26,16 @@ _DIR_OPTION = click.option(
 _NO_GLOSSARY = "no glossary yet — add a term with `wikitoolkit glossary add`"
 
 
-def _open_service(dir_opt: str | None, *, create: bool) -> GlossaryService:
+def _open_service(dir_opt: str | None, *, create: bool, write: bool = False) -> GlossaryService:
     """Open the plane at ``--dir``, or the repository plane.
 
-    Read verbs do not create a repository plane when one does not exist.
+    Only ``create`` verbs bring a plane into existence; every other verb needs an existing one and
+    opens it writable when ``write`` is set.
     """
     if dir_opt is not None:
-        return GlossaryService.from_dir(Path(dir_opt), read_only=not create)
+        if not create and not (Path(dir_opt) / DB_NAME).is_file():
+            raise click.ClickException(_NO_GLOSSARY)
+        return GlossaryService.from_dir(Path(dir_opt), read_only=not (create or write))
 
     root = find_shared_root(Path.cwd()) or Path.cwd().resolve()
     if not create and not (root / ".parrot" / "glossary" / DB_NAME).is_file():
@@ -170,7 +173,7 @@ def edit(
     dir_opt: str | None,
 ) -> None:
     """Edit a term's definition, aliases, or long body."""
-    service = _open_service(dir_opt, create=True)
+    service = _open_service(dir_opt, create=False, write=True)
 
     async def update() -> GlossaryTerm:
         current = await _required_term(service, ref)
@@ -178,8 +181,10 @@ def edit(
         aliases = [alias for alias in current.aliases if alias not in removed]
         aliases.extend(alias for alias in add_aliases if alias not in aliases)
         body = Path(body_file).read_text(encoding="utf-8") if body_file else current.body
-        term = current.model_copy(
-            update={
+        # Re-validate: model_copy would accept an over-long definition and make the plane unreadable.
+        term = GlossaryTerm.model_validate(
+            {
+                **current.model_dump(),
                 "definition": definition if definition is not None else current.definition,
                 "aliases": aliases,
                 "body": body,
@@ -206,7 +211,7 @@ def edit(
 @_DIR_OPTION
 def deprecate(ref: str, replaced_by: str | None, dir_opt: str | None) -> None:
     """Deprecate a term, optionally pointing to its replacement."""
-    service = _open_service(dir_opt, create=True)
+    service = _open_service(dir_opt, create=False, write=True)
 
     async def mark_deprecated() -> GlossaryTerm:
         current = await _required_term(service, ref)
@@ -234,7 +239,7 @@ def deprecate(ref: str, replaced_by: str | None, dir_opt: str | None) -> None:
 @_DIR_OPTION
 def remove(ref: str, dir_opt: str | None) -> None:
     """Remove a term from the selected plane."""
-    service = _open_service(dir_opt, create=True)
+    service = _open_service(dir_opt, create=False, write=True)
 
     async def remove_term() -> str:
         term_id = _term_id(await _required_term(service, ref))
@@ -275,7 +280,7 @@ def resolve(text: str, dir_opt: str | None) -> None:
 def rebuild_bank(dir_opt: str | None) -> None:
     """Recompile the selected plane's alias bank."""
     try:
-        path = asyncio.run(_open_service(dir_opt, create=True).rebuild_bank())
+        path = asyncio.run(_open_service(dir_opt, create=False, write=True).rebuild_bank())
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"rebuilt {path}")

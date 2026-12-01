@@ -77,3 +77,24 @@ def test_unknown_term_and_empty_resolution_are_click_errors_or_messages(tmp_path
     assert unknown.exit_code != 0
     assert "unknown glossary term" in unknown.output
     assert _cli("resolve", "nothing relevant", "--dir", plane).output.strip() == "no glossary terms found"
+
+
+def test_edit_rejects_over_long_definition(tmp_path: Path) -> None:
+    """An invalid edit is refused and the plane stays readable."""
+    plane = str(tmp_path / "plane")
+    assert _cli("add", "Lane", "--definition", "A path.", "--dir", plane).exit_code == 0
+    assert _cli("edit", "lane", "--definition", "x" * 401, "--dir", plane).exit_code != 0
+    assert "A path." in _cli("show", "lane", "--dir", plane).output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("show", "x"), ("list",), ("edit", "x"), ("deprecate", "x"), ("remove", "x"), ("rebuild-bank",)],
+)
+def test_non_creating_verbs_leave_a_missing_plane_alone(tmp_path: Path, args: tuple[str, ...]) -> None:
+    """Only an explicit add creates a plane."""
+    plane = tmp_path / "missing"
+    result = _cli(*args, "--dir", str(plane))
+    assert result.exit_code != 0
+    assert "no glossary yet" in result.output
+    assert not plane.exists()
