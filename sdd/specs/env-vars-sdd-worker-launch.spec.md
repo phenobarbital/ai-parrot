@@ -53,7 +53,8 @@ The obvious workaround, `SCRATCH_DSN=… parrot sdd launch worker FEAT-X`, works
   so values that navconfig loaded from `.env` can never be forwarded.
 - G3: `--env` cannot override variables owned by the launcher, the sandbox, tmux, or the
   worktree's import path. Those names are rejected with exit 2 and a message naming the
-  variable. **`PYTHONPATH` is reserved (operator decision, 2026-12-01).**
+  variable. **`PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE` and `PYTHONSAFEPATH`
+  are reserved (operator decisions, 2026-12-01).**
 - G4: In tmux mode, values never appear in a process argv, in the tmux client environment, or in
   the tmux server or session environment. They travel through a private, single-use handoff file
   that the tmux child reads and deletes.
@@ -65,9 +66,12 @@ The obvious workaround, `SCRATCH_DSN=… parrot sdd launch worker FEAT-X`, works
 
 - `parrot sdd launch brief|fix`. They exec an interactive session that already inherits the
   operator's shell environment, with no tmux in between.
-- An `--env-file` option, or persistent per-repository worker variables. If wanted later,
-  persistent settings belong in `sdd/config.json` (decision `sdd-config-json-is-the-settings-home`,
-  `sdd/specs/sdd-non-python-repos.spec.md`).
+- An `--env-file` option.
+- Persistent per-repository worker variables. **They are wanted as a follow-up feature** (operator
+  decision 2026-12-01, §8), declared in `sdd/config.json`, per decision
+  `sdd-config-json-is-the-settings-home` (`sdd/specs/sdd-non-python-repos.spec.md`). This spec
+  only keeps that follow-up cheap: the validation and reserved-name helpers in M1 are the single
+  point the config block must reuse (§7).
 - Changing the environment of a worker that is already running (a reattach). `--env` is warned
   about and ignored there (see §2).
 - The deprecated `scripts/sdd/launch_worker.sh` entry and the dev-loop `ClaudeCodeDispatcher`.
@@ -81,7 +85,7 @@ The obvious workaround, `SCRATCH_DSN=… parrot sdd launch worker FEAT-X`, works
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:ca06d0d16124de9159c74549fcd880e50542c368a7ede98e830b53b5ec64a4e1 evaluation_digest=sha256:6f2e055bcd30ea87d030f5da5be018ec1980e36f10dad8a61297b4170856cd9c rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:92f9b99a0ef49643bce7a58389c3dfbdc03d0effe883b1d35b9d435176b1a854 evaluation_digest=sha256:fb07530280485739d106b3a6aeb7446c03ee72f75ae2b76de1f99bfd13e17ec2 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -110,6 +114,7 @@ the launch chain, so an operator value would be ignored without notice or would 
 |---|---|---|
 | `PARROT_SDD_*` (prefix) | Launcher and sandbox markers: backend, roots, mode, degraded flag, cache dir, notify, shell-prefix policy, AGY unattended, experience isolation. `--sandbox` is the supported switch for mode. | `native_claude_sandbox.py:41-51`, `feature_launcher.py:672-679,750-752,785` |
 | `PYTHONPATH` | Derived from the worktree's own `packages/*/src` roots. An operator value would put code from outside the worktree on the import path of every test the worker runs. **Operator decision 2026-12-01.** | `native_claude_sandbox.py:710-716`, `worktree_environment.py:514-517` |
+| `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONSAFEPATH` | CPython interpreter variables. They change where the standard library is found (`PYTHONHOME`), which user site-packages directory is used (`PYTHONUSERBASE`), whether the script's directory goes on `sys.path` (`PYTHONSAFEPATH`), or what code runs at interactive start-up (`PYTHONSTARTUP`). Any of them can change which code the worker's tests import or run. The launcher sets none of them. **Operator decision 2026-12-01.** | CPython command-line and environment documentation |
 | `CLAUDE_CODE_SHELL_PREFIX` | Set or removed by `launch_worker` for the session's own shell-prefix policy. | `native_claude_sandbox.py:1457,1463` |
 | `UV_NO_SYNC`, `PYTHONDONTWRITEBYTECODE`, `XDG_CACHE_HOME`, `UV_CACHE_DIR`, `TIKTOKEN_CACHE_DIR` | Always overwritten for the session (native) or for each command (Bubblewrap). `UV_NO_SYNC=1` guards the shared venv. | `native_claude_sandbox.py:707,724-726`, `worktree_environment.py:510-511` |
 | `TMUX`, `TMUX_PANE` | Owned by tmux. `TMUX_PANE` drives the completion-notification wiring. | `native_claude_sandbox.py:1419` |
@@ -238,6 +243,7 @@ CLI: `parrot sdd launch worker FEATURE --env NAME[=VALUE] ...`
   RESERVED_ENV_NAMES: frozenset[str] = frozenset(
       {
           "PYTHONPATH",  # verified: parrot/sdd/scripts/native_claude_sandbox.py:716, worktree_environment.py:517
+          "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONSAFEPATH",  # interpreter vars — operator decision 2026-12-01
           "CLAUDE_CODE_SHELL_PREFIX",  # verified: native_claude_sandbox.py:1457,1463
           "UV_NO_SYNC", "PYTHONDONTWRITEBYTECODE",  # verified: native_claude_sandbox.py:707
           "XDG_CACHE_HOME", "UV_CACHE_DIR", "TIKTOKEN_CACHE_DIR",  # verified: native_claude_sandbox.py:724-726
@@ -329,7 +335,8 @@ CLI: `parrot sdd launch worker FEATURE --env NAME[=VALUE] ...`
 - **Path**: `wiki/sdd-tooling/dev_loop/claude-native-sandbox.md`
 - **Responsibility**: Add `[--env NAME[=VALUE]]...` to the "Interactive worker" row of
   *Supported launch paths* (line 78). Add a subsection "Worker environment variables (`--env`)"
-  covering: the two forms, the reserved names and why (including `PYTHONPATH`), names-only
+  covering: the two forms, the reserved names and why (including the `PYTHON*` interpreter
+  variables), names-only
   output, the tmux handoff file and why tmux `-e` is not used, reattach behavior, and the reach
   and caveats listed in §7.
 - **Depends on**: none at the code level. Its content is fixed by this spec.
@@ -343,7 +350,7 @@ CLI: `parrot sdd launch worker FEATURE --env NAME[=VALUE] ...`
 |---|---|---|
 | `test_parse_env_assignments_sets_and_forwards` | M1 | `A=1`, `B=` (empty), `C=x=y` (value keeps `=`), bare `D` read from base_env; repeated name keeps the last value |
 | `test_parse_env_assignments_rejects_invalid_names` | M1 | `=x`, `1A=x`, `A-B=x`, `""` → `LaunchError` exit 2 naming the raw value |
-| `test_parse_env_assignments_rejects_reserved_names` | M1 | parametrized over every `RESERVED_ENV_NAMES` entry, `PARROT_SDD_ANYTHING`, `PYTHONPATH=/x` and bare `PYTHONPATH` → exit 2 naming the variable; `PARROT_SDD_SANDBOX_MODE` message contains `--sandbox` |
+| `test_parse_env_assignments_rejects_reserved_names` | M1 | parametrized over every `RESERVED_ENV_NAMES` entry, `PARROT_SDD_ANYTHING`, `PYTHONPATH=/x`, bare `PYTHONPATH`, `PYTHONHOME=/x`, `PYTHONSAFEPATH=1` → exit 2 naming the variable; `PARROT_SDD_SANDBOX_MODE` message contains `--sandbox` |
 | `test_parse_env_assignments_bare_name_unset_is_exit_two` | M1 | bare `MISSING` absent from base_env → exit 2 "not set in the launching environment" |
 | `test_write_and_read_env_handoff_round_trip` | M1 | dir mode 0700, file mode 0600, content round-trips; after read both file and dir are gone |
 | `test_read_env_handoff_refuses_unsafe_files` | M1 | symlink, mode 0644, non-object JSON, non-str value, reserved name → exit 2 (file still deleted or untouched as specified: refusal never follows a symlink) |
@@ -390,7 +397,8 @@ def handoff_dir(tmp_path, monkeypatch):
       for an already-running one.
 - [ ] AC2: A bare `--env NAME` forwards the operator's value. An unset `NAME` exits 2. A value
       present only through navconfig's `.env` load (after the snapshot) cannot be forwarded.
-- [ ] AC3: Every reserved name (prefix `PARROT_SDD_`, `PYTHONPATH`, `CLAUDE_CODE_SHELL_PREFIX`,
+- [ ] AC3: Every reserved name (prefix `PARROT_SDD_`, `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`,
+      `PYTHONUSERBASE`, `PYTHONSAFEPATH`, `CLAUDE_CODE_SHELL_PREFIX`,
       `UV_NO_SYNC`, `PYTHONDONTWRITEBYTECODE`, `XDG_CACHE_HOME`, `UV_CACHE_DIR`,
       `TIKTOKEN_CACHE_DIR`, `TMUX`, `TMUX_PANE`) exits 2 in both forms, before any worktree,
       upstream or tmux side effect, with a message naming the variable.
@@ -477,7 +485,7 @@ def launch_worker(argv, *, cwd=None, initial_prompt=None, base_env=None) -> int:
 - ~~`parrot sdd launch worker --env` / `--env-file`~~ — no env option exists on any launch command today.
 - ~~`feature_launcher.parse_env_assignments` / `write_env_handoff` / `read_env_handoff` / `RESERVED_ENV_NAMES`~~ — created by this spec.
 - ~~an env allowlist or `--clearenv` in the sandbox~~ — the Bubblewrap wrapper only `--setenv`s fixed names (`worktree_environment.py:510-517`); `_SAFE_ENV` in `agy_permissions.py:92` is an AGY permission-rule set, unrelated.
-- ~~`[tool.parrot.sdd] worker_env` / an `sdd/config.json` env block~~ — no persistent worker-env config exists (and none is added).
+- ~~`[tool.parrot.sdd] worker_env` / an `sdd/config.json` env block~~ — no persistent worker-env config exists, and this spec adds none (it is the planned follow-up, §8).
 - ~~`launch_session(..., extra_env=)`~~ — brief/fix sessions are out of scope.
 
 ### Edit Sites (Blueprint Anchors)
@@ -514,6 +522,13 @@ Verified against: `32aeb2ed92`
   `_tmux_runner` shapes. The autouse fixtures (`_no_real_sandbox_probe`, `_no_grace_sleep`) must
   apply to the new file too: copy them, or move them into a `conftest.py` only if the task lists
   that file.
+- **Follow-up readiness (`sdd/config.json` worker env).** Keep name validation and
+  `is_reserved_env_name` as standalone functions with no CLI coupling, so the follow-up can
+  validate a config block with the same rules. Guidance for the follow-up spec, not decided here:
+  - Read the block from the primary checkout only, as `load_launch_config` does
+    (`native_claude_sandbox.py:822`).
+  - `--env` wins over config values for the same name.
+  - Config values travel the same paths: non-tmux merge and the tmux handoff.
 
 ### Known Risks / Gotchas
 - **Legacy (Bubblewrap) mode mounts a private `/tmp`** (`worktree_environment.py:481-482`). A
@@ -531,9 +546,10 @@ Verified against: `32aeb2ed92`
   fails to start), the 0600 file stays in its 0700 directory under `$XDG_RUNTIME_DIR`. That
   directory is a per-user tmpfs cleared at logout. The detach poll's dead-worker path removes it
   on a best-effort basis. An attached launch cannot (`os.execvp`).
-- **`PYTHONPATH` from the operator shell** still flows in through the `base_env` snapshot, as it
-  does today, and is appended after the worktree roots. The new rule only forbids *setting* it
-  through `--env`.
+- **Reserved `PYTHON*` variables from the operator shell** still flow in through the `base_env`
+  snapshot, as they do today. `PYTHONPATH` is appended after the worktree roots. The new rule
+  only forbids *setting* them through `--env`; it does not strip them from the inherited
+  environment.
 - Windows: `read_env_handoff` relies on `os.getuid` and POSIX modes. It is reachable only through
   the tmux child, and tmux is refused on native Windows (`feature_launcher.py:738-739`). Write the
   handoff only after that check.
@@ -559,21 +575,21 @@ entries:
     rationale: "Process argv is world-readable through /proc on default Linux mounts, tmux keeps -e values in the session environment for its lifetime, and a client environment seeds a new server's global environment for every later session; the launcher already keeps GH_TOKEN off the tmux command line for the same reason."
     rejected_alternatives: ["tmux new-session -e NAME=VALUE", "seed the tmux client environment", "tmux set-environment after session creation"]
   - id: worker-env-cannot-override-launcher-owned-names
-    statement: The `--env` option rejects with exit 2 every name the launch chain sets or derives — the PARROT_SDD_ prefix, PYTHONPATH, CLAUDE_CODE_SHELL_PREFIX, UV_NO_SYNC, PYTHONDONTWRITEBYTECODE, XDG_CACHE_HOME, UV_CACHE_DIR, TIKTOKEN_CACHE_DIR, TMUX and TMUX_PANE.
+    statement: The `--env` option rejects with exit 2 every name the launch chain sets or derives and every interpreter variable that changes which code the worker imports or runs — the PARROT_SDD_ prefix, PYTHONPATH, PYTHONHOME, PYTHONSTARTUP, PYTHONUSERBASE, PYTHONSAFEPATH, CLAUDE_CODE_SHELL_PREFIX, UV_NO_SYNC, PYTHONDONTWRITEBYTECODE, XDG_CACHE_HOME, UV_CACHE_DIR, TIKTOKEN_CACHE_DIR, TMUX and TMUX_PANE.
     relation: forbids
     about: [sdd-tooling, dev-loop]
     targets: [sym:packages/ai-parrot/src/parrot/sdd/launch_cli.py#worker, sym:packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py#launch]
     contradicts: []
     supersedes: []
-    rationale: "These are overwritten (silently ignored), are policy markers with dedicated flags (--sandbox), or define the worktree's import path; operator decision 2026-12-01 reserves PYTHONPATH so worker tests always import the worktree's own sources."
-    rejected_alternatives: ["allow PYTHONPATH and append it after the worktree roots", "allow everything and let the launcher overwrite", "warn instead of refusing"]
+    rationale: "These are overwritten (silently ignored), are policy markers with dedicated flags (--sandbox), or define the interpreter's import path; operator decisions 2026-12-01 reserve PYTHONPATH, PYTHONHOME, PYTHONSTARTUP, PYTHONUSERBASE and PYTHONSAFEPATH so worker tests always import the worktree's own sources with the shared interpreter's standard library."
+    rejected_alternatives: ["allow PYTHONPATH and append it after the worktree roots", "reserve PYTHONPATH only", "allow everything and let the launcher overwrite", "warn instead of refusing"]
 ```
 
 ## Decision Waivers
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:ca06d0d16124de9159c74549fcd880e50542c368a7ede98e830b53b5ec64a4e1 evaluation_digest=sha256:6f2e055bcd30ea87d030f5da5be018ec1980e36f10dad8a61297b4170856cd9c rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:92f9b99a0ef49643bce7a58389c3dfbdc03d0effe883b1d35b9d435176b1a854 evaluation_digest=sha256:fb07530280485739d106b3a6aeb7446c03ee72f75ae2b76de1f99bfd13e17ec2 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -622,7 +638,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:6f2e055bcd30ea87d030f5da5be018ec1980e36f10dad8a61297b4170856cd9c",
+  "evaluation_digest": "sha256:fb07530280485739d106b3a6aeb7446c03ee72f75ae2b76de1f99bfd13e17ec2",
   "exit_code": 0,
   "findings": [
     {
@@ -660,7 +676,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:ca06d0d16124de9159c74549fcd880e50542c368a7ede98e830b53b5ec64a4e1",
+  "input_digest": "sha256:92f9b99a0ef49643bce7a58389c3dfbdc03d0effe883b1d35b9d435176b1a854",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -688,8 +704,8 @@ Coverage:
 - [x] Should `PYTHONPATH` be settable through `--env`? — *Owner: Jesus Lara*: No. Reserved (exit 2), operator decision 2026-12-01 (§2 reserved table, AC3, decision `worker-env-cannot-override-launcher-owned-names`).
 - [x] How do values reach a tmux worker? — *Owner: spec author*: A single-use 0600 handoff file, never tmux `-e`. Rationale in §2 and decision `worker-env-values-never-on-tmux-command-line`.
 - [x] `--env` on reattach to a live session? — *Owner: spec author*: Warn and ignore; attach behavior unchanged (AC9).
-- [ ] Should other interpreter-path variables (`PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONSAFEPATH`) join the reserved set alongside `PYTHONPATH`? They can likewise change what code worker tests import or run. — *Owner: Jesus Lara*
-- [ ] Is a persistent per-repository worker env (an `sdd/config.json` block) wanted as a follow-up? — *Owner: Jesus Lara*
+- [x] Should other interpreter-path variables (`PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONSAFEPATH`) join the reserved set alongside `PYTHONPATH`? — *Owner: Jesus Lara*: Yes, operator decision 2026-12-01 (§2 reserved table, M1 skeleton, AC3, decision `worker-env-cannot-override-launcher-owned-names`).
+- [x] Is a persistent per-repository worker env wanted as a follow-up? — *Owner: Jesus Lara*: Yes, declared in `sdd/config.json`, operator decision 2026-12-01. It is a separate follow-up feature, not this spec (§1 Non-Goals; follow-up readiness in §7).
 
 ---
 
@@ -711,8 +727,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Pages**:
   - `wiki/sdd-tooling/dev_loop/claude-native-sandbox.md` — update: add `[--env NAME[=VALUE]]...` to
     the "Interactive worker" row of *Supported launch paths*, and a new subsection "Worker
-    environment variables (`--env`)" covering the forms, the reserved names (with `PYTHONPATH`
-    and the reason), names-only output, the tmux handoff file, reattach behavior, and the
+    environment variables (`--env`)" covering the forms, the reserved names (with the `PYTHON*`
+    interpreter variables and the reason), names-only output, the tmux handoff file, reattach behavior, and the
     legacy-`/tmp` and coder-seat caveats.
 - **API modules**:
   - `parrot.flows.dev_loop.feature_launcher`
@@ -738,3 +754,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-01 | Jesus Lara / Claude | Initial draft from inline notes; `PYTHONPATH` reserved per operator |
+| 0.2 | 2026-12-01 | Jesus Lara / Claude | §8 resolved: `PYTHONHOME`/`PYTHONSTARTUP`/`PYTHONUSERBASE`/`PYTHONSAFEPATH` reserved; `sdd/config.json` worker env confirmed as a follow-up feature |
