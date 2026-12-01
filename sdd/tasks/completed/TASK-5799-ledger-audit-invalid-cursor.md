@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-919 — ledger-service-fixes-2
 **Spec**: `sdd/specs/ledger-service-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -214,4 +214,13 @@ Work in `feat-FEAT-919-ledger-service-fixes-2`. Verify the contract, implement, 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: claude-code:sdd-fix (fork, actor agent:sdd-fix:41502959)
+**Date**: 2026-12-01
+**Notes**: `LedgerService.audit()` catches `LedgerCursorInvalid`, logs one warning and reports `cursor_valid: False`,
+`cursor_error`, `cursor_offset: 0` and `cursor_lag_events == total_events`; a valid cursor adds `cursor_valid: True`,
+`cursor_error: None`. `wikitoolkit ledger audit` prints `Cursor: INVALID (<error>); the next locked sync rebuilds the
+index from the log` only for an invalid cursor. Wiki "Invalid cursor" bullet updated. Three tests added to
+`test_ledger_cursor_consistency.py`; with the source change stashed, all three fail (mutation check), with it 7/7 pass,
+and `test_ledger_service_reads.py` stays green (12 passed together). ruff clean; files were and stay black-clean.
+Code commit `2d8c9f942c`.
+**Deviations from spec**: none

@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from parrot.knowledge.wiki.ledger.events import InsightRecordedPayload, LedgerEvent
-from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.store import estimate_tokens
 
@@ -109,7 +109,7 @@ class CoderFeedbackStore:
             actor="agent:sdd-worker",
             payload=payload.model_dump(),
         )
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         return CoderFeedbackReceipt(feedback_id=event.subject)
 
     async def retract(self, feedback_id: str, reason: str, actor: str) -> bool:
@@ -137,7 +137,7 @@ class CoderFeedbackStore:
             actor=actor,
             payload={"category": "coder_feedback", "reason": reason, "retracted_by": actor},
         )
-        await asyncio.to_thread(self.log.append, event)
+        await append_durably(self.log, event)
         return True
 
     def _read(self) -> list[tuple[str, CoderFeedback]]:

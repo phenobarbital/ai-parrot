@@ -28,7 +28,7 @@ from parrot.knowledge.wiki.ledger.events import (
     IssueUnclaimedPayload,
     LedgerEvent,
 )
-from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid
 from parrot.knowledge.wiki.store import WikiPageRecord
 
@@ -104,6 +104,7 @@ def _check_claim_owner(issue_id: str, state: dict[str, Any], actor: str, force: 
     if force or state.get("status") != "claimed" or not claimed_by or claimed_by == actor:
         return
     raise ClaimHeldByOther(issue_id, claimed_by, actor)
+
 
 # An issue page's ``body`` column carries a machine-readable state header —
 # a single-line JSON object wrapped in an HTML comment — followed by a
@@ -506,6 +507,9 @@ class LedgerIndex:
     async def _append_durably(self, event: LedgerEvent) -> tuple[str, int]:
         """Drain a dispatched append/fsync before propagating cancellation.
 
+        Delegates to :func:`~parrot.knowledge.wiki.ledger.log.append_durably` (FEAT-919); kept as a
+        method so claim, close and unclaim share one seam.
+
         Args:
             event: The event to durably append to the ledger log.
 
@@ -517,23 +521,7 @@ class LedgerIndex:
                 is dispatched. The append is still drained before cancellation
                 is re-raised.
         """
-        append_task = asyncio.create_task(asyncio.to_thread(self.log.append, event))
-        try:
-            return await asyncio.shield(append_task)
-        except asyncio.CancelledError as cancellation:
-            while not append_task.done():
-                try:
-                    await asyncio.shield(append_task)
-                except asyncio.CancelledError:
-                    continue
-                except BaseException as append_error:
-                    raise cancellation from append_error
-
-            try:
-                append_task.result()
-            except BaseException as append_error:
-                raise cancellation from append_error
-            raise
+        return await append_durably(self.log, event)
 
     # ------------------------------------------------------------------
     # Atomic claim

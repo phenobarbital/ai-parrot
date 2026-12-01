@@ -4,11 +4,14 @@ import asyncio
 import multiprocessing
 import threading
 from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 
+from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback, CoderFeedbackStore
 from parrot.knowledge.wiki.ledger.events import LedgerEvent
+from parrot.knowledge.wiki.ledger import log as ledger_log
 from parrot.knowledge.wiki.ledger.log import LedgerLog
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.store import SQLitePragmaPolicy
@@ -264,3 +267,90 @@ def test_process_death_after_fsync_recovers(tmp_path: Path) -> None:
         assert await service.get_issue(issue_id) == before_rebuild
 
     asyncio.run(recover())
+
+
+async def _cancel_during_gated_append(
+    log: LedgerLog, monkeypatch: pytest.MonkeyPatch, operation: Callable[[], Awaitable[Any]]
+) -> None:
+    """Cancel ``operation`` mid-append: it must stay pending until the append settles, then raise CancelledError."""
+    append_started = threading.Event()
+    release_append = threading.Event()
+    append = log.append
+
+    def gated_append(event: LedgerEvent) -> tuple[str, int]:
+        append_started.set()
+        if not release_append.wait(10):
+            raise TimeoutError("test did not release gated append")
+        return append(event)
+
+    monkeypatch.setattr(log, "append", gated_append)
+    task = asyncio.create_task(operation())
+    try:
+        assert await asyncio.to_thread(append_started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done(), "cancellation propagated while the append was still being written"
+    finally:
+        release_append.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_open_issue_drains_append_before_cancellation(
+    service: LedgerService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled open_issue waits for its append, so the opened event is durable (issue:088575c249c4)."""
+    await _cancel_during_gated_append(service.log, monkeypatch, lambda: _open_issue(service, "Drain on cancel"))
+    assert [event.kind for event, _offset in service.log.iter_events()] == ["issue.opened"]
+    assert await service.index.sync() == 1
+
+
+@pytest.mark.asyncio
+async def test_acknowledge_drains_append_before_cancellation(
+    service: LedgerService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled acknowledge waits for its append, so the acknowledgement is durable."""
+    issue_id = await _open_issue(service)
+    await _cancel_during_gated_append(
+        service.log, monkeypatch, lambda: service.acknowledge(issue_id, "accepted risk", "human:test")
+    )
+    assert [event.kind for event, _offset in service.log.iter_events()] == ["issue.opened", "issue.acknowledged"]
+
+
+def _feedback() -> CoderFeedback:
+    """Build a confirmed correction with stable, test-only provenance."""
+    return CoderFeedback(
+        task_id="TASK-5800",
+        attempt_uid="attempt-1",
+        backend="codex",
+        model="test-model",
+        source="code_review",
+        pattern="durable-ledger-append",
+        files=["packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py"],
+        defect="The append was not drained on cancellation.",
+        evidence="A gated append outlived its cancelled caller.",
+        correction="Route the append through append_durably.",
+        verification="The gated cancellation test passed.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_coder_feedback_record_drains_append_before_cancellation(
+    service: LedgerService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled CoderFeedbackStore.record waits for its append, so the insight is durable."""
+    store = CoderFeedbackStore(service.log)
+    await _cancel_during_gated_append(service.log, monkeypatch, lambda: store.record(_feedback()))
+    assert [event.kind for event, _offset in service.log.iter_events()] == ["insight.recorded"]
+
+
+def test_no_ledger_module_appends_without_drain() -> None:
+    """Every async ledger append goes through append_durably; only log.py itself dispatches the thread."""
+    ledger_dir = Path(ledger_log.__file__).parent
+    offenders = [
+        path.name
+        for path in sorted(ledger_dir.glob("*.py"))
+        if path.name != "log.py" and "to_thread(self.log.append" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == []
