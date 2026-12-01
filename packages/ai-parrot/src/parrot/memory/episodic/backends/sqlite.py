@@ -806,9 +806,7 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
         include_failures_only: bool = False,
     ) -> list[EpisodeSearchResult]:
         """Search scoped vectors through the generic backend contract."""
-        return await self.search_semantic(
-            embedding, namespace_filter, top_k, score_threshold, include_failures_only
-        )
+        return await self.search_semantic(embedding, namespace_filter, top_k, score_threshold, include_failures_only)
 
     async def search_semantic(
         self,
@@ -826,7 +824,8 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
 
         The first ``vector_ceiling`` candidates are the most recent scoped rows
         when the measured exact-search ceiling is exceeded. Candidates are scored
-        in a worker thread, and only the winning rows have their payload read.
+        in a worker thread. SQLite evaluates metadata predicates; only winning
+        payloads are materialized in Python.
         """
         self._validate_search_arguments(embedding, top_k, score_threshold)
         if top_k == 0:
@@ -837,7 +836,8 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
             if exclude_session_id is not None:
                 where_sql += " AND (session_id IS NULL OR session_id != ?)"
                 params.append(exclude_session_id)
-        where_sql += " AND COALESCE(json_extract(payload, '$.metadata.coder_feedback_retracted'), 0) = 0"
+        if interaction_mode or embedding_identity is not None:
+            where_sql += " AND COALESCE(json_extract(payload, '$.metadata.coder_feedback_retracted'), 0) = 0"
         if embedding_identity is not None:
             where_sql += " AND json_extract(payload, '$.metadata.embedding_identity') = ?"
             params.append(embedding_identity)

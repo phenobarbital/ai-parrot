@@ -1,4 +1,5 @@
 """Tests for EpisodicMemoryStore scorer/strategy injection points."""
+
 import asyncio
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from parrot.memory.episodic.store import EpisodicMemoryStore
 def mock_backend() -> AsyncMock:
     """A mocked episode backend."""
     backend = AsyncMock()
+    backend.search_semantic = None  # The generic backend does not advertise SQLite's scoped semantic extension.
     backend.store = AsyncMock(return_value="ep-123")
     backend.search_similar = AsyncMock(return_value=[])
     backend.get_recent = AsyncMock(return_value=[])
@@ -111,8 +113,8 @@ async def test_recall_lane_survives_excluded_matches_across_pages(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_interaction_recall_bypasses_vector_and_strategy_caps(tmp_path: Path) -> None:
-    """Injected embeddings and strategies are never called by interaction recall."""
+async def test_interaction_recall_preserves_lexical_matches_when_embedding_fails(tmp_path: Path) -> None:
+    """Lexical results survive inference failure and bypass generic strategy candidate caps."""
     backend = SQLiteEpisodeBackend(tmp_path / "lexical-only.sqlite", vector_ceiling=1)
     await backend.configure()
     try:
@@ -134,7 +136,7 @@ async def test_interaction_recall_bypasses_vector_and_strategy_caps(tmp_path: Pa
         )
 
         embedding = AsyncMock()
-        embedding.embed = AsyncMock(side_effect=AssertionError("embedding recall must not run"))
+        embedding.embed = AsyncMock(side_effect=RuntimeError("embedding worker unavailable"))
         strategy = AsyncMock()
         strategy.search = AsyncMock(side_effect=AssertionError("strategy recall must not run"))
         vector_search = AsyncMock(side_effect=AssertionError("vector search must not run"))
@@ -154,7 +156,7 @@ async def test_interaction_recall_bypasses_vector_and_strategy_caps(tmp_path: Pa
         )
 
         assert [result.episode_id for result in results] == [eligible.episode_id]
-        embedding.embed.assert_not_awaited()
+        embedding.embed.assert_awaited_once_with("billing migration")
         strategy.search.assert_not_awaited()
         vector_search.assert_not_awaited()
     finally:
@@ -515,6 +517,7 @@ class TestFactoryMethods:
     def test_create_pgvector_accepts_scorer_strategy_params(self) -> None:
         """create_pgvector() factory should accept scorer/strategy params."""
         import inspect
+
         sig = inspect.signature(EpisodicMemoryStore.create_pgvector)
         params = sig.parameters
         assert "recall_strategy" in params
@@ -528,6 +531,7 @@ class TestFactoryMethods:
     def test_create_redis_vector_accepts_correct_params(self) -> None:
         """create_redis_vector() should accept redis_url, index_name, etc."""
         import inspect
+
         sig = inspect.signature(EpisodicMemoryStore.create_redis_vector)
         params = sig.parameters
         assert "redis_url" in params

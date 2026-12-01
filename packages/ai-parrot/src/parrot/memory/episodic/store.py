@@ -1196,6 +1196,7 @@ class EpisodicMemoryStore:
                     embedding_identity=getattr(self._embedding, "identity", None),
                 )
                 results = self._merge_recall_results(results, semantic)
+        results = _exclude_retracted(results)
         ranked = rank_episodes(results, namespace=namespace, states=await self._resolve_dynamics_states(results))
         return [result for result in ranked if isinstance(result, EpisodeSearchResult)][:top_k]
 
