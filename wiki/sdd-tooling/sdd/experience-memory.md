@@ -29,16 +29,16 @@ How it works:
 
 ## Public API
 
-- [`ExperienceService`](ref:parrot.knowledge.wiki.experience.service.ExperienceService) — facade over the plane:
+- [`ExperienceService`](ref:parrot.knowledge.wiki.experience.service) — facade over the plane:
   `from_root`, `record`, `match_failure`, `brief`, `list_lessons`, `get_lesson`, `retire`. A missing or disabled plane
   yields a service that no-ops instead of raising.
-- [`ExperienceIndex`](ref:parrot.knowledge.wiki.experience.index.ExperienceIndex) — generation-based index rebuilt from
+- [`ExperienceIndex`](ref:parrot.knowledge.wiki.experience.index) — generation-based index rebuilt from
   the event log.
-- [`LessonDraft`](ref:parrot.knowledge.wiki.experience.models.LessonDraft),
-  [`LessonTrigger`](ref:parrot.knowledge.wiki.experience.models.LessonTrigger),
-  [`Lesson`](ref:parrot.knowledge.wiki.experience.models.Lesson) — the submitted draft and the reduced view.
-- [`ExperienceConfig`](ref:parrot.knowledge.wiki.experience.models.ExperienceConfig) — tunables (below).
-- [`ExperienceInterceptor`](ref:parrot.flows.dev_loop.experience.ExperienceInterceptor) — feeds command outcomes of
+- [`LessonDraft`](ref:parrot.knowledge.wiki.experience.models),
+  [`LessonTrigger`](ref:parrot.knowledge.wiki.experience.models),
+  [`Lesson`](ref:parrot.knowledge.wiki.experience.models) — the submitted draft and the reduced view.
+- [`ExperienceConfig`](ref:parrot.knowledge.wiki.experience.models) — tunables (below).
+- [`ExperienceInterceptor`](ref:parrot.flows.dev_loop.experience) — feeds command outcomes of
   in-process dev-loop seats into the plane.
 - `parrot.knowledge.wiki.experience.sync` — `sync_global`, `export_shared`, `register_namespace`, `global_plane_dir`.
 - `parrot.knowledge.wiki.experience.graduation.graduate` — opens/retires the recurring-pitfall ledger issue.
@@ -186,5 +186,5 @@ The same lesson as `DevelopmentOutput.lessons[]` uses the `LessonDraft` shape (`
 
 - [Claude native sandbox](../dev_loop/claude-native-sandbox.md) — writable `.parrot/experience/` and the isolated
   hook control-file policy that this subsystem relies on.
-- [Worktree management rule](../../../.claude/rules/worktree-management.md) — the same writable-directory rule for
+- [Worktree management rule](https://github.com/phenobarbital/ai-parrot/blob/427e6a7c8a926fd57bbd31572a1914ec9a685d5a/.claude/rules/worktree-management.md) — the same writable-directory rule for
   worktree agents.

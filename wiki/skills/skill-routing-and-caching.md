@@ -26,7 +26,7 @@ layer at priority 90; routed content is separate from that layer.
 - [Routing API](ref:parrot.skills.routing) — `SkillRoutingIndex`,
   `SkillRouter`, `RoutedSkill`, and `render_routed_skills` rank and render
   matches.
-- [`SkillRegistryMixin`](ref:parrot.skills.mixin.SkillRegistryMixin) — owns
+- [`SkillRegistryMixin`](ref:parrot.skills.mixin) — owns
   agent configuration and exposes `skill_load_report(tenant=None)`.
 
 ## Configuration & Parameters
