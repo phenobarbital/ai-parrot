@@ -168,7 +168,7 @@ async def dispatch(
                 f"(form={form.form_id!r}, event={event!r}). "
                 "The binding has required=True — register the handler before "
                 "starting the application."
-            )
+            ) from None
         logger.warning(
             "no handler registered for %r (form=%r, event=%r, tenant=%r); " "skipping (binding.required=False)",
             handler_ref,
