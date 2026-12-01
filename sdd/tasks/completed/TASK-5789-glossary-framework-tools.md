@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5788
@@ -295,10 +295,8 @@ async def test_wrappers_match_operations(tmp_path):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder gpt-5.6-terra
+**Date**: 2026-12-01
+**Notes**: Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 360s · Tokens: n/a. Merge-tier run passed (34 passed in the glossary/manifest group; only baseline reds). No corrections.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
