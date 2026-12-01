@@ -135,10 +135,10 @@ Coder-seat propagation depends on the server/dispatcher chain; it is not guarant
 
 #### Public API
 
-- [Assignment parser](ref:parrot.flows.dev_loop.feature_launcher.parse_env_assignments)
-- [Handoff writer](ref:parrot.flows.dev_loop.feature_launcher.write_env_handoff)
-- [Handoff reader](ref:parrot.flows.dev_loop.feature_launcher.read_env_handoff)
-- [Worker launcher](ref:parrot.flows.dev_loop.feature_launcher.launch)
+- [Assignment parser](ref:parrot.flows.dev_loop.feature_launcher)
+- [Handoff writer](ref:parrot.flows.dev_loop.feature_launcher)
+- [Handoff reader](ref:parrot.flows.dev_loop.feature_launcher)
+- [Worker launcher](ref:parrot.flows.dev_loop.feature_launcher)
 
 #### Gotchas
 
