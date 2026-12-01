@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: low
 **Estimated effort**: XS (< 1h)
 **Depends-on**: TASK-5813, TASK-5816, TASK-5822
@@ -72,13 +72,13 @@ from parrot.memory.dream.scope import has_legacy_brain
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: `Sales Bot` and `Sales-Bot` get different brain roots; `Sales-Bot` keeps its plain name, and the
+- [x] **AC-1**: `Sales Bot` and `Sales-Bot` get different brain roots; `Sales-Bot` keeps its plain name, and the
   same name always maps to the same root.
-- [ ] **AC-2**: A name with no usable character gets an `agent-<hash>` root instead of raising; two such names
+- [x] **AC-2**: A name with no usable character gets an `agent-<hash>` root instead of raising; two such names
   differ; a blank name still raises.
-- [ ] **AC-3**: With the default root, a `wiki.db` under the raw agent-name directory is named in the legacy
+- [x] **AC-3**: With the default root, a `wiki.db` under the raw agent-name directory is named in the legacy
   WARNING and left untouched.
-- [ ] **AC-4**: `wiki/memory/agent-brain.md` describes the naming rule and the raw-name legacy path.
+- [x] **AC-4**: `wiki/memory/agent-brain.md` describes the naming rule and the raw-name legacy path.
 
 ## Validation Commands
 
@@ -97,4 +97,27 @@ Close with `scripts/sdd/close_task.sh TASK-5823 agent-brain verified`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-5823
+- Feature: agent-brain
+- Implementation SHA: 6bdb87be56
+- Closed at (UTC): 2026-12-01T13:12:01+00:00
+- Fix commits: none
+- Resolves: `issue:ec3e783f15ec` (claimed by `/sdd-fix`)
+
+Implemented as specified. `_agent_dirname` returns a safe name unchanged, so existing brains of agents with
+safe names keep their root. A name that needs sanitising gets `-<12 hex of sha256(raw name)>`, and a name with
+nothing left becomes `agent-<hash>`. A blank name still raises. Brains already written by FEAT-889 under a
+sanitised name with no hash (for example `Sales-Bot` for `Sales Bot`) are no longer found. FEAT-889 is not
+merged, so no deployed brain has such a root.
+
+`_legacy_brain_roots` probes the raw-name directory only when the default root is used and the raw name is
+one path segment. `secure_path` is not used for that probe because `SAFE_SEGMENT_RE` rejects spaces, which
+would hide exactly the `Sales Bot` case. The probe is `is_file()` only, so nothing is created or written there.
+
+Validation:
+- `pytest packages/ai-parrot/tests/memory/dream/test_service.py packages/ai-parrot/tests/memory/dream/test_scope.py -q`: passed
+  (the TASK-5823 tree state alone: `packages/ai-parrot/tests/memory/dream/` 50 passed).
+- FEAT-889 Validation Contract (13 targets) at d15a3e65de: 124 passed.
+- `ruff check` / `black --check -l 120`: clean on the changed files.
+- The new tests were not run against the pre-change code; by construction they fail there (old code maps both
+  names to `Sales-Bot`, raises on a non-Latin name, and never probes the raw-name directory).

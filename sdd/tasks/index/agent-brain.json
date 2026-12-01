@@ -291,7 +291,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "XS",
       "depends_on": [
@@ -302,11 +302,11 @@
       "parallel": false,
       "parallelism_notes": "Edits service.py (TASK-5813, TASK-5814, TASK-5821, TASK-5822), test_service.py and wiki/memory/agent-brain.md (TASK-5816, TASK-5821, TASK-5822). Ledger follow-up issue:ec3e783f15ec from the FEAT-889 feature review.",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-5823-brain-dirname-collisions-and-legacy-path.md",
+      "file": "sdd/tasks/completed/TASK-5823-brain-dirname-collisions-and-legacy-path.md",
       "discovered_from": "issue:ec3e783f15ec",
       "started_at": "2026-12-01T13:06:26+00:00",
-      "completed_at": null,
-      "verification": null
+      "completed_at": "2026-12-01T13:12:01+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5824",
