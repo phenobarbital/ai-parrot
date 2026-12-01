@@ -180,4 +180,3 @@ async def test_hook_result_drives_client_kwargs(bot_and_client: tuple[BaseBot, _
     assert call["tools"] == [request_tool]
     assert call["structured_output"] is structured_output
     assert call["system_prompt"] == "BASE PROMPT\nROUTED DATASET"
-
