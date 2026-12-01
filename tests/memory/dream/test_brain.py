@@ -72,3 +72,30 @@ class TestBrainStore:
         assert page is not None
         assert page["title"] == "Interop"
         assert page["body"] == "interop text"
+
+    async def test_brain_delete_pages(self, brain):
+        """Deletes existing ids, ignores unknown ids, and reports actual deletions."""
+        first = await brain.remember("first brain page", title="First")
+        second = await brain.remember("second brain page", title="Second")
+
+        deleted = await brain.delete_pages(
+            [first["page_id"], "mem-unknown", first["page_id"]]
+        )
+
+        assert deleted == [first["page_id"]]
+        assert "first brain page" not in await brain.search("first brain")
+        assert "second brain page" in await brain.search("second brain")
+        assert await brain.get_page(second["page_id"]) is not None
+
+    async def test_list_and_get_page(self, brain):
+        """Lists page stubs and fetches a complete page by id."""
+        text = "page body for retrieval"
+        remembered = await brain.remember(text, title="Retrieval")
+
+        pages = await brain.list_pages()
+        page = await brain.get_page(remembered["page_id"])
+
+        assert remembered["page_id"] in [item["concept_id"] for item in pages]
+        assert page is not None
+        assert page["body"] == text
+        assert await brain.get_page("mem-unknown") is None
