@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextvars import ContextVar
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Union
 from collections import defaultdict
 from enum import Enum
@@ -163,6 +164,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         "gemini-3.1-flash-lite",
     )
     _sensitive_tool_result_names: frozenset[str] = frozenset({"python_repl", "python_repl_pandas"})
+    # FEAT-931: ask()/ask_stream()/invoke() bind per-call tools in the client-owned ContextVar and dispatch
+    # them through ToolManager enforcement (see AbstractClient.supports_enforced_request_tools).
+    supports_enforced_request_tools: bool = True
+    # Upper bound on tool rounds inside invoke(); the combined path has always used 10.
+    _invoke_max_tool_rounds: int = 10
     # Default model used to reformat tool-using responses into structured
     # output for models that cannot combine tools + response_schema in one
     # call (e.g., gemini-2.0-flash). Override per-instance via the
@@ -1618,6 +1624,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             contents=[{"role": "user", "parts": [{"text": format_prompt}]}],
             config=structured_generation_config,
         )
+        self._record_invoke_response_usage(structured_response)
         _reformat_elapsed = time.perf_counter() - _reformat_start
         self.logger.info(
             "Structured output reformatting complete in %.2fs",
@@ -6378,6 +6385,75 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         return ai_message
 
+    def _invoke_usage_contextvar(self) -> "ContextVar[Optional[CompletionUsage]]":
+        """Return this instance's invocation-usage accumulator ContextVar."""
+        var = self.__dict__.get("_invoke_usage_var")
+        if var is None:
+            var = ContextVar(f"parrot_google_invoke_usage_{id(self)}", default=None)
+            self.__dict__["_invoke_usage_var"] = var
+        return var
+
+    def _record_invoke_response_usage(self, response: Any) -> None:
+        """Add a provider response's usage to the active invocation accumulator."""
+        accumulator = self._invoke_usage_contextvar()
+        current_usage = accumulator.get()
+        usage_metadata = getattr(response, "usage_metadata", None)
+        if current_usage is None or usage_metadata is None:
+            return
+        response_usage = CompletionUsage.from_gemini(
+            {
+                "prompt_token_count": getattr(usage_metadata, "prompt_token_count", 0),
+                "candidates_token_count": getattr(usage_metadata, "candidates_token_count", 0),
+                "total_token_count": getattr(usage_metadata, "total_token_count", 0),
+            }
+        )
+        accumulator.set(current_usage + response_usage)
+
+    async def _run_invoke_tool_loop(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        gen_config: GenerateContentConfig,
+        raise_on_exhaustion: bool,
+    ) -> Any:
+        """Run invoke()'s bounded chat/tool loop and return the final model response.
+
+        Every returned function call is executed through ``self._execute_tool`` (ToolManager
+        enforcement) and its result is sent back before the next round. When ``raise_on_exhaustion``
+        is True and the model still requests tools after ``_invoke_max_tool_rounds`` rounds, raise
+        ``InvokeError`` — an unfinished tool request is never a final answer.
+        """
+        chat = self.client.aio.chats.create(model=model)
+        current_response = await chat.send_message(prompt, config=gen_config)
+        self._record_invoke_response_usage(current_response)
+        for _ in range(self._invoke_max_tool_rounds):
+            fcs = self._get_function_calls_from_response(current_response)
+            if not fcs:
+                return current_response
+            results = await asyncio.gather(
+                *(
+                    self._execute_tool(fc.name, dict(fc.args) if hasattr(fc.args, "items") else fc.args) for fc in fcs
+                ),
+                return_exceptions=True,
+            )
+            response_parts = []
+            for fc, res in zip(fcs, results, strict=False):
+                payload = self._process_tool_result_for_api(res, tool_name=fc.name)
+                fr_kwargs: Dict[str, Any] = {"name": fc.name, "response": payload}
+                fc_id = getattr(fc, "id", None)
+                if fc_id:
+                    fr_kwargs["id"] = fc_id
+                response_parts.append(Part(function_response=types.FunctionResponse(**fr_kwargs)))
+            current_response = await chat.send_message(response_parts, config=gen_config)
+            self._record_invoke_response_usage(current_response)
+        if raise_on_exhaustion and self._get_function_calls_from_response(current_response):
+            raise InvokeError(
+                f"GoogleGenAIClient.invoke(): {model} still requested tools after "
+                f"{self._invoke_max_tool_rounds} rounds; refusing to structure an unfinished tool request."
+            )
+        return current_response
+
     async def invoke(
         self,
         prompt: str,
@@ -6428,10 +6504,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         Uses ``generation_config`` with ``response_mime_type="application/json"``
         and ``response_schema`` for structured output.  When ``use_tools=True``
-        and ``output_type`` are both set, a two-call strategy is used:
-
-        1. First call: tools enabled, no structured output — gets tool results.
-        2. Second call: raw result as input, structured output — parses into schema.
+        and ``output_type`` are both set on a model that cannot combine tools
+        with a response schema, tools run in a bounded chat loop first. The
+        loop's final text is parsed locally and only malformed text falls back
+        to the reformat model.
 
         Reasoning is switched off (``thinking_budget=0``) for structured
         extraction and for flash-lite models — see
@@ -6458,6 +6534,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         Raises:
             :class:`InvokeError`: On provider errors.
         """
+        usage_token = self._invoke_usage_contextvar().set(CompletionUsage())
         try:
             resolved_prompt = self._resolve_invoke_system_prompt(system_prompt)
             config = self._build_invoke_structured_config(output_type, structured_output)
@@ -6479,7 +6556,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
             try:
                 if needs_two_call:
-                    # --- Legacy two-call path for non-whitelisted models ---
+                    # --- Split path: tools first (no response schema), then parse / reformat ---
                     tool_defs = self._build_tools("custom_functions", model=resolved_model) or self._prepare_tools()
                     first_thinking = self._invoke_thinking_config(
                         resolved_model, structured=False, thinking_level=thinking_level
@@ -6493,42 +6570,16 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         first_kwargs["temperature"] = resolved_temp
                     if first_thinking is not None:
                         first_kwargs["thinking_config"] = first_thinking
+                    if tool_defs:
+                        first_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
                     first_config = GenerateContentConfig(**first_kwargs)
-                    first_response = await self.client.aio.models.generate_content(
+                    final_response = await self._run_invoke_tool_loop(
                         model=resolved_model,
-                        contents=[{"role": "user", "parts": [{"text": prompt}]}],
-                        config=first_config,
+                        prompt=prompt,
+                        gen_config=first_config,
+                        raise_on_exhaustion=True,
                     )
-                    # Extract raw text from first response safely
-                    first_text = self._safe_extract_text(first_response)
-
-                    # --- Second call: structured output, no tools ---
-                    second_prompt = (
-                        f"Based on this information:\n{first_text}\n\n"
-                        f"Original request: {prompt}\n\nProvide structured output."
-                    )
-                    second_thinking = self._invoke_thinking_config(
-                        resolved_model, structured=True, thinking_level=thinking_level
-                    )
-                    second_kwargs: Dict[str, Any] = {
-                        "system_instruction": resolved_prompt,
-                        "max_output_tokens": max_tokens,
-                    }
-                    if resolved_temp is not None:
-                        second_kwargs["temperature"] = resolved_temp
-                    self._apply_structured_output_schema(second_kwargs, config, model=resolved_model)
-                    if second_thinking is not None:
-                        second_kwargs["thinking_config"] = second_thinking
-                    second_config = GenerateContentConfig(**second_kwargs)
-                    second_response = await self.client.aio.models.generate_content(
-                        model=resolved_model,
-                        contents=[{"role": "user", "parts": [{"text": second_prompt}]}],
-                        config=second_config,
-                    )
-                    # Extract raw text from second response safely
-                    raw_text = self._safe_extract_text(second_response)
-
-                    final_response = second_response
+                    raw_text = self._safe_extract_text(final_response)
 
                 else:
                     # --- Single call (or combined tools + structured output on Gemini 3.x/4.x) ---
@@ -6559,35 +6610,19 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     if sdk_tools:
                         # Combined tools (+ optional structured output) chat loop so function
                         # calls are actually executed before parsing the final response.
-                        chat = self.client.aio.chats.create(model=resolved_model)
-                        current_response = await chat.send_message(prompt, config=gen_config)
-                        for _ in range(10):
-                            fcs = self._get_function_calls_from_response(current_response)
-                            if not fcs:
-                                break
-                            results = await asyncio.gather(
-                                *(
-                                    self._execute_tool(fc.name, dict(fc.args) if hasattr(fc.args, "items") else fc.args)
-                                    for fc in fcs
-                                ),
-                                return_exceptions=True,
-                            )
-                            response_parts = []
-                            for fc, res in zip(fcs, results, strict=False):
-                                payload = self._process_tool_result_for_api(res, tool_name=fc.name)
-                                fr_kwargs: Dict[str, Any] = {"name": fc.name, "response": payload}
-                                fc_id = getattr(fc, "id", None)
-                                if fc_id:
-                                    fr_kwargs["id"] = fc_id
-                                response_parts.append(Part(function_response=types.FunctionResponse(**fr_kwargs)))
-                            current_response = await chat.send_message(response_parts, config=gen_config)
-                        final_response = current_response
+                        final_response = await self._run_invoke_tool_loop(
+                            model=resolved_model,
+                            prompt=prompt,
+                            gen_config=gen_config,
+                            raise_on_exhaustion=False,
+                        )
                     else:
                         final_response = await self.client.aio.models.generate_content(
                             model=resolved_model,
                             contents=[{"role": "user", "parts": [{"text": prompt}]}],
                             config=gen_config,
                         )
+                        self._record_invoke_response_usage(final_response)
                     # Extract raw text from final response safely
                     raw_text = self._safe_extract_text(final_response)
             finally:
@@ -6646,18 +6681,12 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             )
 
             # Extract usage
-            usage_dict: Dict[str, Any] = {}
-            if hasattr(final_response, "usage_metadata") and final_response.usage_metadata:
-                um = final_response.usage_metadata
-                usage_dict = {
-                    "prompt_token_count": getattr(um, "prompt_token_count", 0),
-                    "candidates_token_count": getattr(um, "candidates_token_count", 0),
-                    "total_token_count": getattr(um, "total_token_count", 0),
-                }
-            usage = CompletionUsage.from_gemini(usage_dict)
+            usage = self._invoke_usage_contextvar().get() or CompletionUsage()
 
             return self._build_invoke_result(output, output_type, resolved_model, usage, final_response)
         except InvokeError:
             raise
         except Exception as exc:
             raise self._handle_invoke_error(exc)
+        finally:
+            self._invoke_usage_contextvar().reset(usage_token)
