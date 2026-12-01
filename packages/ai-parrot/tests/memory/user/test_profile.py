@@ -1,5 +1,7 @@
 """Full-population profile and explicit recall tests using real temporary SQLite."""
 
+import json
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -238,3 +240,50 @@ async def test_recall_blank_and_short_literal_queries_unchanged(tmp_path: Path) 
 
     assert [item.knowledge_id for item in blank] == ["escaped", "new", "old"]
     assert [item.knowledge_id for item in short_literal] == ["escaped"]
+
+
+async def _rewrite_kind(store: UserMemoryStore, knowledge_id: str, kind: str) -> None:
+    """Rewrite one stored row's kind, as a newer schema version or a manual edit could."""
+    async with store._lock:
+        database = await store._configure_locked()
+        cursor = await database.execute("SELECT payload FROM user_knowledge WHERE knowledge_id = ?", (knowledge_id,))
+        (payload,) = await cursor.fetchone()
+        await cursor.close()
+        document = json.loads(payload)
+        document["kind"] = kind
+        await database.execute(
+            "UPDATE user_knowledge SET kind = ?, payload = ? WHERE knowledge_id = ?",
+            (kind, json.dumps(document), knowledge_id),
+        )
+        await database.commit()
+
+
+@pytest.mark.asyncio
+async def test_unknown_kind_row_does_not_fail_profile_or_recall(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One row with an unknown kind is skipped; the rest of the profile and recall still come back."""
+    scope = _scope()
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        await _insert(store, _knowledge("units", "metric guitar", scope=scope, kind="preference", updated=1))
+        await _insert(store, _knowledge("hobby", "guitar", scope=scope, updated=2))
+        await _insert(store, _knowledge("habit", "guitar every morning", scope=scope, updated=3))
+        await _rewrite_kind(store, "habit", "habit")
+
+        with caplog.at_level(logging.WARNING, logger="parrot.memory.user.store"):
+            profile = await store.profile(scope=scope, query="guitar", limit=20)
+            recalled = await store.recall("guitar", scope=scope, limit=20)
+
+    assert [item.knowledge_id for item in profile] == ["units", "hobby"]
+    assert [item.knowledge_id for item in recalled] == ["hobby", "units"]
+    assert sum("Skipping unreadable user knowledge habit" in record.getMessage() for record in caplog.records) == 2
+
+
+def test_unknown_kind_ranks_after_every_known_group() -> None:
+    """The profile order never raises KeyError: an unknown kind sorts after constraints, goals and facts."""
+    scope = _scope()
+    known = _knowledge("fact", "x", scope=scope, kind="fact", updated=1)
+    unknown = known.model_copy(update={"knowledge_id": "unknown", "kind": "habit"})
+
+    assert UserMemoryStore._ranks_before(known, 0, unknown, 5, profile=True) is True
+    assert UserMemoryStore._ranks_before(unknown, 5, known, 0, profile=True) is False
