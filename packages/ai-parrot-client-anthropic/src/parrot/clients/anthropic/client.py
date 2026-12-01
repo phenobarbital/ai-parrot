@@ -329,9 +329,7 @@ class AnthropicClient(AbstractClient):
         """Request params ``model`` rejects (the Studio ``/catalog/model-params`` reports exactly these)."""
         return list(cls.SAMPLING_PARAMS) if cls._rejects_sampling_params(model) else []
 
-    _REJECTS_THINKING_DISABLED_PATTERN = re.compile(
-        r"(?:^|\.)claude-(?:fable-|mythos-|opus-5-5|sonnet-5-5)"
-    )
+    _REJECTS_THINKING_DISABLED_PATTERN = re.compile(r"(?:^|\.)claude-(?:fable-|mythos-|opus-5-5|sonnet-5-5)")
     _REJECTS_THINKING_BUDGET_PATTERN = re.compile(
         r"(?:^|\.)claude-(?:fable-|mythos-|opus-5|opus-4-[78]|sonnet-5|haiku-5)"
     )
@@ -392,11 +390,7 @@ class AnthropicClient(AbstractClient):
                 "requires the 'thinking' param omitted.",
                 model,
             )
-        elif (
-            isinstance(thinking, dict)
-            and thinking.get("type") == "enabled"
-            and self._rejects_thinking_budget(model)
-        ):
+        elif isinstance(thinking, dict) and thinking.get("type") == "enabled" and self._rejects_thinking_budget(model):
             adaptive_thinking = {"type": "adaptive"}
             if "display" in thinking:
                 adaptive_thinking["display"] = thinking["display"]

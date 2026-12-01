@@ -16,7 +16,6 @@ from parrot.clients.anthropic.models import ClaudeModel
 from parrot.clients.amazon.models import PUBLIC_TO_BEDROCK
 from parrot.observability.cost.calculator import CostCalculator
 
-
 @pytest.fixture(scope="module")
 def client():
     """A lightweight AnthropicClient instance (no network calls are made)."""
