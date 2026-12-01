@@ -1900,7 +1900,9 @@ def build(
 
                 upserted, removed, errors = _run(sync_from_source(GlossaryService.from_root(root), glossary_source))
                 if not quiet and (upserted or removed or errors):
-                    click.echo(f"Glossary: {upserted} term(s) updated, {removed} removed from {config.glossary_source}.")
+                    click.echo(
+                        f"Glossary: {upserted} term(s) updated, {removed} removed from {config.glossary_source}."
+                    )
                 for error in errors:
                     click.echo(f"  - {error}", err=True)
             except Exception as exc:  # noqa: BLE001 — the glossary must never fail a build
