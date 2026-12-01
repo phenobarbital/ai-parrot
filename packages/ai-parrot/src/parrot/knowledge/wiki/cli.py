@@ -1890,6 +1890,22 @@ def build(
         # FEAT-578: refresh the ADR decision plane LAST — after ordinary
         # ingestion, export/graph generation and deletion handling above.
         _run(_refresh_adr_plane(_open_store(root, config), root, config))
+
+        # FEAT-917: mirror the tracked glossary term files into the repository plane.
+        glossary_source = root / config.glossary_source
+        if glossary_source.is_dir():
+            try:
+                from parrot.knowledge.wiki.glossary.markdown import sync_from_source
+                from parrot.knowledge.wiki.glossary.service import GlossaryService
+
+                upserted, removed, errors = _run(sync_from_source(GlossaryService.from_root(root), glossary_source))
+                if not quiet and (upserted or removed or errors):
+                    click.echo(f"Glossary: {upserted} term(s) updated, {removed} removed from {config.glossary_source}.")
+                for error in errors:
+                    click.echo(f"  - {error}", err=True)
+            except Exception as exc:  # noqa: BLE001 — the glossary must never fail a build
+                click.echo(f"Glossary sync skipped: {exc}", err=True)
+
         push_files = [f.rel_path for f in getattr(scan, "files", [])]
 
     _push_after_local(root, config, push_files, (), no_push)
@@ -2219,6 +2235,20 @@ def query(
         click.echo(json.dumps(rows, indent=2, default=str))
         _echo_skips(store, err=True)
         return
+
+    # FEAT-917: glossary definitions for terms in the question, before the ranked pages.
+    preamble = ""
+    if not as_table and store_opt is None:
+        from parrot.knowledge.wiki.glossary.bank import find_repo_plane_dir
+        from parrot.knowledge.wiki.glossary.operations import glossary_preamble
+        from parrot.knowledge.wiki.glossary.render import estimate_tokens as _glossary_tokens
+
+        start = Path(path_) if path_ else Path.cwd()
+        preamble = glossary_preamble(find_repo_plane_dir(start), question, budget_tokens=budget)
+        if preamble:
+            click.echo(f"{preamble}\n")
+            budget = max(budget - _glossary_tokens(preamble), 1)
+
     if not rows:
         click.echo(
             f"No wiki results for {question!r}. The wiki may be stale — "
