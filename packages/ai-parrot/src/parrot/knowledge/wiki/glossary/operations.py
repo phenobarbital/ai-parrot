@@ -5,12 +5,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from parrot.knowledge.wiki.glossary.bank import load_bank
 from parrot.knowledge.wiki.glossary.markdown import load_term_file, term_file_name, write_through
 from parrot.knowledge.wiki.glossary.matcher import GlossaryMatcher
-from parrot.knowledge.wiki.glossary.models import GlossaryTerm, term_id_for
+from parrot.knowledge.wiki.glossary.models import GlossaryTerm, term_id_for, validation_message
 from parrot.knowledge.wiki.glossary.render import render_glossary_block
 from parrot.knowledge.wiki.glossary.service import GlossaryService
 from parrot.knowledge.wiki.glossary.view import GlossaryView
@@ -82,6 +82,9 @@ GLOSSARY_OPERATIONS: dict[str, tuple[type[BaseModel], str]] = {
 def _error_result(exc: Exception) -> OperationResult:
     """Return a single-line failed result for an operation exception."""
     logger.debug("glossary operation failed: %s", exc)
+    if isinstance(exc, ValidationError):
+        # The first line of str(ValidationError) is only "1 validation error for GlossaryTerm".
+        return OperationResult(text=validation_message(exc), is_error=True)
     message = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
     return OperationResult(text=message, is_error=True)
 

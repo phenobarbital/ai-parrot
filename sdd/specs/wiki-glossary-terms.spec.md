@@ -533,7 +533,9 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
       """Make the plane mirror ``source_dir``: upsert every term file (recording its relative path
       in the page attr ``source_file``) and remove terms whose ``source_file`` no longer exists.
       Terms without ``source_file`` are left alone. Returns (upserted, removed, errors).
-      A missing directory is a no-op returning (0, 0, [])."""
+      A missing directory is an empty source (git drops an emptied directory), so its file-backed
+      terms are removed; two files defining one term id are reported and the file named after
+      the id wins."""
   def write_through(term: GlossaryTerm, source_dir: Path) -> Path:
       """Write (or overwrite) the term's file under ``source_dir``; returns its path."""
   def remove_source_file(term_id: str, source_dir: Path) -> bool: ...

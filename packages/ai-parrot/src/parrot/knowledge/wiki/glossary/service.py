@@ -38,10 +38,13 @@ _LIST_LIMIT = 100_000
 
 
 def _spelling_key(name: str) -> str:
-    """Compare names ignoring case, accents, spacing and hyphenation, but not other punctuation."""
-    decomposed = unicodedata.normalize("NFKD", name.casefold())
-    unaccented = "".join(character for character in decomposed if not unicodedata.combining(character))
-    return re.sub(r"[\s_-]+", " ", unaccented).strip()
+    """Compare names ignoring case, spacing and hyphenation, but not accents or other punctuation.
+
+    Term ids fold accents, so ``Año`` and ``Ano`` (or ``が`` and ``か``) share an id; keeping the marks here
+    makes such a pair a reported collision instead of one silently overwriting the other.
+    """
+    composed = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+    return re.sub(r"[\s_-]+", " ", composed).strip()
 
 
 class GlossaryService:

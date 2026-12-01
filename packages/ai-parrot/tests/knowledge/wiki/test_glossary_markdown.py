@@ -161,14 +161,128 @@ async def test_sync_bad_file_is_reported_without_removing_other_sources(tmp_path
     assert await service.get_term("term:a") is not None
 
 
-async def test_sync_missing_directory_is_a_no_op(tmp_path: Path) -> None:
-    """A missing tracked source directory does not change the plane."""
+async def test_sync_missing_directory_is_an_empty_source(tmp_path: Path) -> None:
+    """Git drops the emptied directory: its file-backed terms go, terms without a source file stay."""
     service = _svc(tmp_path / "plane")
     await service.add_term(GlossaryTerm(name="Local", definition="kept"))
+    source = tmp_path / "terms"
+    source.mkdir()
+    (source / "lane.md").write_text("---\nname: Lane\n---\nA path.\n", encoding="utf-8")
+    assert await sync_from_source(service, source) == (1, 0, [])
+
+    (source / "lane.md").unlink()
+    source.rmdir()
+
+    assert await sync_from_source(service, source) == (0, 1, [])
+    assert await service.get_term("term:lane") is None
+    assert await service.get_term("term:local") is not None
+    version = await service.version()
+    assert await sync_from_source(service, source) == (0, 0, [])
+    assert await service.version() == version
+
+
+async def test_sync_source_that_is_a_file_is_reported(tmp_path: Path) -> None:
+    service = _svc(tmp_path / "plane")
+    await service.add_term(GlossaryTerm(name="Lane", definition="A path."), source_file="lane.md")
+    source = tmp_path / "terms"
+    source.write_text("not a directory", encoding="utf-8")
+
+    upserted, removed, errors = await sync_from_source(service, source)
+
+    assert (upserted, removed) == (0, 0)
+    assert len(errors) == 1 and "not a directory" in errors[0]
+    assert await service.get_term("term:lane") is not None
+
+
+async def test_sync_reports_duplicate_term_files_once_settled(tmp_path: Path) -> None:
+    """Two files for one term id: the file named after the id wins and the other is reported every sync."""
+    service = _svc(tmp_path / "plane")
+    source = tmp_path / "terms"
+    source.mkdir()
+    (source / "a-lane.md").write_text("---\nname: Lane\n---\nHand-named copy.\n", encoding="utf-8")
+    (source / "lane.md").write_text("---\nname: Lane\n---\nA path.\n", encoding="utf-8")
+
+    upserted, removed, errors = await sync_from_source(service, source)
+
+    assert (upserted, removed) == (1, 0)
+    assert len(errors) == 1 and "a-lane.md" in errors[0] and "duplicate of term:lane" in errors[0]
+    assert (await service.get_term("term:lane")).definition == "A path."
+    assert await service.list_term_sources() == {"term:lane": "lane.md"}
     version = await service.version()
 
-    assert await sync_from_source(service, tmp_path / "missing") == (0, 0, [])
+    upserted, removed, errors = await sync_from_source(service, source)
+
+    assert (upserted, removed, len(errors)) == (0, 0, 1)
     assert await service.version() == version
+
+
+async def test_sync_respelling_with_accents_in_the_file_is_an_update(tmp_path: Path) -> None:
+    service = _svc(tmp_path / "plane")
+    source = tmp_path / "terms"
+    source.mkdir()
+    (source / "sabana.md").write_text("---\nname: Sabana\n---\nWeekly report.\n", encoding="utf-8")
+    assert await sync_from_source(service, source) == (1, 0, [])
+
+    (source / "sabana.md").write_text("---\nname: Sábana\n---\nWeekly report.\n", encoding="utf-8")
+
+    assert await sync_from_source(service, source) == (1, 0, [])
+    assert (await service.get_term("term:sabana")).name == "Sábana"
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "one\r\n\r\ntwo",
+        "one\r\rtwo",
+        "one\n \ntwo",
+        "one  two",
+        "one\n\x0c\ntwo",
+        "one two\n \t\nthree",
+    ],
+)
+def test_definition_split_by_any_blank_line_is_refused(definition: str) -> None:
+    """Every blank line the file parser sees ends the paragraph, so the model refuses it too."""
+    with pytest.raises(ValueError, match="single paragraph"):
+        GlossaryTerm(name="Lane", definition=definition)
+
+
+def test_blank_definition_is_refused() -> None:
+    with pytest.raises(ValueError, match="blank"):
+        GlossaryTerm(name="Lane", definition=" \r\n ")
+
+
+def test_line_endings_and_edge_blank_lines_survive_a_round_trip(tmp_path: Path) -> None:
+    term = GlossaryTerm(
+        name="Lane",
+        definition="  one\r\ntwo three  ",
+        body="\r\n \r\n    code\r\nmore\x0cend \r\n\r\n",
+    )
+    path = tmp_path / "lane.md"
+    path.write_text(render_term_file(term), encoding="utf-8")
+
+    assert term.definition == "one\ntwo\nthree"
+    assert term.body == "    code\nmore\nend"
+    assert parse_term_file(path) == term
+
+
+def test_name_and_alias_with_a_delimiter_line_survive_a_round_trip(tmp_path: Path) -> None:
+    term = GlossaryTerm(name="Lane\n---\nB", definition="A path.", aliases=["x\n---\ny"])
+    path = tmp_path / "lane.md"
+    path.write_text(render_term_file(term), encoding="utf-8")
+
+    assert parse_term_file(path) == term
+
+
+def test_invalid_term_file_error_is_one_line(tmp_path: Path) -> None:
+    path = tmp_path / "lane.md"
+    path.write_text("---\nname: Lane\n---\n" + "x" * 401 + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as caught:
+        parse_term_file(path)
+
+    message = str(caught.value)
+    assert "\n" not in message and "validation error" not in message
+    assert message.startswith(f"{path}: invalid term: definition: ")
 
 
 async def test_sync_replaces_term_whose_file_gained_a_sense(tmp_path: Path) -> None:

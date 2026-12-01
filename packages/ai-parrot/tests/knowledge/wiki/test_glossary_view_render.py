@@ -296,3 +296,15 @@ def test_disguised_closing_tags_are_neutralised(closer):
     inner = "".join(c for c in inner if unicodedata.category(c) not in ("Cf", "Mn"))
 
     assert not re.search(r"<[\W_]*glossary", inner, re.IGNORECASE)
+
+
+def test_tail_names_every_term_of_an_omitted_multi_sense_match() -> None:
+    """An alias shared by different terms lists each of their names when the match does not fit."""
+    first = _entry("term:t0", "Term 0", ["term 0"])
+    shared = [_entry("term:pr", "Pull Request", ["pr"]), _entry("term:pr-rate", "Press Rate", ["pr"])]
+    matches = [_match(first), {"surface": "PR", "alias": "pr", "lane": "exact", "confidence": 1.0, "senses": shared}]
+    bank = {"schema_version": 1, "version": "1", "entries": [first, *shared]}
+
+    block = render_glossary_block(matches, bank, max_terms=1)
+
+    assert "call define_term: Pull Request, Press Rate" in block

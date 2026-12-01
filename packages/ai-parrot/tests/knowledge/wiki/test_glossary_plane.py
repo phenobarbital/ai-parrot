@@ -110,9 +110,18 @@ async def test_distinct_names_with_one_slug_are_refused(service):
 
 
 async def test_respelling_the_same_name_is_an_update(service):
-    await service.add_term(GlossaryTerm(name="Sábana", definition="x"))
-    await service.add_term(GlossaryTerm(name="sabana", definition="y"))
-    assert (await service.get_term("term:sabana")).definition == "y"
+    await service.add_term(GlossaryTerm(name="Fast Lane", definition="x"))
+    await service.add_term(GlossaryTerm(name="fast-lane", definition="y"))
+    assert (await service.get_term("term:fast-lane")).definition == "y"
+
+
+@pytest.mark.parametrize(("first", "second"), [("Año", "Ano"), ("Sábana", "sabana"), ("がき", "かき")])
+async def test_names_differing_only_by_accents_do_not_overwrite(service, first, second):
+    """Term ids fold accents and voiced marks; distinct spellings must collide loudly, not overwrite."""
+    await service.add_term(GlossaryTerm(name=first, definition="first"))
+    with pytest.raises(ValueError, match="sense"):
+        await service.add_term(GlossaryTerm(name=second, definition="second"))
+    assert (await service.list_terms())[0].definition == "first"
 
 
 async def test_promote_gap_onto_existing_term_keeps_its_fields(service):

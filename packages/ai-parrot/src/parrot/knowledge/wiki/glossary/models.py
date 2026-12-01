@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from parrot.knowledge.wiki.glossary.matcher import normalize_text
 from parrot.knowledge.wiki.store import WikiPageRecord, estimate_tokens
@@ -44,10 +44,26 @@ class GlossaryTerm(BaseModel):
     @field_validator("definition")
     @classmethod
     def _single_paragraph(cls, value: str) -> str:
-        """A term file keeps the first paragraph as the definition; more would be lost on export."""
-        if re.search(r"\n[ \t]*\n", value.strip()):
-            raise ValueError("definition must be a single paragraph; put the rest in the body")
-        return value
+        """Store the definition as a term file reads it back: one paragraph, ``\\n`` line ends, trimmed.
+
+        The file parser splits lines with ``str.splitlines`` (CR, CRLF, form feed, U+2028, ...) and ends the
+        paragraph at the first line that is blank once stripped (NBSP included), so the same rules apply here.
+        """
+        definition = "\n".join(value.splitlines()).strip()
+        if not definition:
+            raise ValueError("must not be blank")
+        if any(not line.strip() for line in definition.split("\n")):
+            raise ValueError("must be a single paragraph; put the rest in the body")
+        return definition
+
+    @field_validator("body")
+    @classmethod
+    def _canonical_body(cls, value: str) -> str:
+        """Store the body as a term file reads it back: ``\\n`` line ends, no leading blank lines, no trailing space."""
+        lines = value.splitlines()
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        return "\n".join(lines).rstrip()  # leading indentation of the first line is meaningful Markdown
 
 
 class BankEntry(BaseModel):
@@ -98,6 +114,26 @@ class GapCandidate(BaseModel):
     first_seen: str
     last_seen: str
     status: Literal["open", "dismissed"] = "open"
+
+
+def validation_message(exc: ValidationError) -> str:
+    """Return a one-line ``field: reason`` summary of a model validation failure.
+
+    ``str(exc)`` starts with a ``1 validation error for GlossaryTerm`` header, which is all a caller that
+    keeps only the first line (a tool result) would show.
+
+    Args:
+        exc: The validation error raised by a glossary model.
+
+    Returns:
+        Every error as ``field: reason``, joined by ``"; "``.
+    """
+    parts: list[str] = []
+    for error in exc.errors():
+        field = ".".join(str(part) for part in error.get("loc", ()))
+        reason = str(error.get("msg", "")).removeprefix("Value error, ")
+        parts.append(f"{field}: {reason}" if field else reason)
+    return "; ".join(parts) or str(exc)
 
 
 def term_id_for(name: str, sense: str | None = None) -> str:

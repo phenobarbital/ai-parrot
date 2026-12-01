@@ -193,7 +193,7 @@ def render_glossary_block(
     bank_entries = _entries(bank)
     replacements = _replacement_names(bank_entries)
     ordered_matches = sorted(matches, key=_match_sort_key)
-    candidates: list[tuple[Mapping[str, Any], list[Mapping[str, Any]], str, str]] = []
+    candidates: list[tuple[Mapping[str, Any], list[Mapping[str, Any]], str, list[str]]] = []
     seen_senses: set[str] = set()
 
     for match in ordered_matches:
@@ -204,13 +204,14 @@ def render_glossary_block(
         if not senses:
             continue
         seen_senses.update(_sense_id(sense) for sense in senses)
-        name = _safe(senses[0].get("name", senses[0].get("term_id", "")))
-        candidates.append((match, senses, _format_match(match, senses, replacements), name))
+        # Different terms behind one alias each need their own name in the tail.
+        names = list(dict.fromkeys(_safe(sense.get("name", sense.get("term_id", ""))) for sense in senses))
+        candidates.append((match, senses, _format_match(match, senses, replacements), names))
 
     if not candidates:
         return ""
 
-    selected: list[tuple[Mapping[str, Any], list[Mapping[str, Any]], str, str]] = []
+    selected: list[tuple[Mapping[str, Any], list[Mapping[str, Any]], str, list[str]]] = []
     for candidate in candidates:
         if len(selected) >= max(0, max_terms):
             continue
@@ -223,9 +224,9 @@ def render_glossary_block(
         selected_ids = {id(candidate) for candidate in selected}
         names: list[str] = []
         for candidate in candidates:
-            name = candidate[3]
-            if id(candidate) not in selected_ids and name not in names:
-                names.append(name)
+            if id(candidate) in selected_ids:
+                continue
+            names.extend(name for name in candidate[3] if name not in names)
         return names
 
     # Definitions come first: keep room for a few tail names, then list as many as still fit.

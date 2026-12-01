@@ -7,8 +7,9 @@ import logging
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
-from parrot.knowledge.wiki.glossary.models import TERM_ID_PREFIX, GlossaryTerm, term_id_for
+from parrot.knowledge.wiki.glossary.models import TERM_ID_PREFIX, GlossaryTerm, term_id_for, validation_message
 from parrot.knowledge.wiki.glossary.service import GlossaryService
 
 logger = logging.getLogger(__name__)
@@ -44,8 +45,10 @@ def parse_term_file(path: Path) -> GlossaryTerm:
         raise ValueError(f"{path}: missing opening frontmatter delimiter")
 
     try:
+        # Only an unindented delimiter closes the frontmatter: YAML continuation lines are always indented, so
+        # a name or alias containing "\n---\n" (dumped as an indented "  ---" line) stays inside its value.
         closing_index = next(
-            index for index, line in enumerate(lines[1:], start=1) if line.strip() == FRONTMATTER_DELIMITER
+            index for index, line in enumerate(lines[1:], start=1) if line.rstrip() == FRONTMATTER_DELIMITER
         )
     except StopIteration as exc:
         raise ValueError(f"{path}: missing closing frontmatter delimiter") from exc
@@ -82,6 +85,8 @@ def parse_term_file(path: Path) -> GlossaryTerm:
 
     try:
         return GlossaryTerm(**metadata, definition=definition, body=body)
+    except ValidationError as exc:
+        raise ValueError(f"{path}: invalid term: {validation_message(exc)}") from exc
     except ValueError as exc:
         raise ValueError(f"{path}: invalid term: {exc}") from exc
 
@@ -230,6 +235,21 @@ def _source_paths(source_dir: Path) -> list[Path] | None:
     return sorted(source_dir.glob("*.md"))
 
 
+def _sync_paths(source_dir: Path) -> list[Path]:
+    """Return source files for a sync; a missing directory is an empty source.
+
+    Git does not keep an empty directory, so deleting the last term file removes ``source_dir`` itself.
+
+    Raises:
+        NotADirectoryError: When ``source_dir`` exists but is not a directory.
+    """
+    if not source_dir.exists():
+        return []
+    if not source_dir.is_dir():
+        raise NotADirectoryError(f"glossary source is not a directory: {source_dir}")
+    return sorted(source_dir.glob("*.md"))
+
+
 def _error_message(path: Path, exc: Exception) -> str:
     """Format a per-file error without repeating a path already in the message."""
     message = str(exc)
@@ -290,6 +310,10 @@ async def export_terms(service: GlossaryService, target_dir: Path) -> int:
 async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[int, int, list[str]]:
     """Make the plane mirror ``source_dir`` according to the source-sync rules.
 
+    A missing ``source_dir`` is an empty source: every term recorded with a source file is removed, while
+    terms without one (imports, untracked planes) stay. Two files defining the same term id are reported;
+    the file named after the id wins, else the first in name order.
+
     Args:
         service: Writable glossary plane.
         source_dir: Tracked directory containing term Markdown files.
@@ -298,21 +322,30 @@ async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[
         Counts of upserted and removed terms followed by per-file errors.
     """
     try:
-        paths = await asyncio.to_thread(_source_paths, source_dir)
+        paths = await asyncio.to_thread(_sync_paths, source_dir)
     except OSError as exc:
         return 0, 0, [_error_message(source_dir, exc)]
-    if paths is None:
-        return 0, 0, []
 
-    parsed: list[tuple[str, str, GlossaryTerm]] = []
+    by_id: dict[str, tuple[str, GlossaryTerm]] = {}
     errors: list[str] = []
     for path in paths:
         relative_path = path.relative_to(source_dir).as_posix()
         try:
             term = await asyncio.to_thread(parse_term_file, path)
-            parsed.append((relative_path, term_id_for(term.name, term.sense), term))
+            term_id = term_id_for(term.name, term.sense)
         except (OSError, ValueError) as exc:
             errors.append(_error_message(path, exc))
+            continue
+        kept = by_id.get(term_id)
+        if kept is None:
+            by_id[term_id] = (relative_path, term)
+            continue
+        if relative_path == term_file_name(term):
+            skipped, by_id[term_id] = kept[0], (relative_path, term)
+        else:
+            skipped = relative_path
+        errors.append(f"{source_dir / skipped}: duplicate of {term_id}, defined in {by_id[term_id][0]}; skipped")
+    parsed = [(relative_path, term_id, term) for term_id, (relative_path, term) in by_id.items()]
 
     # Stale terms go first: a file whose name or sense changed now yields another id, and keeping the
     # old one would leave a ghost term (or make the new sense collide with it).

@@ -124,3 +124,20 @@ def test_build_reports_glossary_sync_failure_without_failing(
     result = _build("--quiet")
     assert result.exit_code == 0, result.output
     assert "Glossary sync skipped: broken glossary source" in result.stderr
+
+
+def test_build_removes_the_last_term_once_git_dropped_its_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deleting the last term file removes the directory too; the build still removes its term."""
+    repo = _repo(tmp_path, monkeypatch)
+    assert _build().exit_code == 0
+
+    (repo / "wiki" / "glossary" / "fast-lane.md").unlink()
+    (repo / "wiki" / "glossary").rmdir()
+    result = _build()
+
+    assert result.exit_code == 0, result.output
+    assert "Glossary: 0 term(s) updated, 1 removed" in result.output
+    assert asyncio.run(GlossaryService.from_root(repo).list_terms()) == []

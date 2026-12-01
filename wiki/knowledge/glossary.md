@@ -170,7 +170,9 @@ Longer explanation.
 
 - codex runs project hooks only in a trusted project.
 - Only `add` and `import` create a plane. The other CLI verbs fail when there is none.
-- The build sync mirrors the source directory: deleting a term file removes its term.
+- The build sync mirrors the source directory: deleting a term file removes its term, the last one included
+  (git drops the emptied directory). Two files defining the same term are reported; `<slug>.md` wins.
+- Term ids ignore case and accents, so names that differ only by accents (`Año`, `Ano`) need a `sense` each.
 - `edit` and `remove` write `<slug>.md`; a term synced from a hand-named file keeps that file.
 - The gap queue stores tokens, counters and timestamps, never the question. Bots record gaps only into an
   existing shared (or shared-tenant) plane, and nothing purges old gaps unless `gaps purge` is run.

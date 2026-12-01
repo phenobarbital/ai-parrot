@@ -181,3 +181,18 @@ async def test_add_operation_writes_a_hand_named_term_file_in_place(tmp_path):
     assert sorted(path.name for path in svc.source_dir.iterdir()) == ["key-metric.md"]
     assert "New." in source.read_text(encoding="utf-8")
     assert await svc.list_term_sources() == {"term:kpi": "key-metric.md"}
+
+
+@pytest.mark.parametrize(
+    ("definition", "expected"),
+    [
+        ("one\n\ntwo", "definition: must be a single paragraph; put the rest in the body"),
+        ("x" * 401, "definition: String should have at most 400 characters"),
+    ],
+)
+async def test_add_reports_the_validation_reason(service, definition, expected):
+    """A tool sees the reason, not the "1 validation error for GlossaryTerm" header."""
+    result = await op_glossary_add(service, GlossaryAddInput(name="Lane", definition=definition))
+
+    assert result.is_error
+    assert result.text == expected

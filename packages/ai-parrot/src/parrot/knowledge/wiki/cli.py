@@ -1893,7 +1893,9 @@ def build(
 
         # FEAT-917: mirror the tracked glossary term files into the repository plane.
         glossary_source = root / config.glossary_source
-        if glossary_source.is_dir():
+        # Git drops the emptied directory once the last term file is deleted, so a missing source still syncs
+        # (and removes file-backed terms) when a plane exists; a repository that never had one is left alone.
+        if glossary_source.is_dir() or config.glossary_path(root).is_dir():
             try:
                 from parrot.knowledge.wiki.glossary.markdown import sync_from_source
                 from parrot.knowledge.wiki.glossary.service import GlossaryService
