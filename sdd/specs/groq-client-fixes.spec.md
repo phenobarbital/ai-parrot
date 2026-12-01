@@ -1,6 +1,8 @@
 ---
 type: feature
 base_branch: dev
+feature_id: FEAT-896
+discovered_from: issue:3e76568cae48
 projects: [clients]
 tags: [clients, groq, streaming, tool-loop]
 docs:
@@ -16,7 +18,7 @@ docs:
 **Feature ID**: FEAT-896
 **Date**: 2026-11-14
 **Author**: Jesus Lara (via /sdd-fix, Claude Code)
-**Status**: draft
+**Status**: approved
 **Target version**: next ai-parrot-client-groq release
 
 ---
@@ -29,22 +31,22 @@ Two open ledger issues against `GroqClient` (`packages/ai-parrot-client-groq/src
 drained by `/sdd-fix` as group `fixgroup:5d7789463a44`:
 
 1. **`issue:3e76568cae48` (bug, major) — `ask_stream()` drops the model's tool calls.** `ask_stream()`
-   registers tools and sends them with `tool_choice="auto"` (`client.py:797-806`) but iterates only
-   `chunk.choices[0].delta.content` (`client.py:820-838`). Tool-call deltas are discarded and never
+   registers tools and sends them with `tool_choice="auto"` (`client.py:800-809`) but iterates only
+   `chunk.choices[0].delta.content` (`client.py:823-841`). Tool-call deltas are discarded and never
    executed, so when the model decides to call a tool the stream yields no text and the final
    `AIMessage` has an empty `output`. The code says so itself: *"For streaming, we don't handle tools in
-   this version"* (`client.py:797`). FEAT-848 decided not to add a streaming capability flag and to fix
+   this version"* (`client.py:800`). FEAT-848 decided not to add a streaming capability flag and to fix
    the provider instead.
 
    Found while writing this spec: `ask_stream()` has no `use_tools` parameter and no `**kwargs`
-   (`client.py:740-754`), but `BaseBot.ask_stream()` always passes `use_tools=` to `client.ask_stream()`
-   (`bots/base.py:2150-2157`, call at `:2243`). Binding those kwargs to `GroqClient.ask_stream` raises
+   (`client.py:743-757`), but `BaseBot.ask_stream()` always passes `use_tools=` to `client.ask_stream()`
+   (`bots/base.py:2350-2357`, call at `:2449`). Binding those kwargs to `GroqClient.ask_stream` raises
    `TypeError: got an unexpected keyword argument 'use_tools'`, so **every bot that streams through Groq
    fails before any request is sent**, with or without tools.
 
 2. **`issue:9e15f2e959fe` (bug, minor) — the hardcoded default model returns 404.** `ask()`,
    `ask_stream()` and `summarize_text()` default `model=GroqModel.LLAMA_3_3_70B_VERSATILE`
-   (`client.py:336`, `:743`, `:1010`). The FEAT-746 G3 live run got *"The model
+   (`client.py:336`, `:746`, `:1013`). The FEAT-746 G3 live run got *"The model
    `llama-3.3-70b-versatile` does not exist or you do not have access to it."* (404), while
    `openai/gpt-oss-120b` works. The hardcoded default also ignores the model the client was
    configured with (`GroqClient(model=...)` sets `self.model`, `base.py:470`) and, when a caller passes
@@ -77,7 +79,7 @@ drained by `/sdd-fix` as group `fixgroup:5d7789463a44`:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:ffe74a236c20b31f973e2457f92c17c6ac90da78833f625072977ae86630e9e7 evaluation_digest=sha256:049970a6d163eb9c8196e382dbcd1a5db5b31e7d5e1d425250507048c415553f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e2649cbb7f2935d834fbbfe17ab282db38971d2c50842af88d7463233c05dd81 evaluation_digest=sha256:24988a74ed44ed96ab3d1f019ed9d136b6ee55d1666aa464e62a4d9a80f6f767 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -97,11 +99,11 @@ constructor's `model=`, `base.py:470`) > `self.default_model` → `_default_mode
 **B. Streaming tool loop (issue `3e76568cae48`).** `GroqClient.ask_stream()` keeps its own implementation
 (Groq specifics stay: `_prepare_groq_tools()`, `CompletionUsage.from_groq`, `top_p`, the per-chunk
 `ClientStreamChunkEvent`) and gains the loop `OpenAIBaseClient.ask_stream()` already runs
-(`openai_base.py:1342-1529`), with round semantics taken from Groq's own `ask()` (`client.py:486-618`):
+(`openai_base.py:1345-1532`), with round semantics taken from Groq's own `ask()` (`client.py:486-618`):
 
 1. **Signature.** Adds `use_tools: Optional[bool] = None` and `**kwargs`. `use_tools=None` resolves to
    `self.enable_tools or bool(tools)` (inline `tools=` imply use, since `register_tool()` does not set
-   `enable_tools`, `base.py:1478-1489`). Extra keywords are accepted and ignored. When `structured_output`
+   `enable_tools`, `base.py:1479-1490`). Extra keywords are accepted and ignored. When `structured_output`
    is among them and truthy, log one warning: Groq does not support structured output while streaming
    (`groq/models.py` docstring), so no `response_format` is sent.
 2. **Round loop.** Up to `max_turns = 10` rounds (the same cap as `ask()`, `client.py:490`). Each round
@@ -128,7 +130,7 @@ constructor's `model=`, `base.py:470`) > `self.default_model` → `_default_mode
    as `ask()` does at `client.py:718-721`. If no round reported usage, it is a zero `CompletionUsage`, as
    today. The final `AIMessage` carries the full streamed text as `output`/`response` and
    `tool_calls=all_tool_calls`. `_emit_before_call(has_tools=...)` reports whether tools were offered
-   (today hard-coded `False`, `client.py:779`). `_emit_after_call(finish_reason=...)` reports the last
+   (today hard-coded `False`, `client.py:782`). `_emit_after_call(finish_reason=...)` reports the last
    round's finish reason. Each round's `_chat_completion` failure still goes through
    `_emit_failed_call_safe` and re-raises.
 
@@ -148,9 +150,9 @@ BaseBot.ask_stream ──(prompt, model, use_tools, temperature, history, system
 
 | Existing Component | Integration Type | Notes |
 |---|---|---|
-| `BaseBot.ask_stream()` | caller | passes `use_tools`, `model`, `temperature`, `history`, `system_prompt` (`bots/base.py:2150-2157`); now binds |
+| `BaseBot.ask_stream()` | caller | passes `use_tools`, `model`, `temperature`, `history`, `system_prompt` (`bots/base.py:2350-2357`); now binds |
 | `OpenAIBaseClient._resolve_model()` | uses (inherited) | explicit > `self.model` > `default_model` (`openai_base.py:184`) |
-| `AbstractClient._execute_tool()` | uses | `(tool_name, parameters, tool_context=None)` (`base.py:1703`) |
+| `AbstractClient._execute_tool()` | uses | `(tool_name, parameters, tool_context=None)` (`base.py:1704`) |
 | `GroqClient._chat_completion()` | uses | stream funnel, unchanged (`groq/client.py:128-151`) |
 | `GroqClient._prepare_groq_tools()` | uses | Groq-normalized tool payload, unchanged (`groq/client.py:264`) |
 | `budget_entry` (FEAT-550) | wraps | `__init_subclass__` wraps `ask_stream` (`base.py:330-337`); it already wraps `OpenAIBaseClient.ask_stream`, which has `**kwargs` |
@@ -195,14 +197,14 @@ No new public API. The `GroqClient.ask_stream()` signature gains `use_tools` and
       async def ask(self, prompt: str, model: Optional[Union[GroqModel, str]] = None, ...) -> AIMessage:  # verified: :333-347
           """... model: explicit > self.model > _default_model (via self._resolve_model)."""
 
-      async def ask_stream(self, prompt: str, model: Optional[Union[GroqModel, str]] = None, ...):  # verified: :740-754
+      async def ask_stream(self, prompt: str, model: Optional[Union[GroqModel, str]] = None, ...):  # verified: :743-757
           """(M2 extends this signature further.)"""
 
-      async def summarize_text(self, text: str, model: Optional[Union[GroqModel, str]] = None, ...) -> AIMessage:  # verified: :1007-1016
+      async def summarize_text(self, text: str, model: Optional[Union[GroqModel, str]] = None, ...) -> AIMessage:  # verified: :1010-1019
           """... same resolution."""
   ```
-  In each body, `model = model.value if isinstance(model, GroqModel) else model` (`:350`, `:764`, `:1037`)
-  becomes `model = self._resolve_model(model)`. The same line at `:1110`/`:1233` (`analyze_*`, KIMI default)
+  In each body, `model = model.value if isinstance(model, GroqModel) else model` (`:350`, `:767`, `:1040`)
+  becomes `model = self._resolve_model(model)`. The same line at `:1113`/`:1236` (`analyze_*`, KIMI default)
   is NOT changed.
 
 ### Module 2: Groq streaming tool loop (issue `3e76568cae48`)
@@ -216,7 +218,7 @@ No new public API. The `GroqClient.ask_stream()` signature gains `use_tools` and
   ```python
   # modifies packages/ai-parrot-client-groq/src/parrot/clients/groq/client.py
   class GroqClient(OpenAIBaseClient):
-      async def ask_stream(  # verified: groq/client.py:740
+      async def ask_stream(  # verified: groq/client.py:743
           self,
           prompt: str,
           model: Optional[Union[GroqModel, str]] = None,
@@ -340,7 +342,7 @@ class _Stream:
 ```python
 from parrot.clients.groq import GroqClient  # verified: used by tests/unit/test_groq_multiround_usage.py:19
 from parrot.clients.groq.models import GroqModel  # verified: groq/client.py:34 (relative `.models`)
-from parrot.core.events.lifecycle.events import ClientStreamChunkEvent  # verified: groq/client.py:772; class at core/events/lifecycle/events/client.py:148
+from parrot.core.events.lifecycle.events import ClientStreamChunkEvent  # verified: groq/client.py:775; class at core/events/lifecycle/events/client.py:148
 from parrot.core.events.lifecycle.events import AfterClientCallEvent, ClientRoundEvent  # verified: test_groq_multiround_usage.py:20-23
 from parrot.core.exceptions import HumanInteractionInterrupt  # verified: groq/client.py:540 (local import)
 from parrot.models import AIMessage, ToolCall, CompletionUsage  # verified: groq/client.py:24-31 (relative)
@@ -361,25 +363,25 @@ class GroqClient(OpenAIBaseClient):                                      # line 
                   tools=None, use_tools=None, use_code_interpreter=None) -> AIMessage   # line 333
     async def ask_stream(self, prompt, model=GroqModel.LLAMA_3_3_70B_VERSATILE, max_tokens=None,
                   temperature=0.1, top_p=0.9, files=None, system_prompt=None, history=None,
-                  tools=None, deep_research=False, agent_config=None, lazy_loading=False)  # line 740
-    async def resume(self, session_id, user_input, state) -> AIMessage   # line 881
-    async def summarize_text(self, text, model=GroqModel.LLAMA_3_3_70B_VERSATILE, ...)   # line 1007
+                  tools=None, deep_research=False, agent_config=None, lazy_loading=False)  # line 743
+    async def resume(self, session_id, user_input, state) -> AIMessage   # line 884
+    async def summarize_text(self, text, model=GroqModel.LLAMA_3_3_70B_VERSATILE, ...)   # line 1010
 
 # packages/ai-parrot/src/parrot/clients/openai_base.py
 class OpenAIBaseClient(AbstractClient):
     def _normalize_model(self, model: Any) -> str                        # line 168 (Enum → .value)
     def _resolve_model(self, model: Any | None) -> str                   # line 184 (explicit > self.model > default_model; ValueError if none)
-    async def ask_stream(...)                                            # line 1229 (reference loop :1342-1529)
+    async def ask_stream(...)                                            # line 1232 (reference loop :1345-1532)
 
 # packages/ai-parrot/src/parrot/clients/base.py
 class AbstractClient:
     def __init__(self, preset=None, tools=None, use_tools=False, debug=True, tool_manager=None, **kwargs)  # line 460
         self.model = kwargs.get("model", None)                           # line 470
         self.enable_tools = use_tools                                    # line 542
-    def default_model(self) -> str  (property)                           # line 1263
-    def register_tool(self, tool=None, name=None, description=None, input_schema=None, function=None)  # line 1478 (does NOT set enable_tools)
-    def register_tools(self, tools)                                      # line 1491 (sets enable_tools)
-    async def _execute_tool(self, tool_name: str, parameters: Dict[str, Any], tool_context=None) -> Any  # line 1703
+    def default_model(self) -> str  (property)                           # line 1264
+    def register_tool(self, tool=None, name=None, description=None, input_schema=None, function=None)  # line 1479 (does NOT set enable_tools)
+    def register_tools(self, tools)                                      # line 1492 (sets enable_tools)
+    async def _execute_tool(self, tool_name: str, parameters: Dict[str, Any], tool_context=None) -> Any  # line 1704
 
 # packages/ai-parrot/src/parrot/models/basic.py
 class CompletionUsage:
@@ -389,10 +391,10 @@ class CompletionUsage:
 ### Integration Points
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
-| `ask_stream` round | `GroqClient._chat_completion(stream=True)` | method call | `groq/client.py:809` |
-| `_execute_streamed_tool_calls` | `AbstractClient._execute_tool` | method call | `base.py:1703` |
+| `ask_stream` round | `GroqClient._chat_completion(stream=True)` | method call | `groq/client.py:812` |
+| `_execute_streamed_tool_calls` | `AbstractClient._execute_tool` | method call | `base.py:1704` |
 | model resolution | `OpenAIBaseClient._resolve_model` | inherited method | `openai_base.py:184` |
-| caller | `BaseBot.ask_stream` → `client.ask_stream(**llm_kwargs)` | kwargs | `bots/base.py:2150-2157`, `:2243` |
+| caller | `BaseBot.ask_stream` → `client.ask_stream(**llm_kwargs)` | kwargs | `bots/base.py:2350-2357`, `:2449` |
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`parrot.clients.groq.client.AsyncGroq`~~ — `AsyncGroq` is imported only under `TYPE_CHECKING` and inside `get_client()`; `patch("parrot.clients.groq.client.AsyncGroq")` raises `AttributeError` (why `test_groq_client.py` fails today).
@@ -403,14 +405,14 @@ class CompletionUsage:
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `9883cfa86d`
+Verified against: `de3bcddd40`
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
 | `packages/ai-parrot-client-groq/src/parrot/clients/groq/client.py` | MODIFY (M1) | `    model: str = GroqModel.LLAMA_3_3_70B_VERSATILE` followed by `    _default_model: str = "openai/gpt-oss-120b"` | `client.py:88-89` | 4 (anchor) / 1 (with next line) |
 | `packages/ai-parrot-client-groq/src/parrot/clients/groq/client.py` | MODIFY (M1) | `    async def ask(` … `        model: str = GroqModel.LLAMA_3_3_70B_VERSATILE,` … `        model = model.value if isinstance(model, GroqModel) else model` | `client.py:333`, `:336`, `:350` | 1 / 4 / 5 |
-| `packages/ai-parrot-client-groq/src/parrot/clients/groq/client.py` | MODIFY (M1, M2) | `    async def ask_stream(` (signature `:740-754`, model line `:764`, `has_tools=False,` `:779`, tools block `:797-806`, stream loop `async for chunk in response_stream:` `:820`, final AIMessage `:843-879`) | `client.py:740` | 1 |
-| `packages/ai-parrot-client-groq/src/parrot/clients/groq/client.py` | MODIFY (M1) | `    async def summarize_text(` … `        model = model.value if isinstance(model, GroqModel) else model` | `client.py:1007`, `:1037` | 1 / 5 |
+| `packages/ai-parrot-client-groq/src/parrot/clients/groq/client.py` | MODIFY (M1, M2) | `    async def ask_stream(` (signature `:743-757`, model line `:767`, `has_tools=False,` `:782`, tools block `:800-809`, stream loop `async for chunk in response_stream:` `:823`, final AIMessage `:846-882`) | `client.py:743` | 1 |
+| `packages/ai-parrot-client-groq/src/parrot/clients/groq/client.py` | MODIFY (M1) | `    async def summarize_text(` … `        model = model.value if isinstance(model, GroqModel) else model` | `client.py:1010`, `:1040` | 1 / 5 |
 | `packages/ai-parrot/tests/test_groq_client.py` | MODIFY (M1) | `with patch("parrot.clients.groq.client.AsyncGroq") as mock_groq_cls:` / `def mock_stream_chunk(text):` | `test_groq_client.py:11`, `:57`, `:48` | 2 / 1 |
 | `packages/ai-parrot-client-groq/tests/unit/test_groq_default_model.py` | CREATE (M1) | — | — | — |
 | `packages/ai-parrot-client-groq/tests/unit/test_groq_ask_stream_tools.py` | CREATE (M2) | — | — | — |
@@ -423,7 +425,7 @@ Verified against: `9883cfa86d`
 ### Patterns to Follow
 - Round semantics (cap 10, last round `tool_choice="none"` without `tools`, `parallel_tool_calls` except
   Gemma, argument parsing, interrupt annotation) copy Groq's own `ask()` (`client.py:486-618`); delta
-  accumulation copies `OpenAIBaseClient.ask_stream()` (`openai_base.py:1426-1440`).
+  accumulation copies `OpenAIBaseClient.ask_stream()` (`openai_base.py:1429-1443`).
 - Keep the lifecycle calls already in `ask_stream()` (`_emit_before_call`, `ClientStreamChunkEvent`,
   `_emit_failed_call_safe`, `_emit_after_call`).
 - No memory writes (FEAT-524): `AbstractBot.save_conversation_turn` is the single writer.
@@ -481,7 +483,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:ffe74a236c20b31f973e2457f92c17c6ac90da78833f625072977ae86630e9e7 evaluation_digest=sha256:049970a6d163eb9c8196e382dbcd1a5db5b31e7d5e1d425250507048c415553f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e2649cbb7f2935d834fbbfe17ab282db38971d2c50842af88d7463233c05dd81 evaluation_digest=sha256:24988a74ed44ed96ab3d1f019ed9d136b6ee55d1666aa464e62a4d9a80f6f767 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -517,7 +519,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:049970a6d163eb9c8196e382dbcd1a5db5b31e7d5e1d425250507048c415553f",
+  "evaluation_digest": "sha256:24988a74ed44ed96ab3d1f019ed9d136b6ee55d1666aa464e62a4d9a80f6f767",
   "exit_code": 0,
   "findings": [
     {
@@ -542,7 +544,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:ffe74a236c20b31f973e2457f92c17c6ac90da78833f625072977ae86630e9e7",
+  "input_digest": "sha256:e2649cbb7f2935d834fbbfe17ab282db38971d2c50842af88d7463233c05dd81",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -558,7 +560,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:1f99d332d3190c534162183baa8217ad2d04ec6546d180e027385d6a6e99af01",
+    "structural_revision": "sha256:7055dc755ea7fb0b6bda4998c3d597367f8b56896b7f3731e7a446d96797c28c",
     "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
   },
   "status": "pass"
@@ -609,3 +611,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-11-14 | Jesus Lara (via /sdd-fix) | Initial draft from ledger group fixgroup:5d7789463a44 |
+| 0.2 | 2026-12-01 | Jesus Lara (via /sdd-fix) | Approved by the user; both bugs re-verified and line references refreshed against `de3bcddd40` |
