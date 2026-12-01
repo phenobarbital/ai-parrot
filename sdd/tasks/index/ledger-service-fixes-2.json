@@ -41,14 +41,16 @@
       "parallel": false,
       "parallelism_notes": "shares service.py with TASK-5800; run first",
       "discovered_from": "issue:9e0be4e742b2",
-      "file": "sdd/tasks/active/TASK-5799-ledger-audit-invalid-cursor.md",
+      "file": "sdd/tasks/completed/TASK-5799-ledger-audit-invalid-cursor.md",
       "feature_id": "FEAT-919",
       "feature": "ledger-service-fixes-2",
       "spec": "sdd/specs/ledger-service-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "effort": "S",
       "assigned_to": "claude-code:sdd-fix",
-      "started_at": "2026-12-01T01:49:24+00:00"
+      "started_at": "2026-12-01T01:49:24+00:00",
+      "completed_at": "2026-12-01T01:51:27+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5800",
