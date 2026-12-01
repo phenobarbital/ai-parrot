@@ -90,7 +90,7 @@ async def test_default_services_open_sqlite_without_arango(wiring, monkeypatch, 
 
     monkeypatch.setattr(asyncdb, "AsyncDB", reject_arango)
     settings = wiring.ContractsSettings(pg_dsn="postgresql://unused", graph_path=tmp_path / "graph.sqlite")
-    services = wiring.build_contract_services(settings, adapter=SimpleNamespace(client=None))
+    services = wiring.build_contract_services(settings, with_llm=False)
     assert isinstance(services.graph_store, wiring.SQLiteContractGraphStore)
     monkeypatch.setattr(services.catalog, "setup", AsyncMock())
     monkeypatch.setattr(services.catalog, "close", AsyncMock())
@@ -106,7 +106,7 @@ def test_graph_can_be_disabled_explicitly(wiring, tmp_path):
     settings = wiring.ContractsSettings(
         pg_dsn="postgresql://unused", graph_path=tmp_path / "graph.sqlite", graph_enabled=False
     )
-    services = wiring.build_contract_services(settings, adapter=SimpleNamespace(client=None))
+    services = wiring.build_contract_services(settings, with_llm=False)
     assert services.graph_store is None and services.graph_loader is None
     assert not settings.graph_path.exists()
 

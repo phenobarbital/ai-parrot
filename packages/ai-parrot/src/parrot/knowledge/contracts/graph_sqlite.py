@@ -57,7 +57,7 @@ _CTE = """WITH RECURSIVE d AS (
     FROM documents WHERE tenant=:tenant
       AND json_extract(body, '$._active') IS NOT 0
       AND json_extract(body, '$.active') IS NOT 0
-), e AS (SELECT * FROM edges WHERE tenant=:tenant)
+), e AS (SELECT rowid AS edge_id, * FROM edges WHERE tenant=:tenant)
 """
 _PATTERNS = {
     "contracts_requiring_standard": """
@@ -91,12 +91,14 @@ _PATTERNS = {
         ORDER BY json_extract(c.body, '$.effective_date') DESC
     """,
     "contract_family": """
-        , walk(id, depth, rel) AS (
-            SELECT id, 0, '' FROM d WHERE collection='contract' AND key=:contract_id
+        , walk(id, depth, rel, visited) AS (
+            SELECT id, 0, '', ',' FROM d WHERE collection='contract' AND key=:contract_id
             UNION
-            SELECT CASE WHEN e.source=w.id THEN e.target ELSE e.source END, w.depth+1, e.collection
+            SELECT CASE WHEN e.source=w.id THEN e.target ELSE e.source END, w.depth+1, e.collection,
+                   w.visited || e.edge_id || ','
             FROM walk w JOIN e ON (e.source=w.id OR e.target=w.id)
             WHERE e.collection IN ('governed_by', 'amends') AND w.depth<3
+              AND instr(w.visited, ',' || e.edge_id || ',')=0
         ), ranked AS (
             SELECT d.body, w.rel, w.depth, row_number() OVER (PARTITION BY w.id ORDER BY w.depth, w.rel) AS rank
             FROM walk w JOIN d ON d.id=w.id WHERE w.depth>0
@@ -245,6 +247,16 @@ class SQLiteContractGraphStore:
             async with db.execute(
                 "SELECT body FROM edges WHERE tenant=? AND collection=? ORDER BY source, target, kind",
                 (ctx.tenant_id, collection),
+            ) as cursor:
+                return [json.loads(row[0]) for row in await cursor.fetchall()]
+
+    async def edges_incident(self, ctx: TenantContext, collection: str, node_id: str) -> list[dict[str, Any]]:
+        """Read incoming and outgoing edges when retracting a contract."""
+        async with self._connect() as db:
+            async with db.execute(
+                "SELECT body FROM edges WHERE tenant=? AND collection=? AND (source=? OR target=?) "
+                "ORDER BY source, target, kind",
+                (ctx.tenant_id, collection, node_id, node_id),
             ) as cursor:
                 return [json.loads(row[0]) for row in await cursor.fetchall()]
 

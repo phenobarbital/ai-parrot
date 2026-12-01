@@ -29,7 +29,7 @@ docs:
 **Feature ID**: FEAT-931
 **Date**: 2026-12-01
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---

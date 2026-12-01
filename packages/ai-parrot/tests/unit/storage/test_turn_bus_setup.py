@@ -157,6 +157,9 @@ async def test_bus_uses_isolated_stream_prefix(monkeypatch, tmp_path):
         backend = bus.core._backend
         assert type(backend).__name__ == "RedisStreamsBackend"
         assert backend.stream_prefix == "test:turns:"  # NOT the library default "evb:stream:"
+        # dedup keys are plain strings: under the stream prefix, SCAN-based stream discovery hits WRONGTYPE
+        assert backend.dedup_prefix == "test:turns-dedup:"
+        assert not backend.dedup_prefix.startswith(backend.stream_prefix)
         outbox_path = Path(str(bus.core._outbox._path))
         assert outbox_path.parent == Path(tmp_path) and outbox_path.name.endswith(f"-{os.getpid()}.db")
         assert bus.core._publish_only is False if hasattr(bus.core, "_publish_only") else True

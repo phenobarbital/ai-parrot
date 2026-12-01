@@ -12,6 +12,7 @@ from navigator_eventbus import EventBus, EventEnvelope
 from navigator_eventbus.backends.redis_streams import RedisStreamsBackend
 
 from parrot.memory.persistence import TURN_COMPLETED_TOPIC, turn_event_id
+from parrot.storage.turn_bus import turn_dedup_prefix
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +41,7 @@ def redis_url(tmp_path_factory):
 
 
 def _backend(url: str, prefix: str) -> RedisStreamsBackend:
-    return RedisStreamsBackend(url, stream_prefix=prefix, dedup_prefix=f"{prefix}dedup:", group="parrot-turns")
+    return RedisStreamsBackend(url, stream_prefix=prefix, dedup_prefix=turn_dedup_prefix(prefix), group="parrot-turns")
 
 
 async def _deliveries(url, envelopes, prefix, expected_min):
