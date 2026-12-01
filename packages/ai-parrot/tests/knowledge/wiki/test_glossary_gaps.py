@@ -57,3 +57,8 @@ async def test_promote_gap_adds_alias_and_removes_gap(service: GlossaryService) 
     assert term is not None
     assert "TROC" in term.aliases
     assert await service.list_gaps() == []
+
+
+def test_apostrophes_are_not_quotes():
+    assert jargon_candidates("don't touch John's file, it's mine", []) == []
+    assert jargon_candidates("what is 'the weekly sheet' here", []) == ["the weekly sheet"]

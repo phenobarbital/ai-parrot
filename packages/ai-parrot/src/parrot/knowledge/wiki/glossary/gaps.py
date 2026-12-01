@@ -9,7 +9,9 @@ GAP_RETENTION_DAYS = 90
 MAX_GAPS_PER_TEXT = 20
 MAX_QUOTED_WORDS = 5
 
-_QUOTED_PHRASE_RE = re.compile(r'"(?P<double>[^"]*)"|“(?P<curly>[^”]*)”|\'(?P<single>[^\']*)\'')
+# A single quote only delimits a phrase when it is not inside a word: apostrophes ("don't", "John's") are
+# not quotes, and treating them as such would store fragments of the question in the gap queue.
+_QUOTED_PHRASE_RE = re.compile(r'"(?P<double>[^"]*)"|“(?P<curly>[^”]*)”|(?<!\w)\'(?P<single>[^\']*)\'(?!\w)')
 _WORD_TOKEN_RE = re.compile(r"[\w-]+", re.UNICODE)
 
 
