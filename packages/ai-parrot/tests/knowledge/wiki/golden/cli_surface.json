@@ -219,6 +219,83 @@
       "--path"
     ]
   },
+  "wiki glossary": {
+    "arguments": [],
+    "options": []
+  },
+  "wiki glossary add": {
+    "arguments": [
+      "name"
+    ],
+    "options": [
+      "--alias",
+      "--body-file",
+      "--case-sensitive",
+      "--definition",
+      "--dir",
+      "--language",
+      "--sense"
+    ]
+  },
+  "wiki glossary deprecate": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--dir",
+      "--replaced-by"
+    ]
+  },
+  "wiki glossary edit": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--add-alias",
+      "--body-file",
+      "--definition",
+      "--dir",
+      "--remove-alias"
+    ]
+  },
+  "wiki glossary list": {
+    "arguments": [],
+    "options": [
+      "--dir",
+      "--json",
+      "--status"
+    ]
+  },
+  "wiki glossary rebuild-bank": {
+    "arguments": [],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary remove": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary resolve": {
+    "arguments": [
+      "text"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
+  "wiki glossary show": {
+    "arguments": [
+      "ref"
+    ],
+    "options": [
+      "--dir"
+    ]
+  },
   "wiki glossary-hook": {
     "arguments": [],
     "options": [

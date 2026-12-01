@@ -2739,6 +2739,14 @@ wiki.add_command(
         help="Publish approved decision batches into the decision plane.",
     )
 )
+wiki.add_command(
+    LazyGroup(
+        name="glossary",
+        import_path="parrot.knowledge.wiki.glossary.cli",
+        attr="glossary",
+        help="Manage the glossary of internal terms.",
+    )
+)
 
 
 @wiki.group(name="symbols")
