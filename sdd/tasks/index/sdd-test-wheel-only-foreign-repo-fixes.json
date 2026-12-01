@@ -63,7 +63,7 @@
       "feature_id": "FEAT-922",
       "feature": "sdd-test-wheel-only-foreign-repo-fixes",
       "spec": "sdd/specs/sdd-test-wheel-only-foreign-repo-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -73,7 +73,8 @@
       "parallelism_notes": "needs TASK-5806's lazy roots; shares tests/sdd/test_sdd_helpers_import_light.py",
       "assigned_to": "claude-code:sdd-fix",
       "discovered_from": "issue:0f0861c130bc",
-      "file": "sdd/tasks/active/TASK-5807-procedure-plane-without-navconfig.md"
+      "file": "sdd/tasks/active/TASK-5807-procedure-plane-without-navconfig.md",
+      "started_at": "2026-12-01T02:27:54+00:00"
     }
   ]
 }
