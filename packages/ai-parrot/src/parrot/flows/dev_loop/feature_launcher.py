@@ -199,7 +199,13 @@ def read_env_handoff(path: Path) -> dict[str, str]:
         _discard_env_handoff(path)
         raise _handoff_unreadable() from None
     os.close(fd)
-    _discard_env_handoff(path)
+    try:
+        # Strict: values must never stay on disk once a worker can start, so a failed delete refuses.
+        os.unlink(path)
+    except OSError:
+        _discard_env_handoff(path)
+        raise LaunchError(2, "worker environment handoff could not be deleted; refusing to launch") from None
+    _discard_env_handoff(path)  # the file is gone; this removes the now-empty private directory
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):

@@ -113,6 +113,25 @@ def test_write_and_read_env_handoff_round_trip(handoff_dir: Path) -> None:
 
 
 @posix_only
+def test_read_env_handoff_refuses_when_delete_fails(handoff_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A handoff that cannot be deleted is never returned, so no worker starts with it on disk."""
+    path = launcher.write_env_handoff({"SCRATCH_DSN": SECRET})
+    real_unlink = os.unlink
+
+    def refuse(target: object, *args: object, **kwargs: object) -> None:
+        if os.fspath(target) == os.fspath(path):  # type: ignore[arg-type]
+            raise PermissionError("simulated")
+        real_unlink(target, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(launcher.os, "unlink", refuse)
+    with pytest.raises(launcher.LaunchError) as exc:
+        launcher.read_env_handoff(path)
+    assert exc.value.exit_code == 2 and SECRET not in str(exc.value)
+    monkeypatch.setattr(launcher.os, "unlink", real_unlink)
+    launcher._discard_env_handoff(path)
+
+
+@posix_only
 def test_handoff_path_never_embeds_forwarded_runtime_or_temp_dirs(
     handoff_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -253,6 +272,8 @@ def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, session: bool | No
     monkeypatch.setattr(launcher, "_require_agy_hooks", lambda checkout: None)
     monkeypatch.setattr(launcher.shutil, "which", lambda name, path=None: "/opt/bin/tmux" if name == "tmux" else None)
     monkeypatch.setattr(launcher.native_claude_sandbox, "sandbox_platform", lambda: "linux")
+    # Host-only git step; stubbed so the subprocess spy sees only tmux clients on any host.
+    monkeypatch.setattr(launcher, "_enable_push_protection", lambda worktree: "push protection stubbed")
     return worktree
 
 
