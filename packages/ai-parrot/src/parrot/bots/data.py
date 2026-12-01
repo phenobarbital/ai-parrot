@@ -558,7 +558,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         python_repl_executor_max_workers: Optional[int] = None,
         dataset_router: bool = False,
         dataset_router_model: Optional[str] = None,
-        dataset_router_timeout: float = 3.0,
+        dataset_router_timeout: Optional[float] = None,
         **kwargs,
     ):
         """
@@ -607,7 +607,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             dataset_router_model: Model used by the Tier 1 router call. ``None``
                 falls back to the client's lightweight model.
             dataset_router_timeout: Seconds before the Tier 1 router call fails
-                open to ``data_analysis``.
+                open to ``data_analysis``. ``None`` uses the class attribute
+                ``dataset_router_timeout`` (3.0 by default); any explicit value,
+                3.0 included, overrides it.
             **kwargs: Additional configuration
         """
         # FEAT-931: resolved before anything else — super().__init__() calls _get_default_tools().
@@ -615,7 +617,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         self._dataset_router_enabled: bool = bool(dataset_router or cls.dataset_router)
         self._dataset_router_model: Optional[str] = dataset_router_model or cls.dataset_router_model
         self._dataset_router_timeout: float = (
-            dataset_router_timeout if dataset_router_timeout != 3.0 else cls.dataset_router_timeout
+            dataset_router_timeout if dataset_router_timeout is not None else cls.dataset_router_timeout
         )
         self._deferred_data_tools: List[AbstractTool] = []
         self._session_pandas_tool_var: ContextVar[Optional[PythonPandasTool]] = ContextVar(

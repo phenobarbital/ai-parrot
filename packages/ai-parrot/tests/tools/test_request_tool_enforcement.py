@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -314,6 +315,34 @@ def test_empty_scope_does_not_inherit_legacy_dict() -> None:
     with client.request_tools_scope([]):
         assert client._current_request_tools() == {}
     assert client._current_request_tools()[legacy.name] is legacy
+
+
+def test_reset_request_tools_cross_context_restores_previous_overlay() -> None:
+    """A token reset from another Context restores the overlay it captured instead of clearing it."""
+    client = _client(ToolManager())
+    outer = _RecordingTool(result="outer")
+    inner = _RecordingTool(result="inner")
+    outer_token = client.bind_request_tools([outer])
+    foreign_token = contextvars.copy_context().run(client.bind_request_tools, [inner])
+
+    client.reset_request_tools(foreign_token)
+
+    assert client._request_tools_bound()
+    assert client._current_request_tools()[outer.name] is outer
+    client.reset_request_tools(outer_token)
+    assert not client._request_tools_bound()
+
+
+def test_reset_request_tools_cross_context_without_previous_overlay() -> None:
+    """With no overlay before the foreign token, the cross-context reset leaves the client unbound."""
+    client = _client(ToolManager())
+    foreign_token = contextvars.copy_context().run(client.bind_request_tools, [_RecordingTool()])
+    assert foreign_token.old_value is contextvars.Token.MISSING
+
+    client.reset_request_tools(foreign_token)
+
+    assert not client._request_tools_bound()
+    assert client._current_request_tools() == {}
 
 
 def test_tool_param_names_prefers_overlay() -> None:

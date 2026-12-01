@@ -1793,9 +1793,12 @@ $backstory
         try:
             var.reset(token)
         except ValueError:
-            var.set(None)
+            # The token belongs to another Context: restore the overlay it captured rather than clearing an
+            # outer scope's mapping.
+            previous = token.old_value
+            var.set(None if previous is Token.MISSING else previous)
             getattr(self, "logger", logging.getLogger(__name__)).debug(
-                "Request-tool scope reset from a different context; cleared the current overlay."
+                "Request-tool scope reset from a different context; restored the overlay captured by its token."
             )
 
     @contextmanager

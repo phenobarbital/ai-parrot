@@ -436,6 +436,21 @@ def test_session_dataset_manager_scope_restores_agent_state(sample_sales_df) -> 
     assert agent._dataset_manager is replacement
 
 
+def test_dataset_router_timeout_explicit_value_overrides_class_attribute(sample_sales_df) -> None:
+    """An explicit dataset_router_timeout, 3.0 included, wins over a subclass attribute; omitting it keeps it."""
+
+    class _SlowRouterAgent(PandasAgent):
+        dataset_router_timeout = 5.0
+
+    explicit = _SlowRouterAgent(
+        name="SlowRouter", df=sample_sales_df, generate_eda=False, dataset_router=True, dataset_router_timeout=3.0
+    )
+    inherited = _SlowRouterAgent(name="SlowRouterDefault", df=sample_sales_df, generate_eda=False, dataset_router=True)
+
+    assert explicit._dataset_router_timeout == 3.0
+    assert inherited._dataset_router_timeout == 5.0
+
+
 def test_dataset_catalog_summary_is_bounded() -> None:
     """A large catalog remains one line and preserves a primary dataset list."""
     dataframes = {f"sales_{index}": pd.DataFrame({"amount": [index]}) for index in range(10)}

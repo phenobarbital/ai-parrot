@@ -5335,8 +5335,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 exc=_lc_stream_exc,
             )
             raise
-        finally:
-            pass
 
     async def batch_ask(self, requests: List[Dict[str, Any]]) -> List[AIMessage]:
         """Process multiple requests in batch. Delegates to ask_batch for efficiency."""
@@ -6651,79 +6649,76 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             )
             needs_two_call = bool(use_tools and config is not None and not combined_mode)
 
-            try:
-                if needs_two_call:
-                    # --- Split path: tools first (no response schema), then parse / reformat ---
-                    tool_defs = self._build_tools("custom_functions", model=resolved_model) or self._prepare_tools()
-                    first_thinking = self._invoke_thinking_config(
-                        resolved_model, structured=False, thinking_level=thinking_level
-                    )
-                    first_kwargs: Dict[str, Any] = {
-                        "system_instruction": resolved_prompt,
-                        "max_output_tokens": max_tokens,
-                        "tools": tool_defs or None,
-                    }
-                    if resolved_temp is not None:
-                        first_kwargs["temperature"] = resolved_temp
-                    if first_thinking is not None:
-                        first_kwargs["thinking_config"] = first_thinking
-                    if tool_defs:
-                        first_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
-                    first_config = GenerateContentConfig(**first_kwargs)
+            if needs_two_call:
+                # --- Split path: tools first (no response schema), then parse / reformat ---
+                tool_defs = self._build_tools("custom_functions", model=resolved_model) or self._prepare_tools()
+                first_thinking = self._invoke_thinking_config(
+                    resolved_model, structured=False, thinking_level=thinking_level
+                )
+                first_kwargs: Dict[str, Any] = {
+                    "system_instruction": resolved_prompt,
+                    "max_output_tokens": max_tokens,
+                    "tools": tool_defs or None,
+                }
+                if resolved_temp is not None:
+                    first_kwargs["temperature"] = resolved_temp
+                if first_thinking is not None:
+                    first_kwargs["thinking_config"] = first_thinking
+                if tool_defs:
+                    first_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+                first_config = GenerateContentConfig(**first_kwargs)
+                final_response = await self._run_invoke_tool_loop(
+                    model=resolved_model,
+                    prompt=prompt,
+                    gen_config=first_config,
+                    raise_on_exhaustion=True,
+                )
+                raw_text = self._safe_extract_text(final_response)
+
+            else:
+                # --- Single call (or combined tools + structured output on Gemini 3.x/4.x) ---
+                gen_config_kwargs: Dict[str, Any] = {
+                    "system_instruction": resolved_prompt,
+                    "max_output_tokens": max_tokens,
+                }
+                if resolved_temp is not None:
+                    gen_config_kwargs["temperature"] = resolved_temp
+                if config:
+                    self._apply_structured_output_schema(gen_config_kwargs, config, model=resolved_model)
+                sdk_tools = None
+                if use_tools:
+                    sdk_tools = self._build_tools("custom_functions", model=resolved_model)
+                    if sdk_tools:
+                        gen_config_kwargs["tools"] = sdk_tools
+                        gen_config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
+                            disable=True
+                        )
+
+                thinking = self._invoke_thinking_config(
+                    resolved_model, structured=config is not None, thinking_level=thinking_level
+                )
+                if thinking is not None:
+                    gen_config_kwargs["thinking_config"] = thinking
+
+                gen_config = GenerateContentConfig(**gen_config_kwargs)
+                if sdk_tools:
+                    # Combined tools (+ optional structured output) chat loop so function
+                    # calls are actually executed before parsing the final response.
                     final_response = await self._run_invoke_tool_loop(
                         model=resolved_model,
                         prompt=prompt,
-                        gen_config=first_config,
-                        raise_on_exhaustion=True,
+                        gen_config=gen_config,
+                        raise_on_exhaustion=False,
                     )
-                    raw_text = self._safe_extract_text(final_response)
-
                 else:
-                    # --- Single call (or combined tools + structured output on Gemini 3.x/4.x) ---
-                    gen_config_kwargs: Dict[str, Any] = {
-                        "system_instruction": resolved_prompt,
-                        "max_output_tokens": max_tokens,
-                    }
-                    if resolved_temp is not None:
-                        gen_config_kwargs["temperature"] = resolved_temp
-                    if config:
-                        self._apply_structured_output_schema(gen_config_kwargs, config, model=resolved_model)
-                    sdk_tools = None
-                    if use_tools:
-                        sdk_tools = self._build_tools("custom_functions", model=resolved_model)
-                        if sdk_tools:
-                            gen_config_kwargs["tools"] = sdk_tools
-                            gen_config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
-                                disable=True
-                            )
-
-                    thinking = self._invoke_thinking_config(
-                        resolved_model, structured=config is not None, thinking_level=thinking_level
+                    final_response = await self.client.aio.models.generate_content(
+                        model=resolved_model,
+                        contents=[{"role": "user", "parts": [{"text": prompt}]}],
+                        config=gen_config,
                     )
-                    if thinking is not None:
-                        gen_config_kwargs["thinking_config"] = thinking
-
-                    gen_config = GenerateContentConfig(**gen_config_kwargs)
-                    if sdk_tools:
-                        # Combined tools (+ optional structured output) chat loop so function
-                        # calls are actually executed before parsing the final response.
-                        final_response = await self._run_invoke_tool_loop(
-                            model=resolved_model,
-                            prompt=prompt,
-                            gen_config=gen_config,
-                            raise_on_exhaustion=False,
-                        )
-                    else:
-                        final_response = await self.client.aio.models.generate_content(
-                            model=resolved_model,
-                            contents=[{"role": "user", "parts": [{"text": prompt}]}],
-                            config=gen_config,
-                        )
-                        self._record_invoke_response_usage(final_response)
-                    # Extract raw text from final response safely
-                    raw_text = self._safe_extract_text(final_response)
-            finally:
-                pass
+                    self._record_invoke_response_usage(final_response)
+                # Extract raw text from final response safely
+                raw_text = self._safe_extract_text(final_response)
 
             # Parse output
             output: Any = raw_text
