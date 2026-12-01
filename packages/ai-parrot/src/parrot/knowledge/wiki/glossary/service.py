@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from pathlib import Path
@@ -25,7 +24,6 @@ from parrot.knowledge.wiki.glossary.models import (
     term_to_page,
 )
 from parrot.knowledge.wiki.project import find_shared_root, load_effective_config, sqlite_policy_from_config
-from parrot.knowledge.wiki.store import SQLitePragmaPolicy
 from parrot.knowledge.wiki.glossary.store import GlossaryStore
 
 VERSION_META_KEY = "glossary_version"
@@ -76,23 +74,10 @@ class GlossaryService:
         db_path = plane_dir / DB_NAME
         if not read_only:
             plane_dir.mkdir(parents=True, exist_ok=True)
-        try:
+        if read_only and not db_path.is_file():
+            store = GlossaryStore.unbuilt(db_path)
+        else:
             store = GlossaryStore(db_path, wiki_name="glossary", read_only=read_only)
-        except FileNotFoundError:
-            # Keep read-only discovery non-creating. The returned service can
-            # still expose its path and fails with FileNotFoundError on reads.
-            store = object.__new__(GlossaryStore)
-            store._db_path = db_path
-            store._read_only = True
-            store._legacy_fts = {}
-            store._wiki_name = "glossary"
-            store._warned_read_only = False
-            store._init_lock = asyncio.Lock()
-            store.logger = logging.getLogger(__name__)
-            store._policy = SQLitePragmaPolicy()
-            store._persistent_writer = False
-            store._migrated = asyncio.Event()
-            store._writer_conn = None
         return cls(store, plane_dir, layer=layer)
 
     @property
@@ -139,14 +124,15 @@ class GlossaryService:
         if bank is None:
             return None
         normalized_ref = normalize_text(ref)
-        for entry in bank.get("entries", []):
-            if not isinstance(entry, dict):
-                continue
-            case_sensitive = bool(entry.get("case_sensitive", False))
-            candidate = ref.strip() if case_sensitive else normalized_ref
+        entries = [entry for entry in bank.get("entries", []) if isinstance(entry, dict)]
+        by_name = [entry for entry in entries if normalize_text(str(entry.get("name", ""))) == normalized_ref]
+        by_alias = []
+        for entry in entries:
+            candidate = ref.strip() if entry.get("case_sensitive", False) else normalized_ref
             aliases = entry.get("aliases", [])
-            if not isinstance(aliases, list) or candidate not in aliases:
-                continue
+            if isinstance(aliases, list) and candidate in aliases:
+                by_alias.append(entry)
+        for entry in [*by_name, *by_alias]:
             term_id = entry.get("term_id")
             if not isinstance(term_id, str):
                 continue
@@ -188,7 +174,8 @@ class GlossaryService:
         term = await self.get_term(term_id)
         if term is None:
             return False
-        source_file = (await self._store.get_attrs(term_id)).get(ATTR_SOURCE_FILE)
+        resolved_id = term_id_for(term.name, term.sense)
+        source_file = (await self._store.get_attrs(resolved_id)).get(ATTR_SOURCE_FILE)
         deprecated = term.model_copy(update={"status": "deprecated", "replaced_by": replaced_by})
         await self.add_term(deprecated, source_file=source_file)
         return True

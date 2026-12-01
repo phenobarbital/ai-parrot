@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncIterator
 
 import aiosqlite
@@ -19,6 +20,17 @@ _GAPS_DDL = (
 
 class GlossaryStore(SQLiteWikiStore):
     """SQLiteWikiStore specialisation for glossary.db: adds the glossary_gaps table."""
+
+    @classmethod
+    def unbuilt(cls, db_path: Path) -> "GlossaryStore":
+        """Return a read-only handle for a plane that does not exist yet, creating nothing.
+
+        The base constructor refuses a missing read-only database, so it runs against an existing
+        file (no side effects in read-only mode) and the path is repointed afterwards.
+        """
+        store = cls(Path(__file__), wiki_name="glossary", read_only=True)
+        store._db_path = db_path
+        return store
 
     @asynccontextmanager
     async def glossary_transaction(self, operation: str) -> AsyncIterator[aiosqlite.Connection]:

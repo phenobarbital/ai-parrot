@@ -80,3 +80,22 @@ def test_read_only_from_dir_creates_nothing(tmp_path):
     """Opening a missing read-only plane never creates its directory."""
     GlossaryService.from_dir(tmp_path / "missing")
     assert not (tmp_path / "missing").exists()
+
+
+async def test_get_term_prefers_name_over_alias(service):
+    await service.add_term(GlossaryTerm(name="Alpha", definition="First.", aliases=["lane"]))
+    await service.add_term(GlossaryTerm(name="Lane", definition="Second."))
+    assert (await service.get_term("LANE")).name == "Lane"
+
+
+async def test_deprecate_by_name_keeps_source_file(service):
+    term_id = await service.add_term(GlossaryTerm(name="Fast Lane", definition="A path."), source_file="fast-lane.md")
+    assert await service.deprecate_term("Fast Lane")
+    assert await service.list_term_sources() == {term_id: "fast-lane.md"}
+
+
+def test_read_only_from_dir_missing_plane_is_a_complete_store(tmp_path):
+    missing = GlossaryService.from_dir(tmp_path / "missing")
+    assert missing.store.read_only
+    assert missing.store.db_path == tmp_path / "missing" / "glossary.db"
+    assert not (tmp_path / "missing").exists()
