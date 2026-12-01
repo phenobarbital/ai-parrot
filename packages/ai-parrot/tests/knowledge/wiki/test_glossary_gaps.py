@@ -62,3 +62,30 @@ async def test_promote_gap_adds_alias_and_removes_gap(service: GlossaryService) 
 def test_apostrophes_are_not_quotes():
     assert jargon_candidates("don't touch John's file, it's mine", []) == []
     assert jargon_candidates("what is 'the weekly sheet' here", []) == ["the weekly sheet"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'my password is "hunter2 secret"',
+        "la contraseña es Verano2026x",
+        "mi clave: 'abc-123'",
+        "use api key QX7-TROC here",
+        "export sk-proj-Ab12Cd34Ef56Gh78Ij90 now",
+        "the id AKIAIOSFODNN7EXAMPLE",
+        "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+        "header eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.dozjgNryP4J3jVmNHl0w5N",
+        "digest 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+        'card "4111 1111 1111 1111"',
+        'open "https://u:p@host/x"',
+        'write to "john.doe@acme.com"',
+        "value Xk9fQ2mTz7Lp",
+    ],
+)
+def test_secret_looking_text_is_never_a_candidate(text):
+    assert jargon_candidates(text, []) == []
+
+
+def test_ordinary_jargon_survives_the_secret_filter():
+    text = 'ask T-ROC about KPI2, SdrPlanner, sync-down and "the weekly sheet"'
+    assert jargon_candidates(text, []) == ["T-ROC", "KPI2", "SdrPlanner", "sync-down", "the weekly sheet"]

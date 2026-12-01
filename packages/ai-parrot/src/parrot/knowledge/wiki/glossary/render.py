@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Any, Mapping, Sequence
 
 LAYER_ORDER = ("agent_tenant", "agent", "shared_tenant", "shared", "repo")
 HEADER = "Internal terms used in this request. Apply these meanings."
 MAX_ALIASES_SHOWN = 3
+# A "<" that opens something reading as a glossary tag, however it is spaced or punctuated.
+_FENCE_RE = re.compile(r"<(?=[\W_]*glossary)", re.IGNORECASE)
+# Invisible characters that could split the tag name and slip past the pattern above.
+_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u2060\ufeff"))
+
+
+def _safe(value: object) -> str:
+    """Return ``value`` as one line of data that cannot close or open the glossary block.
+
+    Names, definitions and the typed surface are curator, model or user text placed in a prompt.
+    """
+    text = str(value).translate(_INVISIBLE)
+    text = "".join(" " if unicodedata.category(character) == "Cc" else character for character in text)
+    return _FENCE_RE.sub("\u2039", " ".join(text.split()))
 
 
 def estimate_tokens(text: str) -> int:
@@ -84,7 +99,7 @@ def _replacement_names(bank_entries: Sequence[Mapping[str, Any]]) -> dict[str, s
         term_id = entry.get("term_id")
         name = entry.get("name")
         if isinstance(term_id, str) and isinstance(name, str):
-            replacements.setdefault(term_id, name)
+            replacements.setdefault(term_id, _safe(name))
     return replacements
 
 
@@ -96,20 +111,20 @@ def _format_single(
     expansion: bool = False,
 ) -> str:
     """Format one glossary sense as a bullet line."""
-    name = str(entry.get("name", entry.get("term_id", "")))
-    definition = str(entry.get("definition", ""))
+    name = _safe(entry.get("name", entry.get("term_id", "")))
+    definition = _safe(entry.get("definition", ""))
     qualifiers: list[str] = []
 
     if not expansion and match.get("lane") == "fuzzy":
-        qualifiers.append(f'possible match for "{match.get("surface", "")}"')
+        qualifiers.append(f'possible match for "{_safe(match.get("surface", ""))}"')
     if not expansion and entry.get("status") == "deprecated":
         replacement_id = entry.get("replaced_by")
         if isinstance(replacement_id, str) and replacement_id:
-            qualifiers.append(f"deprecated, use {replacements.get(replacement_id, replacement_id)}")
+            qualifiers.append(f"deprecated, use {replacements.get(replacement_id) or _safe(replacement_id)}")
     if not qualifiers and not expansion:
         aliases = _aliases_for(entry)
         if aliases:
-            qualifiers.append(f"also: {', '.join(aliases)}")
+            qualifiers.append(f"also: {', '.join(map(_safe, aliases))}")
 
     suffix = f" ({'; '.join(qualifiers)})" if qualifiers else ""
     return f"- {name}{suffix}: {definition}"
@@ -124,19 +139,20 @@ def _format_match(
     if len(senses) == 1:
         return _format_single(senses[0], match, replacements)
 
-    names = [str(sense.get("name", sense.get("term_id", ""))) for sense in senses]
+    names = [_safe(sense.get("name", sense.get("term_id", ""))) for sense in senses]
     shared = len(set(names)) == 1
     # Different terms behind one alias (or a fuzzy tie) must each keep their own name.
-    title = names[0] if shared else str(match.get("surface") or names[0])
-    marker = f' (possible match for "{match.get("surface", "")}")' if match.get("lane") == "fuzzy" else ""
+    surface = _safe(match.get("surface") or "")
+    title = names[0] if shared else surface or names[0]
+    marker = f' (possible match for "{surface}")' if match.get("lane") == "fuzzy" else ""
     lines = [f"- {title}{marker} — {len(senses)} senses, pick the one that fits:"]
     for index, (name, sense) in enumerate(zip(names, senses, strict=True), start=1):
         replacement_id = sense.get("replaced_by")
         deprecated = ""
         if sense.get("status") == "deprecated" and isinstance(replacement_id, str) and replacement_id:
-            deprecated = f" (deprecated, use {replacements.get(replacement_id, replacement_id)})"
+            deprecated = f" (deprecated, use {replacements.get(replacement_id) or _safe(replacement_id)})"
         label = f"{name}{deprecated}: " if not shared else (f"{deprecated.strip()} " if deprecated else "")
-        lines.append(f"  {index}. {label}{sense.get('definition', '')}")
+        lines.append(f"  {index}. {label}{_safe(sense.get('definition', ''))}")
     return "\n".join(lines)
 
 
@@ -176,7 +192,7 @@ def render_glossary_block(
         if not senses:
             continue
         seen_senses.update(_sense_id(sense) for sense in senses)
-        name = str(senses[0].get("name", senses[0].get("term_id", "")))
+        name = _safe(senses[0].get("name", senses[0].get("term_id", "")))
         candidates.append((match, senses, _format_match(match, senses, replacements), name))
 
     if not candidates:

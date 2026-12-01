@@ -174,6 +174,10 @@ Longer explanation.
 - `edit` and `remove` write `<slug>.md`; a term synced from a hand-named file keeps that file.
 - The gap queue stores tokens, counters and timestamps, never the question. Bots record gaps only into an
   existing shared (or shared-tenant) plane, and nothing purges old gaps unless `gaps purge` is run.
+- Names, definitions and typed text are inserted as single lines and cannot close the `<glossary>` block. They are
+  still text the model reads: treat who may call `glossary_add` accordingly.
+- The gap queue skips any text that mentions a password, secret, token, key or PIN, and skips secret-shaped
+  tokens, long digit runs, e-mail addresses and URLs. This is a filter, not a guarantee.
 - A glossary failure never fails a request, a query or a hook; the answer simply has no definitions.
 
 ## Related

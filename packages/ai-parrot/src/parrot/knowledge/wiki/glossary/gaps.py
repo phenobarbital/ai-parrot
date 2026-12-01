@@ -8,6 +8,19 @@ from typing import Sequence
 GAP_RETENTION_DAYS = 90
 MAX_GAPS_PER_TEXT = 20
 MAX_QUOTED_WORDS = 5
+MAX_CANDIDATE_CHARS = 40
+
+# A text that talks about a credential records nothing: a password has no shape of its own.
+_CREDENTIAL_CONTEXT_RE = re.compile(
+    r"(?<![^\W\d_])(?:pass(?:word|wd|code|phrase)s?|pwd|secrets?|tokens?|api[\s_-]?keys?|private[\s_-]?keys?"
+    r"|access[\s_-]?keys?|credentials?|bearer|pin|contrase\u00f1as?|claves?)(?![^\W\d_])",
+    re.IGNORECASE,
+)
+# Well-known key and token prefixes (API keys, cloud and forge tokens, JWT segments).
+_SECRET_PREFIX_RE = re.compile(
+    r"^(?:(?:sk|pk|rk)[-_]|(?:AKIA|ASIA)[0-9A-Z]|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AIza|ya29|eyJ|hf_|npm_)"
+)
+_HEX_RE = re.compile(r"[0-9a-fA-F]{16,}")
 
 # A single quote only delimits a phrase when it is not inside a word: apostrophes ("don't", "John's") are
 # not quotes, and treating them as such would store fragments of the question in the gap queue.
@@ -31,6 +44,26 @@ def _is_jargon_shape(token: str) -> bool:
     return is_acronym or is_mixed_case or has_marker
 
 
+def _looks_secret(token: str) -> bool:
+    """Whether ``token`` could be a key, a hash or an account number rather than a term."""
+    if len(token) > MAX_CANDIDATE_CHARS or _SECRET_PREFIX_RE.match(token) or _HEX_RE.fullmatch(token):
+        return True
+    digits = sum(character.isdigit() for character in token)
+    if digits >= 7:
+        return True
+    random_looking = any(c.islower() for c in token) and any(c.isupper() for c in token) and digits > 0
+    return random_looking and len(token) >= 12
+
+
+def _is_private_phrase(phrase: str) -> bool:
+    """Whether a quoted phrase carries an address, a URL or something secret-shaped."""
+    if "@" in phrase or "://" in phrase or len(phrase) > MAX_CANDIDATE_CHARS:
+        return True
+    if sum(character.isdigit() for character in phrase) >= 7:
+        return True
+    return any(_looks_secret(word) for word in phrase.split())
+
+
 def jargon_candidates(text: str, consumed: Sequence[tuple[int, int]]) -> list[str]:
     """Return candidate tokens in text order, de-duplicated and capped.
 
@@ -38,13 +71,20 @@ def jargon_candidates(text: str, consumed: Sequence[tuple[int, int]]) -> list[st
         text: The original text that was matched.
         consumed: Character spans already covered by glossary matches.
     """
+    if _CREDENTIAL_CONTEXT_RE.search(text):
+        return []
     candidates: list[tuple[int, str]] = []
     quoted_spans: list[tuple[int, int]] = []
     for match in _QUOTED_PHRASE_RE.finditer(text):
         span = match.span()
         quoted_spans.append(span)
         phrase = next(value for value in match.groups() if value is not None).strip()
-        if phrase and len(phrase.split()) <= MAX_QUOTED_WORDS and not _overlaps(span, consumed):
+        if (
+            phrase
+            and len(phrase.split()) <= MAX_QUOTED_WORDS
+            and not _overlaps(span, consumed)
+            and not _is_private_phrase(phrase)
+        ):
             candidates.append((span[0], phrase))
 
     for match in _WORD_TOKEN_RE.finditer(text):
@@ -52,7 +92,7 @@ def jargon_candidates(text: str, consumed: Sequence[tuple[int, int]]) -> list[st
         if _overlaps(span, consumed) or _overlaps(span, quoted_spans):
             continue
         token = match.group()
-        if _is_jargon_shape(token):
+        if _is_jargon_shape(token) and not _looks_secret(token):
             candidates.append((span[0], token))
 
     result: list[str] = []
