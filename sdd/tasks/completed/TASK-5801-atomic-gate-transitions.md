@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-918 — atomic gate transitions (compare-and-set in the GateStore contract)
 **Spec**: `sdd/specs/fixgroup-54a7f0682918.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -242,4 +242,20 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix` (claude-code, 2026-12-01) in commit `8dbb740314`, resolving `issue:b00e0323a8f8`.
+
+- `GateStore.compare_and_put(record, *, expected_status) -> bool` added to the Protocol. `SQLiteGateStore`: one
+  `UPDATE … WHERE gate_id = ? AND status = ?` (`rowcount == 1`). `RedisGateStore`: one `EVAL` of
+  `_COMPARE_AND_PUT_LUA` (GET, `cjson` status compare, SET, SADD/SREM both pending sets). `_SessionGateStore`:
+  in-memory check-and-assign.
+- `GateHost._transition` is the only write path of `resolve()` (lost race → `NOT_PENDING`) and `recover()` (lost race
+  → skipped, no event, not returned). Stores without `compare_and_put` fall back to read-check-write with one WARNING
+  per host, so the existing duck-typed test doubles (dev-loop, experts) needed no edits.
+- `tests/flows/gates/test_gate_cas.py`: 21 cases over sqlite / redis (client fake emulating the script) / session /
+  live Redis. Live cases ran against a throwaway `redis:7` (7.4.11) container on port 6393 with
+  `TEST_REDIS_URL=redis://localhost:6393/15`: 21 passed. Without `TEST_REDIS_URL` they skip (environmental).
+- Mutation checks: restoring the pre-change `host.py` fails 13 cases (every race test on every backend, plus the
+  fallback warning test); disabling the Lua status comparison fails the 4 live compare-and-set/race cases.
+- Validation Contract: 72 passed with live Redis; 67 passed + 5 environmental skips without it.
+  `ruff check` and `black -l 120 --check` clean (all touched files were black-clean before).
+  `parrot sdd techwiki check --spec …` → `Docs: required — ok` (`wiki/flows/generic-gate-host.md` updated).
