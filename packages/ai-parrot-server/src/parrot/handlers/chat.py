@@ -416,11 +416,8 @@ class ChatHandler(SafeUploadMixin, BaseView):
             )
         # Resolve user-defined bots first (session cache → DB), then system bots.
         chatbot: Optional[AbstractBot] = None
-        is_user_bot = False
         try:
             chatbot = await manager.get_user_bot(self.request, name)
-            if chatbot is not None:
-                is_user_bot = True
         except Exception:  # noqa: BLE001
             pass
         if chatbot is None:
