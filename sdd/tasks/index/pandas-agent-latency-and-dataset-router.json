@@ -294,7 +294,7 @@
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
       "assigned_to": null,
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -304,8 +304,9 @@
       "parallelism_notes": "Touches bots/data.py and handlers/agent.py after TASK-5850; discovered from issue:edfc35a915bf.",
       "discovered_from": "issue:edfc35a915bf",
       "started_at": "2026-12-01T23:51:20+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5852-agenttalk-session-dataset-manager-scope.md"
+      "completed_at": "2026-12-01T23:51:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5852-agenttalk-session-dataset-manager-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5853",

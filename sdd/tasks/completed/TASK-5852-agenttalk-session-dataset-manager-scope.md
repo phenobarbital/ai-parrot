@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-931 — PandasAgent Latency Reduction & Optional DatasetManager Router
 **Spec**: `sdd/specs/pandas-agent-latency-and-dataset-router.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5850
@@ -141,4 +141,27 @@ def evict_table_sources(self) -> int: ...                                      #
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix issue:edfc35a915bf` (Claude Opus 5.5, actor `agent:sdd-fix:9baee69f`) in a baseline tree
+at feature HEAD 8e43f79039; implementation commit b3b00f61d2.
+
+- `PandasAgent._dataset_manager` is a ContextVar-backed property (`_session_dataset_manager_var`); the setter stores
+  the agent's own DatasetManager. `session_dataset_manager_scope(dm)` binds `dm` for the current context and on exit
+  re-derives the mirrors from the agent's own DatasetManager (logged, never raised). `_build_dataframe_info()` reads
+  `_request_dataframes()`.
+- AgentTalk binds the session DM after PBAC filtering, replaces its stale `on_change` with a no-op for
+  `evict_table_sources()`, syncs mirrors through `_sync_session_pandas` once the clone exists, and no longer
+  re-attaches in `finally`.
+- Validation: `pytest packages/ai-parrot-server/tests/test_agenttalk_dataset_router.py
+  packages/ai-parrot/tests/bots/test_pandasagent_dataset_router.py tests/auth/test_pbac.py -q` → 69 passed,
+  9 skipped (all skips in `test_pbac.py`). Mutation check: with the pre-fix `handlers/agent.py` restored, all three
+  new handler tests fail (the concurrent test in both router modes and the shared-REPL test).
+- `ruff check` on the changed files: only the pre-existing F541 at `tests/auth/test_pbac.py:41`; `black --check` clean.
+
+**Completed by**: Claude Opus 5.5 (`/sdd-fix`)
+**Date**: 2026-12-02
+**Notes**: Still shared across concurrent requests (pre-existing, out of scope): the agent-level mirrors
+`dataframes`, `df_metadata` and the Prophet tool's frames, which `_sync_session_pandas` and the scope exit still
+write. Filed as a follow-up ledger issue.
+
+**Deviations from spec**: `tests/auth/test_pbac.py` is not in the feature's cached `test_contract`; it was run in
+addition to the Validation Command because its source-text assertion pinned the removed `attach_dm` call.
