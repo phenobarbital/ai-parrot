@@ -41,6 +41,7 @@ class GateHost:
         self.notifier = notifier
         self.pre_reviewer = pre_reviewer
         self._listeners: list[Listener] = []
+        self._warned_non_atomic = False
         self.logger = logging.getLogger(__name__)
 
     def subscribe(self, listener: Listener) -> None:
@@ -118,7 +119,8 @@ class GateHost:
             The updated gate record.
 
         Raises:
-            GateError: If the gate is missing or no longer pending.
+            GateError: If the gate is missing or no longer pending, including when a concurrent resolver or
+                ``recover()`` transitioned it between this call's read and its write.
         """
         record = await self.store.get(gate_id)
         if record is None:
@@ -135,7 +137,9 @@ class GateHost:
                 "answers": dict(answers or {}),
             }
         )
-        await self.store.put(resolved)
+        if not await self._transition(resolved):
+            # Lost the race: another resolver or recover() wrote first, and its write stands.
+            raise GateError(GateErrorCode.NOT_PENDING, gate_id)
         await self._emit(GateEvent(type="resolved", record=resolved))
         return resolved
 
@@ -146,7 +150,8 @@ class GateHost:
             now: Optional clock value used to make recovery deterministic.
 
         Returns:
-            Records transitioned by this recovery pass.
+            Records transitioned by this recovery pass. A gate resolved concurrently, after this pass read it as
+            pending, is skipped: it is not written, emitted or returned.
         """
         current_time = time.time() if now is None else now
         recovered: list[GateRecord] = []
@@ -166,10 +171,40 @@ class GateHost:
             else:
                 updated = record.model_copy(update={"status": "expired"})
                 event_type = "expired"
-            await self.store.put(updated)
+            if not await self._transition(updated):
+                continue
             await self._emit(GateEvent(type=event_type, record=updated))
             recovered.append(updated)
         return recovered
+
+    async def _transition(self, updated: GateRecord) -> bool:
+        """Write ``updated`` only while the stored gate is still pending (compare-and-set).
+
+        Stores implementing ``GateStore.compare_and_put`` make the check and the write one atomic operation. A
+        store written against the older three-method contract (``put``/``get``/``pending``) still works through a
+        read-check-write fallback that does not serialize concurrent resolvers; a warning is logged once per host.
+
+        Args:
+            updated: The gate's new state.
+
+        Returns:
+            True when the record was written; False when the stored gate is missing or no longer pending.
+        """
+        compare_and_put = getattr(self.store, "compare_and_put", None)
+        if compare_and_put is not None:
+            return bool(await compare_and_put(updated, expected_status="pending"))
+
+        if not self._warned_non_atomic:
+            self.logger.warning(
+                "gate store %s has no compare_and_put; concurrent gate resolutions are not serialized",
+                type(self.store).__name__,
+            )
+            self._warned_non_atomic = True
+        current = await self.store.get(updated.gate_id)
+        if current is None or current.status != "pending":
+            return False
+        await self.store.put(updated)
+        return True
 
     async def _notify(self, record: GateRecord) -> None:
         """Deliver a non-blocking human interaction for an opened gate.

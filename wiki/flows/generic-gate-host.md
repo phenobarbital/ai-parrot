@@ -40,16 +40,25 @@ await host.resolve(record.gate_id, "approved", resolved_by="user:alice", comment
 
 - `open` persists a pending gate, optionally runs the `pre_review` hook and notifies a human (best effort).
   The pre-review verdict is **advisory**: it never resolves a gate.
-- `resolve` raises `NOT_FOUND` for an unknown gate and `NOT_PENDING` when it was already resolved (first writer wins).
+- `resolve` raises `NOT_FOUND` for an unknown gate and `NOT_PENDING` when it was already resolved. First writer wins
+  across processes too: the write is a compare-and-set, so of two resolvers that both read the gate as pending, one
+  succeeds and the other gets `NOT_PENDING`.
 - `recover(now=...)` applies expiry: an elapsed gate becomes `expired` (fail closed) unless `on_expiry="approve"`, in which
-  case it is approved by `system:ttl-auto-approve` (`AUTO_APPROVER`).
+  case it is approved by `system:ttl-auto-approve` (`AUTO_APPROVER`). A gate resolved after `recover` read it is
+  skipped: the resolution stands, and no event is emitted or record returned for it.
 - `subscribe` registers async listeners for `GateEvent`; a failing listener never breaks the gate.
 
 ## Stores
 
 `resolve_gate_store(backend=None, redis_client=None, sqlite_path=None)`: an explicit backend, else Redis when a client is
 given, else SQLite at `<parrot home>/gates.sqlite`. A HelixDB backend is not implemented and raises `STORE_UNAVAILABLE`.
-Any object with `put`, `get` and `pending` satisfies the `GateStore` protocol.
+The `GateStore` protocol is `put`, `get`, `pending` and `compare_and_put(record, *, expected_status) -> bool`. The last
+writes the record only if the stored one still has `expected_status`, as one atomic operation: a single
+`UPDATE … WHERE gate_id = ? AND status = ?` in SQLite, and a single Lua script in Redis that also maintains the
+pending sets. `GateHost` writes every resolution and expiry through it with `expected_status="pending"`.
+
+A store that predates `compare_and_put` (only `put`, `get` and `pending`) still works. `GateHost` falls back to
+read-check-write for it, which does not serialize concurrent resolvers, and logs one warning per host.
 
 ## Dev-loop
 
