@@ -1,4 +1,6 @@
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from typing import (
     AsyncIterator,
     Dict,
@@ -10,6 +12,8 @@ from typing import (
     Any,
     Callable,
     FrozenSet,
+    Iterable,
+    Iterator,
     Tuple,
     TYPE_CHECKING,
 )
@@ -326,6 +330,12 @@ class AbstractClient(EventEmitterMixin, ABC):
     # No claim about ask_stream() or inline tools registration. AgenticRetriever fails fast
     # on False instead of reading tool_calls == 0 after a wasted call.
     supports_tool_loop: bool = True
+
+    # FEAT-931: True only on clients whose ask()/ask_stream()/invoke() bind
+    # per-call tools in the client-owned ContextVar and dispatch them through
+    # ToolManager enforcement. Bots that inject request-only tools refuse
+    # clients that leave this False.
+    supports_enforced_request_tools: bool = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Install the budget entry adapter once on each concrete public text method (FEAT-550 §2.1)."""
@@ -1742,7 +1752,13 @@ $backstory
             else:
                 merged = parameters
             perm_ctx = getattr(self, "_permission_context", None)
-            result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
+            request_tools_bound = getattr(self, "_request_tools_bound", None)
+            if request_tools_bound is not None and request_tools_bound():
+                result = await self.tool_manager.execute_tool(
+                    tool_name, merged, permission_context=perm_ctx, request_tools=self._current_request_tools()
+                )
+            else:
+                result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
             if isinstance(result, ToolResult):
                 if result.status == "error":
                     # FEAT-500 (G3/AC5): `ValueError('')` told the LLM
@@ -1758,6 +1774,55 @@ $backstory
             self.logger.error(f"Error executing tool {tool_name}: {e}")
             raise
 
+    def _request_tools_contextvar(self) -> "ContextVar[Optional[Dict[str, Any]]]":
+        """Return this instance's request-tool ContextVar, creating it on first use."""
+        var = self.__dict__.get("_request_tools_var")
+        if var is None:
+            var = ContextVar(f"parrot_request_tools_{id(self)}", default=None)
+            self.__dict__["_request_tools_var"] = var
+        return var
+
+    def bind_request_tools(self, tools: Optional[Iterable[Any]]) -> "Token":
+        """Bind a fresh overlay for the current call and return its token."""
+        mapping = {getattr(tool, "name", None): tool for tool in (tools or []) if getattr(tool, "name", None)}
+        return self._request_tools_contextvar().set(mapping)
+
+    def reset_request_tools(self, token: "Token") -> None:
+        """Restore the overlay that was active before ``bind_request_tools``."""
+        var = self._request_tools_contextvar()
+        try:
+            var.reset(token)
+        except ValueError:
+            var.set(None)
+            getattr(self, "logger", logging.getLogger(__name__)).debug(
+                "Request-tool scope reset from a different context; cleared the current overlay."
+            )
+
+    @contextmanager
+    def request_tools_scope(self, tools: Optional[Iterable[Any]]) -> Iterator[Dict[str, Any]]:
+        """Bind ``tools`` for a block, restoring the preceding overlay afterwards."""
+        token = self.bind_request_tools(tools)
+        try:
+            yield self._current_request_tools()
+        finally:
+            self.reset_request_tools(token)
+
+    def _request_tools_bound(self) -> bool:
+        """Whether a request-tool scope is active in the current context."""
+        return self._request_tools_contextvar().get() is not None
+
+    def _current_request_tools(self) -> Dict[str, Any]:
+        """Return the overlay visible to the current call.
+
+        A bound scope, including an empty one, is authoritative. Without a
+        bound scope, the legacy instance overlay remains available to
+        non-migrated providers.
+        """
+        bound = self._request_tools_contextvar().get()
+        if bound is not None:
+            return bound
+        return getattr(self, "_request_tools", None) or {}
+
     def _tool_param_names(self, tool_name: str) -> Optional[set]:
         """Return the set of parameter names ``tool_name`` accepts.
 
@@ -1770,14 +1835,9 @@ $backstory
             from parrot.tools.manager import ToolDefinition
         except Exception:
             return None
-        tool = self.tool_manager._tools.get(tool_name) if hasattr(self, "tool_manager") else None
+        tool = self._current_request_tools().get(tool_name)
         if tool is None:
-            # Request-scoped tools (passed via ``ask(tools=[...])``) live in
-            # ``self._request_tools`` and are not registered in the
-            # ToolManager — check the per-call overlay so subclasses that
-            # support request-scoped tools still get context filtering.
-            request_tools = getattr(self, "_request_tools", None) or {}
-            tool = request_tools.get(tool_name)
+            tool = self.tool_manager._tools.get(tool_name) if hasattr(self, "tool_manager") else None
         if tool is None:
             return None
         fn = None
