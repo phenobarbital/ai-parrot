@@ -40,14 +40,15 @@
       "feature_id": "FEAT-930",
       "feature": "episodic-cache-fixes",
       "spec": "sdd/specs/episodic-cache-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies; touches only episodic/cache.py and tests/memory/dynamics/test_recall.py, which no other task declares.",
-      "assigned_to": "unassigned",
-      "file": "sdd/tasks/active/TASK-5833-injective-episode-cache-keys.md"
+      "assigned_to": "agent:sdd-fix:5d2639dd",
+      "file": "sdd/tasks/active/TASK-5833-injective-episode-cache-keys.md",
+      "started_at": "2026-12-01T17:23:49+00:00"
     },
     {
       "id": "TASK-5834",
@@ -56,14 +57,15 @@
       "feature_id": "FEAT-930",
       "feature": "episodic-cache-fixes",
       "spec": "sdd/specs/episodic-cache-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies; touches episodic/store.py (get_failure_warnings) and tests/test_episodic_memory.py, disjoint from TASK-5833's files.",
-      "assigned_to": "unassigned",
-      "file": "sdd/tasks/active/TASK-5834-failure-warnings-cache-trust.md"
+      "assigned_to": "agent:sdd-fix:5d2639dd",
+      "file": "sdd/tasks/active/TASK-5834-failure-warnings-cache-trust.md",
+      "started_at": "2026-12-01T17:23:49+00:00"
     },
     {
       "id": "TASK-5835",
