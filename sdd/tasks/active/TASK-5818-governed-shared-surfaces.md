@@ -25,6 +25,7 @@ coverage for subject switches and ordinary datasets. Authorization and direct fe
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py` | MODIFY | Safe shared exports and truthful fetch hints |
+| `packages/ai-parrot/src/parrot/tools/pythonpandas.py` | MODIFY | Preserve manager aliases during initial binding |
 | `packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py` | MODIFY | Subject-switch and ordinary-dataset regressions |
 
 ## Codebase Contract
@@ -61,7 +62,7 @@ or REPL export permission flag exists; do not assume one.
 ## Complexity Contract
 
 ```json
-{"schema_version":1,"targets":[{"path":"packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py","action":"MODIFY"},{"path":"packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py","action":"MODIFY"}],"contract_symbols":["sym:packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py#DatasetManager.get_active_dataframes","sym:packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py#DatasetManager._generate_dataframe_guide"]}
+{"schema_version":1,"targets":[{"path":"packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py","action":"MODIFY"},{"path":"packages/ai-parrot/src/parrot/tools/pythonpandas.py","action":"MODIFY"},{"path":"packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py","action":"MODIFY"}],"contract_symbols":["sym:packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py#DatasetManager.get_active_dataframes","sym:packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py#DatasetManager._generate_dataframe_guide","sym:packages/ai-parrot/src/parrot/tools/pythonpandas.py#PythonPandasTool._process_dataframes"]}
 ```
 
 ## Implementation Blueprint
@@ -106,6 +107,20 @@ Add assertions for both bulk methods, cached guide after switching subjects with
 pandas locals/globals/df_locals without re-sync, ordinary-frame preservation and truthful large-result hints.
 Use the existing test doubles and no new dependencies.
 
+### pythonpandas.py (MODIFY; independent-review correction)
+
+Verified constructor anchor at line 113 (one occurrence):
+
+```python
+# Process DataFrames before initializing parent
+self._process_dataframes()
+```
+
+Pass `alias_map=dataset_manager._get_alias_map() if dataset_manager is not None else None`.
+The existing `_process_dataframes(self, alias_map: Optional[Dict[str, str]] = None)` at line 493
+already accepts this argument, as used in sync_from_manager. This preserves the same alias
+identities before the first sync. Assert ordinary names and aliases immediately after construction.
+
 ### FILL IN checklist
 
 - [ ] Exact static guide and response wording: no REPL availability claim for governed sources.
@@ -122,6 +137,7 @@ Use the existing test doubles and no new dependencies.
 ## Validation Commands
 
 - `pytest packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py -q`
+- `pytest packages/ai-parrot/tests/test_pythonpandas_integration.py -q`
 
 ## Test Specification
 

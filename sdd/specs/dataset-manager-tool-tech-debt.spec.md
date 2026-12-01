@@ -41,7 +41,11 @@ Ordinary datasets retain their aliases, callback synchronization and usage text.
 One atomic task modifies these existing files:
 
 - packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py
+- packages/ai-parrot/src/parrot/tools/pythonpandas.py
 - packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py
+
+Review correction: PythonPandasTool.__init__ must pass the manager's stable alias map
+to _process_dataframes. Filtering the export must not renumber ordinary dataset aliases.
 
 Signatures remain unchanged:
 
@@ -69,6 +73,7 @@ guides, and large governed result guidance. Assert ordinary exports and aliases 
 
 tests:
 - packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py
+- packages/ai-parrot/tests/test_pythonpandas_integration.py
 markers: none
 
 ## 5. Acceptance Criteria
