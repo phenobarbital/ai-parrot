@@ -19,6 +19,9 @@ from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.store import estimate_tokens
 
 logger = logging.getLogger(__name__)
+
+# The historical feedback age bound, applied when a caller does not pass the deprecated ``max_age_days``.
+_DEFAULT_MAX_AGE_DAYS = 90
 Text = Annotated[str, Field(min_length=1, max_length=600)]
 
 
@@ -158,6 +161,16 @@ class CoderFeedbackStore:
             records.setdefault(feedback.feedback_id(), (event.ts, feedback))
         return list(records.values())
 
+    def read_records(self) -> list[tuple[str, CoderFeedback]]:
+        """Return every live ``(recorded_at, feedback)`` record of this plane (public form of the replay).
+
+        Duplicate recordings count once (the first wins) and a retraction drops the earlier record.
+
+        Returns:
+            The live records, each with the ISO timestamp of its ledger event.
+        """
+        return self._read()
+
     def retracted_feedback_ids(self) -> set[str]:
         """Return IDs whose current replay state is a feedback retraction.
 
@@ -173,20 +186,26 @@ class CoderFeedbackStore:
         return retracted_ids - active_ids
 
     async def context(
-        self, backend: str, model: str, files: list[str], max_tokens: int = 1800, max_age_days: int = 90
+        self, backend: str, model: str, files: list[str], max_tokens: int = 1800, max_age_days: int | None = None
     ) -> str:
         """Render prior corrections for this model, ranked by scope and recurrence.
 
         Include model-wide lessons after matching files/components so a defect
         can be prevented in newly created modules as well. Keep whole lessons
         within the estimated budget; never truncate their verification step.
+
+        ``max_age_days`` is deprecated: passing it warns (once per call site), and leaving it ``None`` filters with
+        the historical 90 days without a warning (issue:f36630fccd91 finding h).
         """
-        warnings.warn(
-            "max_age_days is deprecated; dynamics will own feedback ageing in a future release. "
-            "Its current filtering effect remains unchanged.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
+        if max_age_days is None:
+            max_age_days = _DEFAULT_MAX_AGE_DAYS
+        else:
+            warnings.warn(
+                "max_age_days is deprecated; dynamics will own feedback ageing in a future release. "
+                "Its current filtering effect remains unchanged.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         if max_tokens <= 0 or max_age_days <= 0:
             return ""
         cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)

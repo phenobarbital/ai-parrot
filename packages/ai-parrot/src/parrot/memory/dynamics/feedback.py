@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedbackStore
@@ -19,6 +19,18 @@ from parrot.memory.episodic.models import (
 from parrot.memory.episodic.store import EpisodicMemoryStore
 
 _IMPORT_SCOPE_FIELDS = ("tenant_id", "agent_id", "model_id", "user_id", "session_id", "room_id", "crew_id")
+
+
+def _utc_timestamp(recorded_at: str) -> datetime:
+    """Parse a ledger timestamp as an aware UTC datetime; a naive value is taken as UTC.
+
+    Episodic backends order ``created_at`` (SQLite as ISO text), so naive or mixed-offset values must not reach them
+    as written (issue:f36630fccd91 finding f).
+    """
+    timestamp = datetime.fromisoformat(recorded_at)
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.astimezone(timezone.utc)
 
 
 def _scoped_feedback_id(feedback_id: str, namespace: MemoryNamespace) -> str:
@@ -66,9 +78,9 @@ async def import_feedback(
             Retry the import after the writer load subsides.
     """
     feedback_store = CoderFeedbackStore.from_root(root)
-    records = await asyncio.to_thread(feedback_store._read)
+    records = await asyncio.to_thread(feedback_store.read_records)
     retracted_ids = await asyncio.to_thread(feedback_store.retracted_feedback_ids)
-    backend = store._backend
+    backend = store.backend
     scope = namespace.build_filter()
     limit = await backend.count(scope) + 1
     for _ in range(3):
@@ -98,7 +110,7 @@ async def import_feedback(
                 changed = True
             continue
 
-        timestamp = datetime.fromisoformat(recorded_at)
+        timestamp = _utc_timestamp(recorded_at)
         episode = EpisodicMemory(
             episode_id=episode_id,
             created_at=timestamp,
@@ -140,6 +152,6 @@ async def import_feedback(
         changed = True
 
     if changed:
-        await store._invalidate_scope_cache(namespace)
+        await store.invalidate_scope_cache(namespace)
 
     return result

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import warnings
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -223,6 +224,23 @@ class LintReport(BaseModel):
     tool_error: str = ""
 
 
+def _caller_stacklevel() -> int:
+    """``warnings.warn`` stacklevel, from a pydantic hook, of the first frame outside pydantic (Python 3.11-safe).
+
+    Level 1 is the hook that calls ``warnings.warn``, level 2 its caller; pydantic's own frames
+    (``BaseModel.__init__`` and friends) are skipped so the warning names the code that built the model.
+    """
+    import pydantic
+
+    pydantic_root = os.path.dirname(pydantic.__file__)
+    frame = sys._getframe(2)  # 0: this helper, 1: the hook, 2: the hook's caller
+    level = 2
+    while frame is not None and frame.f_code.co_filename.startswith(pydantic_root):
+        frame = frame.f_back
+        level += 1
+    return level
+
+
 class FeedbackConfig(BaseModel):
     """Bound historical lessons and allow a measured baseline without injection."""
 
@@ -245,7 +263,7 @@ class FeedbackConfig(BaseModel):
                 "FeedbackConfig.max_age_days is deprecated; dynamics will own feedback ageing in a future release. "
                 "Its current filtering effect remains unchanged.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=_caller_stacklevel(),
             )
 
 
