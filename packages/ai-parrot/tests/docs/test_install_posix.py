@@ -63,6 +63,38 @@ def test_script_rejects_unsupported_python() -> None:
         assert "unsupported Python" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("version", "supported"),
+    [("3.11.3", False), ("3.11.4", True), ("3.11.10", True), ("3.13.9", True), ("3.14.0", False)],
+)
+def test_script_python_guard_honours_the_patch_floor(tmp_path: Path, version: str, supported: bool) -> None:
+    """The guard enforces requires-python's >=3.11.4 floor at patch level, not just major.minor."""
+    stub_python = tmp_path / "fake-python"
+    stub_python.write_text(
+        "#!/usr/bin/env bash\n" 'if [ "$1" = "-c" ]; then\n' f'  echo "{version}"\n' "fi\n",
+        encoding="utf-8",
+    )
+    stub_python.chmod(stub_python.stat().st_mode | stat.S_IEXEC)
+    venv_dir = tmp_path / ".venv"
+    args = ["--dry-run", "--python", str(stub_python), "--provider", "anthropic", "--venv", str(venv_dir)]
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ},
+    )
+
+    if supported:
+        assert result.returncode == 0, result.stderr
+        assert "unsupported Python" not in result.stderr
+    else:
+        assert result.returncode != 0
+        assert f"unsupported Python {version}; AI-Parrot needs >=3.11.4,<3.14" in result.stderr
+    assert not venv_dir.exists(), "--dry-run must not create the virtualenv"
+
+
 def _run_global(tmp: Path, *extra: str, system_uv: str | None = None) -> subprocess.CompletedProcess[str]:
     """Run the installer in --global --dry-run with HOME, PARROT_HOME, and PATH sandboxed under tmp."""
     sandbox = tmp / "dry-run-path"
