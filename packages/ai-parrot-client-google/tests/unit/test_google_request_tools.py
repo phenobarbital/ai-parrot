@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
-from typing import Any, AsyncIterator
-from unittest.mock import AsyncMock
+from typing import AsyncIterator
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import BaseModel
 
 from parrot.clients.google.client import GoogleGenAIClient
+from parrot.exceptions import InvokeError
 from parrot.tools.abstract import AbstractTool, ToolResult
 
 
@@ -38,6 +41,48 @@ def _declaration_names(client: GoogleGenAIClient) -> set[str]:
         for group in client._build_tools("custom_functions") or []
         for declaration in group.function_declarations or []
     }
+
+
+class _InvokeOutput(BaseModel):
+    """Structured response used by invoke() tool-loop tests."""
+
+    answer: str
+
+
+def _invoke_response(
+    *,
+    text: str = "",
+    function_calls: list[Any] | None = None,
+    usage: tuple[int, int, int] = (10, 5, 15),
+) -> SimpleNamespace:
+    """Build the subset of a Gemini response used by the invoke() path."""
+    parts = [SimpleNamespace(function_call=call, text=None, thought=False) for call in function_calls or []]
+    if text:
+        parts.append(SimpleNamespace(function_call=None, text=text, thought=False))
+    return SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(parts=parts),
+                finish_reason=SimpleNamespace(name="STOP"),
+            )
+        ],
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=usage[0],
+            candidates_token_count=usage[1],
+            total_token_count=usage[2],
+        ),
+    )
+
+
+def _configure_invoke_client(client: GoogleGenAIClient, responses: list[SimpleNamespace]) -> MagicMock:
+    """Configure a client with a mocked chat that returns *responses* in order."""
+    chat = MagicMock()
+    chat.send_message = AsyncMock(side_effect=responses)
+    sdk = MagicMock()
+    sdk.aio.chats.create = MagicMock(return_value=chat)
+    sdk.aio.models.generate_content = AsyncMock()
+    client.get_client = AsyncMock(return_value=sdk)
+    return chat
 
 
 @pytest.mark.asyncio
@@ -171,3 +216,104 @@ async def test_overlay_tool_dispatches_through_tool_manager(monkeypatch: pytest.
         assert await client._execute_tool(alias, {}) is None
         execute_tool.assert_awaited_once()
         direct_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-3.8-flash", "gemini-3.7-flash"])
+async def test_split_invoke_executes_tools_before_structuring(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Split invoke completes every tool round before parsing its final structured answer."""
+    client = GoogleGenAIClient(api_key="fake", model=model, combined_call_prefixes=())
+    client.register_tool(_tool("lookup_one"))
+    client.register_tool(_tool("lookup_two"))
+    client.register_tool(_tool("lookup_three"))
+    first_calls = [
+        SimpleNamespace(id="call_1", name="lookup_one", args={}),
+        SimpleNamespace(id="call_2", name="lookup_two", args={}),
+    ]
+    second_call = SimpleNamespace(id="call_3", name="lookup_three", args={})
+    execute_tool = AsyncMock(side_effect=client._execute_tool)
+    monkeypatch.setattr(client, "_execute_tool", execute_tool)
+    chat = _configure_invoke_client(
+        client,
+        [
+            _invoke_response(function_calls=first_calls),
+            _invoke_response(function_calls=[second_call]),
+            _invoke_response(text='{"answer": "all tools completed"}'),
+        ],
+    )
+
+    result = await client.invoke("find the answer", output_type=_InvokeOutput, use_tools=True)
+
+    assert result.output == _InvokeOutput(answer="all tools completed")
+    assert [call.args[0] for call in execute_tool.await_args_list] == ["lookup_one", "lookup_two", "lookup_three"]
+    assert chat.send_message.await_count == 3
+    first_config = chat.send_message.call_args_list[0].kwargs["config"]
+    assert first_config.response_schema is None
+    assert first_config.automatic_function_calling.disable is True
+    first_responses = chat.send_message.call_args_list[1].args[0]
+    assert [(part.function_response.id, part.function_response.name) for part in first_responses] == [
+        ("call_1", "lookup_one"),
+        ("call_2", "lookup_two"),
+    ]
+    second_responses = chat.send_message.call_args_list[2].args[0]
+    assert [(part.function_response.id, part.function_response.name) for part in second_responses] == [
+        ("call_3", "lookup_three")
+    ]
+    assert result.usage.prompt_tokens == 30
+    assert result.usage.completion_tokens == 15
+    assert result.usage.total_tokens == 45
+
+
+@pytest.mark.asyncio
+async def test_split_invoke_denial_and_iteration_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Split invoke reports denials, bounds rounds, and never replays tools during recovery."""
+    client = GoogleGenAIClient(api_key="fake", model="gemini-3.8-flash", combined_call_prefixes=())
+    denied_tool = _tool("denied_lookup")
+    client.register_tool(denied_tool)
+    denied_execute = AsyncMock(side_effect=AssertionError("denied tools must not execute"))
+    monkeypatch.setattr(denied_tool, "_execute", denied_execute)
+    manager_execute = AsyncMock(return_value=ToolResult(success=False, status="forbidden", error="denied", result=None))
+    monkeypatch.setattr(client.tool_manager, "execute_tool", manager_execute)
+    chat = _configure_invoke_client(
+        client,
+        [
+            _invoke_response(function_calls=[SimpleNamespace(id="denied", name="denied_lookup", args={})]),
+            _invoke_response(text="tool denial was handled"),
+        ],
+    )
+    reformat = AsyncMock(return_value=_InvokeOutput(answer="recovered"))
+    monkeypatch.setattr(client, "_reformat_to_structured", reformat)
+
+    recovered = await client.invoke("query", output_type=_InvokeOutput, use_tools=True)
+
+    assert recovered.output == _InvokeOutput(answer="recovered")
+    manager_execute.assert_awaited_once()
+    denied_execute.assert_not_awaited()
+    assert chat.send_message.await_count == 2
+    assert chat.send_message.call_args_list[1].args[0][0].function_response.id == "denied"
+    reformat.assert_awaited_once()
+
+    exhausted = GoogleGenAIClient(api_key="fake", model="gemini-3.8-flash", combined_call_prefixes=())
+    exhausted.register_tool(_tool("loop"))
+    exhausted._invoke_max_tool_rounds = 1
+    _configure_invoke_client(
+        exhausted,
+        [
+            _invoke_response(function_calls=[SimpleNamespace(id="loop_1", name="loop", args={})]),
+            _invoke_response(function_calls=[SimpleNamespace(id="loop_2", name="loop", args={})]),
+        ],
+    )
+    with pytest.raises(InvokeError, match="still requested tools after 1 rounds"):
+        await exhausted.invoke("loop", output_type=_InvokeOutput, use_tools=True)
+
+    combined = GoogleGenAIClient(api_key="fake", model="gemini-3.6-flash")
+    combined.register_tool(_tool("combined_lookup"))
+    combined_chat = _configure_invoke_client(combined, [_invoke_response(text='{"answer": "combined"}')])
+    combined_result = await combined.invoke("combined", output_type=_InvokeOutput, use_tools=True)
+    assert combined_result.output == _InvokeOutput(answer="combined")
+    assert combined_chat.send_message.await_count == 1
+
+
+def test_google_advertises_enforced_request_tools() -> None:
+    """GoogleGenAIClient advertises enforcement for request-scoped tools."""
+    assert GoogleGenAIClient.supports_enforced_request_tools is True
