@@ -360,10 +360,7 @@ def test_session_data_tool_scope_overrides_and_restores(sample_sales_df) -> None
 
 def test_dataset_catalog_summary_is_bounded() -> None:
     """A large catalog remains one line and preserves a primary dataset list."""
-    dataframes = {
-        f"sales_{index}": pd.DataFrame({"amount": [index]})
-        for index in range(10)
-    }
+    dataframes = {f"sales_{index}": pd.DataFrame({"amount": [index]}) for index in range(10)}
     agent = PandasAgent(name="CatalogAgent", df=dataframes, generate_eda=False, dataset_router=True)
 
     summary = agent._dataset_catalog_summary()
@@ -524,9 +521,7 @@ async def test_router_preserves_output_overrides(sample_sales_df: pd.DataFrame) 
     )
     assert explicit_client.calls[-1]["structured_output"].output_type is _Payload
 
-    analytical_client = _CapturingGoogleClient(
-        DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis")
-    )
+    analytical_client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
     analytical_agent = _routed_agent(sample_sales_df, analytical_client)
     await analytical_agent.ask(
         "total sales by month",
