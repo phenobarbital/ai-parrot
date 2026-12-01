@@ -312,4 +312,8 @@ Implemented via sequential fallback (MCP coder unavailable); closed with `parrot
     `tmux show-environment -g SCRATCH_DSN` → unknown variable; the keepalive pane does not have it.
   - No process argv carried the sentinel; `$XDG_RUNTIME_DIR/parrot-sdd-env-*` was gone about a second
     after launch.
-  - Not covered: the newly-started-server variant of AC15 (only the pre-existing-server case was run).
+  - Newly-started-server variant (no tmux server running before the launch, second dummy sentinel):
+    worker Bash tool `printenv SCRATCH_DSN` exits 0 with the value; the `claude` process and its `socat`
+    child carry it; `show-environment -t` → `-SCRATCH_DSN`, `show-environment -g` → unknown variable;
+    a new window opened in the same session does not have it; the handoff directory was gone.
+  - Coder-seat observation: not separately exercised (the worker was interrupted before dispatching coders).
