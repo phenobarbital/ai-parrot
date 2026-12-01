@@ -259,7 +259,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -269,8 +269,9 @@
       "parallelism_notes": "Imports GLOSSARY_OPERATIONS, op_glossary_* and glossary_preamble from TASK-5787 (glossary/operations.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5788-glossary-wiki-mount.md"
+      "completed_at": "2026-12-01T13:07:13+00:00",
+      "file": "sdd/tasks/completed/TASK-5788-glossary-wiki-mount.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5789",

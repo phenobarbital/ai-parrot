@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5787
@@ -337,6 +337,8 @@ async def test_glossary_namespace_federated(tmp_path):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder gpt-5.6-terra
+**Date**: 2026-12-01
+**Notes**: Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 (after two earlier empty deliveries in the previous execution) · Duration: 398s · Tokens: n/a. Merge-tier run: 47 passed; the one red (arango backend test in test_mcp_server.py) is a baseline red. 74 federation tests pass. No corrections.
 
-Earlier attempt (2026-12-01) was blocked because `federation.py` was outside the file list; the user approved adding it.
+**Deviations from spec**: federation.py added to the file list with user approval: 'term' in _BARE_ID_KIND_RE only
