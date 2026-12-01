@@ -3,7 +3,7 @@
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
 **Discovered-from**: `issue:842a1cded1b5`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5791, TASK-5786
@@ -114,4 +114,13 @@ next build.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: claude (/sdd-fix, `agent:sdd-fix:67398471`)
+**Date**: 2026-12-01
+**Notes**: Implemented in 173a75c9e4 on top of 0b7421f32b. The four new tests failed before the change and pass
+after it. 193 tests across `test_glossary_*.py`, `test_glossary_mixin.py`, `test_glossary_toolkit.py`,
+`test_wiki_operations.py` and `test_cli_surface.py` pass (`PYTHONPATH` = the tree's `ai-parrot` and
+`ai-parrot-tools` sources). ruff and black (120) are clean on the changed files. Resolves `issue:842a1cded1b5`.
+
+**Deviations from spec**: none. Beyond the issue's suggested fix, `op_glossary_add` and `gaps promote` got the
+same correction, and `remove` matches files by term id rather than by recorded name, so a stale attr cannot strand
+a renamed file.

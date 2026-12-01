@@ -505,7 +505,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -516,9 +516,10 @@
       "parallelism_notes": "Review-fix task filed by /sdd-fix; edits glossary/cli.py, markdown.py and operations.py.",
       "assigned_to": "claude",
       "started_at": "2026-12-01T14:45:27+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5829-glossary-hand-named-term-files.md",
-      "discovered_from": "issue:842a1cded1b5"
+      "completed_at": "2026-12-01T14:45:42+00:00",
+      "file": "sdd/tasks/completed/TASK-5829-glossary-hand-named-term-files.md",
+      "discovered_from": "issue:842a1cded1b5",
+      "verification": "verified"
     }
   ]
 }
