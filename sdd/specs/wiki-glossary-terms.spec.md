@@ -82,7 +82,7 @@ before the LLM call.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:3883aed43f3af751222a1a743b93fa9f54c8a1673b83c901d8a10162c233b92f evaluation_digest=sha256:b6284eef0f608a37edeb497c302a43a27850474883bdc9a591ad92979ff0cac9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a11a9bfa17dde77deb399ce6c6b85941d26c2282845a892843f8eff1e9cac80e evaluation_digest=sha256:f81880d7e0c81ca2731546bad67dac3935ddda181ed6f5c11fa604e684bb5b6d rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -410,6 +410,9 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
     token count, not `case_sensitive`, and normalized length ≥ 6. Allowed Levenshtein distance:
     1 for length 6–9, 2 for length ≥ 10. The closest alias wins; a tie keeps every tied sense.
   - *Order of results*: position in the text. *Input cap*: 4 000 characters; the tail is ignored.
+  - *Spans*: every match dict also carries `span: (start, end)` (offsets of `surface` in the input). One
+    matcher is shared by concurrent requests, so callers that need spans (the gap queue) read them from the
+    matches, never from the matcher's per-call state.
 - **Interface Skeleton**:
   ```python
   FUZZY_MIN_ALIAS_LEN = 6
@@ -472,6 +475,9 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
           """Bank entries whose id, name or alias equals ``ref`` (normalized), highest layer first."""
       @property
       def bank(self) -> Mapping[str, Any]: ...
+      @property
+      def layers(self) -> list[tuple[GlossaryLayer, Path]]:
+          """The composed (layer, plane_dir) pairs; define_term uses them to read a term's long body."""
   ```
 
 ### Module 6: Gap queue
@@ -630,8 +636,9 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
   `glossary/toolkit.py` (new); modifies `parrot/bots/mixins/__init__.py`
 - **Responsibility**: `GlossaryMixin` resolves the question on `ask`, `ask_stream` and `invoke`,
   binds the rendered block to a ContextVar for the call, appends it in `create_system_prompt`,
-  and records gaps in the background in the highest-precedence *shared* plane (`shared_tenant`
-  when a tenant is resolved, else `shared`). It never edits `bots/base.py` or `bots/abstract.py`.
+  and records gaps in the background in the first *existing* shared plane (`shared_tenant` when a tenant is
+  resolved, then `shared`); when neither has a `glossary.db`, no gap is recorded and no plane is created.
+  `define_term` is registered once, on the first request whose view has at least one entry. It never edits `bots/base.py` or `bots/abstract.py`.
 - **Depends on**: M1, M3, M5, M6.
 - **Interface Skeleton**:
   ```python
@@ -763,7 +770,8 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
 
 ### Module 13: Documentation
 - **Path**: `wiki/knowledge/glossary.md` (new), `wiki/skills/per-tenant-skills.md` (update),
-  `wiki/_index.yaml` (entry)
+  `sdd/config.json` (`techwiki.exclude` += `"glossary/*.md"`). `wiki/_index.yaml` lists sections only and
+  the `knowledge` / `skills` sections already exist, so it is not edited.
 - **Responsibility**: user guide (model, layers, matching rules, budget, curation, gaps, hooks,
   import / export) and the note on the neutral tenant resolver.
 - **Depends on**: all modules.
@@ -837,6 +845,7 @@ tests:
 - packages/ai-parrot/tests/knowledge/wiki/test_glossary_install_codex_agy.py
 - packages/ai-parrot/tests/unit/bots/test_glossary_mixin.py
 - packages/ai-parrot/tests/unit/bots/test_glossary_toolkit.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_docs.py
 - packages/ai-parrot/tests/knowledge/wiki/test_transport_descriptors.py
 - packages/ai-parrot/tests/knowledge/wiki/test_mcp_server_namespaces.py
 - packages/ai-parrot/tests/knowledge/wiki/test_mcp_manifest_golden.py
@@ -1220,10 +1229,9 @@ Verified against: `a8be7b81b2`
   term files under `wiki/glossary/` are the shared source and `wikitoolkit build` syncs them
   into the plane. CLI writes on the repository plane therefore write through to those files; a
   term added only to the plane would be lost on the next clone.
-- **`wiki/glossary/` sits inside the techwiki source directory** (`sdd/config.json`
-  `techwiki.source_dir = "wiki"`). The task that creates the directory must check
-  `parrot sdd techwiki check` and add the directory to the techwiki `exclude` list if term files
-  are reported as unindexed pages.
+- **`wiki/glossary/` sits inside the techwiki source directory** (`techwiki.source_dir = "wiki"`).
+  The techwiki bundle publishes every `*.md` under it unless excluded (`techwiki/bundle.py:125-128`), and
+  term files are not wiki pages, so the documentation task adds `"glossary/*.md"` to `techwiki.exclude`.
 - **Alias colliding with a common word** is matched like any alias; the answering model decides
   relevance. A curator can mark it case-sensitive or remove it.
 - **Fuzzy false positives** are rendered as "possible match" so the model can discard them.
@@ -1254,7 +1262,7 @@ No new dependency is added.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:3883aed43f3af751222a1a743b93fa9f54c8a1673b83c901d8a10162c233b92f evaluation_digest=sha256:b6284eef0f608a37edeb497c302a43a27850474883bdc9a591ad92979ff0cac9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a11a9bfa17dde77deb399ce6c6b85941d26c2282845a892843f8eff1e9cac80e evaluation_digest=sha256:f81880d7e0c81ca2731546bad67dac3935ddda181ed6f5c11fa604e684bb5b6d rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1308,10 +1316,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/wiki-glossary-terms.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:b6284eef0f608a37edeb497c302a43a27850474883bdc9a591ad92979ff0cac9",
+  "evaluation_digest": "sha256:f81880d7e0c81ca2731546bad67dac3935ddda181ed6f5c11fa604e684bb5b6d",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:3883aed43f3af751222a1a743b93fa9f54c8a1673b83c901d8a10162c233b92f",
+  "input_digest": "sha256:a11a9bfa17dde77deb399ce6c6b85941d26c2282845a892843f8eff1e9cac80e",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1422,3 +1430,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.2 | 2026-12-01 | Jesus Lara (with Claude) | Q2 resolved (tracked term files + auto-import on build); Claude Code and agy prompt hooks verified by live probe; codex probe pending |
 | 0.3 | 2026-12-01 | Jesus Lara (with Claude) | codex prompt hook verified by operator-run probe; all hosts use a hook; managed static block dropped; M11 and M12 delegation-eligible |
 | 0.4 | 2026-12-01 | Jesus Lara (with Claude) | agy multi-turn `invocationNum` verified; Validation Contract aligned with the task test files; BaseBot tenant binding recorded; MCP mount rule and single description source fixed |
+| 0.5 | 2026-12-01 | Jesus Lara (with Claude) | Decomposition fixes: match spans, view `layers`, gap recording only into an existing shared plane, techwiki exclude for term files, docs test in the Validation Contract |
