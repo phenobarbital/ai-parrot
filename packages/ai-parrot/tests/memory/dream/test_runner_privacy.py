@@ -266,3 +266,44 @@ async def test_heuristic_pages_do_not_overwrite_each_other(
     report = await runner.run_cycle(DreamState(agent_id="test-agent"))
 
     assert len(set(report.pages_written)) == 2
+
+
+async def test_disabled_heuristic_consolidates_nothing_without_client(
+    episodic_store: EpisodicMemoryStore,
+    backend: FAISSBackend,
+    brain: BrainStore,
+    namespace: MemoryNamespace,
+) -> None:
+    """With the heuristic disabled and no client, no lesson is copied and the episode stays collectable."""
+    episode = _episode(lesson_learned="Call Jane Doe on 555-0100 before retrying")
+    await backend.store(episode)
+    runner = DreamCycleRunner(episodic_store, brain, namespace, config=DreamConfig(heuristic_distill=False))
+    state = DreamState(agent_id="test-agent")
+
+    report = await runner.run_cycle(state)
+
+    assert report.aborted is False
+    assert report.pages_written == []
+    assert await brain.list_pages() == []
+    assert state.last_run is None
+    assert [candidate.episode_id for candidate in await runner._collect(state)] == [episode.episode_id]
+
+
+async def test_disabled_heuristic_keeps_the_llm_path(
+    episodic_store: EpisodicMemoryStore,
+    backend: FAISSBackend,
+    brain: BrainStore,
+    namespace: MemoryNamespace,
+) -> None:
+    """Disabling the heuristic does not stop a runner that has a client from distilling."""
+    await backend.store(_episode(lesson_learned="Retry with a smaller batch"))
+    client = StubLLMClient(
+        {"title": "Batch size", "body": "Retry with a smaller batch.", "category": "lesson", "confidence": 0.9}
+    )
+    runner = DreamCycleRunner(
+        episodic_store, brain, namespace, llm_client=client, config=DreamConfig(heuristic_distill=False)
+    )
+
+    report = await runner.run_cycle(DreamState(agent_id="test-agent"))
+
+    assert len(report.pages_written) == 1

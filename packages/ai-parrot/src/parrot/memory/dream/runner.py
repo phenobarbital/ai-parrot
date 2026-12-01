@@ -90,7 +90,8 @@ class DreamCycleRunner:
         namespace: Scoping dimensions for episode collection.
         llm_client: Optional ``AbstractClient`` for the distill LLM call;
             when ``None``, distillation falls back to a deterministic
-            heuristic (concatenated lessons).
+            heuristic (concatenated lessons), or the cycle consolidates
+            nothing when ``config.heuristic_distill`` is False.
         org_brain: Optional org-level brain wiki for page promotion.
         config: Tunables; defaults to ``DreamConfig()``.
     """
@@ -126,6 +127,14 @@ class DreamCycleRunner:
         """
         report = DreamCycleReport(started_at=datetime.now(UTC))
         report.tenant_id = self._namespace.tenant_id
+        if self._llm_client is None and not self._config.heuristic_distill:
+            # Fail closed: nothing checks a lesson for personal data, so consume nothing and keep the watermark.
+            self.logger.info(
+                "Dream cycle skipped for tenant %s: no LLM client and heuristic distillation is disabled",
+                self._namespace.tenant_id,
+            )
+            report.finished_at = datetime.now(UTC)
+            return report
         try:
             episodes = await self._collect(state)
             report.episodes_collected = len(episodes)

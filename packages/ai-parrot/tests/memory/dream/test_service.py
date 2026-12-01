@@ -14,7 +14,7 @@ import pytest
 from parrot.memory.agent_memory import AgentMemoryMixin
 from parrot.memory.agent_memory.models import MemoryRequestScope
 from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
-from parrot.memory.dream import BrainService, DreamConfig
+from parrot.memory.dream import BrainService, DistilledKnowledge, DreamConfig
 from parrot.memory.dream.lease import SchedulerLease
 from parrot.memory.dream.scope import LOCK_FILENAME, TENANTS_DIRNAME
 from parrot.memory.episodic.backends.faiss import FAISSBackend
@@ -314,6 +314,8 @@ async def test_record_lesson_follows_the_request_tenant_through_the_mixin(
     """
     monkeypatch.setenv("HOME", str(tmp_path))
     agent = _MockToolBrainAgent(tmp_path / "memory.sqlite3")
+    # The mixin's brain distills only with its own client; without one it consolidates nothing.
+    agent.memory_extraction_client_factory = _DistillClient
     await agent.configure()
     try:
         foreign = await _record_lesson(agent, "other-tenant", "Cobalt zephyr handling belongs to other-tenant")
@@ -332,6 +334,54 @@ async def test_record_lesson_follows_the_request_tenant_through_the_mixin(
         assert "Tungsten quasar" in await brain_service.search("tungsten quasar", "test-tenant")
         assert await brain_service.search("cobalt zephyr", "test-tenant") == ""
         assert await brain_service.search("cobalt zephyr", "other-tenant") == ""
+    finally:
+        await agent.cleanup()
+
+
+class _DistillClient:
+    """Independent stub client: distills the group's lessons and records its model and close."""
+
+    def __init__(self) -> None:
+        self.model = "stub-distill-model"
+        self.asked_models: list[str] = []
+        self.closed = False
+
+    async def ask(self, **kwargs: Any) -> DistilledKnowledge:
+        """Return the prompt's lessons as one page that reports no personal data."""
+        self.asked_models.append(kwargs["model"])
+        lessons = [line.split("Lesson: ", 1)[1] for line in kwargs["prompt"].splitlines() if "  Lesson: " in line]
+        return DistilledKnowledge(title="Distilled lessons", body="\n".join(lessons), confidence=0.9)
+
+    async def close(self) -> None:
+        """Record that the owner released the client."""
+        self.closed = True
+
+
+async def _store_mixin_lesson(agent: _MockBrainAgent, lesson: str) -> None:
+    """Store a lesson-bearing episode in the episodic store the mixin's manager owns."""
+    store = agent._memory_manager.episodic
+    await _store_episode(store, _episode("test-tenant", lesson, agent_id="mixin-agent"))
+
+
+async def test_mixin_brain_without_client_fails_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A mixin-built brain with no independent client warns and never copies a lesson into a page."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
+
+    await agent.configure()
+    try:
+        service = agent.brain_service
+        assert service._llm_client is None
+        assert service._config.heuristic_distill is False
+        warnings = [str(call.args[0]) for call in agent.logger.warning.call_args_list]
+        assert any("brain consolidation disabled" in message for message in warnings)
+
+        await _store_mixin_lesson(agent, "Call Jane Doe on 555-0100 before retrying the export")
+        reports = await service.run_now("test-tenant")
+
+        assert [report.aborted for report in reports] == [False]
+        assert reports[0].pages_written == []
+        assert await service.search("Jane Doe export", "test-tenant") == ""
     finally:
         await agent.cleanup()
 
@@ -363,6 +413,76 @@ async def test_record_lesson_takes_its_narrowing_dimensions_from_the_request(
     stored = await fake_episodic_store._backend.get_recent({"tenant_id": "acme", "agent_id": "agent-a"}, limit=10)
     by_lesson = {ep.lesson_learned: (ep.user_id, ep.session_id, ep.room_id) for ep in stored}
     assert by_lesson == {"Roomed lesson": (None, None, "room-7"), "Unscoped lesson": (None, None, None)}
+
+
+async def test_mixin_brain_rejects_the_response_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A factory that hands back the live response client is not used for background distillation."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
+    response_client = _DistillClient()
+    agent._llm = response_client
+    agent.memory_extraction_client_factory = lambda: response_client
+
+    await agent.configure()
+    try:
+        assert agent.brain_service._llm_client is None
+    finally:
+        await agent.cleanup()
+
+    assert response_client.closed is False
+
+
+async def test_mixin_brain_uses_independent_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The mixin passes its own client and model to the brain, and closes that client on cleanup."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
+    client = _DistillClient()
+    agent.memory_extraction_client_factory = lambda: client
+
+    await agent.configure()
+    try:
+        service = agent.brain_service
+        assert service._llm_client is client
+        assert service._config.distill_model == "stub-distill-model"
+
+        await _store_mixin_lesson(agent, "Roll back the newest batch first")
+        reports = await service.run_now("test-tenant")
+
+        assert len(reports[0].pages_written) == 1
+        assert client.asked_models == ["stub-distill-model"]
+    finally:
+        await agent.cleanup()
+
+    assert client.closed is True
+    assert agent.brain_service is None
+
+
+async def test_mixin_rebuilds_owned_brain_after_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """After cleanup, configure() builds a new brain on the new episodic store; an injected one is kept."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
+
+    await agent.configure()
+    first = agent.brain_service
+    await agent.cleanup()
+    assert agent.brain_service is None
+
+    await agent.configure()
+    try:
+        second = agent.brain_service
+        assert second is not first
+        assert second._episodic_store is agent._memory_manager.episodic
+        assert second.scheduler.lease_held
+    finally:
+        await agent.cleanup()
+
+    injected_agent = _MockBrainAgent(tmp_path / "injected.sqlite3")
+    injected = BrainService("mixin-agent", EpisodicMemoryStore(backend=FAISSBackend(dimension=4)))
+    injected_agent.brain_service = injected
+    await injected_agent.configure()
+    await injected_agent.cleanup()
+
+    assert injected_agent.brain_service is injected
 
 
 class TestBrainDocs:

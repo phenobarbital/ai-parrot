@@ -73,7 +73,9 @@ Distillation then applies the privacy rules:
   archived**: no page is written, its episodes stay unconsolidated, and the report counts it in
   `groups_rejected_privacy`.
 - Without an LLM client, pages are built from `lesson_learned` only. A group with no lesson is
-  skipped; raw `situation` / `action_taken` text is never copied.
+  skipped; raw `situation` / `action_taken` text is never copied. Nothing checks those lessons for
+  personal data, so `DreamConfig(heuristic_distill=False)` turns this path off: a runner without a
+  client then consolidates nothing and leaves the watermark in place.
 - Title and body pass through `redact_text` before they are archived.
 
 ### Scheduler lease
@@ -109,9 +111,15 @@ class MyAgent(BasicAgent):
 # agent.brain_service
 ```
 
-The mixin builds `BrainService(agent_id=<agent name>, episodic_store=...)` with the default root,
-configuration and **no LLM client**, so distillation uses the lessons-only heuristic: only episodes
-with a lesson produce pages, lessons are copied as written, and no personal-data check runs.
+The mixin builds `BrainService(agent_id=<agent name>, episodic_store=...)` with the default root and
+its **own LLM client**, built the same way as the user-memory extraction client:
+`memory_extraction_client_factory`, or a fresh client from the agent's LLM configuration, never the
+live response client. The brain distills with that client's model. If no independent client can be
+built (for example, the agent holds only a live client instance), the mixin logs a warning and sets
+`heuristic_distill=False`. The brain then consolidates nothing, because lessons copied without the
+LLM's personal-data check are never archived. `cleanup()` drops a brain the mixin built and closes its
+client, so the next `configure()` rebuilds it on the live episodic store; an injected `brain_service`
+is kept.
 
 ### Administrator Tools (Superuser Only)
 

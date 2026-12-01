@@ -83,6 +83,10 @@ class DreamConfig(BaseModel):
         include_unverified_turns: Whether ``query_resolution`` / ``partial``
             conversation turns retain the FEAT-390 eligibility behaviour.
         lease_retry_seconds: Standby retry interval for the scheduler lease.
+        heuristic_distill: Whether a runner without an LLM client copies
+            lessons into pages with the deterministic heuristic. When False,
+            such a runner consolidates nothing: only the LLM distill checks a
+            group for personal data.
     """
 
     importance_threshold: int = 5
@@ -95,6 +99,7 @@ class DreamConfig(BaseModel):
     excluded_categories: list[str] = Field(default_factory=lambda: ["user_preference"])
     include_unverified_turns: bool = False
     lease_retry_seconds: int = Field(default=300, ge=1)
+    heuristic_distill: bool = True
 
 
 class DistilledKnowledge(BaseModel):
