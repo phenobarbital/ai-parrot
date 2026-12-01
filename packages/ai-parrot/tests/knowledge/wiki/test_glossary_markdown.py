@@ -148,3 +148,16 @@ async def test_sync_missing_directory_is_a_no_op(tmp_path: Path) -> None:
 
     assert await sync_from_source(service, tmp_path / "missing") == (0, 0, [])
     assert await service.version() == version
+
+
+async def test_sync_replaces_term_whose_file_gained_a_sense(tmp_path: Path) -> None:
+    service = _svc(tmp_path / "plane")
+    source = tmp_path / "terms"
+    source.mkdir()
+    (source / "lane.md").write_text("---\nname: Lane\n---\nA path.\n", encoding="utf-8")
+    assert await sync_from_source(service, source) == (1, 0, [])
+
+    (source / "lane.md").write_text("---\nname: Lane\nsense: sdd\n---\nA path.\n", encoding="utf-8")
+
+    assert await sync_from_source(service, source) == (1, 1, [])
+    assert list(await service.list_term_sources()) == ["term:lane.sdd"]

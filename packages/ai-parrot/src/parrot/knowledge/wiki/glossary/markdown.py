@@ -239,29 +239,41 @@ async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[
     if paths is None:
         return 0, 0, []
 
-    existing_terms = {term_id_for(term.name, term.sense): term for term in await service.list_terms()}
-    source_files = await service.list_term_sources()
-    present_files = {path.relative_to(source_dir).as_posix() for path in paths}
-    upserted = 0
+    parsed: list[tuple[str, str, GlossaryTerm]] = []
     errors: list[str] = []
-
     for path in paths:
         relative_path = path.relative_to(source_dir).as_posix()
         try:
             term = await asyncio.to_thread(parse_term_file, path)
-            term_id = term_id_for(term.name, term.sense)
-            if existing_terms.get(term_id) != term or source_files.get(term_id) != relative_path:
-                await service.add_term(term, source_file=relative_path)
-                existing_terms[term_id] = term
-                source_files[term_id] = relative_path
-                upserted += 1
+            parsed.append((relative_path, term_id_for(term.name, term.sense), term))
         except (OSError, ValueError) as exc:
             errors.append(_error_message(path, exc))
 
+    # Stale terms go first: a file whose name or sense changed now yields another id, and keeping the
+    # old one would leave a ghost term (or make the new sense collide with it).
+    present_files = {path.relative_to(source_dir).as_posix() for path in paths}
+    current_ids = {relative_path: term_id for relative_path, term_id, _ in parsed}
+    source_files = await service.list_term_sources()
     removed = 0
     for term_id, source_file in sorted(source_files.items()):
-        if source_file in present_files:
+        renamed = current_ids.get(source_file, term_id) != term_id
+        if source_file in present_files and not renamed:
             continue
         if await service.remove_term(term_id):
             removed += 1
+        del source_files[term_id]
+
+    existing_terms = {term_id_for(term.name, term.sense): term for term in await service.list_terms()}
+    upserted = 0
+    for relative_path, term_id, term in parsed:
+        if existing_terms.get(term_id) == term and source_files.get(term_id) == relative_path:
+            continue
+        try:
+            await service.add_term(term, source_file=relative_path)
+        except (OSError, ValueError) as exc:
+            errors.append(_error_message(source_dir / relative_path, exc))
+            continue
+        existing_terms[term_id] = term
+        source_files[term_id] = relative_path
+        upserted += 1
     return upserted, removed, errors
