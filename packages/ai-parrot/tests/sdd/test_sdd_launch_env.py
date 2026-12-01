@@ -1,4 +1,5 @@
 """Worker assignment validation and private handoff regression tests."""
+
 from __future__ import annotations
 import json
 import os
@@ -42,14 +43,14 @@ posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX file modes and
 def test_parse_env_assignments_sets_and_forwards() -> None:
     """Preserve empty values, equals signs, bare snapshots and last assignment wins."""
     base = {"SCRATCH_DSN": "postgres://x", "EMPTY": ""}
-    parsed = launcher.parse_env_assignments(
-        ["A=1", "B=", "C=a=b", "SCRATCH_DSN", "A=2", "PATH=/x", "EMPTY"], base
-    )
+    parsed = launcher.parse_env_assignments(["A=1", "B=", "C=a=b", "SCRATCH_DSN", "A=2", "PATH=/x", "EMPTY"], base)
     assert parsed == {"A": "2", "B": "", "C": "a=b", "SCRATCH_DSN": "postgres://x", "PATH": "/x", "EMPTY": ""}
     assert launcher.parse_env_assignments([], base) == {}
 
 
-@pytest.mark.parametrize("raw,shown", [("=x", "<empty>"), ("1A=x", "1A"), ("A-B=x", "A-B"), ("", "<empty>"), ("A\n=x", "A\n")])
+@pytest.mark.parametrize(
+    "raw,shown", [("=x", "<empty>"), ("1A=x", "1A"), ("A-B=x", "A-B"), ("", "<empty>"), ("A\n=x", "A\n")]
+)
 def test_parse_env_assignments_rejects_invalid_names(raw: str, shown: str) -> None:
     """Reject malformed names without echoing assignment values."""
     raw = raw.replace("=x", f"={SECRET}")
@@ -108,16 +109,21 @@ def test_write_and_read_env_handoff_round_trip(handoff_dir: Path) -> None:
 
 @posix_only
 def test_handoff_path_never_embeds_forwarded_runtime_or_temp_dirs(
-    handoff_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    handoff_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A forwarded XDG_RUNTIME_DIR/TMPDIR value must not decide where the handoff lives."""
     forwarded = tmp_path / "forwarded-secret-dir"
     forwarded.mkdir()
     monkeypatch.setenv("TMPDIR", str(forwarded))
+    fallback = tmp_path / "fallback"
+    fallback.mkdir()
+    monkeypatch.setattr(launcher, "_HANDOFF_FALLBACK_DIR", str(fallback))
     path = launcher.write_env_handoff({"XDG_RUNTIME_DIR": str(forwarded), "TMPDIR": str(forwarded)})
     try:
         assert str(forwarded) not in str(path)
-        assert str(handoff_dir) not in str(path)
+        assert path.parent.parent == fallback
     finally:
         launcher._discard_env_handoff(path)
     assert not path.parent.exists()
@@ -125,9 +131,11 @@ def test_handoff_path_never_embeds_forwarded_runtime_or_temp_dirs(
 
 @posix_only
 def test_write_env_handoff_failure_removes_directory(
-    handoff_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    handoff_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failure after the directory exists leaves nothing behind."""
+
     def boom(*args: object, **kwargs: object) -> int:
         raise OSError("boom")
 
@@ -139,9 +147,11 @@ def test_write_env_handoff_failure_removes_directory(
 
 @posix_only
 def test_read_env_handoff_refuses_unsafe_files(
-    handoff_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    handoff_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Refuse symlinks, nonregular files, ownership/mode errors and invalid payloads."""
+
     def make(name: str, body: str, mode: int = 0o600) -> Path:
         target = handoff_dir / name
         target.write_text(body)
@@ -189,7 +199,8 @@ def test_read_env_handoff_refuses_unsafe_files(
         assert not bad.exists()
     # Foreign owner (simulated: this process claims a different uid).
     owned = make("foreign.json", good)
-    monkeypatch.setattr(launcher.os, "getuid", lambda: os.getuid() + 1)
+    real_uid = os.getuid()
+    monkeypatch.setattr(launcher.os, "getuid", lambda: real_uid + 1)
     refuse(owned)
     assert owned.exists()  # not ours to delete
     monkeypatch.undo()

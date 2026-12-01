@@ -63,6 +63,7 @@ class LaunchError(Exception):
 
 
 ENV_HANDOFF_NAME = "env.json"
+_HANDOFF_FALLBACK_DIR = "/tmp"  # host-owned; never derived from a forwarded TMPDIR/TEMP/TMP
 _ENV_HANDOFF_MAX_BYTES = 1_048_576
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 RESERVED_ENV_PREFIXES: tuple[str, ...] = ("PARROT_SDD_",)
@@ -135,7 +136,7 @@ def _handoff_parent(extra_env: Mapping[str, str]) -> str:
         return runtime
     if not any(name in extra_env for name in ("TMPDIR", "TEMP", "TMP")):
         return tempfile.gettempdir()
-    return "/tmp" if os.name == "posix" else tempfile.gettempdir()
+    return _HANDOFF_FALLBACK_DIR if os.name == "posix" else tempfile.gettempdir()
 
 
 def write_env_handoff(extra_env: Mapping[str, str]) -> Path:
