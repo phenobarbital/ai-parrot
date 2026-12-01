@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-01T02:10:05.790037+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-01T13:20:51+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -479,7 +479,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -494,8 +494,9 @@
       "parallelism_notes": "Documents the symbols and commands of the leaf tasks TASK-5789, TASK-5792, TASK-5793, TASK-5794, TASK-5795 and TASK-5797 (every other task is upstream of them).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5798-glossary-docs.md"
+      "completed_at": "2026-12-01T13:20:51+00:00",
+      "file": "sdd/tasks/completed/TASK-5798-glossary-docs.md",
+      "verification": "verified"
     }
   ]
 }

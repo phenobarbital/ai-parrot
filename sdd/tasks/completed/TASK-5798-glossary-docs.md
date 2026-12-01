@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5789, TASK-5792, TASK-5793, TASK-5794, TASK-5795, TASK-5797
@@ -209,10 +209,8 @@ See the CREATE block above (the test file is fully specified there).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder mistral
+**Date**: 2026-12-01
+**Notes**: Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 123s · Tokens: 449k in / 4k out. Review fix fb162ae214: the user guide was rewritten from the code (invented examples removed, missing sections added). Docs tests 6 passed; techwiki check ok.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
