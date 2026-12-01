@@ -192,9 +192,7 @@ class DreamCycleRunner:
                 title = redact_text(distilled.title)
 
                 try:
-                    result = await self._brain.remember(
-                        body, title=title, category=category
-                    )
+                    result = await self._brain.remember(body, title=title, category=category)
                 except Exception as e:  # noqa: BLE001 - abort clean, don't raise
                     report.aborted = True
                     report.abort_reason = f"archive failed: {e}"
@@ -378,9 +376,7 @@ class DreamCycleRunner:
             buckets[key].append(episode)
         return [buckets[key] for key in order]
 
-    async def _distill(
-        self, group: list[EpisodicMemory]
-    ) -> DistilledKnowledge | None:
+    async def _distill(self, group: list[EpisodicMemory]) -> DistilledKnowledge | None:
         """Distill one group of episodes into a single piece of knowledge.
 
         Uses the configured LLM client when available (one call per

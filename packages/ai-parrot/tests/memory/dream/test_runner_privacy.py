@@ -1,4 +1,5 @@
 """FEAT-889 M3 — runner eligibility, privacy and redaction."""
+
 import json
 from pathlib import Path
 from typing import Any
