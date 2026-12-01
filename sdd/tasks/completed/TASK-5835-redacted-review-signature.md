@@ -3,7 +3,7 @@
 **Feature**: FEAT-930 — Episodic Cache and Redacted-Review Fixes
 **Spec**: `sdd/specs/episodic-cache-fixes.spec.md`
 **Discovered-from**: `issue:c7ba5f8de8ab`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5834
@@ -270,10 +270,21 @@ and `test_redacted_tool_episode_different_failure_selects_no_grade` (one paramet
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:5d2639dd (/sdd-fix fixgroup:abd2108c03f3)
+**Date**: 2026-12-01
+**Notes**: Implementation commit `8c1f494bfd`. `attribution.tool_error_signature` now derives the failure signature;
+`build_tool_signal` delegates to it (all existing assertions unchanged). `record_tool_episode` takes keyword-only
+`error_signature` and, for a redacted episode, stores `metadata["error_signature_digest"]` (domain-tagged SHA-256 of the
+signature, normalized as `ReviewSignal` does). `review` grades through `_grading_signature`: redacted → the signal's
+signature iff `hmac.compare_digest` matches the stored digest, else `None`; otherwise the old
+`error_message or error_type`. The persisted `memory_error_signature` is unchanged, so a redacted episode's review record
+holds its redacted label. `UnifiedMemoryManager._record_tool_episode` passes `tool_error_signature(attempt)`.
+`wiki/memory/memory-dynamics.md` documents the rule. Tests: `test_store_tool_episode_redaction_stores_signature_digest` and
+`test_redacted_tool_episode_review_matches_its_digest` (returned + raised same failure → one AGAIN review; different
+failure → none). Mutation checks: all three source files reverted → 3 failures; only the grading call reverted → the two
+same-failure cases fail. Validation Contract (5 files): 120 passed. Merge-tier selector: 41 + 2 failures, all identical on
+an untouched baseline tree at `00ffa9940d` (41 per-file; the 2 order-dependent ones also fail there in the same batch).
+Resolves `issue:c7ba5f8de8ab`.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: The spec §4 rows `..._earns_again_on_repeat_failure` / `..._different_failure_selects_no_grade`
+are one parametrized test, `test_redacted_tool_episode_review_matches_its_digest`, which also covers a raised attempt.
