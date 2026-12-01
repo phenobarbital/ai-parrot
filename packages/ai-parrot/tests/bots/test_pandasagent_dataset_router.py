@@ -99,8 +99,11 @@ class _CapturingGoogleClient(AbstractClient):
         )
 
     async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
-        """Satisfy the abstract streaming contract."""
-        yield "ok"
+        """Record the request and yield deterministic streamed text."""
+        self.calls.append({"prompt": prompt, **kwargs})
+        yield "first"
+        await asyncio.sleep(0)
+        yield "second"
 
     async def invoke(self, prompt: str, **kwargs: Any) -> Any:
         """Record classifier calls and return the configured route."""
@@ -609,3 +612,59 @@ async def test_pandas_agent_deferred_tool_policy_denial_ask(
     dataset_execute.assert_not_awaited()
     assert chat.send_message.await_count == 2
     assert dict(agent.tool_manager._tools) == registry_before
+
+
+def test_client_uses_split_structured_with_tools_model_aware() -> None:
+    """Only Google models outside the combined-prefix allow-list use the split path."""
+    for model in ("gemini-3.8-flash", "gemini-3.7-flash"):
+        client = GoogleGenAIClient(api_key="fake", model=model)
+        assert PandasAgent._client_uses_split_structured_with_tools(client) is True
+
+    for model in ("gemini-3.6-flash", "gemini-4-argon"):
+        client = GoogleGenAIClient(api_key="fake", model=model)
+        assert PandasAgent._client_uses_split_structured_with_tools(client) is False
+
+    assert PandasAgent._client_uses_split_structured_with_tools(_CapturingGoogleClient()) is False
+
+
+@pytest.mark.asyncio
+async def test_pandas_agent_mixed_entrypoint_isolation(sample_sales_df: pd.DataFrame) -> None:
+    """Ask and inherited streaming keep data overlays request-local across route changes."""
+    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
+    glossary_tool = _NonDataTool(name="glossary_lookup", description="Look up a glossary term")
+    agent = _routed_agent(sample_sales_df, client, tools=[glossary_tool])
+    registry_before = dict(agent.tool_manager._tools)
+
+    await agent.ask("total sales by month", return_structured=False, use_conversation_history=False)
+    stream = agent.ask_stream("show sales", use_conversation_history=False, use_vector_context=False)
+    assert await anext(stream) == "first"
+    await stream.aclose()
+    routed = await agent._route_data_tools("show sales", client=client)
+    assert routed.route is DataToolRoute.DATA_ANALYSIS
+
+    client.decision = DataRouteDecision(route=DataToolRoute.NON_DATA_TOOLS, reason="glossary")
+    await agent.ask("define EBITDA", return_structured=False, use_conversation_history=False)
+
+    calls = {call["prompt"]: call for call in client.calls}
+    for prompt in ("total sales by month", "show sales"):
+        names = {tool.name for tool in calls[prompt]["tools"]}
+        assert "python_repl_pandas" in names
+        assert any(name.startswith("dataset_") or name == "list_datasets" for name in names)
+    assert calls["define EBITDA"]["use_tools"] is True
+    assert "tools" not in calls["define EBITDA"]
+    assert client.invoke_calls[-1]["prompt"].endswith("define EBITDA")
+    assert dict(agent.tool_manager._tools) == registry_before
+
+    split_client_type = type(
+        "GoogleGenAIClient",
+        (_CapturingGoogleClient,),
+        {
+            "_combined_call_prefixes": GoogleGenAIClient._default_combined_call_prefixes,
+            "_supports_combined_tools_and_schema": staticmethod(GoogleGenAIClient._supports_combined_tools_and_schema),
+        },
+    )
+    split_client = split_client_type(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
+    split_client.model = "gemini-3.8-flash"
+    split_agent = _routed_agent(sample_sales_df, split_client)
+    await split_agent.ask("total sales", use_conversation_history=False)
+    assert "FINAL RESPONSE FORMAT" in split_client.calls[-1]["system_prompt"]

@@ -27,7 +27,7 @@ from ..tools.dataset_manager import DatasetManager
 from ..tools.pythonpandas import PythonPandasTool
 from ..tools.json_tool import ToJsonTool
 from .agent import BasicAgent
-from .base import with_call_identity
+from .base import RequestToolPreparation, with_call_identity
 from .mixins.intent_router import IntentRouterMixin
 from .abstract import _OUTPUT_BLOCKED_TEXT
 from .guardrails.base import GuardrailContext, GuardrailStage
@@ -1361,9 +1361,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         return SpatialResult(version=2, layers=merged_layers)
 
     @staticmethod
-    def _client_uses_split_structured_with_tools(client: Any) -> bool:
-        """Return True when the LLM client splits a tool-using call and a
-        structured-output call into two separate LLM invocations.
+    def _client_uses_split_structured_with_tools(client: Any, model: Optional[str] = None) -> bool:
+        """Return whether the resolved Google model splits tools and structured output.
 
         Why: Gemini refuses to combine ``tools`` with ``response_schema``
         in a single ``generateContent`` call, so the Google client falls
@@ -1373,11 +1372,18 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         embed the structured JSON inline in the first answer, triggering
         the client's fast-path parser and skipping the reformat call.
 
-        Other providers (OpenAI, Anthropic, Groq) accept tools +
-        structured output in a single call and do not benefit from the
-        in-band JSON hint.
+        Other providers (OpenAI, Anthropic, Groq) do not benefit from the
+        in-band JSON hint. Google models in the configured combined-call
+        prefix list also avoid the split path.
         """
-        return client.__class__.__name__ == "GoogleGenAIClient"
+        if client.__class__.__name__ != "GoogleGenAIClient":
+            return False
+        supports = getattr(client, "_supports_combined_tools_and_schema", None)
+        if supports is None:
+            return True
+        resolved_model = model or getattr(client, "model", None)
+        prefixes = getattr(client, "_combined_call_prefixes", ())
+        return not supports(resolved_model, prefixes)
 
     @staticmethod
     def _build_fast_path_json_addendum(output_type: type) -> Optional[str]:
@@ -1568,6 +1574,35 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         if remaining > 0:
             catalog_items.append(f"+{remaining} more")
         return f"Available datasets: {'; '.join(catalog_items)}."
+
+    async def _prepare_stream_request(
+        self,
+        question: str,
+        *,
+        llm: Any,
+        rendered_history: Any,
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Any,
+        ctx: Optional[Any] = None,
+    ) -> RequestToolPreparation:
+        """Apply the dataset router to an inherited ``ask_stream()`` call (same rules as ``ask()``)."""
+        routed = await self._prepare_routed_request(
+            question,
+            client=llm,
+            rendered_history=rendered_history,
+            output_mode=output_mode,
+            use_tools=use_tools,
+            structured_output=structured_output,
+            return_structured=False,
+        )
+        return RequestToolPreparation(
+            use_tools=routed.use_tools,
+            structured_output=routed.structured_output,
+            request_tools=routed.request_tools,
+            prompt_addition=routed.prompt_addition,
+            route=routed.route.value if routed.route is not None else None,
+        )
 
     async def _route_data_tools(
         self,
@@ -2236,7 +2271,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 # Without tools the client applies the schema natively in one
                 # call, so the in-band JSON hint is unnecessary.
                 structured_cfg = llm_kwargs.get("structured_output")
-                if use_tools and structured_cfg is not None and self._client_uses_split_structured_with_tools(client):
+                if (
+                    use_tools
+                    and structured_cfg is not None
+                    and self._client_uses_split_structured_with_tools(client, llm_kwargs.get("model"))
+                ):
                     output_type = getattr(structured_cfg, "output_type", None)
                     if isinstance(output_type, type) and issubclass(output_type, BaseModel):
                         addendum = self._build_fast_path_json_addendum(output_type)
