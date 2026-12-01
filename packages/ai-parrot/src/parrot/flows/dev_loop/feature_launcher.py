@@ -16,8 +16,10 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Literal, Mapping, Sequence
 
@@ -58,6 +60,181 @@ class LaunchError(Exception):
     def __init__(self, exit_code: int, message: str) -> None:
         super().__init__(message)
         self.exit_code = exit_code
+
+
+ENV_HANDOFF_NAME = "env.json"
+_ENV_HANDOFF_MAX_BYTES = 1_048_576
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+RESERVED_ENV_PREFIXES: tuple[str, ...] = ("PARROT_SDD_",)
+RESERVED_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "PYTHONUSERBASE",
+        "PYTHONSAFEPATH",
+        "CLAUDE_CODE_SHELL_PREFIX",
+        "UV_NO_SYNC",
+        "PYTHONDONTWRITEBYTECODE",
+        "XDG_CACHE_HOME",
+        "UV_CACHE_DIR",
+        "TIKTOKEN_CACHE_DIR",
+        "TMUX",
+        "TMUX_PANE",
+    }
+)
+
+
+def is_reserved_env_name(name: str) -> bool:
+    """Return whether the launcher, sandbox, tmux or import path owns this name."""
+    return name in RESERVED_ENV_NAMES or name.startswith(RESERVED_ENV_PREFIXES)
+
+
+def _check_env_name(name: str) -> None:
+    """Raise ``LaunchError(2)`` naming only ``name`` when it is malformed or reserved."""
+    shown = name or "<empty>"
+    if _ENV_NAME_RE.fullmatch(name) is None:
+        raise LaunchError(2, f"--env {shown}: invalid variable name")
+    if is_reserved_env_name(name):
+        hint = "; use --sandbox" if name == "PARROT_SDD_SANDBOX_MODE" else ""
+        raise LaunchError(2, f"--env {name}: {name} is set by the launcher and cannot be overridden{hint}")
+
+
+def parse_env_assignments(values: Sequence[str], base_env: Mapping[str, str]) -> dict[str, str]:
+    """Parse ``NAME=VALUE`` assignments or bare ``NAME`` snapshot names.
+
+    Args:
+        values: Raw ``--env`` values, in order; the last assignment of a name wins.
+        base_env: Environment snapshot used to resolve bare names.
+
+    Returns:
+        The validated name to value mapping.
+
+    Raises:
+        LaunchError: Exit code 2 for an invalid or reserved name, an unset bare name or a NUL in a value.
+            Messages carry the variable name only, never its value.
+    """
+    parsed: dict[str, str] = {}
+    for raw in values:
+        name, separator, value = raw.partition("=")
+        _check_env_name(name)
+        if not separator:
+            if name not in base_env:
+                raise LaunchError(2, f"--env {name}: {name} is not set in the launching environment")
+            value = base_env[name]
+        if "\x00" in value:
+            raise LaunchError(2, f"--env {name}: value contains a NUL character")
+        parsed[name] = value
+    return parsed
+
+
+def _handoff_parent(extra_env: Mapping[str, str]) -> str:
+    """Pick a host-owned directory for the handoff that never embeds a forwarded value in its path."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and "XDG_RUNTIME_DIR" not in extra_env and os.path.isdir(runtime):
+        return runtime
+    if not any(name in extra_env for name in ("TMPDIR", "TEMP", "TMP")):
+        return tempfile.gettempdir()
+    return "/tmp" if os.name == "posix" else tempfile.gettempdir()
+
+
+def write_env_handoff(extra_env: Mapping[str, str]) -> Path:
+    """Write a flat JSON mapping to an exclusive 0600 file in a new 0700 directory.
+
+    Returns:
+        The path of the written file; the child consumes and deletes it with :func:`read_env_handoff`.
+    """
+    directory = tempfile.mkdtemp(prefix="parrot-sdd-env-", dir=_handoff_parent(extra_env))
+    path = Path(directory) / ENV_HANDOFF_NAME
+    try:
+        os.chmod(directory, 0o700)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(dict(extra_env), handle)
+    except BaseException:
+        _discard_env_handoff(path)
+        raise
+    return path
+
+
+def _handoff_unreadable() -> LaunchError:
+    """Build the value-free error for an unusable handoff."""
+    return LaunchError(2, "worker environment handoff is missing, unsafe or malformed")
+
+
+def read_env_handoff(path: Path) -> dict[str, str]:
+    """Validate ownership, mode and payload; delete file and directory before returning.
+
+    Raises:
+        LaunchError: Exit code 2 for a missing, symlinked, non-regular, foreign-owned, group/other
+            accessible or malformed handoff. The message never contains payload content.
+    """
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        _discard_env_handoff(path)
+        raise _handoff_unreadable() from None
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or (uid is not None and info.st_uid != uid)
+            or info.st_mode & 0o077
+            or info.st_size > _ENV_HANDOFF_MAX_BYTES
+        ):
+            raise _handoff_unreadable()
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(_ENV_HANDOFF_MAX_BYTES + 1)
+    except LaunchError:
+        os.close(fd)
+        _discard_env_handoff(path)
+        raise
+    except OSError:
+        os.close(fd)
+        _discard_env_handoff(path)
+        raise _handoff_unreadable() from None
+    os.close(fd)
+    _discard_env_handoff(path)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise _handoff_unreadable() from None
+    if not isinstance(payload, dict):
+        raise _handoff_unreadable()
+    for name, value in payload.items():
+        if not isinstance(name, str) or not isinstance(value, str) or "\x00" in value:
+            raise _handoff_unreadable()
+        try:
+            _check_env_name(name)
+        except LaunchError:
+            raise _handoff_unreadable() from None
+    return payload
+
+
+def _discard_env_handoff(path: Path) -> None:
+    """Remove an owned handoff entry and its directory best-effort, without raising.
+
+    Never follows a symlink and never deletes recursively: only the entry itself (when owned by this
+    user and not a directory) and then its parent directory (when empty, owned and not a symlink).
+    """
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) and (uid is None or info.st_uid == uid):
+            os.unlink(path)
+    except OSError:
+        pass
+    try:
+        parent = os.path.dirname(os.fspath(path))
+        if not os.path.basename(parent).startswith("parrot-sdd-env-"):
+            return
+        info = os.lstat(parent)
+        if stat.S_ISDIR(info.st_mode) and (uid is None or info.st_uid == uid):
+            os.rmdir(parent)
+    except OSError:
+        pass
 
 
 def _run(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
