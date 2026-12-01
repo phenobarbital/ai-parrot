@@ -194,7 +194,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -204,8 +204,9 @@
       "parallelism_notes": "Adds methods to GlossaryService and uses GlossaryStore.glossary_transaction from TASK-5783 (service.py is the same file, so serialized).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5785-glossary-gap-queue.md"
+      "completed_at": "2026-12-01T03:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5785-glossary-gap-queue.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5786",
@@ -214,7 +215,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -224,8 +225,9 @@
       "parallelism_notes": "Calls GlossaryService.add_term/list_term_sources/remove_term from TASK-5783 (glossary/service.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5786-glossary-markdown-sync.md"
+      "completed_at": "2026-12-01T03:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5786-glossary-markdown-sync.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5787",
@@ -296,7 +298,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -308,8 +310,9 @@
       "parallelism_notes": "Imports GlossaryMatcher (TASK-5781), find_repo_plane_dir/load_bank (TASK-5782) and render_glossary_block (TASK-5784).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5790-glossary-prompt-hook.md"
+      "completed_at": "2026-12-01T03:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5790-glossary-prompt-hook.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5791",
