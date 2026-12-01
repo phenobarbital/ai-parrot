@@ -939,8 +939,8 @@ def _launch(
             )
         if extra_env:
             sys.stderr.write(
-                f"launch-worker: WARNING a worker already runs in tmux session {name}; ignoring --env "
-                f"{', '.join(sorted(extra_env))} (relaunch the worker to change its environment)\n"
+                f"launch-worker: --env ignored: a worker already runs in tmux session {name}; "
+                f"stop it to relaunch with new variables ({', '.join(sorted(extra_env))})\n"
             )
         if detach:
             status = _dead_worker_status(name)
@@ -978,7 +978,7 @@ def _launch(
         print(stale_base_summary(worktree), file=sys.stderr)
     print(_enable_push_protection(worktree), file=sys.stderr)
     if extra_env:
-        sys.stderr.write(f"launch-worker: worker environment overrides: {', '.join(sorted(extra_env))}\n")
+        sys.stderr.write(f"launch-worker: worker environment: {', '.join(sorted(extra_env))}\n")
     domain_args = (
         [] if host == "google" else [item for domain in allowed_domains for item in ("--sandbox-allow-domain", domain)]
     )
@@ -1001,45 +1001,48 @@ def _launch(
         raise LaunchError(1, "tmux is not available on PATH")
     for forwarded in extra_env:  # never transmit a forwarded name through the tmux client or -e pairs
         env.pop(forwarded, None)
-    handoff = write_env_handoff(extra_env) if extra_env else None
-    desktop_keys = (
-        "PATH",
-        "HOME",
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR",
-    )
-    env["PARROT_SDD_NOTIFY_FEATURE"] = ref.feature_id
-    env["PARROT_SDD_NOTIFY_SLUG"] = ref.slug
-    env["PARROT_SDD_NOTIFY_DESKTOP"] = json.dumps({name: env[name] for name in desktop_keys if name in env})
-    command = ["tmux", "new-session", "-d", "-s", name, "-c", str(worktree)]
-    for assignment in _tmux_environment(env):
-        command.extend(("-e", assignment))
-    command.extend(
-        [
-            "--",
-            sys.executable,
-            "-S",  # no site-packages: parrot (and navconfig's .env loading) cannot be imported by the child
-            str(Path(__file__).resolve()),
-            "--in-session",
-            ref.prompt_id,
-            "--cwd",
-            str(worktree),
-            *(("--host", "google") if host == "google" else ()),
-            *domain_args,
-            *token_args,
-            *(("--env-file", str(handoff)) if handoff is not None else ()),
-        ]
-    )
-    if claude_args:
-        command.extend(("--", *claude_args))
-    for forwarded in sorted(extra_env):  # name-only: keep inherited server defaults out of the new session
-        command.extend((";", "set-environment", "-t", f"={name}:", "-r", forwarded))
-    # Same tmux invocation, so the option is set before the child's exit can be processed: a worker
-    # that fails keeps its pane (and output) instead of silently taking the session with it.
-    command.extend((";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "failed"))
+    handoff: Path | None = None
     try:
+        handoff = write_env_handoff(extra_env) if extra_env else None
+        desktop_keys = (
+            "PATH",
+            "HOME",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+        )
+        env["PARROT_SDD_NOTIFY_FEATURE"] = ref.feature_id
+        env["PARROT_SDD_NOTIFY_SLUG"] = ref.slug
+        env["PARROT_SDD_NOTIFY_DESKTOP"] = json.dumps({name: env[name] for name in desktop_keys if name in env})
+        command = ["tmux", "new-session", "-d", "-s", name, "-c", str(worktree)]
+        for assignment in _tmux_environment(env):
+            command.extend(("-e", assignment))
+        command.extend(
+            [
+                "--",
+                sys.executable,
+                "-S",  # no site-packages: parrot (and navconfig's .env loading) cannot be imported by the child
+                str(Path(__file__).resolve()),
+                "--in-session",
+                ref.prompt_id,
+                "--cwd",
+                str(worktree),
+                *(("--host", "google") if host == "google" else ()),
+                *domain_args,
+                *token_args,
+                *(("--env-file", str(handoff)) if handoff is not None else ()),
+            ]
+        )
+        if claude_args:
+            command.extend(("--", *claude_args))
+        for forwarded in sorted(
+            extra_env
+        ):  # name-only: mark the names removed in the new session (the child re-applies the values itself)
+            command.extend((";", "set-environment", "-t", f"={name}:", "-r", forwarded))
+        # Same tmux invocation, so the option is set before the child's exit can be processed: a worker
+        # that fails keeps its pane (and output) instead of silently taking the session with it.
+        command.extend((";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "failed"))
         # The tmux client's environment seeds a new server's global environment, which the pane inherits.
         _require(_run(command, cwd=worktree, env=env))
         if detach:

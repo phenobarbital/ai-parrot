@@ -311,7 +311,7 @@ def test_launch_non_tmux_merges_extra_env_into_worker_only(
     assert seen["base_env"] == {"PATH": "/forwarded", "K": "v", "SCRATCH_DSN": SECRET, "A_NAME": "1"}
     assert "SCRATCH_DSN" not in os.environ
     err = capsys.readouterr().err
-    assert "A_NAME, PATH, SCRATCH_DSN" in err and SECRET not in err
+    assert "launch-worker: worker environment: A_NAME, PATH, SCRATCH_DSN" in err and SECRET not in err
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX tmux transport")
@@ -439,7 +439,11 @@ def test_tmux_transport_context_restored(
     capsys.readouterr()
     assert _go(base_env=base, extra_env={"A": SECRET}) == 0
     err = capsys.readouterr().err
-    assert "ignoring --env A" in err and SECRET not in err
+    assert (
+        "launch-worker: --env ignored: a worker already runs in tmux session" in err
+        and "(A)" in err
+        and SECRET not in err
+    )
     assert _leftover_handoffs(handoff_dir) == []
     assert not any(argv[1] in {"new-session", "set-environment"} for argv, _ in calls)
     assert launcher._TMUX_TRANSPORT.get() is None
