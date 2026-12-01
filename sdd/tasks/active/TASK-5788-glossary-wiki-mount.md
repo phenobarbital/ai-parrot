@@ -28,6 +28,9 @@ when `glossary.db` already exists**, so every existing configuration and golden 
   operation context.
 - `operations.py`: `op_query` prepends `glossary_preamble` when `context["glossary_dir"]` is set.
 - Write `packages/ai-parrot/tests/knowledge/wiki/test_glossary_wiki_mount.py`.
+- `federation.py` (added 2026-12-01, approved by the user): add `term` to the alternation of `_BARE_ID_KIND_RE`
+  (line 77) so a bare `term:` id routes to the `glossary` overlay. That one word is the whole change: do **not**
+  add `source`, `schema`, `table` or anything else (tracked separately as issue:608c334fe494).
 
 **NOT in scope**: framework (`parrot_tools`) wrappers and the new golden manifest (TASK-5789);
 `wikitoolkit query` CLI preamble (TASK-5793).
@@ -41,6 +44,7 @@ when `glossary.db` already exists**, so every existing configuration and golden 
 | `packages/ai-parrot/src/parrot/knowledge/wiki/transport.py` | MODIFY | Context field, specs, mount, invoke |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/mcp_server.py` | MODIFY | Open plane, namespace handle, context |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/operations.py` | MODIFY | `op_query` preamble |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py` | MODIFY | Add `term` to `_BARE_ID_KIND_RE` only |
 | `packages/ai-parrot/tests/knowledge/wiki/test_glossary_wiki_mount.py` | CREATE | Unit + integration tests |
 
 ---
@@ -125,6 +129,7 @@ async def op_query(store: BaseWikiStore, params: WikiQueryInput, **context: Any)
     {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/transport.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/mcp_server.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/operations.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/knowledge/wiki/test_glossary_wiki_mount.py", "action": "CREATE"}
   ],
   "contract_symbols": [
@@ -332,14 +337,6 @@ async def test_glossary_namespace_federated(tmp_path):
 
 ## Completion Note
 
-**BLOCKED - not implemented** (sdd-worker, 2026-12-01).
+*(Agent fills this in when done)*
 
-Two seats (gpt-5.6-terra, gpt-5.6-luna) delivered nothing for the same reason, verified by the orchestrator:
-`packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:77` `_BARE_ID_KIND_RE` is a fixed kind list that does not
-contain `term`, so `_route_bare_overlay_id` never routes a bare `term:` id to the glossary overlay. The acceptance
-criterion "`wiki_query` / `wiki_page` return a term page through the `glossary` namespace with a bare `term:` id"
-(spec integration test `test_glossary_namespace_federated`) cannot be met inside this task's file list.
-
-Proposed change (needs approval, or a task/spec update): add `federation.py` to this task's files and add `term` to
-`_BARE_ID_KIND_RE`. The same list also omits `source`, `schema` and `table` (issue:608c334fe494).
-Blocks: TASK-5789, TASK-5798.
+Earlier attempt (2026-12-01) was blocked because `federation.py` was outside the file list; the user approved adding it.
