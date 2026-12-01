@@ -317,13 +317,13 @@ class TestDatasetManagerToolkitIntegration:
 
         assert len(tools) > 0
         tool_names = [t.name for t in tools]
-        assert "list_datasets" in tool_names
-        assert "get_active" in tool_names
-        assert "get_metadata" in tool_names
-        assert "activate_datasets" in tool_names
-        assert "deactivate_datasets" in tool_names
-        assert "get_dataframe" in tool_names
-        assert "store_dataframe" in tool_names
+        assert "dataset_list_datasets" in tool_names
+        assert "dataset_get_active" in tool_names
+        assert "dataset_get_metadata" in tool_names
+        assert "dataset_activate_datasets" in tool_names
+        assert "dataset_deactivate_datasets" in tool_names
+        assert "dataset_get_dataframe" in tool_names
+        assert "dataset_store_dataframe" in tool_names
 
 
 class TestDatasetManagerGuide:
@@ -658,7 +658,7 @@ class TestUnhashableColumnTypes:
         dm.add_dataframe("test", df)
         
         # Should NOT raise "unhashable type: numpy.ndarray"
-        result = await dm.get_metadata("test")
+        result = await dm.get_metadata("test", include_eda=True)
         assert result["dataframe"] == "test"
         assert "eda_summary" in result
         
@@ -718,4 +718,44 @@ class TestUnhashableColumnTypes:
              assert False, "Should have raised exception"
         except ValueError:
              assert True
+
+
+_ADMIN_TOOL_NAMES = {
+    "dataset_add_airtable_source",
+    "dataset_add_deltatable_source",
+    "dataset_add_iceberg_source",
+    "dataset_add_mongo_source",
+    "dataset_add_smartsheet_source",
+    "dataset_add_table_source",
+    "dataset_create_deltatable_from_parquet",
+    "dataset_create_iceberg_from_dataframe",
+    "dataset_get_active_dataframes_lazy",
+    "dataset_get_datasets_summary",
+    "dataset_load_data",
+    "dataset_materialize",
+    "dataset_set_filters",
+}
+
+
+def test_dataset_manager_default_exclude_tools():
+    """Admin/internal tools are hidden by default; core analysis tools stay; at most 21 tools are exposed."""
+    names = {tool.name for tool in DatasetManager().get_tools()}
+    assert not (names & _ADMIN_TOOL_NAMES)
+    assert {
+        "dataset_list_datasets",
+        "dataset_fetch_dataset",
+        "dataset_get_metadata",
+        "dataset_get_dataframe",
+        "dataset_store_dataframe",
+    } <= names
+    assert len(names) <= 21
+
+
+def test_dataset_manager_expose_admin_tools_opt_in():
+    """expose_admin_tools=True restores the admin source-registration tools on that instance only."""
+    names = {tool.name for tool in DatasetManager(expose_admin_tools=True).get_tools()}
+    assert _ADMIN_TOOL_NAMES <= names
+    assert DatasetManager.exclude_tools == (
+        DatasetManager._BASE_EXCLUDED_TOOLS + DatasetManager._ADMIN_AND_INTERNAL_TOOLS
+    )
 
