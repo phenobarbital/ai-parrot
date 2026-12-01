@@ -11,7 +11,6 @@ from parrot.clients.anthropic import AnthropicClient
 from parrot.exceptions import InvokeError, ResponseRefusedError
 from parrot.models.responses import AIMessage
 
-
 REFUSED: dict[str, Any] = {
     "id": "msg_1",
     "type": "message",
