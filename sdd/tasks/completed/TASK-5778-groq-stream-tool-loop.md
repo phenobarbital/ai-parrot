@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-896 — GroqClient fixes: streaming tool loop and default model
 **Spec**: `sdd/specs/groq-client-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5777
@@ -174,4 +174,33 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude Opus 5.5 (via /sdd-fix, fork for fixgroup:5d7789463a44)
+**Date**: 2026-12-01
+**Commit**: `d3ab7a7e65` (feat(groq-client-fixes): TASK-5778 — Groq ask_stream() runs the tool loop)
+
+- `ask_stream()` signature gains `use_tools: Optional[bool] = None` and `**kwargs: Any`; `use_tools=None` →
+  `self.enable_tools or bool(tools)`; a truthy `structured_output` logs one warning, no `response_format` is sent.
+- Round loop (cap 10, `tool_choice="auto"` + `tools` + `parallel_tool_calls` except Gemma; the last round
+  `tool_choice="none"` without `tools`), text yielded with `ClientStreamChunkEvent` (index continues across rounds),
+  usage summed with `extra_usage["rounds"]` when > 1 round, `_emit_before_call(has_tools=<offered>)`,
+  `_emit_after_call(finish_reason=<last round>)`, each round's `_chat_completion` failure via `_emit_failed_call_safe`.
+- New static `_accumulate_tool_call_deltas()` and `_execute_streamed_tool_calls()` per the spec skeleton.
+- `wiki/clients/abstract-client.md`: Groq removed from both known-gap sentences (`parrot sdd techwiki check` → ok).
+- New `tests/unit/test_groq_ask_stream_tools.py`: the 10 M2 tests of spec §4. Against the unfixed origin/dev client,
+  14 of the 16 new FEAT-896 tests fail (the 2 that pass are the text-only and `use_tools=False` regressions).
+
+**Validation** (`PYTHONPATH=packages/ai-parrot-client-groq/src:packages/ai-parrot/src`, worktree root):
+`pytest test_groq_ask_stream_tools.py test_groq_multiround_usage.py test_groq_client.py test_groq_default_model.py
+test_entry_points.py` → 23 passed. `ruff check`: only the pre-existing `B904` in `invoke()`. New code is black-clean
+(the file's older black drift — `credential_env` quotes and three `ask()` hunks — was left untouched).
+
+**Deviations** (small, internal):
+- Added a private helper `_parse_streamed_tool_arguments()` (not in the spec skeleton). It does the spec's parsing
+  (`self._json.loads` → `json_decoder`, `""` → `{}`) and also rejects a non-object JSON value. Both parsers raise
+  `datamodel.exceptions.ParserError`, not `json.JSONDecodeError`, so it catches `Exception`.
+- A call whose arguments do not parse also gets an `"Error: ..."` tool message (not only a `ToolCall.error`). Every
+  `tool_call_id` in the assistant message needs a tool reply, or the next request is invalid.
+- A streamed call that arrives without an `id` gets a generated `call_<hex>` id for the same reason.
+- Tool calls are executed only when the round's `finish_reason` is `tool_calls` or `stop`, as the spec says. Any
+  other value (`length`, `None`, ...) logs a warning and ends the stream.
+- The `"traceback"` key that `ask()` adds to error tool messages is not sent from the streaming path.
