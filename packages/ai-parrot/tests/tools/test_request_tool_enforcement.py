@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -17,8 +18,9 @@ from parrot.bots.guardrails.base import (
     GuardrailStage,
 )
 from parrot.bots.guardrails.pipeline import GuardrailPipeline
+from parrot.clients.base import AbstractClient
 from parrot.tools.abstract import AbstractTool, ToolResult
-from parrot.tools.manager import ToolManager
+from parrot.tools.manager import ToolDefinition, ToolManager
 
 
 class _RecordingTool(AbstractTool):
@@ -214,3 +216,125 @@ async def test_request_tool_guardrail_denial_is_observed_as_not_executed() -> No
     assert result.status == "forbidden"
     assert tool.calls == 0
     assert observer.not_executed_calls == [(tool.name, result)]
+
+
+class _Client(AbstractClient):
+    """Concrete client shell used to exercise shared tool dispatch behaviour."""
+
+    async def get_client(self) -> Any:
+        """Return no provider client because these tests perform no provider calls."""
+        return None
+
+    async def ask(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject provider calls that are outside this test helper's scope."""
+        raise NotImplementedError
+
+    async def ask_stream(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject provider calls that are outside this test helper's scope."""
+        raise NotImplementedError
+
+    async def resume(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject provider calls that are outside this test helper's scope."""
+        raise NotImplementedError
+
+    async def invoke(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject provider calls that are outside this test helper's scope."""
+        raise NotImplementedError
+
+
+def _client(manager: ToolManager) -> _Client:
+    """Build a concrete client backed by ``manager`` without a provider call."""
+    return _Client(tool_manager=manager)
+
+
+def test_capability_defaults_to_false() -> None:
+    """AbstractClient.supports_enforced_request_tools is False unless a provider opts in."""
+    assert AbstractClient.supports_enforced_request_tools is False
+    assert _Client.supports_enforced_request_tools is False
+
+
+@pytest.mark.asyncio
+async def test_client_forwards_overlay_to_manager_enforcement() -> None:
+    """A scoped request tool uses manager dispatch, including guardrail denials."""
+    manager = ToolManager()
+    client = _client(manager)
+    tool = _RecordingTool()
+
+    with client.request_tools_scope([tool]):
+        assert await client._execute_tool(tool.name, {}) == "executed"
+
+    manager._tool_call_pipeline = _pipeline_with(_BlockToolCallGuardrail())
+    with client.request_tools_scope([tool]):
+        assert await client._execute_tool(tool.name, {}) is None
+
+    assert tool.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_scope_is_isolated_per_task_and_per_client() -> None:
+    """Task-local, client-local scopes do not leak, and nested scopes restore."""
+    client_one = _client(ToolManager())
+    client_two = _client(ToolManager())
+    outer = _RecordingTool(result="outer")
+    inner = _RecordingTool(result="inner")
+    other = _RecordingTool(result="other")
+
+    async def visible_in_task(client: _Client, tool: _RecordingTool) -> _RecordingTool:
+        """Yield once while a request-tool overlay is bound in this task."""
+        with client.request_tools_scope([tool]):
+            await asyncio.sleep(0)
+            return client._current_request_tools()[tool.name]
+
+    first, second = await asyncio.gather(
+        visible_in_task(client_one, outer),
+        visible_in_task(client_one, inner),
+    )
+
+    assert first is outer
+    assert second is inner
+    assert client_one._current_request_tools() == {}
+    assert client_two._current_request_tools() == {}
+    with client_one.request_tools_scope([outer]):
+        with client_two.request_tools_scope([other]):
+            assert client_one._current_request_tools()[outer.name] is outer
+            assert client_two._current_request_tools()[other.name] is other
+    with client_one.request_tools_scope([outer]):
+        assert client_one._current_request_tools()[outer.name] is outer
+        with client_one.request_tools_scope([inner]):
+            assert client_one._current_request_tools()[inner.name] is inner
+        assert client_one._current_request_tools()[outer.name] is outer
+
+
+def test_empty_scope_does_not_inherit_legacy_dict() -> None:
+    """An empty scope hides a legacy overlay while an unbound client preserves it."""
+    client = _client(ToolManager())
+    legacy = _RecordingTool()
+    client._request_tools = {legacy.name: legacy}
+
+    assert client._current_request_tools()[legacy.name] is legacy
+    with client.request_tools_scope([]):
+        assert client._current_request_tools() == {}
+    assert client._current_request_tools()[legacy.name] is legacy
+
+
+def test_tool_param_names_prefers_overlay() -> None:
+    """Request overlays take precedence over a persistent name collision."""
+    manager = ToolManager()
+    client = _client(manager)
+
+    async def persistent_tool(persistent_parameter: str) -> str:
+        """Return the persistent parameter."""
+        return persistent_parameter
+
+    async def request_tool(request_parameter: str) -> str:
+        """Return the request-local parameter."""
+        return request_parameter
+
+    name = "shared_tool"
+    persistent = ToolDefinition(name, "persistent", {}, persistent_tool)
+    request = ToolDefinition(name, "request", {}, request_tool)
+    manager.add_tool(persistent)
+
+    with client.request_tools_scope([request]):
+        assert client._tool_param_names(name) == {"request_parameter"}
+    assert client._tool_param_names(name) == {"persistent_parameter"}
