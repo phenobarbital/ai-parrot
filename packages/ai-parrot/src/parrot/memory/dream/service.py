@@ -11,7 +11,7 @@ import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from parrot.utils.paths import secure_path
 
@@ -22,6 +22,9 @@ from .models import DreamConfig, DreamCycleReport
 from .runner import DreamCycleRunner
 from .scheduler import DreamScheduler
 from .scope import LOCK_FILENAME, BrainRegistry, has_legacy_brain
+
+if TYPE_CHECKING:
+    from .toolkit import BrainAdminToolkit
 
 _DEFAULT_BRAINS_DIR = Path("~/.parrot/brains")
 _UNSAFE_RUN = re.compile(r"[^A-Za-z0-9._-]+")
@@ -66,6 +69,7 @@ class BrainService:
             config=self._config,
         )
         self._started = False
+        self._admin_toolkit: Any = None
 
     @property
     def registry(self) -> BrainRegistry:
@@ -140,3 +144,11 @@ class BrainService:
         deleted = await store.delete_pages(page_ids)
         self.logger.info("Deleted %d derived brain page(s) for tenant %s", len(deleted), tenant_id)
         return deleted
+
+    def admin_toolkit(self) -> "BrainAdminToolkit":
+        """The administrator toolkit for this brain (one cached instance). Never self-registered."""
+        if self._admin_toolkit is None:
+            from .toolkit import BrainAdminToolkit
+
+            self._admin_toolkit = BrainAdminToolkit(self)
+        return self._admin_toolkit
