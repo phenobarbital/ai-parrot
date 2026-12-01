@@ -354,6 +354,46 @@
       "started_at": "2026-12-01T13:06:26+00:00",
       "completed_at": "2026-12-01T13:13:13+00:00",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-5826",
+      "slug": "forget-queue-keyed-by-principal",
+      "title": "Forget-queue entries carry the principal that queued them, and only that principal honours them (R7)",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "in-progress",
+      "priority": "high",
+      "parallel": false,
+      "assigned_to": null,
+      "effort": "M",
+      "depends_on": [
+        "TASK-5825"
+      ],
+      "parallelism_notes": "Edits user/store.py (schema 3) and unified/manager.py after TASK-5825, test_forget.py, test_service.py and wiki/memory/agent-brain.md. Ledger follow-up issue:88963719257b.",
+      "file": "sdd/tasks/active/TASK-5826-forget-queue-keyed-by-principal.md",
+      "discovered_from": "issue:88963719257b",
+      "started_at": "2026-12-01T14:36:25+00:00"
+    },
+    {
+      "id": "TASK-5827",
+      "slug": "forget-queue-sweep",
+      "title": "Queued forgets are handed over without the user forgetting again (R7)",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "in-progress",
+      "priority": "high",
+      "parallel": false,
+      "assigned_to": null,
+      "effort": "S",
+      "depends_on": [
+        "TASK-5826"
+      ],
+      "parallelism_notes": "Edits user/store.py, unified/manager.py, test_service.py and wiki/memory/agent-brain.md after TASK-5826. Ledger follow-up issue:2504ff930098.",
+      "file": "sdd/tasks/active/TASK-5827-forget-queue-sweep.md",
+      "discovered_from": "issue:2504ff930098",
+      "started_at": "2026-12-01T14:36:25+00:00"
     }
   ]
 }
