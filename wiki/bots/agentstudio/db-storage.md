@@ -248,3 +248,7 @@ spec's waves W0-W4 together with phase 2 (W4 is closed by the response-shape sna
 `packages/ai-parrot-server/tests/studio/test_shapes_db_mode.py` and
 `packages/ai-parrot-server/tests/studio/storage/test_storage_gates.py`), and the TOOLKITS waves 1-4. Until then tenant
 hosts keep `studio_enabled=False`.
+
+**Met — declared tenant-ready on 2026-12-01.** The gate is met from release **1.2.0** onward; see
+[`agent_studio_api.md` § Release gate](../agent_studio_api.md#release-gate). Database storage still does not make
+a host tenant-ready on its own: the host must also run the scope resolver and set `studio_enabled=True` per tenant.
