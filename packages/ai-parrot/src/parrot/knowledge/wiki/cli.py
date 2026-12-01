@@ -6772,6 +6772,15 @@ def claude_hook() -> None:
     sys.exit(run_pre_tool_use_hook())
 
 
+@wiki.command(name="glossary-hook", hidden=True)
+@click.option("--host", type=click.Choice(["claude", "codex", "agy"]), required=True, help="Coding host.")
+def glossary_hook(host: str) -> None:
+    """Coding-host prompt hook runtime: inject glossary definitions (reads stdin JSON). Always exits 0."""
+    from parrot.knowledge.wiki.glossary.hook import run_prompt_hook
+
+    sys.exit(run_prompt_hook(host))
+
+
 def main() -> None:
     """Console-script entry point for ``wikitoolkit``."""
     from parrot.knowledge.graphindex.protocols import ProviderNotAvailable

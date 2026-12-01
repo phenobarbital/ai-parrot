@@ -219,6 +219,12 @@
       "--path"
     ]
   },
+  "wiki glossary-hook": {
+    "arguments": [],
+    "options": [
+      "--host"
+    ]
+  },
   "wiki google": {
     "arguments": [
       "action"
@@ -332,6 +338,7 @@
     ],
     "options": [
       "--actor",
+      "--force",
       "--reason",
       "--resolved-by"
     ]
@@ -484,6 +491,7 @@
     ],
     "options": [
       "--actor",
+      "--force",
       "--reason"
     ]
   },
@@ -538,6 +546,10 @@
       "--path",
       "--store"
     ]
+  },
+  "wiki memory": {
+    "arguments": [],
+    "options": []
   },
   "wiki note": {
     "arguments": [
@@ -869,6 +881,19 @@
       "--path",
       "--quiet",
       "-q"
+    ]
+  },
+  "wiki usage": {
+    "arguments": [],
+    "options": []
+  },
+  "wiki usage report": {
+    "arguments": [],
+    "options": [
+      "--by",
+      "--feat",
+      "--format",
+      "--root"
     ]
   }
 }
