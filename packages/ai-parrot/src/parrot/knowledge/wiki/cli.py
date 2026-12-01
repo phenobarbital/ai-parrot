@@ -4195,6 +4195,10 @@ def ledger_audit() -> None:
         for kind, count in sorted(audit["event_counts"].items()):
             click.echo(f"  {kind}: {count}")
     click.echo(f"Cursor offset: {audit['cursor_offset']}")
+    if not audit.get("cursor_valid", True):
+        click.echo(
+            f"Cursor: INVALID ({audit.get('cursor_error')}); the next locked sync rebuilds the index from the log"
+        )
     click.echo(f"Cursor lag: {audit['cursor_lag_events']} events")
     click.echo(f"Broken edges: {audit['broken_edges']}")
     if sqlite_info := audit.get("sqlite"):

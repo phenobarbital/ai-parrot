@@ -65,6 +65,9 @@ by `read_cursor()`.
 ## Failure and recovery
 - **Invalid cursor.** Under the writer lock `_sync_locked` logs a warning and rebuilds the materialized
   projection from the log, then writes a fresh cursor. The log is the source of truth.
+  `LedgerService.audit()` and `wikitoolkit ledger audit` report it instead of raising (FEAT-919):
+  `cursor_valid: false`, the reason in `cursor_error`, and every event counted as lag, since the next locked
+  sync rebuilds the index from the log. Audit stays read-only and never repairs the cursor.
 - **Real database errors** (locked, corrupt, unreadable) are not treated as an invalid cursor; they propagate.
   A busy writer propagates `WikiStoreBusy`.
 - **Cancellation drain.** If the drained append itself fails, the original `CancelledError` is raised with the
