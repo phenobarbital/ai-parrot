@@ -32,7 +32,7 @@ from parrot.memory.episodic.backends.faiss import FAISSBackend
 from parrot.memory.episodic.embedding import EpisodeEmbeddingProvider
 from parrot.memory.episodic.reflection import ReflectionEngine
 from parrot.memory.episodic.cache import EpisodeRedisCache
-from parrot.memory.episodic.store import EpisodicMemoryStore, _auto_importance
+from parrot.memory.episodic.store import EpisodicMemoryStore, _auto_importance, _error_signature_digest
 from parrot.memory.episodic.tools import EpisodicMemoryToolkit
 from parrot.memory.unified.models import MemoryContext
 from parrot.tools.abstract import ToolResult
@@ -1210,6 +1210,38 @@ class TestStoreIntegration:
         )
 
         assert unclassified.error_message == "KeyError"
+
+    @pytest.mark.asyncio
+    async def test_store_tool_episode_redaction_stores_signature_digest(
+        self,
+        episodic_store: EpisodicMemoryStore,
+        sample_namespace: MemoryNamespace,
+    ) -> None:
+        """issue:c7ba5f8de8ab: a redacted episode keeps only a digest of its review signature."""
+        failure = ToolResult(success=False, status="error", result=None, error="Invalid email jane@example.com")
+        redacted = await episodic_store.record_tool_episode(
+            namespace=sample_namespace,
+            tool_name="lookup_user",
+            tool_args={},
+            tool_result=failure,
+            redact_text=True,
+            error_signature="invalid email jane@example.com",
+        )
+
+        digest = redacted.metadata["error_signature_digest"]
+        assert len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)
+        assert digest == _error_signature_digest("  Invalid   EMAIL jane@example.com ")
+        assert digest != _error_signature_digest("invalid email john@example.com")
+        assert "jane" not in redacted.model_dump_json()
+
+        plain = await episodic_store.record_tool_episode(
+            namespace=sample_namespace,
+            tool_name="lookup_user",
+            tool_args={},
+            tool_result=failure,
+            error_signature="invalid email jane@example.com",
+        )
+        assert "error_signature_digest" not in plain.metadata
 
     @pytest.mark.asyncio
     async def test_store_namespace_isolation(

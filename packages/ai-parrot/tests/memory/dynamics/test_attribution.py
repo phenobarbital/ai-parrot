@@ -18,7 +18,7 @@ from parrot.memory.agent_memory.attribution import (
 )
 from parrot.memory.agent_memory.models import MemoryRequestScope
 from parrot.memory.agent_memory.runtime import bind_memory_exposure, reset_memory_exposure
-from parrot.memory.dynamics.models import MemoryCitation, MemoryRef
+from parrot.memory.dynamics.models import Grade, MemoryCitation, MemoryRef
 from parrot.memory.episodic.backends.sqlite import SQLiteEpisodeBackend
 from parrot.memory.episodic.models import EpisodicMemory, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
@@ -400,5 +400,84 @@ async def test_structural_recovery_and_citation_channel(tmp_path: Path, recorded
         assert manager.activate_memory_exposure(committed.exposure_id, scope) is False
         assert "episode-a" not in context.to_prompt_string()
         assert committed.exposure_id not in context.to_prompt_string()
+    finally:
+        await backend.close()
+
+
+async def _fail_lookup(tool_manager: ToolManager, kind: str, message: str) -> None:
+    """Run one observed ``lookup`` attempt that fails by raising or by returning an explicit failure."""
+
+    async def call() -> ToolResult:
+        """Fail the way the test case requires."""
+        if kind == "raised":
+            raise ValueError(message)
+        return ToolResult(success=False, status="error", result=None, error=message)
+
+    if kind == "raised":
+        with pytest.raises(ValueError, match="email|Quota"):
+            await tool_manager._observed(None, "lookup", call)
+    else:
+        await tool_manager._observed(None, "lookup", call)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "repeat_error", "expected_reviews"),
+    [
+        ("returned", "Invalid email jane@example.com", 1),
+        ("raised", "Invalid email jane@example.com", 1),
+        ("returned", "Quota exhausted", 0),
+    ],
+)
+async def test_redacted_tool_episode_review_matches_its_digest(
+    tmp_path: Path, kind: str, repeat_error: str, expected_reviews: int
+) -> None:
+    """issue:c7ba5f8de8ab: a cited redacted tool episode earns AGAIN only when the same failure recurs."""
+    backend = SQLiteEpisodeBackend(tmp_path / "redacted.sqlite")
+    await backend.configure()
+    store = EpisodicMemoryStore(backend, default_ttl_days=0)
+    manager = UnifiedMemoryManager(_namespace(), episodic_store=store)
+    tool_manager = ToolManager()
+    try:
+        first_token = bind_tool_event_capture(_scope(turn_id="turn-a"), manager)
+        try:
+            await _fail_lookup(tool_manager, kind, "Invalid email jane@example.com")
+            await flush_tool_events()
+        finally:
+            reset_tool_event_capture(first_token)
+
+        recorded = await backend.get_recent(_namespace().build_filter(), limit=10)
+        assert len(recorded) == 1
+        episode = recorded[0]
+        assert episode.metadata["text_redacted"] is True
+        assert "error_signature_digest" in episode.metadata
+        assert "jane" not in episode.model_dump_json()
+
+        scope = _scope(turn_id="turn-b")
+        context = manager._assembler.assemble_candidates(
+            [_candidate(episode.episode_id, "Avoid the failing lookup", scope)], scope=scope
+        )
+        committed = manager.commit_memory_exposure(context, scope=scope)
+        assert committed.exposure_id is not None
+        await store.cite([episode.episode_id], namespace=_namespace(), exposure_id=committed.exposure_id)
+
+        capture_token = bind_tool_event_capture(scope, manager)
+        exposure_token = bind_memory_exposure(committed.exposure_id)
+        try:
+            note_memory_exposure(committed.exposure_id)
+            await _fail_lookup(tool_manager, kind, repeat_error)
+            await flush_tool_events()
+        finally:
+            reset_memory_exposure(exposure_token)
+            reset_tool_event_capture(capture_token)
+
+        assert backend._db is not None
+        cursor = await backend._db.execute("SELECT grade, memory_error_signature FROM reviews")
+        rows = await cursor.fetchall()
+        assert len(rows) == expected_reviews
+        for grade, memory_error_signature in rows:
+            assert grade == int(Grade.AGAIN)
+            assert memory_error_signature == episode.error_message
+            assert "jane" not in (memory_error_signature or "")
     finally:
         await backend.close()
