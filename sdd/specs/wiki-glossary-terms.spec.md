@@ -20,7 +20,7 @@ docs:
 **Feature ID**: FEAT-917
 **Date**: 2026-12-01
 **Author**: Jesus Lara (with Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: next minor release
 
 ---
@@ -82,7 +82,7 @@ before the LLM call.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:3e1dc578e8fad894a88a2abe8884644d006dae14b4e88db8326384c0868f83de evaluation_digest=sha256:c9d2e748f85a7127de87d0a499c8e0308ad36219ecd892ea1e117e7a5195df76 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c1d2d06c9f729880010071a5555ea9b1474d11d94bada045bf0183d44079eaa1 evaluation_digest=sha256:fcde2954332516719e60bfc9f84f9d368a5d9f59d7724deb92481594969864f7 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -248,8 +248,8 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
 | M8: Operations and wiki mount | yes | operation names, mount key and edit sites fixed | — |
 | M9: CLI | yes | verbs and options fixed below | — |
 | M10: Bot mixin and toolkit | yes | override set, ContextVar and attributes fixed below | — |
-| M11: Prompt hook runtime | **no** | Claude Code envelope fixed | codex and agy payload and injection shapes must be probed live first (§8 Q1) |
-| M12: Host installers | **no** | Claude Code entry fixed; static-block format fixed | per-host delivery for codex / agy depends on the M11 probe |
+| M11: Prompt hook runtime | **no** | Claude Code and agy events, payload keys and envelopes verified live (§6) | codex payload and injection shape still need the operator-run probe (§8 Q1b) |
+| M12: Host installers | **no** | Claude Code and agy hook entries fixed; static-block format fixed | codex delivery (hook or static block) depends on Q1b |
 | M13: Documentation | yes | page paths fixed in §10 | — |
 
 ### Module 1: Request-tenant resolver
@@ -523,7 +523,21 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
       """Import one file or every ``*.md`` under a directory. Returns (imported, errors); a bad
       file is reported and skipped, never fatal."""
   async def export_terms(service: GlossaryService, target_dir: Path) -> int: ...
+  async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[int, int, list[str]]:
+      """Make the plane mirror ``source_dir``: upsert every term file (recording its relative path
+      in the page attr ``source_file``) and remove terms whose ``source_file`` no longer exists.
+      Terms without ``source_file`` are left alone. Returns (upserted, removed, errors).
+      A missing directory is a no-op returning (0, 0, [])."""
+  def write_through(term: GlossaryTerm, source_dir: Path) -> Path:
+      """Write (or overwrite) the term's file under ``source_dir``; returns its path."""
+  def remove_source_file(term_id: str, source_dir: Path) -> bool: ...
   ```
+- **Repository sharing**: `WikiProjectConfig.glossary_source` (default `"wiki/glossary"`,
+  relative to the project root) names the tracked directory. `wikitoolkit build` calls
+  `sync_from_source` on the repository plane after its normal build; a failure there is a
+  warning, never a build failure. `wikitoolkit glossary add | edit | deprecate | remove` on the
+  repository plane (no `--dir`) also write through to that directory. Deployment planes
+  (`--dir`, bots) have no source directory and are unaffected.
 
 ### Module 8: Operations and wiki mount
 - **Path**: `glossary/operations.py` (new); modifies `parrot/knowledge/wiki/transport.py`,
@@ -668,17 +682,23 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
   only. Always exits 0; prints nothing when there is no bank, no prompt or no match. Internal
   time budget 1.5 s.
 - **Depends on**: M3 (`bank.py`), M4, M5 (`render.py`).
-- **First task of this module is the live probe** that fixes, per host, the event name, the
-  payload key holding the prompt and the envelope that reaches the model, and records them in
-  §6 "Host hook facts". Claude Code is expected to use `UserPromptSubmit` with the prompt under
-  `prompt` and `hookSpecificOutput.additionalContext`. Candidates to probe: codex
-  `UserPromptSubmit`; agy `PreInvocation` with `injectSteps`.
+- **Per-host contract** (§6 "Host hook facts"):
+  - `claude` — event `UserPromptSubmit`; prompt = `payload["prompt"]`; envelope
+    `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": block}}`.
+  - `agy` — event `PreInvocation`; prompt = `payload["lastUserInput"]`; envelope
+    `{"injectSteps": [{"systemMessage": {"systemMessage": block}}]}`. The hook injects only when
+    `payload["invocationNum"] == "0"`, so a turn with several model invocations gets the block
+    once. The first task of this module checks that rule in a multi-turn interactive session
+    and, if `invocationNum` does not restart per user turn, replaces it with a per-conversation
+    "last injected prompt hash" file under the plane directory.
+  - `codex` — pending the operator-run probe (§8 Q1b). Candidate: event `UserPromptSubmit`,
+    same envelope as Claude Code. If the probe fails, `HOST_DELIVERY["codex"] = "static"`.
 - **Interface Skeleton**:
   ```python
   # glossary/hook.py  (new)
   HOSTS = ("claude", "codex", "agy")
   HOOK_SUBCOMMAND = "glossary-hook"
-  HOST_DELIVERY: dict[str, str]   # host -> "hook" | "static"; fixed by the probe task
+  HOST_DELIVERY: dict[str, str]   # {"claude": "hook", "agy": "hook", "codex": <"hook" | "static" per Q1b>}
 
   def extract_prompt(host: str, payload: Mapping[str, Any]) -> str | None:
       """The submitted prompt for ``host``, or None when the payload does not carry one."""
@@ -848,8 +868,13 @@ def agents_dir(tmp_path: Path) -> Path:
   to today's.
 - [ ] Term pages are reachable through the federated wiki as `term:<slug>` in a read-only
   `glossary` namespace.
-- [ ] Claude Code, codex and agy each receive glossary definitions at prompt time, by hook or by
-  the managed static block, as recorded in §6 "Host hook facts".
+- [ ] Claude Code (`UserPromptSubmit`) and agy (`PreInvocation`) receive glossary definitions at
+  prompt time through a hook; codex receives them through a hook or the managed static block,
+  as fixed by §8 Q1b. agy receives the block once per user prompt, not once per model invocation.
+- [ ] `wikitoolkit build` syncs the tracked term files under `glossary_source` (default
+  `wiki/glossary/`) into the repository plane: new and changed files are upserted, terms whose
+  file was deleted are removed, and a sync failure does not fail the build.
+- [ ] Curation commands on the repository plane write through to the tracked term files.
 - [ ] `wikitoolkit glossary-hook` never imports the click CLI module, always exits 0 and prints
   nothing when there is no match.
 - [ ] `ruff check` passes on every touched file; no banned import is introduced.
@@ -997,18 +1022,32 @@ def normalize(text: str) -> str                  # line 15
 
 ### Host hook facts
 
-Recorded by FEAT-887 (`sdd/specs/sdd-experience-memory.spec.md` §6) unless marked otherwise:
+Recorded by FEAT-887 (`sdd/specs/sdd-experience-memory.spec.md` §6) unless marked *probe*.
+*Probe* facts were verified live on 2026-12-01 in throwaway workspaces: a hook that dumps its
+stdin and returns a magic word, and a prompt asking the model to repeat it.
 
-- **Claude Code**: `additionalContext` returned by a hook reaches the model. The wiki
-  integration registers only a `PreToolUse` entry today.
+- **Claude Code 2.1.333** — *probe*: a `UserPromptSubmit` entry
+  (`{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": …, "timeout": 5}]}]}}`,
+  no matcher) fires under `claude -p`. Payload keys: `session_id`, `transcript_path`, `cwd`,
+  `prompt_id`, `permission_mode`, `hook_event_name`, **`prompt`** (the submitted text). Printing
+  `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}`
+  reaches the model (it repeated the magic word). The wiki integration registers only a
+  `PreToolUse` entry today.
+- **agy 1.5.20** — *probe*: a named group with a flat `PreInvocation` command list
+  (`{"<group>": {"PreInvocation": [{"type": "command", "command": …, "timeout": 5}]}}`) fires
+  under `agy --print`. Payload keys: `conversationId`, `cwd`, `hookEventName`, `invocationNum`,
+  `initialNumSteps`, **`lastUserInput`** (the submitted text), `modelName`, `transcriptPath`,
+  `workspacePaths`, `artifactDirectoryPath`; numeric values arrive as strings (`"0"`). Printing
+  `{"injectSteps": [{"systemMessage": {"systemMessage": text}}]}` reaches the model. The same
+  group shape with a `UserPromptSubmit` key does **not** fire (the model answered NONE, no
+  payload was captured). `PreInvocation` runs before every model invocation of a turn; whether
+  `invocationNum` restarts at `"0"` on each user turn of an interactive session was not probed.
 - **codex**: project hooks live in `.codex/hooks.json` (`{"hooks": {"<Event>": [{"matcher", "hooks": [...]}]}}`);
   they do **not** fire under `--ignore-user-config`; `additionalContext` from `PostToolUse`
   reaches the model as a `developer` message. The installed binary (0.172.0) contains the string
   `UserPromptSubmit` — *unverified as a working hook event*.
-- **agy**: hooks live in `.agents/hooks.json` as named groups; `PostInvocation` takes a flat list
-  of command hooks and its `injectSteps: [{"systemMessage": {"systemMessage": text}}]` reaches the
-  model; one invalid named hook makes agy ignore the whole file. The installed binary (1.5.20)
-  contains the string `PreInvocation` — *unverified as a working hook event*.
+- **agy** (FEAT-887): hooks live in `.agents/hooks.json` as named groups; one invalid named hook
+  makes agy ignore the whole file.
 - `.codex/hooks.json` and `.agents/hooks.json` are written today by `parrot/sdd/installer.py`
   (`_install_experience_hooks` line 482, `_install_agy_hook` line 846), not by the wiki
   installers.
@@ -1023,6 +1062,9 @@ Recorded by FEAT-887 (`sdd/specs/sdd-experience-memory.spec.md` §6) unless mark
 - ~~`WikiPageRecord.aliases`~~ — no alias field; `attrs` is `dict[str, str]`.
 - ~~A `UserPromptSubmit` hook in the wiki's Claude Code integration~~ — only `run_pre_tool_use_hook`.
 - ~~Any prompt-submission hook for codex or agy in this repository~~ — none registered.
+- ~~An agy `UserPromptSubmit` hook event~~ — the string is in the binary but the event does not
+  fire (probe, 2026-12-01); agy's prompt-time event is `PreInvocation`.
+- ~~`WikiProjectConfig.glossary_source`~~, ~~a `wiki/glossary/` directory~~ — added by this feature.
 - ~~`_enter_skill_tenant` on the `invoke` path~~ — `BaseBot` binds the skill tenant only in `ask`
   and `ask_stream` (`getattr(self, "_enter_skill_tenant", None)`).
 - ~~The question as an argument of `create_system_prompt`~~ — it is not passed; the mixin carries
@@ -1077,6 +1119,8 @@ Verified against: `a8be7b81b2`
 | `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py` | MODIFY | `        help="Publish approved decision batches into the decision plane.",` | `cli.py:2739` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py` | MODIFY | `    packed = pack_results(rows, budget_tokens=budget)` | `cli.py:2233` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py` | MODIFY | `@wiki.command(name="claude-hook", hidden=True)` | `cli.py:6757` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py` | MODIFY | `def build(` | `cli.py:1654` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/project.py` | MODIFY | `    storage_dir: str = Field(default=f"{PARROT_DIR}/wiki")` | `project.py:633` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/entry.py` | MODIFY | `HOOK_ARGV = ["claude-hook"]` | `entry.py:18` | 1 |
 | `packages/ai-parrot-tools/src/parrot_tools/wiki/tools.py` | MODIFY | `class WikiQueryTool(AbstractTool):` | `tools.py:94` | 1 |
 | `packages/ai-parrot/src/parrot/bots/mixins/__init__.py` | MODIFY | `- MetricRoutingMixin: metric default-shape routing after phrasing-router abstention.` | `__init__.py:5` | 1 |
@@ -1108,16 +1152,24 @@ Verified against: `a8be7b81b2`
   outside the hook's stdout envelope.
 
 ### Known Risks / Gotchas
-- **codex / agy prompt hooks are unverified.** Only string evidence in the binaries exists. M11
-  starts with a live probe; a codex hook probe needs the hook-trust bypass flag, which an
-  auto-mode session refuses — it must be an operator run. If a host has no working event, the
-  managed static block is its delivery (§8 Q1).
+- **The codex prompt hook is unverified.** Only string evidence in the binary exists. A codex
+  hook probe needs the hook-trust bypass flag, which an auto-mode session refuses — it must be
+  an operator run. If codex has no working event, the managed static block is its delivery
+  (§8 Q1b). Claude Code and agy were verified live.
+- **agy `PreInvocation` fires on every model invocation**, not once per user prompt; the hook
+  injects only on `invocationNum == "0"` and M11 must confirm that rule across turns.
 - **Two writers for host hook files.** `.codex/hooks.json` and `.agents/hooks.json` are owned
   today by `parrot/sdd/installer.py`. The wiki installers must merge by command (codex) or by
   their own named group (agy) and must not drop foreign entries; an invalid agy group disables
   every agy hook.
-- **Repository plane is local.** `.parrot/` is not shared between clones, so a team shares the
-  repository glossary through the Markdown files and `wikitoolkit glossary import` (§8 Q2).
+- **Repository plane is local.** `.parrot/` is git-ignored (`.gitignore:487`), so the tracked
+  term files under `wiki/glossary/` are the shared source and `wikitoolkit build` syncs them
+  into the plane. CLI writes on the repository plane therefore write through to those files; a
+  term added only to the plane would be lost on the next clone.
+- **`wiki/glossary/` sits inside the techwiki source directory** (`sdd/config.json`
+  `techwiki.source_dir = "wiki"`). The task that creates the directory must check
+  `parrot sdd techwiki check` and add the directory to the techwiki `exclude` list if term files
+  are reported as unindexed pages.
 - **Alias colliding with a common word** is matched like any alias; the answering model decides
   relevance. A curator can mark it case-sensitive or remove it.
 - **Fuzzy false positives** are rendered as "possible match" so the model can discard them.
@@ -1148,7 +1200,7 @@ No new dependency is added.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:3e1dc578e8fad894a88a2abe8884644d006dae14b4e88db8326384c0868f83de evaluation_digest=sha256:c9d2e748f85a7127de87d0a499c8e0308ad36219ecd892ea1e117e7a5195df76 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c1d2d06c9f729880010071a5555ea9b1474d11d94bada045bf0183d44079eaa1 evaluation_digest=sha256:fcde2954332516719e60bfc9f84f9d368a5d9f59d7724deb92481594969864f7 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1202,10 +1254,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/wiki-glossary-terms.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:c9d2e748f85a7127de87d0a499c8e0308ad36219ecd892ea1e117e7a5195df76",
+  "evaluation_digest": "sha256:fcde2954332516719e60bfc9f84f9d368a5d9f59d7724deb92481594969864f7",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:3e1dc578e8fad894a88a2abe8884644d006dae14b4e88db8326384c0868f83de",
+  "input_digest": "sha256:c1d2d06c9f729880010071a5555ea9b1474d11d94bada045bf0183d44079eaa1",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1230,13 +1282,11 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] Q1. Per-host prompt-time delivery for codex and agy: does `UserPromptSubmit` (codex) /
-  `PreInvocation` (agy) fire, where is the prompt in the payload, and which envelope reaches the
-  model? Resolved by the M11 live probe (operator-run for codex); a host without a working event
-  uses the managed static block. — *Owner: Jesus Lara*
-- [ ] Q2. Sharing the repository glossary between clones: proposed default is a tracked
+- [x] Q1a. Prompt-time delivery for Claude Code and agy? — *Resolved by live probe (2026-12-01)*: both use a hook. Claude Code `UserPromptSubmit` (prompt under `prompt`, `hookSpecificOutput.additionalContext`); agy `PreInvocation` (prompt under `lastUserInput`, `injectSteps` system message). See §6 "Host hook facts".
+- [ ] Q1b. Prompt-time delivery for codex: does `UserPromptSubmit` fire from `.codex/hooks.json`, where is the prompt in the payload, and does `additionalContext` reach the model? Needs an operator-run probe (the hook-trust bypass flag is refused in an auto-mode session). If it does not work, codex uses the managed static block. — *Owner: Jesus Lara*
+- [x] Q2. Sharing the repository glossary between clones: proposed default is a tracked
   directory of term files imported by hand with `wikitoolkit glossary import`; should
-  `wikitoolkit build` import it automatically from a configured directory? — *Owner: Jesus Lara*
+  `wikitoolkit build` import it automatically from a configured directory? — *Owner: Jesus Lara*: yes, wikitoolkit build import it automatically.
 - [x] Who consumes the glossary in v1? — *Resolved in brainstorm*: both runtime business agents and coding agents on the repo wiki, from the start.
 - [x] Where do terms come from in v1? — *Resolved in brainstorm*: manual curation plus a gap queue of unmatched candidates; no LLM extraction.
 - [x] How does a definition reach the agent? — *Resolved in brainstorm*: automatic injection of short definitions plus a `define_term` tool for the long body.
@@ -1316,3 +1366,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-01 | Jesus Lara (with Claude) | Initial draft from the brainstorm |
+| 0.2 | 2026-12-01 | Jesus Lara (with Claude) | Q2 resolved (tracked term files + auto-import on build); Claude Code and agy prompt hooks verified by live probe; codex probe pending |
