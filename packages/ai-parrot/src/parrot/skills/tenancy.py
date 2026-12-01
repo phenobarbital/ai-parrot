@@ -16,7 +16,6 @@ from typing import Dict, Final, List, NamedTuple, Optional, Iterator
 from parrot.observability.context import current_tenant
 from parrot.utils.paths import secure_path
 from parrot.utils.tenancy import (
-    RESERVED_TENANT_NAMES,
     bind_request_tenant,
     current_request_tenant,
     reset_request_tenant,
