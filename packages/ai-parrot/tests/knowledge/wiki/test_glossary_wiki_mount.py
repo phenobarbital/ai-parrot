@@ -17,9 +17,14 @@ from parrot.knowledge.wiki.store import BaseWikiStore, WikiPageRecord, create_wi
 from parrot.knowledge.wiki.transport import build_operation_descriptors
 
 
+def _git_init(path: Path) -> None:
+    """Make ``path`` a repository root."""
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
 async def _repo_with_plane(tmp_path: Path) -> GlossaryService:
     """Create a repository-root glossary plane with one known term."""
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _git_init(tmp_path)
     service = GlossaryService.from_root(tmp_path)
     await service.add_term(GlossaryTerm(name="Fast Lane", definition="The quick SDD path."))
     return service

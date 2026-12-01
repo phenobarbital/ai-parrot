@@ -18,6 +18,8 @@ from parrot.utils.helpers import _current_ctx
 from parrot.utils.tenancy import current_request_tenant, resolve_request_tenant
 
 _glossary_block: ContextVar[Optional[str]] = ContextVar("parrot_glossary_block", default=None)
+# The tenant resolved for the running call, boxed so that 'no tenant' differs from 'no call'.
+_glossary_call_tenant: ContextVar[Optional[tuple[Optional[str]]]] = ContextVar("parrot_glossary_tenant", default=None)
 
 
 class GlossaryMixin:
@@ -156,7 +158,10 @@ class GlossaryMixin:
             return self._bind_glossary(None)
 
     def _glossary_request_view(self) -> Optional[GlossaryView]:
-        """Return the view for the tenant bound by the current request."""
+        """Return the view of the running call's tenant, else of the request-bound tenant."""
+        call_tenant = _glossary_call_tenant.get()
+        if call_tenant is not None:
+            return self._glossary_view(call_tenant[0])
         tenant: Optional[str] = None
         if self.glossary_tenant_based:
             request_tenant = current_request_tenant()
@@ -236,6 +241,27 @@ class GlossaryMixin:
         except ValueError:  # finalized in another context (async generator closed elsewhere)
             _glossary_block.set(None)
 
+    def _bind_glossary_tenant(self, tenant: Optional[str], ctx: Any) -> Token:
+        """Pin the tenant of this call, so ``define_term`` reads the same planes as the prompt.
+
+        Not every ``ask`` implementation binds the request tenant, and a tool that fell back to the
+        instance default would read another tenant's glossary.
+        """
+        try:
+            resolved = self._glossary_tenant(tenant, ctx)
+        except Exception:  # noqa: BLE001 — the glossary must never fail a request
+            self.logger.debug("glossary tenant resolution failed", exc_info=True)
+            resolved = None
+        return _glossary_call_tenant.set((resolved,))
+
+    @staticmethod
+    def _unbind_glossary_tenant(token: Token) -> None:
+        """Undo :meth:`_bind_glossary_tenant`."""
+        try:
+            _glossary_call_tenant.reset(token)
+        except ValueError:  # finalized in another context (async generator closed elsewhere)
+            _glossary_call_tenant.set(None)
+
     async def ask(self, question: str, *args: Any, **kwargs: Any) -> Any:
         """Run the base ``ask`` with the glossary block bound.
 
@@ -247,11 +273,13 @@ class GlossaryMixin:
         Returns:
             The base method's response.
         """
+        tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
         token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
         try:
             return await super().ask(question, *args, **kwargs)  # type: ignore[misc]
         finally:
             self._exit_glossary(token)
+            self._unbind_glossary_tenant(tenant_token)
 
     async def ask_stream(self, question: str, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         """Stream the base ``ask_stream`` with the glossary block bound.
@@ -264,12 +292,14 @@ class GlossaryMixin:
         Yields:
             The chunks of the base method.
         """
+        tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
         token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
         try:
             async for chunk in super().ask_stream(question, *args, **kwargs):  # type: ignore[misc]
                 yield chunk
         finally:
             self._exit_glossary(token)
+            self._unbind_glossary_tenant(tenant_token)
 
     async def invoke(self, question: str, *args: Any, **kwargs: Any) -> Any:
         """Run the base ``invoke`` with the glossary block bound.
@@ -282,11 +312,13 @@ class GlossaryMixin:
         Returns:
             The base method's response.
         """
+        tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
         token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
         try:
             return await super().invoke(question, *args, **kwargs)  # type: ignore[misc]
         finally:
             self._exit_glossary(token)
+            self._unbind_glossary_tenant(tenant_token)
 
     async def create_system_prompt(self, *args: Any, **kwargs: Any) -> Union[str, List]:
         """Append the bound glossary block to the rendered system prompt.

@@ -139,3 +139,16 @@ def test_glossary_exports_are_lazy():
     assert GlossaryService is not None
     assert GlossaryView is not None
     assert ExportedGlossaryTerm is GlossaryTerm
+
+
+async def test_add_on_existing_term_changes_only_supplied_fields(tmp_path):
+    svc = GlossaryService.from_dir(tmp_path / "plane", read_only=False)
+    await svc.add_term(
+        GlossaryTerm(name="Lane", definition="old", body="Long.", aliases=["track"], status="deprecated")
+    )
+
+    result = await op_glossary_add(svc, GlossaryAddInput(name="Lane", definition="new"))
+
+    assert not result.is_error
+    term = await svc.get_term("term:lane")
+    assert (term.definition, term.body, term.aliases, term.status) == ("new", "Long.", ["track"], "deprecated")

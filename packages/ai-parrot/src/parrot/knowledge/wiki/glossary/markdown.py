@@ -75,7 +75,10 @@ def parse_term_file(path: Path) -> GlossaryTerm:
     definition = "\n".join(content_lines[:paragraph_end]).strip()
     if not definition:
         raise ValueError(f"{path}: missing definition after frontmatter")
-    body = "\n".join(content_lines[paragraph_end + 1 :]).strip() if paragraph_end < len(content_lines) else ""
+    body_lines = content_lines[paragraph_end + 1 :]
+    while body_lines and not body_lines[0].strip():
+        body_lines.pop(0)
+    body = "\n".join(body_lines).rstrip()  # leading indentation is meaningful Markdown
 
     try:
         return GlossaryTerm(**metadata, definition=definition, body=body)
@@ -103,7 +106,7 @@ def render_term_file(term: GlossaryTerm) -> str:
     frontmatter = yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False)
     content = term.definition.strip()
     if term.body.strip():
-        content = f"{content}\n\n{term.body.strip()}"
+        content = f"{content}\n\n{term.body.strip(chr(10)).rstrip()}"
     return f"{FRONTMATTER_DELIMITER}\n{frontmatter}{FRONTMATTER_DELIMITER}\n{content}\n"
 
 

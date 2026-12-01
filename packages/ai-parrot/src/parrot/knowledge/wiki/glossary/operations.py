@@ -81,7 +81,7 @@ GLOSSARY_OPERATIONS: dict[str, tuple[type[BaseModel], str]] = {
 
 def _error_result(exc: Exception) -> OperationResult:
     """Return a single-line failed result for an operation exception."""
-    logger.debug("glossary operation failed: %s", exc, exc_info=True)
+    logger.debug("glossary operation failed: %s", exc)
     message = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
     return OperationResult(text=message, is_error=True)
 
@@ -180,6 +180,9 @@ async def op_glossary_add(service: GlossaryService, params: GlossaryAddInput) ->
             language=params.language,
             case_sensitive=params.case_sensitive,
         )
+        # "Add or update": an update changes only what the caller filled in.
+        supplied = {key for key, value in params.model_dump().items() if value not in (None, "", [], False)}
+        term = await service.merge_with_existing(term, supplied)
         source_file = term_file_name(term) if service.source_dir is not None else None
         term_id = await service.add_term(term, source_file=source_file)
         if service.source_dir is not None:

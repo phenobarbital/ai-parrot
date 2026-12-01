@@ -156,3 +156,12 @@ def test_cli_gaps_purge_reports_count(tmp_path: Path) -> None:
     result = _cli("gaps", "purge", "--dir", str(plane))
     assert result.exit_code == 0
     assert "purged 0 gap candidate(s)" in result.output
+
+
+def test_add_on_existing_term_keeps_unsupplied_fields(tmp_path: Path) -> None:
+    plane = str(tmp_path / "plane")
+    assert _cli("add", "Lane", "--definition", "old", "--alias", "track", "--dir", plane).exit_code == 0
+    assert _cli("add", "Lane", "--definition", "new", "--dir", plane).exit_code == 0
+    output = _cli("show", "lane", "--dir", plane).output
+    assert "Definition: new" in output
+    assert "Aliases: track" in output

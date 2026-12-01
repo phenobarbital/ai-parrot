@@ -192,3 +192,46 @@ def test_concurrent_first_resolve_waits_for_the_load(tmp_path, monkeypatch):
     first.join(timeout=5)
 
     assert [len(matches) for matches in results] == [1, 1]
+
+
+def _bank_and_matches(count):
+    from parrot.knowledge.wiki.glossary.matcher import GlossaryMatcher
+
+    entries = [
+        {
+            "term_id": f"term:internalterm{i:03d}",
+            "name": f"internalterm{i:03d}",
+            "definition": "d",
+            "aliases": [f"internalterm{i:03d}"],
+            "layer": "repo",
+        }
+        for i in range(count)
+    ]
+    bank = {"schema_version": 1, "version": "1", "entries": entries}
+    text = " ".join(entry["name"] for entry in entries)
+    return bank, GlossaryMatcher(bank, fuzzy=False).match(text)
+
+
+def test_a_long_tail_never_empties_the_block():
+    from parrot.knowledge.wiki.glossary.render import estimate_tokens, render_glossary_block
+
+    bank, matches = _bank_and_matches(240)
+    block = render_glossary_block(matches, bank)
+
+    assert "- internalterm000: d" in block
+    assert "Also known, not shown" in block
+    assert estimate_tokens(block) <= 600
+
+
+def test_senses_of_different_terms_keep_their_names():
+    from parrot.knowledge.wiki.glossary.render import render_glossary_block
+
+    senses = [
+        {"term_id": "term:a", "name": "Alpha", "definition": "first"},
+        {"term_id": "term:b", "name": "Beta", "definition": "second", "status": "deprecated", "replaced_by": "term:a"},
+    ]
+    match = {"surface": "x", "alias": "x", "lane": "exact", "senses": senses}
+    block = render_glossary_block([match], {"entries": senses})
+
+    assert "Alpha: first" in block
+    assert "Beta (deprecated, use Alpha): second" in block

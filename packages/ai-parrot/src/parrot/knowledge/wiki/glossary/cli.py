@@ -114,6 +114,16 @@ def add(
             case_sensitive=case_sensitive,
         )
         service = _open_service(dir_opt, create=True)
+        supplied = {"name", "definition"}
+        provided = {
+            "aliases": aliases,
+            "sense": sense,
+            "body": body_file,
+            "language": language,
+            "case_sensitive": case_sensitive,
+        }
+        supplied.update(key for key, value in provided.items() if value)
+        term = asyncio.run(service.merge_with_existing(term, supplied))
         term_id = asyncio.run(
             service.add_term(
                 term,
@@ -180,13 +190,17 @@ def edit(
 ) -> None:
     """Edit a term's definition, aliases, or long body."""
     service = _open_service(dir_opt, create=False, write=True)
+    try:
+        new_body = Path(body_file).read_text(encoding="utf-8") if body_file else None
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
 
     async def update() -> GlossaryTerm:
         current = await _required_term(service, ref)
         removed = set(remove_aliases)
         aliases = [alias for alias in current.aliases if alias not in removed]
         aliases.extend(alias for alias in add_aliases if alias not in aliases)
-        body = Path(body_file).read_text(encoding="utf-8") if body_file else current.body
+        body = new_body if new_body is not None else current.body
         # Re-validate: model_copy would accept an over-long definition and make the plane unreadable.
         term = GlossaryTerm.model_validate(
             {

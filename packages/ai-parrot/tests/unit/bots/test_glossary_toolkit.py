@@ -101,3 +101,37 @@ async def test_tool_registers_in_an_empty_real_tool_manager(shared):
     await bot.ask("la sabana")
 
     assert bot.tool_manager.get_tool("define_term") is not None
+
+
+class _NonBindingBase(FakeBase):
+    """A base whose ``ask`` does not bind the request tenant (like ``PandasAgent.ask``)."""
+
+    _tenant_id = "globex"
+
+    async def ask(self, question, **kwargs):
+        prompt = await self.create_system_prompt()
+        tool = self.tool_manager.tools[0]
+        return prompt, await tool._execute(term="sabana")
+
+
+class _TenantBot(GlossaryMixin, _NonBindingBase):
+    glossary_tenant_based = True
+
+
+@pytest.mark.parametrize("tenant, expected", [("acme", "acme"), ("../bad", "shared")])
+async def test_define_term_uses_the_tenant_of_the_call(tmp_path, tenant, expected):
+    """The tool must never read another tenant's plane than the one the prompt was built from."""
+    planes = {
+        "acme": tmp_path / "_glossary" / "tenants" / "acme",
+        "globex": tmp_path / "_glossary" / "tenants" / "globex",
+        "shared": tmp_path / "_glossary",
+    }
+    for name, plane in planes.items():
+        service = GlossaryService.from_dir(plane, read_only=False)
+        await service.add_term(GlossaryTerm(name="Sábana", definition=f"definition of {name}"))
+
+    prompt, answer = await _TenantBot(tmp_path).ask("la sabana", tenant=tenant)
+
+    assert f"definition of {expected}" in prompt
+    assert f"definition of {expected}" in str(answer)
+    assert "definition of globex" not in str(answer)

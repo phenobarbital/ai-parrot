@@ -99,3 +99,30 @@ def test_read_only_from_dir_missing_plane_is_a_complete_store(tmp_path):
     assert missing.store.read_only
     assert missing.store.db_path == tmp_path / "missing" / "glossary.db"
     assert not (tmp_path / "missing").exists()
+
+
+async def test_distinct_names_with_one_slug_are_refused(service):
+    """``C``, ``C++`` and ``C#`` share a slug; they must not overwrite each other."""
+    await service.add_term(GlossaryTerm(name="C", definition="The language."))
+    with pytest.raises(ValueError, match="sense"):
+        await service.add_term(GlossaryTerm(name="C++", definition="Another language."))
+    assert (await service.get_term("term:c")).definition == "The language."
+
+
+async def test_respelling_the_same_name_is_an_update(service):
+    await service.add_term(GlossaryTerm(name="Sábana", definition="x"))
+    await service.add_term(GlossaryTerm(name="sabana", definition="y"))
+    assert (await service.get_term("term:sabana")).definition == "y"
+
+
+async def test_promote_gap_onto_existing_term_keeps_its_fields(service):
+    await service.add_term(
+        GlossaryTerm(name="Lane", definition="old", body="Long.", aliases=["track"]), source_file="my-lane.md"
+    )
+    await service.record_gaps(["LN9"])
+
+    term_id = await service.promote_gap("LN9", GlossaryTerm(name="Lane", definition="new", aliases=["LN9"]))
+
+    term = await service.get_term(term_id)
+    assert (term.definition, term.body, term.aliases) == ("new", "Long.", ["track", "LN9"])
+    assert await service.list_term_sources() == {term_id: "my-lane.md"}

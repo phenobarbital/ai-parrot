@@ -124,9 +124,19 @@ def _format_match(
     if len(senses) == 1:
         return _format_single(senses[0], match, replacements)
 
-    name = str(senses[0].get("name", senses[0].get("term_id", "")))
-    lines = [f"- {name} — {len(senses)} senses, pick the one that fits:"]
-    lines.extend(f"  {index}. {sense.get('definition', '')}" for index, sense in enumerate(senses, start=1))
+    names = [str(sense.get("name", sense.get("term_id", ""))) for sense in senses]
+    shared = len(set(names)) == 1
+    # Different terms behind one alias (or a fuzzy tie) must each keep their own name.
+    title = names[0] if shared else str(match.get("surface") or names[0])
+    marker = f' (possible match for "{match.get("surface", "")}")' if match.get("lane") == "fuzzy" else ""
+    lines = [f"- {title}{marker} — {len(senses)} senses, pick the one that fits:"]
+    for index, (name, sense) in enumerate(zip(names, senses, strict=True), start=1):
+        replacement_id = sense.get("replaced_by")
+        deprecated = ""
+        if sense.get("status") == "deprecated" and isinstance(replacement_id, str) and replacement_id:
+            deprecated = f" (deprecated, use {replacements.get(replacement_id, replacement_id)})"
+        label = f"{name}{deprecated}: " if not shared else (f"{deprecated.strip()} " if deprecated else "")
+        lines.append(f"  {index}. {label}{sense.get('definition', '')}")
     return "\n".join(lines)
 
 
@@ -190,14 +200,18 @@ def render_glossary_block(
                 names.append(name)
         return names
 
+    # Definitions come first: keep room for a few tail names, then list as many as still fit.
     while selected:
-        tail_names = omitted_names() if tool_hint is not None else []
-        block = _build_block([candidate[2] for candidate in selected], tail_names, tool_hint)
+        reserved = omitted_names()[:3] if tool_hint is not None else []
+        block = _build_block([candidate[2] for candidate in selected], reserved, tool_hint)
         if estimate_tokens(block) <= max_tokens:
             break
         selected.pop()
 
     tail_names = omitted_names() if tool_hint is not None else []
+    selected_lines = [candidate[2] for candidate in selected]
+    while tail_names and estimate_tokens(_build_block(selected_lines, tail_names, tool_hint)) > max_tokens:
+        tail_names.pop()
     base_block = _build_block([candidate[2] for candidate in selected], tail_names, tool_hint)
     if estimate_tokens(base_block) > max_tokens:
         return ""

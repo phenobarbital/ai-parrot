@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Sequence
@@ -33,6 +35,13 @@ from parrot.knowledge.wiki.store import WikiStoreBusy
 
 VERSION_META_KEY = "glossary_version"
 _LIST_LIMIT = 100_000
+
+
+def _spelling_key(name: str) -> str:
+    """Compare names ignoring case, accents, spacing and hyphenation, but not other punctuation."""
+    decomposed = unicodedata.normalize("NFKD", name.casefold())
+    unaccented = "".join(character for character in decomposed if not unicodedata.combining(character))
+    return re.sub(r"[\s_-]+", " ", unaccented).strip()
 
 
 class GlossaryService:
@@ -103,6 +112,13 @@ class GlossaryService:
     ) -> str:
         """Upsert a term page, attrs and edges, then rebuild the compiled bank."""
         term_id = term_id_for(term.name, term.sense)
+        current = await self._term_by_id(term_id)
+        if current is not None:
+            recorded = (await self._store.get_attrs(term_id)).get(ATTR_SOURCE_FILE)
+            same_file = source_file is not None and source_file == recorded
+            if _spelling_key(current.name) != _spelling_key(term.name) and not same_file:
+                raise ValueError(f"{term.name!r} and {current.name!r} share the id {term_id}; give one a `sense`")
+            source_file = source_file or recorded
         for existing in await self.list_terms():
             existing_id = term_id_for(existing.name, existing.sense)
             if existing_id == term_id or normalize_text(existing.name) != normalize_text(term.name):
@@ -118,6 +134,29 @@ class GlossaryService:
         await self._store.write_term(page, edges)
         await self._bump()
         return term_id
+
+    async def _term_by_id(self, term_id: str) -> GlossaryTerm | None:
+        """Return the term stored under exactly ``term_id``."""
+        page = await self._store.get_page(term_id)
+        if page is None or page.get("category") != TERM_CATEGORY:
+            return None
+        return page_to_term(page, await self._store.get_attrs(term_id))
+
+    async def merge_with_existing(self, term: GlossaryTerm, supplied: set[str]) -> GlossaryTerm:
+        """Apply only the ``supplied`` fields of ``term`` onto the stored term with the same id.
+
+        Args:
+            term: The term as built from the caller's arguments.
+            supplied: Names of the fields the caller actually provided.
+
+        Returns:
+            ``term`` when its id is new, else the stored term with the supplied fields replaced.
+        """
+        current = await self._term_by_id(term_id_for(term.name, term.sense))
+        if current is None:
+            return term
+        changes = {key: value for key, value in term.model_dump().items() if key in supplied}
+        return GlossaryTerm.model_validate({**current.model_dump(), **changes})
 
     async def get_term(self, ref: str) -> GlossaryTerm | None:
         """Resolve a term id, canonical name, or alias through the compiled bank."""
@@ -287,9 +326,12 @@ class GlossaryService:
 
     async def promote_gap(self, token: str, term: GlossaryTerm) -> str:
         """Add ``token`` as a term alias, write the term, then remove its gap row."""
-        promoted = term
-        if token not in term.aliases:
-            promoted = term.model_copy(update={"aliases": [*term.aliases, token]})
+        current = await self._term_by_id(term_id_for(term.name, term.sense))
+        known = current.aliases if current is not None else []
+        aliases = list(dict.fromkeys([*known, *term.aliases, token]))
+        # Promoting onto an existing term keeps its body, relations and status.
+        merged = await self.merge_with_existing(term, {"name", "definition"})
+        promoted = GlossaryTerm.model_validate({**merged.model_dump(), "aliases": aliases})
         term_id = await self.add_term(promoted)
         async with self._store.glossary_transaction("glossary_promote_gap") as conn:
             await conn.execute("DELETE FROM glossary_gaps WHERE token = ?", (token,))

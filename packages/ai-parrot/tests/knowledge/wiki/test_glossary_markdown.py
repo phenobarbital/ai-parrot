@@ -161,3 +161,16 @@ async def test_sync_replaces_term_whose_file_gained_a_sense(tmp_path: Path) -> N
 
     assert await sync_from_source(service, source) == (1, 1, [])
     assert list(await service.list_term_sources()) == ["term:lane.sdd"]
+
+
+def test_definition_with_a_blank_line_is_refused() -> None:
+    """A term file keeps only the first paragraph as definition, so more would be lost on export."""
+    with pytest.raises(ValueError, match="paragraph"):
+        GlossaryTerm(name="Lane", definition="para one\n\npara two")
+
+
+def test_roundtrip_keeps_body_indentation(tmp_path: Path) -> None:
+    term = GlossaryTerm(name="Lane", definition="A path.", body="    indented code\nmore")
+    path = tmp_path / "lane.md"
+    path.write_text(render_term_file(term), encoding="utf-8")
+    assert parse_term_file(path) == term

@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from parrot.knowledge.wiki.glossary.matcher import normalize_text
 from parrot.knowledge.wiki.store import WikiPageRecord, estimate_tokens
@@ -40,6 +40,14 @@ class GlossaryTerm(BaseModel):
     replaced_by: str | None = None
     related: list[str] = Field(default_factory=list)
     defines: list[str] = Field(default_factory=list)
+
+    @field_validator("definition")
+    @classmethod
+    def _single_paragraph(cls, value: str) -> str:
+        """A term file keeps the first paragraph as the definition; more would be lost on export."""
+        if re.search(r"\n[ \t]*\n", value.strip()):
+            raise ValueError("definition must be a single paragraph; put the rest in the body")
+        return value
 
 
 class BankEntry(BaseModel):
