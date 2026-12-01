@@ -483,6 +483,19 @@ class DataRouteDecision(BaseModel):
     reason: str = Field(default="", description="Short 1-sentence rationale for logging.")
 
 
+class RoutedRequest(BaseModel):
+    """Request-local outcome of the dataset router for one ask()/ask_stream() call."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    route: Optional[DataToolRoute] = None
+    use_tools: bool
+    return_structured: bool
+    structured_output: Optional[Any] = None
+    request_tools: Optional[List[Any]] = None
+    prompt_addition: Optional[str] = None
+
+
 class PandasAgent(IntentRouterMixin, BasicAgent):
     """
     A specialized agent for data analysis using pandas DataFrames.
@@ -1474,6 +1487,88 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
     )
     _INTRODUCTION_MAX_CHARS = 300
 
+    async def _prepare_routed_request(
+        self,
+        question: str,
+        *,
+        client: Any,
+        rendered_history: Optional[Sequence[Any]],
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Optional[Any],
+        return_structured: bool,
+    ) -> RoutedRequest:
+        """Apply the dataset-router precedence rules and return this request's options."""
+        if not self._dataset_router_enabled:
+            return RoutedRequest(
+                use_tools=use_tools,
+                return_structured=return_structured,
+                structured_output=structured_output,
+            )
+        if not getattr(client, "supports_enforced_request_tools", False):
+            raise ValueError(
+                f"{type(self).__name__}: dataset_router=True requires an LLM client with enforced request tools; "
+                f"{type(client).__name__} does not support them. Use a Google client or set dataset_router=False."
+            )
+        if not use_tools:
+            return RoutedRequest(
+                use_tools=False,
+                return_structured=return_structured,
+                structured_output=structured_output,
+            )
+
+        decision = await self._route_data_tools(
+            question,
+            rendered_history=rendered_history,
+            output_mode=output_mode,
+            structured_output=structured_output,
+            client=client,
+        )
+        if decision.route == DataToolRoute.CONVERSATIONAL:
+            return RoutedRequest(
+                route=decision.route,
+                use_tools=False,
+                return_structured=False,
+                structured_output=structured_output,
+                prompt_addition=self._dataset_catalog_summary(),
+            )
+        if decision.route == DataToolRoute.NON_DATA_TOOLS:
+            return RoutedRequest(
+                route=decision.route,
+                use_tools=True,
+                return_structured=False,
+                structured_output=structured_output,
+            )
+        return RoutedRequest(
+            route=DataToolRoute.DATA_ANALYSIS,
+            use_tools=True,
+            return_structured=return_structured,
+            structured_output=structured_output,
+            request_tools=self._collect_deferred_data_tools(),
+        )
+
+    def _dataset_catalog_summary(self) -> Optional[str]:
+        """Return a bounded one-line dataset inventory for tool-less turns."""
+        if not self._dataset_manager:
+            return None
+        dataframes = self._dataset_manager.list_dataframes()
+        if not dataframes:
+            return None
+
+        max_items = 6
+        catalog_items: List[str] = []
+        for name in list(dataframes)[:max_items]:
+            entry = self._dataset_manager.get_dataset_entry(name)
+            description = " ".join((getattr(entry, "description", "") or "").split())
+            if description:
+                catalog_items.append(f"{name} ({description[:80]})")
+            else:
+                catalog_items.append(name)
+        remaining = len(dataframes) - len(catalog_items)
+        if remaining > 0:
+            catalog_items.append(f"+{remaining} more")
+        return f"Available datasets: {'; '.join(catalog_items)}."
+
     async def _route_data_tools(
         self,
         question: str,
@@ -1973,6 +2068,24 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             if episodic_context:
                 user_context = f"{user_context}\n\n{episodic_context}" if user_context else episodic_context
 
+            effective_llm = self._llm
+            new_llm = kwargs.pop("llm", None)
+            llm_config = kwargs.pop("llm_config", {})
+            if new_llm:
+                effective_llm = self.configure_llm(llm=new_llm, **llm_config)
+            routed = await self._prepare_routed_request(
+                question,
+                client=effective_llm,
+                rendered_history=rendered_history,
+                output_mode=output_mode,
+                use_tools=use_tools,
+                structured_output=structured_output,
+                return_structured=return_structured,
+            )
+            use_tools = routed.use_tools
+            return_structured = routed.return_structured
+            structured_output = routed.structured_output
+
             # Build system prompt with DataFrame context (no vector context)
             # Create system prompt
             system_prompt = await self.create_system_prompt(
@@ -1984,6 +2097,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 tools_enabled=use_tools,
                 **kwargs,
             )
+            if routed.prompt_addition:
+                system_prompt = self._with_prompt_addition(system_prompt, routed.prompt_addition)
             # Handle output mode in system prompt
             if output_mode != OutputMode.DEFAULT:
                 _mode = output_mode if isinstance(output_mode, str) else getattr(output_mode, "value", "default")
@@ -2030,10 +2145,6 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         ),
                     )
 
-            # Configure LLM if needed
-            if new_llm := kwargs.pop("llm", None):
-                self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
-
             # print(' :::: System Prompt:\n')
             # print(system_prompt)
             # print('\n:::: End System Prompt\n')
@@ -2042,7 +2153,17 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # explicit ``use_tools`` flag — never by clearing the shared
             # ToolManager, which would strip them from the agent itself and from
             # any concurrent ask() on the same client.
-            async with self._llm as client:
+            async with effective_llm as client:
+                if (
+                    self._dataset_router_enabled
+                    and client is not effective_llm
+                    and not getattr(client, "supports_enforced_request_tools", False)
+                ):
+                    raise ValueError(
+                        f"{type(self).__name__}: dataset_router=True requires an LLM client with enforced request "
+                        f"tools; {type(client).__name__} does not support them. Use a Google client or set "
+                        "dataset_router=False."
+                    )
                 llm_kwargs = {
                     "prompt": _skill_question,
                     "system_prompt": system_prompt,
@@ -2123,6 +2244,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                             llm_kwargs["system_prompt"] = self._with_prompt_addition(
                                 llm_kwargs["system_prompt"], addendum
                             )
+
+                if routed.request_tools is not None:
+                    llm_kwargs["tools"] = routed.request_tools
 
                 # Call the LLM
                 response: AIMessage = await client.ask(**llm_kwargs)
