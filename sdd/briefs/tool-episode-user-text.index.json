@@ -16,14 +16,14 @@
       "feature_id": "BRIEF-80222ad2ca22",
       "feature": "tool-episode-user-text",
       "spec": "sdd/briefs/tool-episode-user-text.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Shares manager.py with HOTFIX-80222ad2ca22-2",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-01T14:33:31+00:00",
       "completed_at": null,
       "file": "sdd/briefs/tool-episode-user-text/tasks/HOTFIX-80222ad2ca22-1-redact-tool-episode-text.md"
     },
@@ -34,7 +34,7 @@
       "feature_id": "BRIEF-80222ad2ca22",
       "feature": "tool-episode-user-text",
       "spec": "sdd/briefs/tool-episode-user-text.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -43,7 +43,7 @@
       "parallel": false,
       "parallelism_notes": "Shares manager.py with HOTFIX-80222ad2ca22-1",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-01T14:33:31+00:00",
       "completed_at": null,
       "file": "sdd/briefs/tool-episode-user-text/tasks/HOTFIX-80222ad2ca22-2-scope-legacy-failure-warnings.md"
     }
