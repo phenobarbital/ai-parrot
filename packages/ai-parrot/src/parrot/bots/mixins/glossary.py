@@ -160,8 +160,10 @@ class GlossaryMixin:
         tenant: Optional[str] = None
         if self.glossary_tenant_based:
             request_tenant = current_request_tenant()
-            default = request_tenant if request_tenant is not None else (
-                getattr(self, "_tenant_id", None) or getattr(self, "tenant_id", None)
+            default = (
+                request_tenant
+                if request_tenant is not None
+                else (getattr(self, "_tenant_id", None) or getattr(self, "tenant_id", None))
             )
             try:
                 tenant = resolve_request_tenant(None, None, default)
