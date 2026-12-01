@@ -7,7 +7,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from ..models import GateRecord
+from ..models import GateRecord, GateStatusValue
 
 
 class SQLiteGateStore:
@@ -49,6 +49,39 @@ class SQLiteGateStore:
                 (record.gate_id, record.owner, record.status, record.opened_at, record.model_dump_json()),
             )
             await connection.commit()
+
+    async def compare_and_put(self, record: GateRecord, *, expected_status: GateStatusValue) -> bool:
+        """Update ``record`` iff the stored row still has ``expected_status``, in one atomic statement.
+
+        SQLite serializes writers, so of two concurrent transitions from the same status only one matches.
+
+        Args:
+            record: The new state of the gate.
+            expected_status: Status the stored row must currently have.
+
+        Returns:
+            True when the row was updated; False when it is missing or its status differs.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        async with aiosqlite.connect(self.path) as connection:
+            await self._initialize(connection)
+            async with connection.execute(
+                """
+                UPDATE gates SET owner = ?, status = ?, opened_at = ?, body = ?
+                WHERE gate_id = ? AND status = ?
+                """,
+                (
+                    record.owner,
+                    record.status,
+                    record.opened_at,
+                    record.model_dump_json(),
+                    record.gate_id,
+                    expected_status,
+                ),
+            ) as cursor:
+                updated = cursor.rowcount == 1
+            await connection.commit()
+        return updated
 
     async def get(self, gate_id: str) -> GateRecord | None:
         """Return the gate record identified by ``gate_id``, if present."""

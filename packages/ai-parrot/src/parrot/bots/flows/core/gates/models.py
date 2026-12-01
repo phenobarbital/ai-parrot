@@ -95,3 +95,17 @@ class GateStore(Protocol):
 
     async def pending(self, owner: str | None = None) -> list[GateRecord]:
         """Return pending records, optionally filtered by owner."""
+
+    async def compare_and_put(self, record: GateRecord, *, expected_status: GateStatusValue) -> bool:
+        """Atomically persist ``record`` iff the stored record with its gate_id has ``expected_status``.
+
+        The status check and the write are one store operation, so two concurrent transitions of the same gate
+        cannot both succeed.
+
+        Args:
+            record: The new state of the gate.
+            expected_status: Status the stored record must currently have.
+
+        Returns:
+            True when the record was written; False when it is missing or its stored status differs.
+        """

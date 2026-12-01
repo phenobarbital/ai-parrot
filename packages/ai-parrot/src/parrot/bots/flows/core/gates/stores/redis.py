@@ -5,7 +5,29 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..models import GateRecord
+from ..models import GateRecord, GateStatusValue
+
+#: Atomic compare-and-set for one gate (Lua scripts run atomically on the server).
+#: KEYS: record key, global pending set, owner pending set.
+#: ARGV: record JSON, expected stored status, new status, gate id. Returns 1 when written, 0 otherwise.
+_COMPARE_AND_PUT_LUA = """
+local current = redis.call('GET', KEYS[1])
+if not current then
+    return 0
+end
+if cjson.decode(current)['status'] ~= ARGV[2] then
+    return 0
+end
+redis.call('SET', KEYS[1], ARGV[1])
+if ARGV[3] == 'pending' then
+    redis.call('SADD', KEYS[2], ARGV[4])
+    redis.call('SADD', KEYS[3], ARGV[4])
+else
+    redis.call('SREM', KEYS[2], ARGV[4])
+    redis.call('SREM', KEYS[3], ARGV[4])
+end
+return 1
+"""
 
 
 class RedisGateStore:
@@ -37,6 +59,32 @@ class RedisGateStore:
 
         await self.client.srem(self._pending_key(), record.gate_id)
         await self.client.srem(self._pending_key(record.owner), record.gate_id)
+
+    async def compare_and_put(self, record: GateRecord, *, expected_status: GateStatusValue) -> bool:
+        """Write ``record`` iff the stored record has ``expected_status``, in one server-side Lua script.
+
+        The script also maintains the global and per-owner pending sets, so the record and its indexes change
+        together.
+
+        Args:
+            record: The new state of the gate.
+            expected_status: Status the stored record must currently have.
+
+        Returns:
+            True when the record was written; False when it is missing or its status differs.
+        """
+        result = await self.client.eval(
+            _COMPARE_AND_PUT_LUA,
+            3,
+            self._key(record.gate_id),
+            self._pending_key(),
+            self._pending_key(record.owner),
+            record.model_dump_json(),
+            expected_status,
+            record.status,
+            record.gate_id,
+        )
+        return bool(int(result))
 
     async def get(self, gate_id: str) -> GateRecord | None:
         """Return the record or None."""
