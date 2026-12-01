@@ -176,6 +176,32 @@ are **never** part of any response above: every client-facing dump goes through
 model the configuration *requested*, `null` when the client default was used.
 See [`formdesigner-validation-audit-trail.md`](formdesigner-validation-audit-trail.md).
 
+### 4.6 Supervisory surfaces: the verdict on `onAfterSubmit` (FEAT-920)
+
+The verdict is not only for the submitting client. Every **accepted** submission
+dispatches the `onAfterSubmit` lifecycle event with two extra context fields, so a
+host handler can publish the verdict to whoever supervises the respondent (for
+example a FieldSync bus consumer feeding a program-manager widget):
+
+| Field | Value |
+|-------|-------|
+| `ctx.submission_id` | id of the committed submission |
+| `ctx.llm_validation` | the dict persisted in `context["llm_validation"]`, or `None` when no check was configured or requested |
+
+`llm_validation` covers every outcome that lets a submission through:
+
+- `annotate` with implausible answers — `status="ok"` and the flagged `items`;
+- `review` reconfirmed by the client — the same, plus `acknowledged: true`;
+- a check that **did not run** — `on_error="skip"` with the LLM unavailable, or the
+  `annotate` quota skip of §4.3 — `status="skipped"` with its `reason`. This is the
+  subscribable notification that an unavailable model left a gap.
+
+`payload` (the answers) is unchanged. Refusals (§4.1, §4.3, §4.4) never reach
+`onAfterSubmit`. Because the dict is the persisted audit shape (§4.5), a handler
+forwarding it to a client-facing surface should drop `PLAUSIBILITY_AUDIT_FIELDS`, as
+`wire_report()` does. The event contract is documented in
+`packages/parrot-formdesigner/docs/lifecycle-events.md`.
+
 ---
 
 ## 5. Configuring a form
@@ -363,6 +389,9 @@ The LLM check is completely skipped for anonymous callers, with the reason
   The `LLMQuotaBackend` Protocol exists for a future shared backend.
 - **Factual correctness checking** — the system prompt forbids it, and the
   gate acts on pertinence verdicts only.
+- **A supervisory dashboard or bus consumer** — this package exposes the verdict on
+  `onAfterSubmit` (§4.6); publishing it to a bus and rendering it for a program
+  manager belong to the host application (FieldSync).
 
 ---
 
