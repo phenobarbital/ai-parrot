@@ -34,6 +34,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -48,8 +49,51 @@ from .agent import AgentTalk
 # VoiceTranscriber.SUPPORTED_FORMATS in ai-parrot-integrations).
 _AUDIO_EXTS = {".ogg", ".mp3", ".wav", ".m4a", ".webm", ".mp4", ".flac"}
 
+# Extension for an audio MIME type, for uploads whose filename carries none (a
+# browser Blob arrives as "blob", which the multipart parser saves as ".csv").
+_AUDIO_MIME_EXTS: Dict[str, str] = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/vnd.wave": ".wav",
+    "audio/webm": ".webm",
+    "video/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "audio/opus": ".ogg",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/m4a": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/flac": ".flac",
+    "audio/x-flac": ".flac",
+}
+
 # Default output audio container (spec U5 — web-player friendly).
 _DEFAULT_AUDIO_FORMAT = "audio/wav"
+
+# Short ``stt_backend`` spellings clients send, mapped to TranscriberBackend values.
+_STT_BACKEND_ALIASES: Dict[str, str] = {
+    "openai": "openai_whisper",
+    "google": "gemini",
+}
+
+# A BCP-47-style language tag ("es", "es-ES", "zh-Hant-TW").
+_LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8}){0,3}$")
+
+
+def _json_error(exc_class: type, message: str, **extra: Any) -> web.HTTPException:
+    """Build an aiohttp HTTP error whose body is ``{"error": message, **extra}``.
+
+    Args:
+        exc_class: The ``web.HTTPException`` subclass to instantiate.
+        message: Human-readable error message.
+        **extra: Additional JSON fields.
+
+    Returns:
+        The exception, ready to raise.
+    """
+    return exc_class(text=json.dumps({"error": message, **extra}), content_type="application/json")
 
 
 @is_authenticated()
@@ -76,8 +120,9 @@ class AgentVoiceTalk(AgentTalk):
         # TTS backend + container, optionally overridden per request body.
         self._tts_backend: str = "google"
         self._tts_format: str = _DEFAULT_AUDIO_FORMAT
-        # STT backend, optionally overridden per request body.
+        # STT backend and language hint, optionally set per request body.
         self._stt_backend: Optional[str] = None
+        self._stt_language: Optional[str] = None
         # ── Avatar mode flag (FEAT-242 Phase A — TASK-007) ─────────────────
         # Set to True when the request body carries ``"avatar": true``.
         # When True the turn triggers avatar speech via the active LITE/FULL
@@ -140,10 +185,15 @@ class AgentVoiceTalk(AgentTalk):
         Args:
             data: The parsed form fields. ``stt_backend``, ``tts_backend`` and
                 ``audio_format`` are consumed (popped) when present.
+                ``language`` is read but left in place, since the agent may use
+                it too; it is validated when the audio is transcribed.
         """
         stt = data.pop("stt_backend", None)
-        if isinstance(stt, str) and stt:
-            self._stt_backend = stt
+        if isinstance(stt, str) and stt.strip():
+            self._stt_backend = stt.strip()
+        language = data.get("language")
+        if isinstance(language, str) and language.strip():
+            self._stt_language = language.strip()
         tts = data.pop("tts_backend", None)
         if isinstance(tts, str) and tts:
             self._tts_backend = tts
@@ -193,8 +243,9 @@ class AgentVoiceTalk(AgentTalk):
         """Transcribe an audio attachment to text via the voice stack.
 
         Lazily imports :class:`VoiceTranscriber` (so server boot never requires
-        ``ai-parrot-integrations``), transcribes the persisted audio tempfile,
-        and always unlinks the tempfile afterwards.
+        ``ai-parrot-integrations``), transcribes the persisted audio tempfile
+        with the requested backend and language, and always unlinks the
+        tempfile afterwards, on every path.
 
         Args:
             file_info: An attachment dict from ``handle_upload`` with a
@@ -204,69 +255,156 @@ class AgentVoiceTalk(AgentTalk):
             The transcribed text.
 
         Raises:
-            web.HTTPServiceUnavailable: If the voice stack is not installed.
-            web.HTTPBadRequest: If transcription fails (e.g. duration guard).
+            web.HTTPBadRequest: If ``stt_backend`` or ``language`` is invalid,
+                or the audio cannot be transcribed (e.g. duration guard).
+            web.HTTPServiceUnavailable: If the voice stack or the selected
+                backend is not installed or not configured.
+            web.HTTPBadGateway: If the speech-to-text backend fails.
         """
+        transcriber = None
         try:
-            from parrot.voice.transcriber.transcriber import VoiceTranscriber
-            from parrot.voice.transcriber.models import (
-                TranscriberBackend,
-                VoiceTranscriberConfig,
-            )
-        except ImportError as exc:
-            self.logger.warning("Voice transcriber stack unavailable: %s", exc)
-            raise web.HTTPServiceUnavailable(
-                text=json.dumps(
-                    {
-                        "error": "Voice transcription is unavailable; install "
-                        "ai-parrot-integrations[voice].",
-                    }
-                ),
-                content_type="application/json",
-            ) from exc
-
-        config_kwargs: Dict[str, Any] = {}
-        if self._stt_backend:
             try:
-                config_kwargs["backend"] = TranscriberBackend(self._stt_backend)
-            except ValueError:
-                self.logger.warning(
-                    "Unknown STT backend '%s'; using default.", self._stt_backend
+                from parrot.voice.transcriber.transcriber import VoiceTranscriber
+                from parrot.voice.transcriber.models import (
+                    TranscriberBackend,
+                    VoiceTranscriberConfig,
                 )
-        transcriber = VoiceTranscriber(VoiceTranscriberConfig(**config_kwargs))
+            except ImportError as exc:
+                self.logger.warning("Voice transcriber stack unavailable: %s", exc)
+                raise _json_error(
+                    web.HTTPServiceUnavailable,
+                    "Voice transcription is unavailable; install ai-parrot-integrations[voice].",
+                ) from exc
 
-        audio_path: Path = file_info["file_path"]
-        try:
-            result = await transcriber.transcribe_file(audio_path)
+            language = self._stt_language
+            if language is not None and not _LANGUAGE_TAG_RE.match(language):
+                raise _json_error(
+                    web.HTTPBadRequest,
+                    "Invalid 'language': expected a language tag such as 'es' or 'en-US'.",
+                )
+
+            config_kwargs: Dict[str, Any] = {}
+            backend = self._resolve_stt_backend(TranscriberBackend)
+            if backend is not None:
+                config_kwargs["backend"] = backend
+                if backend == TranscriberBackend.OPENAI_WHISPER:
+                    config_kwargs["openai_api_key"] = self._openai_api_key()
+            transcriber = VoiceTranscriber(VoiceTranscriberConfig(**config_kwargs))
+
+            self._ensure_audio_suffix(file_info)
+            audio_path: Path = file_info["file_path"]
+            # Without a hint the call is unchanged, so the configured language applies.
+            transcribe_kwargs: Dict[str, Any] = {"language": language} if language else {}
+            result = await transcriber.transcribe_file(audio_path, **transcribe_kwargs)
             self.logger.info(
                 "AgentVoiceTalk: transcribed %s (%d chars)",
                 getattr(audio_path, "name", audio_path),
                 len(result.text),
             )
             return result.text
+        except web.HTTPException:
+            raise
         except ImportError as exc:
             # Selected STT backend's extra is not installed — clean 503, never
             # a 500. Mirrors the top-level guard above.
             self.logger.warning("AgentVoiceTalk: STT backend unavailable: %s", exc)
-            raise web.HTTPServiceUnavailable(
-                text=json.dumps(
-                    {
-                        "error": "The selected speech-to-text backend is not "
-                        "installed; install ai-parrot-integrations[voice].",
-                    }
-                ),
-                content_type="application/json",
+            raise _json_error(
+                web.HTTPServiceUnavailable,
+                "The selected speech-to-text backend is not installed; install ai-parrot-integrations[voice].",
             ) from exc
-        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        except (ValueError, FileNotFoundError) as exc:
             self.logger.warning("AgentVoiceTalk: transcription failed: %s", exc)
-            raise web.HTTPBadRequest(
-                text=json.dumps({"error": "Could not transcribe audio. Check server logs for details."}),
-                content_type="application/json",
+            raise _json_error(
+                web.HTTPBadRequest, "Could not transcribe audio. Check server logs for details."
+            ) from exc
+        except RuntimeError as exc:
+            self.logger.warning("AgentVoiceTalk: speech-to-text backend error: %s", exc)
+            raise _json_error(
+                web.HTTPBadGateway, "The speech-to-text backend failed. Check server logs for details."
             ) from exc
         finally:
-            with contextlib.suppress(Exception):
-                await transcriber.close()
+            if transcriber is not None:
+                with contextlib.suppress(Exception):
+                    await transcriber.close()
             self._unlink_attachment(file_info)
+
+    def _resolve_stt_backend(self, backend_enum: Any) -> Optional[Any]:
+        """Map the requested ``stt_backend`` to a ``TranscriberBackend`` member.
+
+        Accepts the enum values (``faster_whisper``, ``openai_whisper``,
+        ``moonshine``, ``gemini``) and the aliases in ``_STT_BACKEND_ALIASES``,
+        case-insensitively.
+
+        Args:
+            backend_enum: The ``TranscriberBackend`` enum class.
+
+        Returns:
+            The enum member, or ``None`` when no backend was requested (the
+            transcriber's configured default is used).
+
+        Raises:
+            web.HTTPBadRequest: If the requested backend is unknown. It is never
+                silently replaced by the default.
+        """
+        if not self._stt_backend:
+            return None
+        name = self._stt_backend.lower()
+        name = _STT_BACKEND_ALIASES.get(name, name)
+        try:
+            return backend_enum(name)
+        except ValueError:
+            valid = sorted({member.value for member in backend_enum} | set(_STT_BACKEND_ALIASES))
+            self.logger.warning("AgentVoiceTalk: unknown STT backend %r", self._stt_backend[:64])
+            raise _json_error(
+                web.HTTPBadRequest,
+                f"Unknown stt_backend '{self._stt_backend[:64]}'.",
+                valid_backends=valid,
+            ) from None
+
+    def _openai_api_key(self) -> str:
+        """Return the server's OpenAI API key for the ``openai_whisper`` backend.
+
+        Returns:
+            The ``OPENAI_API_KEY`` setting.
+
+        Raises:
+            web.HTTPServiceUnavailable: If no key is configured.
+        """
+        from parrot.conf import OPENAI_API_KEY
+
+        if not OPENAI_API_KEY:
+            raise _json_error(
+                web.HTTPServiceUnavailable,
+                "The openai_whisper backend is not configured on this server (OPENAI_API_KEY).",
+            )
+        return OPENAI_API_KEY
+
+    def _ensure_audio_suffix(self, file_info: dict) -> None:
+        """Give an audio tempfile the extension its MIME type implies.
+
+        Backends pick the container format from the file extension, so an
+        upload saved without one (``blob`` → ``.csv``) is renamed in place and
+        ``file_info['file_path']`` updated. Files that already carry an audio
+        extension, or whose MIME type is unknown, are left alone.
+
+        Args:
+            file_info: An attachment dict with ``file_path`` (Path) and
+                ``mime_type``.
+        """
+        path = file_info.get("file_path")
+        if not isinstance(path, Path) or path.suffix.lower() in _AUDIO_EXTS:
+            return
+        mime = (file_info.get("mime_type") or "").split(";", 1)[0].strip().lower()
+        ext = _AUDIO_MIME_EXTS.get(mime)
+        if not ext:
+            return
+        target = path.with_name(path.name + ext)
+        try:
+            path.rename(target)
+        except OSError as exc:
+            self.logger.warning("AgentVoiceTalk: could not rename %s to %s: %s", path, target.name, exc)
+            return
+        file_info["file_path"] = target
 
     def _unlink_attachment(self, file_info: dict) -> None:
         """Best-effort removal of an uploaded attachment's tempfile.
@@ -416,44 +554,65 @@ class AgentTranscribeOnly(AgentVoiceTalk):
     """Transcribe-only endpoint for Mode B internal STT (FEAT-249 TASK-1608).
 
     Exposes ``POST /api/v1/agents/transcribe/{agent_id}`` — accepts a multipart
-    audio upload, runs STT via :class:`VoiceTranscriber` (backend selectable via
-    ``stt_backend`` form field), and returns ``{"text": "<transcript>"}`` without
-    invoking the agent.
+    audio upload, runs STT via :class:`VoiceTranscriber`, and returns
+    ``{"text": "<transcript>"}`` without invoking the agent.
 
-    This allows the FULL-mode frontend to obtain a transcript from ai-parrot's
-    internal STT (FasterWhisper or OpenAI Whisper) instead of relying on the
-    LiveAvatar data-channel ``user.transcription`` events.  LiveAvatar STT remains
-    the *documented default*; internal STT is opt-in via this endpoint.
+    This allows a frontend to obtain a transcript from ai-parrot's internal STT
+    instead of relying on the LiveAvatar data-channel ``user.transcription``
+    events.  LiveAvatar STT remains the *documented default*; internal STT is
+    opt-in via this endpoint.
 
-    Backend selection mirrors :meth:`AgentVoiceTalk._read_voice_options`:
-        ``stt_backend=faster_whisper`` (local, default) or ``stt_backend=openai``
-        (cloud).  Unknown values are logged and fall back to the configured default.
+    Multipart form fields:
+        ``audio`` (file): the recording (WAV, WebM, OGG, MP3, M4A, FLAC). Any
+            file field with an audio MIME type or extension is accepted.
+        ``stt_backend`` (optional): ``faster_whisper`` (local, the default),
+            ``openai_whisper`` (alias ``openai``; needs ``OPENAI_API_KEY``),
+            ``moonshine`` (local, English only) or ``gemini`` (alias
+            ``google``; uses the server's Google credentials). Case-insensitive.
+            An unknown value is rejected with HTTP 400; it never falls back to
+            the default silently.
+        ``language`` (optional): language hint as an ISO 639-1 code (``es``)
+            or a BCP-47 tag (``es-ES``). Whisper backends use the primary
+            subtag; Gemini gets the full tag. Omit it to auto-detect.
 
     Returns:
-        JSON ``{"text": "<transcript>"}`` on success.
-        HTTP 503 when the voice stack (``ai-parrot-integrations[voice]``) is absent.
-        HTTP 400 when transcription fails (e.g. bad audio, duration guard).
+        JSON ``{"text": "<transcript>"}`` on success (``""`` when nothing was said).
+        HTTP 400 for a missing audio file, an unknown ``stt_backend``, an
+        invalid ``language`` or audio that cannot be transcribed.
+        HTTP 502 when the speech-to-text backend fails.
+        HTTP 503 when the voice stack (``ai-parrot-integrations[voice]``) or the
+        selected backend is not installed or not configured.
     """
 
     _logger_name: str = "Parrot.AgentTranscribeOnly"
 
     async def post(self) -> web.Response:
         """Handle POST: parse multipart, transcribe audio, return transcript."""
-        data, attachments = await self.handle_upload()
-        self._read_voice_options(data)
-
-        audio_info, _ = self._find_audio_attachment(attachments)
-        if audio_info is None:
-            raise web.HTTPBadRequest(
-                text=json.dumps({"error": "No audio attachment found in the request."}),
-                content_type="application/json",
-            )
+        try:
+            # AgentTalk's plain multipart parse, not AgentVoiceTalk.handle_upload
+            # (that one transcribes the audio itself to build an agent query).
+            # Random tempfile names: the client's filename never becomes a path,
+            # so concurrent uploads named "audio.wav" cannot overwrite each other.
+            attachments, data = await super(AgentVoiceTalk, self).handle_upload(preserve_filenames=False)
+        except (web.HTTPUnsupportedMediaType, FileNotFoundError) as exc:
+            raise _json_error(
+                web.HTTPBadRequest,
+                "Send the audio as multipart/form-data (file field 'audio').",
+            ) from exc
 
         try:
+            self._read_voice_options(data)
+            audio_info, field = self._find_audio_attachment(attachments)
+            if audio_info is None:
+                raise _json_error(web.HTTPBadRequest, "No audio attachment found in the request.")
+            attachments[field].remove(audio_info)
+            # _transcribe_attachment unlinks the audio tempfile on every path.
             text = await self._transcribe_attachment(audio_info)
         finally:
-            # _transcribe_attachment always unlinks the tempfile; no double-unlink needed.
-            pass
+            # Any other uploaded file is never used here; do not leave it on disk.
+            for files in attachments.values():
+                for file_info in files:
+                    self._unlink_attachment(file_info)
 
         return web.Response(
             text=json.dumps({"text": text}),

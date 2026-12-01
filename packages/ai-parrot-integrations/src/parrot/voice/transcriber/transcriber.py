@@ -98,6 +98,14 @@ class VoiceTranscriber:
                 self._backend = OpenAIWhisperBackend(
                     api_key=self.config.openai_api_key,
                 )
+            elif self.config.backend == TranscriberBackend.GEMINI:
+                from .gemini_backend import GeminiTranscriberBackend
+
+                self.logger.info(
+                    "Creating GeminiTranscriberBackend (model=%s)",
+                    self.config.model or "default",
+                )
+                self._backend = GeminiTranscriberBackend(model=self.config.model)
             elif self.config.backend == TranscriberBackend.MOONSHINE:
                 from .moonshine_backend import MoonshineSTTBackend
 
