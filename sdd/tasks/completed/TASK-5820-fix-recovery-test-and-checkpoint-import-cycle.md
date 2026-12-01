@@ -3,7 +3,7 @@
 **Feature**: FEAT-926 — Execution Plan Recovery Test & Checkpoint Import Cycle Fix
 **Spec**: `sdd/specs/execution-plan-test-integration-recovery-fixes-2.spec.md`
 **Discovered-from**: `issue:ca325f05ae53`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none

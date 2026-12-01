@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-01T02:57:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-01T03:05:56+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,7 +39,7 @@
       "feature_id": "FEAT-926",
       "feature": "execution-plan-test-integration-recovery-fixes-2",
       "spec": "sdd/specs/execution-plan-test-integration-recovery-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -47,8 +47,9 @@
       "parallelism_notes": "Single task with no dependencies; modifies packages/ai-parrot/src/parrot/bots/flows/core/checkpoint/__init__.py and packages/ai-parrot/tests/tools/execution_plan/test_integration_recovery.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5820-fix-recovery-test-and-checkpoint-import-cycle.md"
+      "completed_at": "2026-12-01T03:05:56+00:00",
+      "file": "sdd/tasks/completed/TASK-5820-fix-recovery-test-and-checkpoint-import-cycle.md",
+      "verification": "verified"
     }
   ]
 }
