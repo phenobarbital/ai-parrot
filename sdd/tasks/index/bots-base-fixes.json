@@ -47,14 +47,16 @@
       "parallel": false,
       "parallelism_notes": "touches bots/data.py and bots/base.py",
       "discovered_from": "issue:8c0bd89928bc, issue:d55f57be4ae6, issue:f36630fccd91",
-      "file": "sdd/tasks/active/TASK-5803-pandas-finalize-every-return.md",
+      "file": "sdd/tasks/completed/TASK-5803-pandas-finalize-every-return.md",
       "feature_id": "FEAT-921",
       "feature": "bots-base-fixes",
       "spec": "sdd/specs/bots-base-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "effort": "M",
       "assigned_to": "claude-code:sdd-fix",
-      "started_at": "2026-12-01T01:52:48+00:00"
+      "started_at": "2026-12-01T01:52:48+00:00",
+      "completed_at": "2026-12-01T02:07:38+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5804",
