@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import uuid
-from datetime import datetime
+import warnings
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -356,3 +358,66 @@ async def test_retracted_feedback_is_not_recalled(tmp_path: Path, monkeypatch: p
         assert len(await _episodes(backend, namespace)) == 1
     finally:
         await backend.close()
+
+
+@pytest.mark.asyncio
+async def test_import_normalizes_recorded_at_to_utc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Naive and offset ledger timestamps import as aware UTC, so the backend's order is the instant order."""
+    feedback_store = CoderFeedbackStore(LedgerLog(str(tmp_path / "feedback.jsonl")))
+    base = _feedback()
+    records = [
+        ("2026-01-01T10:00:00+02:00", base.model_copy(update={"task_id": "TASK-0001", "attempt_uid": "a-1"})),  # 08:00Z
+        ("2026-01-01T09:00:00", base.model_copy(update={"task_id": "TASK-0002", "attempt_uid": "a-2"})),  # naive: 09:00Z
+        ("2026-01-01T05:30:00-05:00", base.model_copy(update={"task_id": "TASK-0003", "attempt_uid": "a-3"})),  # 10:30Z
+    ]
+    monkeypatch.setattr(feedback_store, "read_records", lambda: records)
+    monkeypatch.setattr(CoderFeedbackStore, "from_root", lambda _root: feedback_store)
+    backend = SQLiteEpisodeBackend(tmp_path / "episodes.sqlite")
+    await backend.configure()
+    namespace = MemoryNamespace(tenant_id="tenant-a", agent_id="agent-a", model_id="test-model")
+    try:
+        result = await import_feedback(tmp_path, store=EpisodicMemoryStore(backend), namespace=namespace)
+        assert result["imported"] == 3
+        stored = await _episodes(backend, namespace)  # newest first
+        assert [record.metadata["coder_feedback"]["task_id"] for record in stored] == [
+            "TASK-0003",
+            "TASK-0002",
+            "TASK-0001",
+        ]
+        assert all(record.created_at.utcoffset() == timedelta(0) for record in stored)
+        assert stored[1].metadata["recorded_at"] == "2026-01-01T09:00:00"  # provenance keeps the raw value
+    finally:
+        await backend.close()
+
+
+@pytest.mark.asyncio
+async def test_context_without_age_bound_does_not_warn(tmp_path: Path) -> None:
+    """The deprecated max_age_days warns only when a caller passes it; the default still filters at 90 days."""
+    feedback_store = CoderFeedbackStore(LedgerLog(str(tmp_path / "feedback.jsonl")))
+    await feedback_store.record(_feedback())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        context = await feedback_store.context(
+            "codex", "test-model", ["packages/ai-parrot/src/parrot/memory/dynamics/feedback.py"]
+        )
+        FeedbackConfig()
+    assert "missing-stable-import-id" in context
+    assert not [warning for warning in caught if "max_age_days" in str(warning.message)]
+
+
+def test_feedback_config_warning_points_at_the_caller() -> None:
+    """The FeedbackConfig deprecation names the code that built the model, not pydantic internals."""
+    with pytest.warns(DeprecationWarning, match="max_age_days") as caught:
+        FeedbackConfig(max_age_days=30)
+    assert [warning.filename for warning in caught if "max_age_days" in str(warning.message)] == [__file__]
+
+
+def test_import_uses_public_accessors(tmp_path: Path) -> None:
+    """import_feedback reaches the feedback and episodic stores through public accessors only."""
+    source = inspect.getsource(import_feedback)
+    for private in ("._read", "._backend", "._invalidate_scope_cache"):
+        assert private not in source, private
+    backend = SQLiteEpisodeBackend(tmp_path / "episodes.sqlite")
+    assert EpisodicMemoryStore(backend).backend is backend
+    assert CoderFeedbackStore(LedgerLog(str(tmp_path / "feedback.jsonl"))).read_records() == []
+

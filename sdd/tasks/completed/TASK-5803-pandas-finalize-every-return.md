@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-921 — bots-base-fixes
 **Spec**: `sdd/specs/bots-base-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -177,4 +177,22 @@ Work in `feat-FEAT-921-bots-base-fixes`. Verify the contract, implement, run the
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-01 · **Commit**: `634ed58b93` · **Verification**: verified
+
+- `PandasAgent._finalize_answered_turn` holds the old tail verbatim (guard → AnswerMemory → stored text →
+  `_persist_finalized_turn` → `_complete_agent_memory` → `_on_post_ask`). A local `_finalize` closure, defined right
+  after `data_response` is known, feeds it the call's state; the formatter path and the five early returns all
+  `return await _finalize(response)` (`issue:8c0bd89928bc`).
+- `BaseBot._complete_agent_memory` awaits `asyncio.shield(ensure_future(_complete_agent_memory_unit(...)))` with a
+  done-callback that logs the exception type (`issue:f36630fccd91` finding i).
+- `test_single_writer_only_save_conversation_turn_persists` now checks base.py (persist entry points only, no raw
+  writes) and abstract.py (raw writes only inside `save_conversation_turn`; `_persist_finalized_turn` →
+  `_persist_turn_unit` → `_save_or_snapshot_turn` → `save_conversation_turn`) (`issue:d55f57be4ae6`).
+- Tests: `test_pandasagent_early_return_persist.py` (5 lanes + guarded text) and
+  `test_cancelled_caller_still_completes_agent_memory`. Mutation-checked: with the early returns routed back to
+  `_guard_answer` all 6 new early-return tests fail; with `await unit` instead of the shield the cancellation test fails.
+- Validation (PYTHONPATH=packages/ai-parrot/src): the five Validation Commands → 60 passed, 2 failed. The 2 failures
+  (`test_pandasagent_output_guardrails.py::test_structured_answer_is_judged_once_per_distinct_text`,
+  `::test_transform_does_not_rescan_a_text_the_pipeline_already_judged`) fail identically on the untouched base
+  `dd93d114ab` (baseline run before any edit): both extra scans happen inside ONE `_guard_answer` call (traced), a
+  pre-existing dedupe defect in `_guard_answer`, outside this task.

@@ -2771,9 +2771,9 @@ class SddCoderEngine:
                 raise ValueError("task path is outside the worktree")
             task_md = await asyncio.to_thread(task_path.read_text, encoding="utf-8")
             store = await asyncio.to_thread(CoderFeedbackStore.from_root, root)
-            return await store.context(
-                backend, model, list(parse_task_files(task_md)), policy.max_tokens, policy.max_age_days
-            )
+            # Pass the deprecated age bound only when the roster set it explicitly: the default warns on nothing.
+            max_age_days = policy.max_age_days if "max_age_days" in policy.model_fields_set else None
+            return await store.context(backend, model, list(parse_task_files(task_md)), policy.max_tokens, max_age_days)
         except Exception:  # feedback outages are visible but do not invalidate code delivery
             self.logger.warning(
                 "Coder feedback unavailable for %s (%s/%s)", task.task_id, backend, model, exc_info=True

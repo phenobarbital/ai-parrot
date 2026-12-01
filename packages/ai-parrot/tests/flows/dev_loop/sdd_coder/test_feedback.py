@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import warnings
 from unittest.mock import AsyncMock
 
 import pytest
@@ -87,6 +88,21 @@ async def test_oversize_is_explicit_and_does_not_append(store: CoderFeedbackStor
     with pytest.raises(ValueError, match="4 KiB"):
         await store.record(feedback(defect="漢" * 600, evidence="漢" * 600, correction="漢" * 600))
     assert list(store.log.iter_events()) == []
+
+
+async def test_default_policy_dispatch_emits_no_age_deprecation(git_sandbox_feature: tuple, noop_probe: object) -> None:
+    """A dispatch under the default FeedbackConfig retrieves feedback without the max_age_days warning."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        prepared = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+    assert prepared.model  # a seat model, so the feedback store was actually queried
+    assert not [warning for warning in caught if "max_age_days" in str(warning.message)]
 
 
 async def test_native_handoff_records_then_recalls_verified_correction(

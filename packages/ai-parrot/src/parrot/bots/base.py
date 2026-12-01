@@ -213,7 +213,45 @@ class BaseBot(AbstractBot):
         question: str,
         response_text: Optional[str],
     ) -> None:
-        """Record the one completed response event owned by an invocation boundary."""
+        """Record the one completed response event owned by an invocation boundary.
+
+        Runs as a unit shielded from cancellation (issue:f36630fccd91 finding i): callers await it right after the
+        shielded turn save, so a cancel there must not leave a persisted turn without its episode. A failure inside
+        the detached unit is logged (type name only) and re-raised to a still-awaiting caller.
+
+        Args:
+            scope: The agent-memory request scope of this invocation.
+            question: The user question of this turn.
+            response_text: The persisted assistant text, or ``None``.
+        """
+        unit = asyncio.ensure_future(
+            self._complete_agent_memory_unit(scope=scope, question=question, response_text=response_text)
+        )
+
+        def _log_failure(task: "asyncio.Future[Any]") -> None:
+            if task.cancelled():
+                return
+            exc = task.exception()  # retrieving it also silences "exception was never retrieved"
+            if exc is not None:
+                self.logger.error("agent-memory completion failed: %s", type(exc).__name__)
+
+        unit.add_done_callback(_log_failure)
+        await asyncio.shield(unit)
+
+    async def _complete_agent_memory_unit(
+        self,
+        *,
+        scope: MemoryRequestScope,
+        question: str,
+        response_text: Optional[str],
+    ) -> None:
+        """Flush buffered tool events and record the completed response event (see :meth:`_complete_agent_memory`).
+
+        Args:
+            scope: The agent-memory request scope of this invocation.
+            question: The user question of this turn.
+            response_text: The persisted assistant text, or ``None``.
+        """
         await flush_tool_events()
         complete_memory = getattr(self, "complete_memory", None)
         if not callable(complete_memory):

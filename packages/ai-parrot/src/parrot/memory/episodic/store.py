@@ -335,6 +335,19 @@ class EpisodicMemoryStore:
         if isinstance(self._recall_strategy, HybridBM25Strategy):
             self._recall_strategy.invalidate(namespace.build_filter())
 
+    @property
+    def backend(self) -> AbstractEpisodeBackend:
+        """The storage backend this store coordinates (read-only)."""
+        return self._backend
+
+    async def invalidate_scope_cache(self, namespace: MemoryNamespace) -> None:
+        """Invalidate derived recall state (hybrid index, cache) for ``namespace`` after a committed mutation.
+
+        Args:
+            namespace: The scope whose derived recall state changed.
+        """
+        await self._invalidate_scope_cache(namespace)
+
     async def _invalidate_scope_cache(self, namespace: MemoryNamespace) -> None:
         """Invalidate derived recall state after a committed review mutation."""
         self._invalidate_recall_index(namespace)

@@ -5,6 +5,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from parrot.memory.episodic.backends.redis_vector import (
+    _STORE_ONCE_LUA,
     RedisVectorBackend,
     _embedding_to_bytes,
     _bytes_to_embedding,
@@ -55,6 +56,7 @@ def mock_redis() -> AsyncMock:
     """A mocked Redis async client."""
     redis = AsyncMock()
     redis.hset = AsyncMock(return_value=1)
+    redis.eval = AsyncMock(return_value=1)
     redis.hgetall = AsyncMock(return_value={})
     redis.delete = AsyncMock(return_value=1)
     redis.execute_command = AsyncMock(return_value=[0])
@@ -79,7 +81,7 @@ class TestEmbeddingRoundtrip:
         serialized = _embedding_to_bytes(original)
         restored = _bytes_to_embedding(serialized)
         assert len(restored) == len(original)
-        for a, b in zip(original, restored):
+        for a, b in zip(original, restored, strict=True):
             assert abs(a - b) < 1e-5
 
     def test_bytes_length(self) -> None:
@@ -126,14 +128,19 @@ class TestEpisodeHashSerialization:
 class TestRedisVectorBackendStore:
     """Tests for RedisVectorBackend.store()."""
 
-    async def test_store_episode_calls_hset(
+    async def test_store_is_one_atomic_eval(
         self, backend: RedisVectorBackend, sample_episode: EpisodicMemory, mock_redis: AsyncMock
     ) -> None:
-        """store() should call redis.hset with the episode key."""
+        """store() writes the whole hash in ONE write-once EVAL (FEAT-921): no HSETNX + HSET window."""
         result = await backend.store(sample_episode)
-        mock_redis.hset.assert_called_once()
-        call_kwargs = mock_redis.hset.call_args
-        assert sample_episode.episode_id in str(call_kwargs)
+        mock_redis.eval.assert_called_once()
+        script, numkeys, key, *arguments = mock_redis.eval.call_args.args
+        assert script == _STORE_ONCE_LUA
+        assert numkeys == 1
+        assert key == f"ep:{sample_episode.episode_id}"
+        fields = dict(zip(arguments[0::2], arguments[1::2], strict=True))
+        assert fields == _episode_to_hash(sample_episode)
+        mock_redis.hset.assert_not_called()
         assert result == sample_episode.episode_id
 
     async def test_store_returns_episode_id(
@@ -147,7 +154,7 @@ class TestRedisVectorBackendStore:
         self, backend: RedisVectorBackend, sample_episode: EpisodicMemory, mock_redis: AsyncMock
     ) -> None:
         """store() should not raise on Redis connection error."""
-        mock_redis.hset = AsyncMock(side_effect=ConnectionError("Redis down"))
+        mock_redis.eval = AsyncMock(side_effect=ConnectionError("Redis down"))
         result = await backend.store(sample_episode)
         # Should return episode_id without raising
         assert result == sample_episode.episode_id
@@ -301,3 +308,105 @@ class TestRedisVectorBackendCleanup:
         """cleanup() without configure() should not raise."""
         backend = RedisVectorBackend()
         await backend.cleanup()  # Should not raise
+
+
+
+class _IndexRedis:
+    """Scripted RediSearch admin replies for configure()'s create / migrate / legacy paths."""
+
+    def __init__(self, *, exists: bool, indexempty: bool, search_ver: int, rejects_indexempty: bool = False) -> None:
+        self.exists = exists
+        self.indexempty = indexempty
+        self.search_ver = search_ver
+        self.rejects_indexempty = rejects_indexempty
+        self.commands: list[tuple] = []
+
+    async def execute_command(self, *args):
+        self.commands.append(args)
+        name = args[0]
+        if name == "FT.CREATE":
+            if self.exists:
+                raise Exception("Index already exists")
+            if self.rejects_indexempty and "INDEXEMPTY" in args:
+                raise Exception("Unknown argument `INDEXEMPTY`")
+            self.exists, self.indexempty = True, "INDEXEMPTY" in args
+            return b"OK"
+        if name == "FT.INFO":
+            rows = []
+            for field in ("tenant_id", "agent_id", "model_id", "user_id", "session_id", "room_id", "crew_id"):
+                row = [b"identifier", field.encode(), b"attribute", field.encode(), b"type", b"TAG", b"SEPARATOR", b","]
+                if self.indexempty and field not in ("tenant_id", "agent_id"):
+                    row.append(b"INDEXEMPTY")
+                rows.append(row)
+            return [b"index_name", b"idx:episodes", b"attributes", rows]
+        if name == "FT.DROPINDEX":
+            self.exists = False
+            return b"OK"
+        if name == "MODULE LIST":
+            return [{b"name": b"search", b"ver": self.search_ver}]
+        if name == "FT.ALTER":
+            raise Exception("Duplicate field in schema - model_id")
+        raise AssertionError(f"unexpected command {args!r}")
+
+
+def _names(fake: _IndexRedis) -> list[str]:
+    return [command[0] for command in fake.commands]
+
+
+class TestRedisVectorBackendIndexSchema:
+    """configure()'s index creation and one-time INDEXEMPTY migration (FEAT-921, issue:ccf7419d7d6c)."""
+
+    async def test_new_index_is_created_with_indexempty(self) -> None:
+        fake = _IndexRedis(exists=False, indexempty=False, search_ver=81201)
+        backend = RedisVectorBackend(embedding_dim=2)
+        backend._redis = fake
+        await backend._create_or_migrate_index()
+        create = fake.commands[0]
+        for dimension in ("model_id", "user_id", "session_id", "room_id", "crew_id"):
+            position = create.index(dimension)
+            assert create[position + 1 : position + 3] == ("TAG", "INDEXEMPTY")
+        assert create[create.index("agent_id") + 2] != "INDEXEMPTY"
+        assert backend._indexes_empty is True
+
+    async def test_legacy_index_is_migrated_once(self) -> None:
+        fake = _IndexRedis(exists=True, indexempty=False, search_ver=21000)
+        backend = RedisVectorBackend(embedding_dim=2)
+        backend._redis = fake
+        await backend._create_or_migrate_index()
+        assert _names(fake) == ["FT.CREATE", "FT.INFO", "MODULE LIST", "FT.DROPINDEX", "FT.CREATE"]
+        assert "DD" not in fake.commands[3]  # documents are kept
+        assert backend._indexes_empty is True
+
+        fake.commands.clear()
+        again = RedisVectorBackend(embedding_dim=2)
+        again._redis = fake
+        await again._create_or_migrate_index()
+        assert _names(fake) == ["FT.CREATE", "FT.INFO"]  # no second drop
+        assert again._indexes_empty is True
+
+    async def test_legacy_index_kept_on_old_search_module(self) -> None:
+        fake = _IndexRedis(exists=True, indexempty=False, search_ver=20808)
+        backend = RedisVectorBackend(embedding_dim=2)
+        backend._redis = fake
+        await backend._create_or_migrate_index()
+        assert "FT.DROPINDEX" not in _names(fake)
+        assert backend._indexes_empty is False
+        assert await backend.count({"agent_id": "a", "user_id": None}) == 0  # fails closed, no query sent
+        assert _names(fake)[-1] == "FT.ALTER"
+
+    async def test_server_rejecting_indexempty_gets_the_legacy_schema(self) -> None:
+        fake = _IndexRedis(exists=False, indexempty=False, search_ver=20808, rejects_indexempty=True)
+        backend = RedisVectorBackend(embedding_dim=2)
+        backend._redis = fake
+        await backend._create_or_migrate_index()
+        assert _names(fake) == ["FT.CREATE", "FT.CREATE"]
+        assert "INDEXEMPTY" not in fake.commands[1]
+        assert backend._indexes_empty is False
+
+    async def test_unset_dimension_becomes_empty_tag_clause(self) -> None:
+        backend = RedisVectorBackend(embedding_dim=2)
+        backend._indexes_empty = True
+        clauses = backend._namespace_clauses({"agent_id": "a-1", "user_id": None})
+        assert clauses == ["@agent_id:{a\\-1}", '@user_id:{""}']
+        backend._indexes_empty = False
+        assert backend._namespace_clauses({"agent_id": "a-1", "user_id": None}) is None
