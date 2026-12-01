@@ -385,6 +385,12 @@ async def test_governed_fetch_preserves_ordinary_repl_bindings_and_static_guide(
     ordinary = pd.DataFrame({"public_column": [1, 2]})
     dm.add_dataframe("plain", ordinary)
     tool = PythonPandasTool(dataset_manager=dm)
+    # Construction must preserve stable aliases even when the first entry is
+    # excluded from REPL exports. A later sync would hide a constructor defect.
+    alias_map = dm._get_alias_map()
+    for namespace in (tool.df_locals, tool.locals, tool.globals):
+        assert namespace[alias_map["plain"]] is ordinary
+        assert alias_map["governed"] not in namespace
     dm.set_on_change(tool.sync_from_manager)
 
     for owner in ("a", "b"):

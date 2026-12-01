@@ -4,7 +4,7 @@ from typing import Optional, Dict, Any, List, TYPE_CHECKING
 import pandas as pd
 from parrot._imports import lazy_import
 from .abstract import AbstractTool
-from .pythonrepl import PythonREPLTool, PythonREPLArgs, brace_escape
+from .pythonrepl import PythonREPLTool, PythonREPLArgs
 from .repl_worker import NamespaceTimeoutError, WorkerBootstrapError
 
 if TYPE_CHECKING:
@@ -111,7 +111,7 @@ class PythonPandasTool(PythonREPLTool):
         self.df_locals = {}
 
         # Process DataFrames before initializing parent
-        self._process_dataframes()
+        self._process_dataframes(alias_map=dataset_manager._get_alias_map() if dataset_manager is not None else None)
 
         # Set up locals with DataFrames
         df_locals = kwargs.get("locals_dict", {})
@@ -787,14 +787,14 @@ class PythonPandasTool(PythonREPLTool):
                     print(f"=== Quick EDA for {df_key} ===")
                     print(f"Shape: {summary.get('shape')}")
                     print(f"Columns: {summary.get('columns')}")
-                    print(f"\nData Types:")
+                    print("\nData Types:")
                     for col, dtype in summary.get("dtypes", {}).items():
                         print(f"  {col}: {dtype}")
                     if "column_types" in summary:
-                        print(f"\nColumn Categories:")
+                        print("\nColumn Categories:")
                         for col, cat in summary["column_types"].items():
                             print(f"  {col}: {cat}")
-                    print(f"\nNull Counts:")
+                    print("\nNull Counts:")
                     for col, count in summary.get("null_counts", {}).items():
                         if count > 0:
                             print(f"  {col}: {count}")
@@ -811,11 +811,11 @@ class PythonPandasTool(PythonREPLTool):
             print(f"=== Quick EDA for {df_key} ===")
             print(f"Shape: {df.shape}")
             print(f"Columns: {df.columns.tolist()}")
-            print(f"\nData Types:")
+            print("\nData Types:")
             print(df.dtypes)
-            print(f"\nMissing Values:")
+            print("\nMissing Values:")
             print(df.isnull().sum())
-            print(f"\nSample Data:")
+            print("\nSample Data:")
             print(df.head())
 
             return f"EDA completed for {df_key}"
