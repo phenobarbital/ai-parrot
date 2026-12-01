@@ -1,4 +1,5 @@
 """Smoke-test the public asynchronous cursor example published in the wiki."""
+
 from pathlib import Path
 
 import pytest

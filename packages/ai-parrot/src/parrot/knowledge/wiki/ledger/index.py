@@ -105,6 +105,7 @@ def _check_claim_owner(issue_id: str, state: dict[str, Any], actor: str, force: 
         return
     raise ClaimHeldByOther(issue_id, claimed_by, actor)
 
+
 # An issue page's ``body`` column carries a machine-readable state header —
 # a single-line JSON object wrapped in an HTML comment — followed by a
 # human-readable rendering. Reading and writing always go through the same

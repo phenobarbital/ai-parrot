@@ -158,8 +158,12 @@ async def test_invalid_cursor_rebuild_converges(store: LedgerStore, tmp_path: Pa
 
 async def _service_with_partial_cursor(tmp_path: Path) -> LedgerService:
     """Open one issue in a temporary ledger, then keep only ``cursor_offset`` in ``ledger_state``."""
-    service = LedgerService.from_dir(tmp_path / ".parrot" / "ledger", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1))
-    await service.open_issue("Audit coverage", "Disposable test state.", discovered_from="test:TASK-5799", actor="agent:test")
+    service = LedgerService.from_dir(
+        tmp_path / ".parrot" / "ledger", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1)
+    )
+    await service.open_issue(
+        "Audit coverage", "Disposable test state.", discovered_from="test:TASK-5799", actor="agent:test"
+    )
     async with service.store.ledger_transaction("test.partial_cursor") as conn:
         await conn.execute("DELETE FROM ledger_state WHERE key = 'last_event_id'")
     with pytest.raises(LedgerCursorInvalid):
@@ -184,8 +188,12 @@ async def test_audit_reports_partial_cursor(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_audit_reports_valid_cursor(tmp_path: Path) -> None:
     """A synced ledger reports a valid cursor with no error and no lag."""
-    service = LedgerService.from_dir(tmp_path / ".parrot" / "ledger", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1))
-    await service.open_issue("Audit coverage", "Disposable test state.", discovered_from="test:TASK-5799", actor="agent:test")
+    service = LedgerService.from_dir(
+        tmp_path / ".parrot" / "ledger", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1)
+    )
+    await service.open_issue(
+        "Audit coverage", "Disposable test state.", discovered_from="test:TASK-5799", actor="agent:test"
+    )
 
     audit = await service.audit()
 
