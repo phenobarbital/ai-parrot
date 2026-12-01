@@ -17,7 +17,7 @@ from parrot.memory import InMemoryConversation
 from parrot.storage import ChatStorage
 from parrot.storage.backends.sqlite import ConversationSQLiteBackend
 from parrot.storage.hydration import ChatStorageHydrationSource
-from parrot.storage.turn_bus import setup_turn_persistence, shutdown_turn_persistence
+from parrot.storage.turn_bus import TurnPersistenceNotConfigured, setup_turn_persistence, shutdown_turn_persistence
 
 pytestmark = pytest.mark.skipif(
     "transport" not in inspect.signature(EventBus.__init__).parameters,
@@ -217,6 +217,49 @@ async def test_bus_start_failure_does_not_block_startup(monkeypatch, caplog, sto
         bot = _bot()
         mgr.add_bot(bot)
         assert bot.turn_publisher is None and bot.hydration_source is None
+    finally:
+        await runner.cleanup()
+
+
+async def test_unconfigured_bus_on_standard_startup_logs_one_warning(monkeypatch, caplog, storage):
+    async def _not_configured(cs, **kw):
+        raise TurnPersistenceNotConfigured("turn persistence is not configured")
+
+    monkeypatch.setattr("parrot.manager.manager.setup_turn_persistence", _not_configured)
+    caplog.set_level("WARNING")
+    app, mgr = web.Application(), _manager()
+
+    await mgr._start_turn_persistence(app, storage)
+
+    records = [record for record in caplog.records if "Turn persistence" in record.getMessage()]
+    assert len(records) == 1
+    assert records[0].levelname == "WARNING"
+    assert "Turn persistence disabled" in records[0].getMessage()
+    assert records[0].exc_info is None
+    assert "turn_persistence" not in app
+    bot = _bot()
+    mgr.add_bot(bot)
+    assert bot.turn_publisher is None and bot.hydration_source is None
+
+
+async def test_unconfigured_bus_with_explicit_opt_in_stays_error(monkeypatch, caplog, storage):
+    async def _not_configured(cs, **kw):
+        raise TurnPersistenceNotConfigured("turn persistence is not configured")
+
+    monkeypatch.setattr("parrot.manager.manager.ChatStorage", lambda: storage)
+    monkeypatch.setattr("parrot.manager.manager.setup_turn_persistence", _not_configured)
+    caplog.set_level("WARNING")
+    app, mgr = web.Application(), _manager()
+    mgr.setup_registry_only(app, turn_persistence=True)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        records = [record for record in caplog.records if "Turn persistence" in record.getMessage()]
+        assert len(records) == 1
+        assert records[0].levelname == "ERROR"
+        assert "Turn persistence not started" in records[0].getMessage()
+        assert records[0].exc_info is not None
+        assert "turn_persistence" not in app
     finally:
         await runner.cleanup()
 
