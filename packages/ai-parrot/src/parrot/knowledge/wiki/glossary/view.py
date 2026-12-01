@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -29,17 +30,31 @@ class GlossaryView:
         self._fuzzy = fuzzy
         self._refresh_seconds = refresh_seconds
         self._checked_at = 0.0
+        self._lock = threading.Lock()
         self._mtimes: tuple[int | None, ...] = ()
         self._bank: dict[str, Any] = {"schema_version": 1, "version": "", "entries": []}
         self._matcher = GlossaryMatcher(self._bank, fuzzy=fuzzy)
 
-    def _refresh(self) -> None:
-        """Reload and re-merge when any bank file changed, subject to the refresh interval."""
-        now = time.monotonic()
-        if self._checked_at and now - self._checked_at < self._refresh_seconds:
-            return
-        self._checked_at = now
+    def _is_fresh(self) -> bool:
+        """Whether the last completed check is still inside the refresh interval."""
+        return bool(self._checked_at) and time.monotonic() - self._checked_at < self._refresh_seconds
 
+    def _refresh(self) -> None:
+        """Reload and re-merge when any bank file changed, subject to the refresh interval.
+
+        The view is shared by concurrent requests that resolve in worker threads, so a caller must
+        never see the interval as checked before the banks of that check are loaded.
+        """
+        if self._is_fresh():
+            return
+        with self._lock:
+            if self._is_fresh():
+                return
+            self._reload()
+            self._checked_at = time.monotonic()
+
+    def _reload(self) -> None:
+        """Re-merge the layer banks when any bank file changed."""
         mtimes: list[int | None] = []
         for _, plane_dir in self._layers:
             try:

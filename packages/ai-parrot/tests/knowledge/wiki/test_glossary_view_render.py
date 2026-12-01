@@ -162,3 +162,33 @@ def test_view_merge_lookup_and_layers_copy(tmp_path: Path) -> None:
     copied_layers = view.layers
     copied_layers.clear()
     assert view.layers == layers
+
+
+def test_concurrent_first_resolve_waits_for_the_load(tmp_path, monkeypatch):
+    """A second thread must not match against the empty matcher while the first is still loading."""
+    import threading
+    import time
+
+    from parrot.knowledge.wiki.glossary import view as view_module
+    from parrot.knowledge.wiki.glossary.bank import write_bank
+
+    entry = {"term_id": "term:lane", "name": "Lane", "definition": "A path.", "aliases": ["lane"]}
+    write_bank(tmp_path, {"schema_version": 1, "version": "1", "entries": [entry]})
+    real_load = view_module.load_bank
+    loading = threading.Event()
+
+    def slow_load(plane_dir):
+        loading.set()
+        time.sleep(0.2)
+        return real_load(plane_dir)
+
+    monkeypatch.setattr(view_module, "load_bank", slow_load)
+    view = view_module.GlossaryView([("shared", tmp_path)])
+    results = []
+    first = threading.Thread(target=lambda: results.append(view.resolve("the lane")))
+    first.start()
+    assert loading.wait(timeout=5)
+    results.append(view.resolve("the lane"))
+    first.join(timeout=5)
+
+    assert [len(matches) for matches in results] == [1, 1]
