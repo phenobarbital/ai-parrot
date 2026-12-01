@@ -104,7 +104,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -114,8 +114,9 @@
       "parallelism_notes": "Modifies google/client.py and tests/unit/test_google_request_tools.py after TASK-5842 (same files); its invoke() loop relies on the enforced _execute_tool path TASK-5842 leaves.",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5843-google-split-invoke-tool-loop.md"
+      "completed_at": "2026-12-01T22:24:33+00:00",
+      "file": "sdd/tasks/completed/TASK-5843-google-split-invoke-tool-loop.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5844",
