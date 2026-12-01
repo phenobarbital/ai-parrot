@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-929 - Worker environment variables for SDD launch
 **Spec**: `sdd/specs/env-vars-sdd-worker-launch.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -257,4 +257,7 @@ Work only in the feature worktree and declared files. Follow `$sdd-start` for st
 
 ## Completion Note
 
-Populated by task finalization from implementation and validation evidence.
+Implemented via sequential fallback (parrot-sdd-coder MCP unavailable); closed with `parrot sdd task close`, not `finalize`.
+- Helpers added to `feature_launcher.py`; tests in `test_sdd_launch_env.py` (13 pass; `test_sdd_launch.py` + env tests: 128 pass). ruff/black clean.
+- Deviation: added module constant `_HANDOFF_FALLBACK_DIR` ("/tmp") so the fallback runtime dir is host-owned and testable.
+- Errors are name-only (approved clarification); handoff cleanup only removes dirs named `parrot-sdd-env-*`.

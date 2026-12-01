@@ -41,7 +41,7 @@
       "feature_id": "FEAT-929",
       "feature": "env-vars-sdd-worker-launch",
       "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "Creates parse_env_assignments, reserved-name policy and read/write/discard handoff helpers in feature_launcher.py plus test_sdd_launch_env.py; no prerequisites or shared external mutations.",
       "assigned_to": null,
       "started_at": "2026-12-01T18:44:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5836-worker-env-validation-handoff.md"
+      "completed_at": "2026-12-01T19:58:09+00:00",
+      "file": "sdd/tasks/completed/TASK-5836-worker-env-validation-handoff.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5837",
