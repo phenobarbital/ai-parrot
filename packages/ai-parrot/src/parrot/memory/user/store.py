@@ -6,20 +6,29 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
 import aiosqlite
+from pydantic import ValidationError
 
 from parrot.memory.agent_memory.models import ChatStorageEvidenceRef, MemoryRequestScope
 from parrot.memory.lexical import query_terms
 
 from .models import UserKnowledge, UserKnowledgeCandidate, UserKnowledgeCommand, UserMemoryReceipt
 
-_MAX_QUERY_CHARS = 2_048
+MAX_QUERY_CHARS = 2_048
+"""Longest profile or recall query, in characters, that the store accepts."""
+_MAX_QUERY_CHARS = MAX_QUERY_CHARS
 _MAX_RESULT_LIMIT = 100
 _PROFILE_KIND_ORDER = {"constraint": 0, "preference": 0, "goal": 1, "fact": 1}
+_UNKNOWN_KIND_RANK = max(_PROFILE_KIND_ORDER.values()) + 1
+_ACTIVE_VALID_SELECT = (
+    "SELECT knowledge_id, payload, searchable_text FROM user_knowledge "
+    "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
+    "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)"
+)
 _SCHEMA_VERSION = 2
 _EPISODE_REF_PREFIXES = ("episode:", "episode/v1/")
 EvidenceTenantResolver = Callable[[ChatStorageEvidenceRef], Awaitable[str | None]]
@@ -150,26 +159,7 @@ class UserMemoryStore:
             return []
 
         terms = query_terms(normalized_query)
-        async with self._lock:
-            database = await self._configure_locked()
-            now = datetime.now(timezone.utc).isoformat()
-            cursor = await database.execute(
-                "SELECT payload, searchable_text FROM user_knowledge "
-                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
-                "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)",
-                (*identity, now, now),
-            )
-            winners: list[tuple[UserKnowledge, int]] = []
-            try:
-                while rows := await cursor.fetchmany(100):
-                    for row in rows:
-                        knowledge = UserKnowledge.model_validate_json(row[0])
-                        searchable_text = str(row[1]).casefold()
-                        overlap = sum(term in searchable_text for term in terms)
-                        self._insert_profile_winner(winners, knowledge, overlap, limit)
-            finally:
-                await self._close_cursor(cursor)
-        return [knowledge for knowledge, _ in winners]
+        return await self._scan_ranked(identity, terms, limit, self._insert_profile_winner)
 
     async def recall(
         self,
@@ -201,24 +191,58 @@ class UserMemoryStore:
         if not terms:
             return await self._recall_literal(normalized_query, identity, limit)
 
+        return await self._scan_ranked(
+            identity,
+            terms,
+            limit,
+            self._insert_recall_winner,
+            order_by=" ORDER BY updated_at DESC, knowledge_id DESC",
+        )
+
+    async def _scan_ranked(
+        self,
+        identity: tuple[str, str, str],
+        terms: Sequence[str],
+        limit: int,
+        insert_winner: Callable[[list[tuple[UserKnowledge, int]], UserKnowledge, int, int], None],
+        *,
+        order_by: str = "",
+    ) -> list[UserKnowledge]:
+        """Scan every active, valid record of one identity and keep the best ``limit`` of them.
+
+        A stored row whose payload no longer validates (for example a ``kind`` this version does not
+        know) is logged and skipped, so one bad row cannot fail the whole profile or recall call.
+
+        Args:
+            identity: Trusted ``(tenant_id, agent_id, user_id)`` tuple.
+            terms: Casefolded query terms counted against each record's searchable text.
+            limit: Maximum number of winners to keep.
+            insert_winner: Bounded inserter that applies the profile or recall ordering.
+            order_by: Optional SQL ``ORDER BY`` suffix for the scan.
+
+        Returns:
+            The winning records in final delivery order.
+        """
         async with self._lock:
             database = await self._configure_locked()
             now = datetime.now(timezone.utc).isoformat()
-            cursor = await database.execute(
-                "SELECT payload, searchable_text FROM user_knowledge "
-                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
-                "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)"
-                " ORDER BY updated_at DESC, knowledge_id DESC",
-                (*identity, now, now),
-            )
+            cursor = await database.execute(f"{_ACTIVE_VALID_SELECT}{order_by}", (*identity, now, now))
             winners: list[tuple[UserKnowledge, int]] = []
             try:
                 while rows := await cursor.fetchmany(100):
-                    for row in rows:
-                        knowledge = UserKnowledge.model_validate_json(row[0])
-                        searchable_text = str(row[1]).casefold()
+                    for knowledge_id, payload, stored_text in rows:
+                        try:
+                            knowledge = UserKnowledge.model_validate_json(payload)
+                        except ValidationError as exc:
+                            self.logger.warning(
+                                "Skipping unreadable user knowledge %s: %d validation error(s)",
+                                knowledge_id,
+                                exc.error_count(),
+                            )
+                            continue
+                        searchable_text = str(stored_text).casefold()
                         overlap = sum(term in searchable_text for term in terms)
-                        self._insert_recall_winner(winners, knowledge, overlap, limit)
+                        insert_winner(winners, knowledge, overlap, limit)
             finally:
                 await self._close_cursor(cursor)
         return [knowledge for knowledge, _ in winners]
@@ -319,8 +343,9 @@ class UserMemoryStore:
     ) -> bool:
         """Return whether one record precedes another under the applicable stable order."""
         if profile:
-            candidate_group = _PROFILE_KIND_ORDER[candidate.kind]
-            current_group = _PROFILE_KIND_ORDER[current.kind]
+            # An unknown kind ranks after every known group instead of failing the whole call.
+            candidate_group = _PROFILE_KIND_ORDER.get(candidate.kind, _UNKNOWN_KIND_RANK)
+            current_group = _PROFILE_KIND_ORDER.get(current.kind, _UNKNOWN_KIND_RANK)
             if candidate_group != current_group:
                 return candidate_group < current_group
         if candidate_overlap != current_overlap:

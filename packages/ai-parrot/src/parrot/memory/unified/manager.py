@@ -26,7 +26,7 @@ from parrot.memory.episodic.visibility import recall_scopes, visible_to_scope
 from parrot.memory.unified.models import MemoryCandidate
 from parrot.memory.user.extraction import extract_user_knowledge
 from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand, UserMemoryReceipt
-from parrot.memory.user.store import _MAX_QUERY_CHARS, UserMemoryStore
+from parrot.memory.user.store import MAX_QUERY_CHARS, UserMemoryStore
 
 from .context import ContextAssembler
 from .models import MemoryConfig, MemoryContext
@@ -762,7 +762,7 @@ class UnifiedMemoryManager:
         try:
             knowledge = await self.user_memory_store.profile(
                 scope=scope,
-                query=query[:_MAX_QUERY_CHARS],
+                query=query[:MAX_QUERY_CHARS],
                 limit=self.config.user_max_records,
             )
         except Exception as exc:  # noqa: BLE001
