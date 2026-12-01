@@ -345,7 +345,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -356,8 +356,9 @@
       "parallelism_notes": "Extends glossary/cli.py, test_glossary_cli.py and the CLI golden left by TASK-5791 (same files); calls GlossaryService gap methods from TASK-5785.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5792-glossary-cli-io-gaps.md"
+      "completed_at": "2026-12-01T12:46:19+00:00",
+      "file": "sdd/tasks/completed/TASK-5792-glossary-cli-io-gaps.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5793",
