@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from anthropic.types.beta import BetaFallbackBlock
 
 from parrot.clients.anthropic import AnthropicClient
 from parrot.clients.anthropic.models import ClaudeModel
@@ -160,8 +161,8 @@ async def test_fallback_served_metadata() -> None:
     """Returned messages identify the last fallback's actual serving model."""
     response = _response(
         [
-            {"type": "fallback", "from": "claude-fable-5-2", "to": "claude-opus-5"},
-            {"type": "fallback", "from_": "claude-opus-5", "to": "claude-sonnet-5"},
+            {"type": "fallback", "from": {"model": "claude-fable-5-2"}, "to": {"model": "claude-opus-5"}},
+            {"type": "fallback", "from_": {"model": "claude-opus-5"}, "to": {"model": "claude-sonnet-5"}},
             {"type": "text", "text": "Answer"},
         ]
     )
@@ -203,3 +204,20 @@ async def test_fallback_served_metadata() -> None:
     assert stable_batches.create.await_args.kwargs == {
         "requests": [{"custom_id": "request-1", "params": {"model": "claude-fable-5-2", "messages": []}}]
     }
+
+
+def test_fallback_details_reads_real_sdk_blocks() -> None:
+    """SDK blocks nest each hop's model id, both as objects and as dumped dicts."""
+    block = BetaFallbackBlock.model_validate(
+        {
+            "type": "fallback",
+            "from": {"model": "claude-fable-5-2"},
+            "to": {"model": "claude-opus-5"},
+            "trigger": {"type": "refusal", "category": "cyber"},
+        }
+    )
+    expected = {"from": "claude-fable-5-2", "to": "claude-opus-5"}
+
+    assert AnthropicClient._fallback_details(SimpleNamespace(content=[block])) == expected
+    assert AnthropicClient._fallback_details({"content": [block.model_dump()]}) == expected
+    assert AnthropicClient._fallback_details({"content": [block.model_dump(by_alias=True)]}) == expected

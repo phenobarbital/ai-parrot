@@ -98,7 +98,7 @@ class AnthropicClient(AbstractClient):
     client_type: str = "anthropic"
     client_name: str = "claude"
     # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
-    credential_env = ('ANTHROPIC_API_KEY',)
+    credential_env = ("ANTHROPIC_API_KEY",)
 
     # FEAT-523 folder-convention attributes (read by LLMFactory). Includes
     # the PROVIDER_BACKEND keys (bedrock/anthropic-aws) so future entry-point
@@ -399,8 +399,7 @@ class AnthropicClient(AbstractClient):
         for param in self.SAMPLING_PARAMS:
             if payload.pop(param, None) is not None:
                 self.logger.debug(
-                    "AnthropicClient: dropped '%s' for %s — API version %s "
-                    "does not accept sampling params.",
+                    "AnthropicClient: dropped '%s' for %s — API version %s " "does not accept sampling params.",
                     param,
                     model,
                     self.version,
@@ -413,8 +412,7 @@ class AnthropicClient(AbstractClient):
         ):
             payload.pop("thinking", None)
             self.logger.debug(
-                "AnthropicClient: dropped thinking={type:disabled} — %s "
-                "requires the 'thinking' param omitted.",
+                "AnthropicClient: dropped thinking={type:disabled} — %s " "requires the 'thinking' param omitted.",
                 model,
             )
         elif isinstance(thinking, dict) and thinking.get("type") == "enabled" and self._rejects_thinking_budget(model):
@@ -479,7 +477,11 @@ class AnthropicClient(AbstractClient):
 
     @staticmethod
     def _fallback_details(response: Any) -> Optional[Dict[str, str]]:
-        """Read the last fallback block, accepting object ``from_`` and dict aliases."""
+        """Read the last fallback block as ``{"from": <model id>, "to": <model id>}``.
+
+        The SDK nests each hop as ``BetaFallbackInfo`` (``{"model": ...}``) and dumps
+        ``from`` as ``from_``; both objects and dumped dicts are accepted.
+        """
         content = response.get("content", []) if isinstance(response, dict) else getattr(response, "content", [])
         for block in reversed(content or []):
             block_type = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
@@ -491,7 +493,12 @@ class AnthropicClient(AbstractClient):
             else:
                 source = getattr(block, "from_", getattr(block, "from", None))
                 target = getattr(block, "to", None)
-            return {"from": source, "to": target}
+            source, target = (
+                hop.get("model") if isinstance(hop, dict) else getattr(hop, "model", hop) for hop in (source, target)
+            )
+            if not source or not target:
+                return None
+            return {"from": str(source), "to": str(target)}
         return None
 
     @staticmethod
