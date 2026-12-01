@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Dict, List, Any, Optional, Set, Union, Callable, TYPE_CHECKING
+from typing import Dict, List, Any, Mapping, Optional, Set, Union, Callable, TYPE_CHECKING
 from collections.abc import Generator
 import asyncio
 from dataclasses import dataclass, field
@@ -502,6 +502,42 @@ class ToolManager(MCPToolManagerMixin):
                 getattr(tool, "name", tool),
                 e,
             )
+
+    def _resolve_execution_tool(
+        self, tool_name: str, request_tools: Optional[Mapping[str, Any]] = None
+    ) -> Optional[Any]:
+        """Return the request-local tool first, then the persistent tool.
+
+        Never mutates ``self._tools``. An empty or ``None`` overlay falls
+        through to the persistent registry.
+        """
+        if request_tools:
+            overlay = self._validate_request_tools(request_tools)
+            tool = overlay.get(tool_name)
+            if tool is not None:
+                self._prepare_request_tool(tool)
+                return tool
+        return self._tools.get(tool_name)
+
+    @staticmethod
+    def _validate_request_tools(request_tools: Mapping[str, Any]) -> Dict[str, Any]:
+        """Copy an overlay after validating each key matches its tool name."""
+        for key, tool in request_tools.items():
+            if getattr(tool, "name", None) != key:
+                raise ValueError(
+                    f"request_tools key {key!r} does not match tool name {getattr(tool, 'name', None)!r}"
+                )
+        return dict(request_tools)
+
+    def _prepare_request_tool(self, tool: Any) -> None:
+        """Apply registration-time policy to a request-only tool without registering it."""
+        if isinstance(tool, AbstractTool):
+            if self.enable_redaction:
+                tool.enable_redaction = True
+            tool._tool_output_pipeline = self._tool_output_pipeline
+        elif isinstance(tool, ToolDefinition):
+            self._warn_if_inert_grant(tool)
+        self._apply_execution_policy(tool)
 
     async def close_executors(self) -> None:
         """Close every executor the execution policy instantiated.
@@ -1818,6 +1854,7 @@ class ToolManager(MCPToolManagerMixin):
         permission_context: Optional["PermissionContext"] = None,
         *,
         return_tool_result: bool = False,
+        request_tools: Optional[Mapping[str, Any]] = None,
     ) -> Any:
         """Execute a registered tool function.
 
@@ -1840,6 +1877,9 @@ class ToolManager(MCPToolManagerMixin):
             permission_context: Optional permission context (see
                 :meth:`_execute_tool_impl`).
             return_tool_result: Opt-in full-result mode (FEAT-536).
+            request_tools: Optional request-local tools, which take
+                precedence over persistent registrations without modifying
+                the manager registry.
 
         Returns:
             Exactly what :meth:`_execute_tool_impl` returns.
@@ -1847,7 +1887,11 @@ class ToolManager(MCPToolManagerMixin):
         observer = self._invocation_observer
         if observer is None:
             return await self._execute_tool_impl(
-                tool_name, parameters, permission_context, return_tool_result=return_tool_result
+                tool_name,
+                parameters,
+                permission_context,
+                return_tool_result=return_tool_result,
+                request_tools=request_tools,
             )
 
         # Per-dispatch, never instance state: two concurrent dispatches on
@@ -1861,6 +1905,7 @@ class ToolManager(MCPToolManagerMixin):
                 permission_context,
                 return_tool_result=return_tool_result,
                 observation=observation,
+                request_tools=request_tools,
             )
         except asyncio.CancelledError:
             raise
@@ -1880,6 +1925,7 @@ class ToolManager(MCPToolManagerMixin):
         *,
         return_tool_result: bool = False,
         observation: Optional["_Observation"] = None,
+        request_tools: Optional[Mapping[str, Any]] = None,
     ) -> Any:
         """Execute a registered tool function.
 
@@ -1916,6 +1962,8 @@ class ToolManager(MCPToolManagerMixin):
                 instance/envelope is never mutated. Uses the exact same
                 dispatch and enforcement path exactly once; never executes
                 the tool twice or bypasses the manager.
+            request_tools: Optional request-local tools that take precedence
+                over persistent registrations without mutating ``self._tools``.
 
         Returns:
             Tool execution result — a raw value/exception by default, or
@@ -1928,7 +1976,8 @@ class ToolManager(MCPToolManagerMixin):
                 dispatch exceptions and ``CancelledError``, which always
                 propagate).
         """
-        if tool_name not in self._tools:
+        resolved_tool = self._resolve_execution_tool(tool_name, request_tools)
+        if resolved_tool is None:
             return ToolResult(success=False, status="not_found", error=f"Tool '{tool_name}' not found", result=None)
         # FEAT-536 TASK-2938: only set once the AbstractTool full-result
         # branch below has actually acquired the tool instance's lock —
@@ -1936,7 +1985,7 @@ class ToolManager(MCPToolManagerMixin):
         # every exit path (return or exception) while it is held.
         full_result_lock: Optional[asyncio.Lock] = None
         try:
-            tool = self._tools[tool_name]
+            tool = resolved_tool
             tool_kind = "tool_definition" if isinstance(tool, ToolDefinition) else "abstract_tool"
 
             # === TOOL_CALL guardrail pipeline (FEAT-406) ===
