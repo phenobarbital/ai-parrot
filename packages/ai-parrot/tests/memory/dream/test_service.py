@@ -648,9 +648,11 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
             )
             assert episode.situation == f"Tool execution: {episode.related_tools[0]}"
         assert by_tool["lookup_order"].outcome == EpisodeOutcome.SUCCESS
+        assert by_tool["lookup_order"].outcome_details is None
         failed = by_tool["charge_card"]
         assert failed.outcome == EpisodeOutcome.FAILURE
-        assert "gateway timed out" in (failed.error_message or "")
+        assert failed.error_message == "TimeoutError (timeout)"
+        assert "gateway timed out" not in failed.model_dump_json()
         assert is_eligible(failed, DreamConfig())
 
         await _run_tool_turn(agent, "turn-7")

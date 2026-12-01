@@ -886,6 +886,9 @@ class EpisodicMemoryStore:
         tool_result: Any,
         user_query: str | None = None,
         episode_id: str | None = None,
+        *,
+        redact_text: bool = False,
+        error_class: str | None = None,
     ) -> EpisodicMemory:
         """Record an episode from a tool execution.
 
@@ -894,6 +897,8 @@ class EpisodicMemoryStore:
         ``status`` fields the tool set explicitly (FEAT-892 E4); a result
         that sets neither is recorded as ``PARTIAL`` with
         ``metadata["outcome_verified"] = False`` rather than as a success.
+        When redaction is requested, it keeps only the exception class and
+        classified error type from tool text.
 
         Args:
             namespace: Scoping dimensions.
@@ -902,6 +907,8 @@ class EpisodicMemoryStore:
             tool_result: The ToolResult from the tool execution.
             user_query: The original user query that triggered the tool.
             episode_id: Stable id for the episode, so a retried attempt is written once.
+            redact_text: Whether to omit the result and raw error text from the episode.
+            error_class: Exception class retained in a redacted error message.
 
         Returns:
             The stored episode.
@@ -921,18 +928,27 @@ class EpisodicMemoryStore:
         error_type = None
         error_message = None
         if error:
-            error_message = str(error)[:500]
+            raw_error = str(error)[:500]
             # Try to classify error type
-            error_lower = error_message.lower()
+            error_lower = raw_error.lower()
             for etype in _KNOWN_ERROR_TYPES:
                 if etype in error_lower:
                     error_type = etype
                     break
+            if redact_text:
+                label = error_class or "tool error"
+                error_message = f"{label} ({error_type})" if error_type else label
+            else:
+                error_message = raw_error
 
         outcome_details = None
         result_val = getattr(tool_result, "result", None)
-        if result_val is not None:
+        if result_val is not None and not redact_text:
             outcome_details = str(result_val)[:200]
+
+        metadata: dict[str, Any] = {"outcome_verified": outcome_verified}
+        if redact_text:
+            metadata["text_redacted"] = True
 
         return await self.record_episode(
             namespace=namespace,
@@ -944,7 +960,7 @@ class EpisodicMemoryStore:
             error_message=error_message,
             category=EpisodeCategory.TOOL_EXECUTION,
             related_tools=[tool_name],
-            metadata={"outcome_verified": outcome_verified},
+            metadata=metadata,
             episode_id=episode_id,
         )
 

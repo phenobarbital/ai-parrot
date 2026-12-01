@@ -350,4 +350,14 @@ from its input never reaches a reader that serves other users (issue:80222ad2ca2
 
 ## Completion Note
 
-<!-- Filled in by the implementer. -->
+Implemented as specified: `record_tool_episode` gained `redact_text` / `error_class`, the unified path passes
+them, and the docstrings, wiki gotcha and tests were updated. No review fixes.
+
+Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 290s · Tokens: n/a
+
+Verification: the brief's five test files, 136 passed; `ruff check` clean on both source files.
+
+The engine's merge-tier validation was **not green**: 1 failed (`test_user_knowledge_reaches_new_session`).
+That test fails the same way with the pre-task `store.py` / `manager.py`, so it predates this task. It is already
+filed as `issue:23138187a8dc`. A baseline tree could not be created (`.git/worktrees` is read-only in the
+sandbox).
