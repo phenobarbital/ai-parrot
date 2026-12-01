@@ -1507,7 +1507,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             The guarded ``response`` (the same instance, mutated in place).
         """
         response = await self._guard_answer(response, data_response)
-        answer_text = getattr(response, "response", None) or response.content
+        # An empty transformed explanation is authoritative; never replace it with an unjudged payload.
+        answer_text = response.response if response.response is not None else response.content
 
         await self.answer_memory.store_interaction(
             response.turn_id,

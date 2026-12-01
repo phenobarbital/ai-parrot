@@ -384,6 +384,41 @@ async def test_wrapper_flag_report_is_preserved_without_rescanning() -> None:
     assert response.response == "see the attached answer"
 
 
+async def test_empty_transformed_explanation_is_authoritative_for_persistence() -> None:
+    """An empty verdict never falls back to persisting unjudged structured code or data."""
+
+    class StructuredCodeClient(_StructuredSecretClient):
+        """Return a structured answer with code outside the text guard's scope."""
+
+        async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
+            response = await super().ask(prompt, **kwargs)
+            response.output.code = SECRET_TEXT
+            return response
+
+    class EmptyRedactor(_CountingGuardrail):
+        """Remove a secret-bearing answer entirely."""
+
+        async def check(self, content: str, ctx: GuardrailContext) -> GuardrailResult:
+            self.seen.append(content)
+            if SECRET in content:
+                return GuardrailResult(action=GuardrailAction.TRANSFORM, content="")
+            return GuardrailResult(action=GuardrailAction.PASS)
+
+    redactor = EmptyRedactor()
+    agent = _agent(StructuredCodeClient(), redactor)
+
+    response = await agent.ask("hola", user_id="u", session_id="s", return_structured=False)
+
+    assert response.response == response.output.explanation == ""
+    assert response.output.code == SECRET_TEXT
+    remembered = await agent.answer_memory.get(response.turn_id)
+    history = await agent.conversation_memory.get_history("u", "s", chatbot_id=agent.memory_key_id)
+    assert remembered["answer"] == ""
+    assert history.turns[0].assistant_response == ""
+    assert agent.turn_publisher.events[0].turn["assistant_response"] == ""
+    assert redactor.seen == [SECRET_TEXT]
+
+
 async def test_no_guardrails_leaves_the_answer_untouched():
     agent = _agent(_TextSecretClient())
     response = await agent.ask("hola", user_id="u", session_id="s", return_structured=False)
