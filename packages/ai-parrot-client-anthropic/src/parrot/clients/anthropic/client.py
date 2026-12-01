@@ -71,6 +71,7 @@ quiet_http_loggers()
 
 # FEAT-232: backend selector type alias.
 AnthropicBackend = Literal["direct", "bedrock", "aws"]
+BETA_PAYLOAD_KEYS: tuple = ("betas", "fallbacks")
 
 
 class _NormalizedObjectBox(BaseModel):
@@ -401,13 +402,32 @@ class AnthropicClient(AbstractClient):
             )
         return payload
 
-    async def _sdk_create(self, payload: dict):
-        """Sanitize then dispatch a non-streaming ``messages.create`` call."""
-        return await self.client.messages.create(**self._sanitize_payload_for_model(payload))
+    def _messages_resource(self, payload: dict) -> Any:
+        """Select a Messages resource and remove unsupported beta-only keys."""
+        beta_keys = [key for key in BETA_PAYLOAD_KEYS if payload.get(key)]
+        beta = getattr(self.client, "beta", None)
+        if beta_keys and beta is not None:
+            return beta.messages
 
-    def _sdk_stream(self, payload: dict):
-        """Sanitize then return a streaming ``messages.stream`` context manager."""
-        return self.client.messages.stream(**self._sanitize_payload_for_model(payload))
+        dropped_keys = [key for key in BETA_PAYLOAD_KEYS if key in payload]
+        for key in dropped_keys:
+            payload.pop(key)
+        if dropped_keys:
+            self.logger.warning(
+                "AnthropicClient: dropped beta-only payload keys without a beta SDK namespace: %s",
+                ", ".join(dropped_keys),
+            )
+        return self.client.messages
+
+    async def _sdk_create(self, payload: dict) -> Any:
+        """Sanitize and dispatch a non-streaming Messages request."""
+        payload = self._sanitize_payload_for_model(payload)
+        return await self._messages_resource(payload).create(**payload)
+
+    def _sdk_stream(self, payload: dict) -> Any:
+        """Sanitize and return the selected SDK streaming context manager."""
+        payload = self._sanitize_payload_for_model(payload)
+        return self._messages_resource(payload).stream(**payload)
 
     # ── FEAT-181: Prompt Caching ───────────────────────────────────────────
 
@@ -1256,15 +1276,26 @@ class AnthropicClient(AbstractClient):
                 {
                     "custom_id": req.custom_id,
                     "params": self._sanitize_payload_for_model(
-                        {**req.params, **({"betas": ["context-1m-2025-08-07"]} if context_1m else {})}
+                        {key: value for key, value in req.params.items() if key not in BETA_PAYLOAD_KEYS}
                     ),
                 }
                 for req in requests
             ]
         }
 
-        # Create batch using SDK
-        batch = await self.client.messages.batches.create(**batch_payload)
+        # Create batch using the beta envelope for the 1M context feature.
+        beta = getattr(self.client, "beta", None)
+        if context_1m and beta is not None:
+            batch = await beta.messages.batches.create(
+                betas=["context-1m-2025-08-07"],
+                **batch_payload,
+            )
+        else:
+            if context_1m:
+                self.logger.warning(
+                    "AnthropicClient: context_1m requires a beta SDK namespace; using stable batches without beta flags."
+                )
+            batch = await self.client.messages.batches.create(**batch_payload)
         batch_id = batch.id
 
         # Poll for completion
