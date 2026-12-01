@@ -49,6 +49,11 @@ class EpisodicEmbeddingConfig(BaseModel):
 @lru_cache(maxsize=1)
 def _worker_model(config: EpisodicEmbeddingConfig) -> Any:
     """Load exactly one model inside the spawned inference worker."""
+    # Standalone maintenance does not necessarily import the application configuration
+    # before spawning. Establish its cache before Hugging Face freezes environment paths.
+    from parrot.conf import HUGGINGFACE_EMBEDDING_CACHE_DIR
+
+    os.environ.setdefault("HF_HOME", str(HUGGINGFACE_EMBEDDING_CACHE_DIR))
     torch = lazy_import("torch", package_name="torch", extra="embeddings")
     torch.set_num_threads(config.cpu_threads)
     sentence_transformers = lazy_import(

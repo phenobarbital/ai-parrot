@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -253,6 +254,39 @@ def test_embedding_config_preserves_default_and_validates_settings() -> None:
     assert EpisodicEmbeddingConfig().identity != EpisodicEmbeddingConfig(revision="pinned").identity
     with pytest.raises(ValueError):
         EpisodicEmbeddingConfig(cpu_threads=0)
+
+
+@pytest.mark.parametrize("explicit_cache", [None, "/explicit-hf-cache"])
+def test_worker_uses_application_cache_before_loading_libraries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, explicit_cache: str | None
+) -> None:
+    """Standalone backfill and app workers resolve the same cache, honoring an explicit HF_HOME."""
+    import os
+
+    from parrot import conf
+    from parrot.memory.episodic import local_embedding
+
+    monkeypatch.setattr(conf, "HUGGINGFACE_EMBEDDING_CACHE_DIR", tmp_path)
+    monkeypatch.delenv("HF_HOME", raising=False)
+    if explicit_cache is not None:
+        monkeypatch.setenv("HF_HOME", explicit_cache)
+    expected_cache = explicit_cache or str(tmp_path)
+    model = SimpleNamespace(get_sentence_embedding_dimension=lambda: 384)
+
+    def fake_import(name: str, **kwargs: Any) -> Any:
+        """Verify cache initialization precedes both torch and sentence-transformers imports."""
+        assert os.environ["HF_HOME"] == expected_cache
+        if name == "torch":
+            return SimpleNamespace(set_num_threads=lambda count: None)
+        assert name == "sentence_transformers"
+        return SimpleNamespace(SentenceTransformer=lambda *args, **kwargs: model)
+
+    monkeypatch.setattr(local_embedding, "lazy_import", fake_import)
+    local_embedding._worker_model.cache_clear()
+    try:
+        assert local_embedding._worker_model(EpisodicEmbeddingConfig()) is model
+    finally:
+        local_embedding._worker_model.cache_clear()
 
 
 @pytest.mark.asyncio

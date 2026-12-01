@@ -32,6 +32,9 @@ the weights. Model initialization failures propagate during configuration. After
 query-inference failure logs a warning and falls back to lexical retrieval. Setting the configuration
 to `None` or removing it restores lexical mode.
 
+Standalone maintenance and application workers both initialize the Hugging Face cache from
+`HUGGINGFACE_EMBEDDING_CACHE_DIR` before loading model libraries; an explicit `HF_HOME` takes precedence.
+
 Other supported settings: `model_name`, `revision`, `dimension`, `device`, `batch_size`, `cpu_threads`.
 Pin `revision` when selecting a different model and set its matching dimension. Changing the model or
 revision requires backfilling its vectors. The stored vector-space identity prevents comparison against
