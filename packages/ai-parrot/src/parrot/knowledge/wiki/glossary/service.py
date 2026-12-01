@@ -1,0 +1,231 @@
+"""GlossaryService — the only writer of a glossary plane (FEAT-917)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from pathlib import Path
+
+from parrot.knowledge.wiki.glossary.bank import load_bank, write_bank
+from parrot.knowledge.wiki.glossary.locations import DB_NAME
+from parrot.knowledge.wiki.glossary.matcher import normalize_text
+from parrot.knowledge.wiki.glossary.models import (
+    ATTR_SOURCE_FILE,
+    REL_DEFINES,
+    REL_RELATED,
+    TERM_CATEGORY,
+    AliasBank,
+    BankEntry,
+    GlossaryLayer,
+    GlossaryTerm,
+    TermStatus,
+    page_to_term,
+    term_id_for,
+    term_to_page,
+)
+from parrot.knowledge.wiki.project import find_shared_root, load_effective_config, sqlite_policy_from_config
+from parrot.knowledge.wiki.store import SQLitePragmaPolicy
+from parrot.knowledge.wiki.glossary.store import GlossaryStore
+
+VERSION_META_KEY = "glossary_version"
+_LIST_LIMIT = 100_000
+
+
+class GlossaryService:
+    """Add, read, list, deprecate and remove terms of one plane."""
+
+    def __init__(
+        self,
+        store: GlossaryStore,
+        plane_dir: Path,
+        *,
+        layer: GlossaryLayer = "repo",
+        source_dir: Path | None = None,
+    ) -> None:
+        """Initialize a glossary service with an already configured store."""
+        self._store = store
+        self.plane_dir = plane_dir
+        self.layer = layer
+        self.source_dir = source_dir
+        self.logger = logging.getLogger(__name__)
+
+    @classmethod
+    def from_root(cls, root: Path | None = None) -> "GlossaryService":
+        """Open the repository glossary plane at the effective shared project root."""
+        shared_root = find_shared_root(root) or (root or Path.cwd()).resolve()
+        config = load_effective_config(shared_root).config
+        plane_dir = config.glossary_path(shared_root)
+        plane_dir.mkdir(parents=True, exist_ok=True)
+        store = GlossaryStore(
+            plane_dir / DB_NAME,
+            wiki_name="glossary",
+            sqlite_policy=sqlite_policy_from_config(config),
+        )
+        return cls(store, plane_dir, source_dir=shared_root / config.glossary_source)
+
+    @classmethod
+    def from_dir(
+        cls,
+        plane_dir: Path,
+        *,
+        layer: GlossaryLayer = "repo",
+        read_only: bool = True,
+    ) -> "GlossaryService":
+        """Open a plane at an explicit directory, creating it only when writable."""
+        db_path = plane_dir / DB_NAME
+        if not read_only:
+            plane_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            store = GlossaryStore(db_path, wiki_name="glossary", read_only=read_only)
+        except FileNotFoundError:
+            # Keep read-only discovery non-creating. The returned service can
+            # still expose its path and fails with FileNotFoundError on reads.
+            store = object.__new__(GlossaryStore)
+            store._db_path = db_path
+            store._read_only = True
+            store._legacy_fts = {}
+            store._wiki_name = "glossary"
+            store._warned_read_only = False
+            store._init_lock = asyncio.Lock()
+            store.logger = logging.getLogger(__name__)
+            store._policy = SQLitePragmaPolicy()
+            store._persistent_writer = False
+            store._migrated = asyncio.Event()
+            store._writer_conn = None
+        return cls(store, plane_dir, layer=layer)
+
+    @property
+    def store(self) -> GlossaryStore:
+        """Return the backing glossary store."""
+        return self._store
+
+    async def version(self) -> str:
+        """Return the current version stamp, or an empty string for a new plane."""
+        return await self._store.get_meta(VERSION_META_KEY) or ""
+
+    async def add_term(
+        self,
+        term: GlossaryTerm,
+        *,
+        asserted_by: str | None = None,
+        source_file: str | None = None,
+    ) -> str:
+        """Upsert a term page, attrs and edges, then rebuild the compiled bank."""
+        term_id = term_id_for(term.name, term.sense)
+        for existing in await self.list_terms():
+            existing_id = term_id_for(existing.name, existing.sense)
+            if existing_id == term_id or normalize_text(existing.name) != normalize_text(term.name):
+                continue
+            if existing.sense is None or term.sense is None:
+                raise ValueError(f"name collision with {existing_id}; give both senses a `sense`")
+
+        extra_attrs = {ATTR_SOURCE_FILE: source_file} if source_file else None
+        page = term_to_page(term, asserted_by=asserted_by, extra_attrs=extra_attrs)
+        edges = [
+            (term_id, related_id, REL_RELATED, "asserted") for related_id in term.related
+        ] + [(term_id, target, REL_DEFINES, "asserted") for target in term.defines]
+        await self._store.write_term(page, edges)
+        await self._bump()
+        return term_id
+
+    async def get_term(self, ref: str) -> GlossaryTerm | None:
+        """Resolve a term id, canonical name, or alias through the compiled bank."""
+        page = await self._store.get_page(ref)
+        if page is not None and page.get("category") == TERM_CATEGORY:
+            return page_to_term(page, await self._store.get_attrs(page["concept_id"]))
+
+        bank = load_bank(self.plane_dir)
+        if bank is None:
+            return None
+        normalized_ref = normalize_text(ref)
+        for entry in bank.get("entries", []):
+            if not isinstance(entry, dict):
+                continue
+            case_sensitive = bool(entry.get("case_sensitive", False))
+            candidate = ref.strip() if case_sensitive else normalized_ref
+            aliases = entry.get("aliases", [])
+            if not isinstance(aliases, list) or candidate not in aliases:
+                continue
+            term_id = entry.get("term_id")
+            if not isinstance(term_id, str):
+                continue
+            page = await self._store.get_page(term_id)
+            if page is not None and page.get("category") == TERM_CATEGORY:
+                return page_to_term(page, await self._store.get_attrs(term_id))
+        return None
+
+    async def list_terms(self, *, status: TermStatus | None = None) -> list[GlossaryTerm]:
+        """List glossary terms, optionally filtered by status."""
+        pages = await self._store.list_pages(category=TERM_CATEGORY, limit=_LIST_LIMIT)
+        terms: list[GlossaryTerm] = []
+        for page in pages:
+            full_page = await self._store.get_page(page["concept_id"]) or page
+            term = page_to_term(full_page, await self._store.get_attrs(page["concept_id"]))
+            if status is None or term.status == status:
+                terms.append(term)
+        return terms
+
+    async def list_term_sources(self) -> dict[str, str]:
+        """Return source-file attributes keyed by term id."""
+        pages = await self._store.list_pages(category=TERM_CATEGORY, limit=_LIST_LIMIT)
+        sources: dict[str, str] = {}
+        for page in pages:
+            source_file = (await self._store.get_attrs(page["concept_id"])).get(ATTR_SOURCE_FILE)
+            if source_file:
+                sources[page["concept_id"]] = source_file
+        return sources
+
+    async def remove_term(self, term_id: str) -> bool:
+        """Remove a term page and all of its edges, rebuilding the bank if removed."""
+        deleted = await self._store.delete_page(term_id)
+        if deleted:
+            await self._bump()
+        return deleted
+
+    async def deprecate_term(self, term_id: str, *, replaced_by: str | None = None) -> bool:
+        """Mark a term deprecated while preserving its source-file attribute."""
+        term = await self.get_term(term_id)
+        if term is None:
+            return False
+        source_file = (await self._store.get_attrs(term_id)).get(ATTR_SOURCE_FILE)
+        deprecated = term.model_copy(update={"status": "deprecated", "replaced_by": replaced_by})
+        await self.add_term(deprecated, source_file=source_file)
+        return True
+
+    async def compile_bank(self) -> AliasBank:
+        """Build a deterministic alias bank from active and deprecated terms."""
+        entries: list[BankEntry] = []
+        for term in await self.list_terms():
+            aliases: list[str] = []
+            seen: set[str] = set()
+            values = [term.name, *term.aliases]
+            for value in values:
+                alias = value.strip() if term.case_sensitive else normalize_text(value)
+                if alias and alias not in seen:
+                    seen.add(alias)
+                    aliases.append(alias)
+            entries.append(
+                BankEntry(
+                    term_id=term_id_for(term.name, term.sense),
+                    name=term.name,
+                    definition=term.definition,
+                    aliases=aliases,
+                    case_sensitive=term.case_sensitive,
+                    status=term.status,
+                    replaced_by=term.replaced_by,
+                    related=list(term.related),
+                    layer=self.layer,
+                )
+            )
+        entries.sort(key=lambda entry: entry.term_id)
+        return AliasBank(version=await self.version(), entries=entries)
+
+    async def rebuild_bank(self) -> Path:
+        """Recompile and atomically rewrite bank.json, returning its path."""
+        bank = await self.compile_bank()
+        return write_bank(self.plane_dir, bank.model_dump(mode="json"))
+
+    async def _bump(self) -> None:
+        await self._store.set_meta(VERSION_META_KEY, str(time.time_ns()))
+        await self.rebuild_bank()
