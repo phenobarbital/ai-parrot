@@ -58,7 +58,7 @@ from ...models import (
     ObjectDetectionResult,
 )
 from ...models.responses import InvokeResult
-from ...exceptions import InvokeError
+from ...exceptions import InvokeError, ResponseRefusedError
 from .models import ClaudeModel
 from ...models.outputs import SentimentAnalysis, ProductReview
 from ...utils.http_logging import quiet_http_loggers
@@ -72,6 +72,7 @@ quiet_http_loggers()
 # FEAT-232: backend selector type alias.
 AnthropicBackend = Literal["direct", "bedrock", "aws"]
 BETA_PAYLOAD_KEYS: tuple = ("betas", "fallbacks")
+REFUSAL_STOP_REASON: str = "refusal"
 
 
 class _NormalizedObjectBox(BaseModel):
@@ -428,6 +429,48 @@ class AnthropicClient(AbstractClient):
         """Sanitize and return the selected SDK streaming context manager."""
         payload = self._sanitize_payload_for_model(payload)
         return self._messages_resource(payload).stream(**payload)
+
+    @staticmethod
+    def _refusal_details(response: Any) -> Optional[Dict[str, Optional[str]]]:
+        """Return refusal details for an SDK response object or response dictionary."""
+        if isinstance(response, dict):
+            stop_reason = response.get("stop_reason")
+            stop_details = response.get("stop_details")
+        else:
+            stop_reason = getattr(response, "stop_reason", None)
+            stop_details = getattr(response, "stop_details", None)
+
+        if stop_reason != REFUSAL_STOP_REASON:
+            return None
+
+        if isinstance(stop_details, dict):
+            category = stop_details.get("category")
+            explanation = stop_details.get("explanation")
+        else:
+            category = getattr(stop_details, "category", None)
+            explanation = getattr(stop_details, "explanation", None)
+
+        return {"category": category, "explanation": explanation}
+
+    def _raise_if_refused(self, response: Any, *, model: Optional[str] = None) -> None:
+        """Raise a typed error before a refused response reaches a structured parser."""
+        details = self._refusal_details(response)
+        if details is None:
+            return
+
+        if model is None:
+            if isinstance(response, dict):
+                model = response.get("model")
+            else:
+                model = getattr(response, "model", None)
+
+        model_part = f" from model {model!r}" if model else ""
+        raise ResponseRefusedError(
+            f"Response{model_part} was refused by the provider before structured output could be parsed.",
+            category=details["category"],
+            explanation=details["explanation"],
+            model=model,
+        )
 
     # ── FEAT-181: Prompt Caching ───────────────────────────────────────────
 
@@ -788,6 +831,7 @@ class AnthropicClient(AbstractClient):
             )
             try:
                 # Known-truncated output must not reach a custom parser either.
+                self._raise_if_refused(result, model=payload["model"])
                 self._raise_if_truncated(result.get("stop_reason"))
                 if output_config.custom_parser:
                     final_output = await output_config.custom_parser(text_content)
@@ -815,6 +859,15 @@ class AnthropicClient(AbstractClient):
             structured_output=final_output,
             tool_calls=all_tool_calls,
         )
+
+        refusal_details = self._refusal_details(result)
+        if refusal_details is not None:
+            ai_message.metadata["refusal"] = refusal_details
+            self.logger.warning(
+                "AnthropicClient: response refused by model %s (category=%s)",
+                ai_message.model,
+                refusal_details["category"],
+            )
 
         # FEAT-397: replace the last-round-only usage with the accumulated
         # multi-round total. For single-round calls (no tool use), the
@@ -1150,6 +1203,8 @@ class AnthropicClient(AbstractClient):
                             # Not a tool-use stop — done streaming.
                             if stop_reason == "max_tokens":
                                 max_tokens_reached = True
+                            elif stop_reason == REFUSAL_STOP_REASON:
+                                max_tokens_reached = False
                             break
 
                 except Exception as e:
@@ -1231,6 +1286,14 @@ class AnthropicClient(AbstractClient):
                 turn_id=turn_id,
                 tool_calls=all_tool_calls,
             )
+            refusal_details = self._refusal_details(final_message)
+            if refusal_details is not None:
+                ai_message.metadata["refusal"] = refusal_details
+                self.logger.warning(
+                    "AnthropicClient: response refused by model %s (category=%s)",
+                    ai_message.model,
+                    refusal_details["category"],
+                )
         else:
             ai_message = AIMessage(
                 input=original_prompt,
@@ -2121,6 +2184,7 @@ Provide your final answer with:
                 raise RuntimeError("AnthropicClient not initialised. Use async context manager.")
 
             response = await self._sdk_create(kwargs)
+            self._raise_if_refused(response, model=resolved_model)
 
             # Extract text from response content blocks
             raw_text = ""
