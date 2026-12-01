@@ -7,15 +7,15 @@ import pytest
 
 from parrot.memory.agent_memory.models import ChatStorageEvidenceRef, MemoryRequestScope
 from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeCommand
-from parrot.memory.user.store import UserMemoryStore
+from parrot.memory.user.store import ForgetPrincipal, UserMemoryStore
 
 
-def _scope(*, tenant_id: str = "tenant-1") -> MemoryRequestScope:
+def _scope(*, tenant_id: str = "tenant-1", user_id: str = "user-1") -> MemoryRequestScope:
     """Build one trusted runtime identity."""
     return MemoryRequestScope(
         tenant_id=tenant_id,
         agent_id="agent-1",
-        user_id="user-1",
+        user_id=user_id,
         session_id="session-1",
         turn_id="turn-1",
         identity_provenance="runtime_derived",
@@ -159,10 +159,88 @@ async def test_derivative_retry_survives_restart(tmp_path: Path) -> None:
     await reopened.configure()
     await reopened.close()
     rows = await _table_rows(path, "user_derivative_forgets")
-    assert {(row[0], row[1], row[2]) for row in rows} == {
-        ("tenant-1", "episode-1", "forget-1"),
-        ("tenant-1", "episode-2", "forget-1"),
+    assert {row[:5] for row in rows} == {
+        ("tenant-1", "agent-1", "user-1", "episode-1", "forget-1"),
+        ("tenant-1", "agent-1", "user-1", "episode-2", "forget-1"),
     }
+
+
+@pytest.mark.asyncio
+async def test_derivative_queue_is_keyed_by_the_forgetting_principal(tmp_path: Path) -> None:
+    """Two users citing one episode under one forget event id each queue their own entry (issue:88963719257b).
+
+    The second citation does not overwrite the first's event id, each user reads only their own entries, and
+    clearing one user's entries leaves the other's queued.
+    """
+    store = UserMemoryStore(tmp_path / "memory.sqlite3")
+    first, second = ForgetPrincipal("tenant-1", "agent-1", "user-1"), ForgetPrincipal("tenant-1", "agent-1", "user-2")
+    for principal, refs, forget_id in (
+        (first, ("episode:shared-episode",), "shared-forget"),
+        (second, ("episode:shared-episode", "episode:own-episode"), "shared-forget"),
+    ):
+        scope = _scope(user_id=principal.user_id)
+        fact = await store.upsert(_upsert("upsert-1", _candidate(evidence_refs=refs)), scope=scope)
+        assert fact.knowledge_id is not None
+        assert fact.revision is not None
+        forgotten = await store.forget(_forget(forget_id, fact.knowledge_id, fact.revision), scope=scope)
+        assert forgotten.status == "applied"
+
+    assert await store.derivative_forgets(first) == ("shared-episode",)
+    assert set(await store.derivative_forgets(second)) == {"shared-episode", "own-episode"}
+    assert await store.derivative_forgets(ForgetPrincipal("tenant-1", "agent-2", "user-1")) == ()
+
+    assert await store.complete_derivative_forgets(second, ["shared-episode", "own-episode"]) == 2
+    assert await store.derivative_forgets(second) == ()
+    assert await store.derivative_forgets(first) == ("shared-episode",)
+    with pytest.raises(ValueError):
+        await store.derivative_forgets(first, limit=0)
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_schema2_queue_keeps_only_entries_with_a_provable_principal(tmp_path: Path) -> None:
+    """Opening a schema-2 database gives each queue entry the principal of its forget, or drops it.
+
+    An entry whose event id names exactly one principal's applied forget moves to that principal. An entry
+    whose event id two principals used, or that no recorded forget names, is dropped. Reopening is a no-op.
+    """
+    path = tmp_path / "memory.sqlite3"
+    store = UserMemoryStore(path)
+    for user_id, forget_id in (("user-1", "forget-own"), ("user-2", "forget-reused"), ("user-3", "forget-reused")):
+        scope = _scope(user_id=user_id)
+        fact = await store.upsert(_upsert("upsert-1", _candidate(evidence_refs=("message:turn-1",))), scope=scope)
+        assert fact.knowledge_id is not None
+        assert fact.revision is not None
+        await store.forget(_forget(forget_id, fact.knowledge_id, fact.revision), scope=scope)
+    await store.close()
+    async with aiosqlite.connect(path) as database:
+        await database.executescript("""
+            DROP TABLE user_derivative_forgets;
+            CREATE TABLE user_derivative_forgets (
+                tenant_id TEXT NOT NULL,
+                source_episode_id TEXT NOT NULL,
+                forget_event_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, source_episode_id)
+            );
+            INSERT INTO user_derivative_forgets VALUES
+                ('tenant-1', 'episode-own', 'forget-own', '2026-11-20T00:00:00+00:00'),
+                ('tenant-1', 'episode-reused', 'forget-reused', '2026-11-20T00:00:00+00:00'),
+                ('tenant-1', 'episode-orphan', 'forget-missing', '2026-11-20T00:00:00+00:00');
+            UPDATE user_memory_schema SET version = 2 WHERE component = 'user_knowledge';
+            """)
+        await database.commit()
+
+    expected = [("tenant-1", "agent-1", "user-1", "episode-own", "forget-own")]
+    for _ in range(2):
+        reopened = UserMemoryStore(path)
+        await reopened.configure()
+        assert await reopened.derivative_forgets(ForgetPrincipal("tenant-1", "agent-1", "user-1")) == ("episode-own",)
+        for user_id in ("user-2", "user-3"):
+            assert await reopened.derivative_forgets(ForgetPrincipal("tenant-1", "agent-1", user_id)) == ()
+        await reopened.close()
+        assert [row[:5] for row in await _table_rows(path, "user_derivative_forgets")] == expected
+        assert await _table_rows(path, "user_memory_schema") == [("user_knowledge", 3)]
 
 
 @pytest.mark.asyncio

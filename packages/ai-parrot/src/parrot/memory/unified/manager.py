@@ -31,7 +31,7 @@ from parrot.memory.episodic.visibility import recall_scopes, visible_to_scope
 from parrot.memory.unified.models import MemoryCandidate
 from parrot.memory.user.extraction import extract_user_knowledge
 from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand, UserMemoryReceipt
-from parrot.memory.user.store import MAX_QUERY_CHARS, UserMemoryStore
+from parrot.memory.user.store import MAX_QUERY_CHARS, ForgetPrincipal, UserMemoryStore
 from parrot.tools.abstract import ToolResult
 
 from .context import ContextAssembler
@@ -471,14 +471,15 @@ class UnifiedMemoryManager:
     ) -> UserMemoryReceipt:
         """Forget one user fact and hand the brain knowledge derived from it to the brain (FEAT-889 R7).
 
-        The forget commits first. The source episodes it queued — the fact's ``episode:`` evidence and
-        the response episode of each ``event:`` evidence — are then read back, limited to the requesting
-        user's own episodes, and marked ``forgotten``: they are never consolidated again, and the agent's
-        own brain deletes the pages they were consolidated into on its next drain
-        (:meth:`BrainService.drain_forgotten`), under its scheduler lease. The queue entries of those
-        episodes are cleared only once they are marked, so a failure leaves them for a retry of the same
-        forget, and never undoes or fails the committed forget. Entries of episodes that are not the
-        requester's are left alone: another user may have queued them under the same event id.
+        The forget commits first, queuing its source episodes — the fact's ``episode:`` evidence and the
+        response episode of each ``event:`` evidence — under the requesting principal. Every entry that
+        principal has queued, this forget's and any an earlier hand-off left behind, is then handed over
+        (:meth:`_forget_source_episodes`): the principal's own episodes are marked ``forgotten``, so they
+        are never consolidated again, and the agent's own brain deletes the pages they were consolidated
+        into on its next drain (:meth:`BrainService.drain_forgotten`), under its scheduler lease. A failure
+        there leaves the entries queued for the principal's next forget, and never undoes or fails the
+        committed forget. Entries are keyed by the
+        principal that queued them, so another user's forget never reaches them.
 
         Args:
             command: Revision-checked forget command.
@@ -493,34 +494,56 @@ class UnifiedMemoryManager:
         if self.user_memory_store is None:
             raise ValueError("user memory is not explicitly enabled")
         receipt = await self.user_memory_store.forget(command, scope=scope)
-        if receipt.status in {"applied", "duplicate"}:
-            await self._forget_source_episodes(command.event_id, scope)
+        if receipt.status in {"applied", "duplicate"} and scope.user_id is not None:
+            await self._forget_source_episodes(ForgetPrincipal(scope.tenant_id, scope.agent_id, scope.user_id))
         return receipt
 
-    async def _forget_source_episodes(self, forget_event_id: str, scope: MemoryRequestScope) -> None:
-        """Mark the requester's own episodes a committed forget queued as ``forgotten``.
+    async def _forget_source_episodes(self, principal: ForgetPrincipal) -> int:
+        """Mark the episodes this principal's committed forgets queued as ``forgotten``. Never raises.
+
+        An entry is honoured only when its episode is the principal's own (same tenant, agent and user).
+        Any other entry — another user's episode cited as evidence, or an episode that does not exist —
+        can never be honoured, since no other principal ever reads it, and is dropped. Entries are
+        cleared only after their episodes are marked, so a failure leaves them queued.
 
         Args:
-            forget_event_id: Retry-stable identity of the committed forget.
-            scope: Trusted principal of the request; only this user's episodes are honoured.
+            principal: Principal whose queue is handed over.
+
+        Returns:
+            Number of episodes marked ``forgotten``.
         """
-        if self.episodic is None or self.user_memory_store is None or scope.user_id is None:
-            return
+        if self.episodic is None or self.user_memory_store is None:
+            return 0
+        marked = 0
+        dropped = 0
         try:
-            queued = await self.user_memory_store.derivative_forgets(scope.tenant_id, forget_event_id)
-            if not queued:
-                return
-            owned = await self.episodic.get_episodes(
-                queued,
-                {"tenant_id": scope.tenant_id, "agent_id": scope.agent_id, "user_id": scope.user_id},
-            )
-            owned_ids = [episode.episode_id for episode in owned]
-            await self.episodic.mark_forgotten(owned_ids)
-            await self.user_memory_store.complete_derivative_forgets(scope.tenant_id, owned_ids)
+            while True:
+                queued = await self.user_memory_store.derivative_forgets(principal)
+                if not queued:
+                    break
+                owned = await self.episodic.get_episodes(
+                    queued,
+                    {"tenant_id": principal.tenant_id, "agent_id": principal.agent_id, "user_id": principal.user_id},
+                )
+                owned_ids = [episode.episode_id for episode in owned]
+                await self.episodic.mark_forgotten(owned_ids)
+                removed = await self.user_memory_store.complete_derivative_forgets(principal, queued)
+                marked += len(owned_ids)
+                dropped += len(queued) - len(owned_ids)
+                if removed == 0:
+                    break
         except Exception as exc:  # noqa: BLE001 - the forget is committed; the queue keeps the work
-            self.logger.warning("forgotten source episodes were not marked: %s", type(exc).__name__)
-            return
-        self.logger.info("forget marked %d source episode(s) for tenant %s", len(owned_ids), scope.tenant_id)
+            self.logger.warning(
+                "forgotten source episodes were not marked for tenant %s: %s", principal.tenant_id, type(exc).__name__
+            )
+        if marked or dropped:
+            self.logger.info(
+                "forget marked %d source episode(s) and dropped %d foreign or unknown one(s) for tenant %s",
+                marked,
+                dropped,
+                principal.tenant_id,
+            )
+        return marked
 
     @staticmethod
     def _delivered_memory_ref(

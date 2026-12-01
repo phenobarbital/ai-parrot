@@ -153,13 +153,24 @@ deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 
 A user's forget reaches the brain without calling it directly. `AgentMemoryToolkit.memory_forget`
 (and `wikitoolkit memory forget`) goes through `UnifiedMemoryManager.forget_user_knowledge`, which
-commits the forget, then:
+commits the forget. The forget queues its source episodes — each `episode:<id>` evidence of the
+forgotten fact and of the forget command, and the response episode of each `event:<id>` evidence (the
+turn an extracted fact came from) — in `user_derivative_forgets`, keyed by the forgetting principal
+(tenant, agent, user) and the episode. The manager then hands over every entry that principal has
+queued, whichever forget queued it:
 
-1. reads back the source episodes that forget queued — each `episode:<id>` evidence of the forgotten
-   fact and of the forget command, and the response episode of each `event:<id>` evidence (the turn
-   an extracted fact came from) — keeping only the requesting user's own episodes;
+1. keeps only the principal's own episodes;
 2. marks them `forgotten`: they are never consolidated again;
-3. clears their queue entries. Entries of episodes that are not the requester's are left alone.
+3. clears the entries. An entry whose episode is another user's, or does not exist, is dropped
+   unmarked: no other principal ever reads it, so it can never apply.
+
+Only the principal that queued an entry reads it, so a user who cites another user's episode never
+gets it marked, whatever forget event id either of them uses. A hand-off that fails leaves the
+entries queued, and the principal's next forget finishes them.
+
+User-memory schema 3 brought this keying. Opening a schema-2 database moves each queued entry to the
+one principal that recorded an applied forget under its event id. An entry whose event id names
+several principals, or none, is dropped with a WARNING.
 
 The agent's own brain then removes what those episodes were consolidated into.
 `BrainService.drain_forgotten()` runs in the process holding the scheduler lease, under the cycle lock,
@@ -171,8 +182,8 @@ so one failing scope never holds up another. So:
 
 - a derived page stays readable until the next drain, a few minutes, and only while the agent runs;
 - the brain's own root is used, wherever it lives;
-- a failure on either side never undoes the committed forget: the queue (forget side) or the
-  episode flags (brain side) keep the work for a retry.
+- a failure on either side never undoes the committed forget: the queue (forget side, retried on the
+  principal's next forget) or the episode flags (brain side) keep the work for a retry.
 
 Listing forgotten episodes needs the SQLite episode backend, the one `create_memory_manager` builds;
 another backend logs one WARNING and its derived pages are not removed.

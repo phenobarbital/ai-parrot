@@ -9,6 +9,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import aiosqlite
 from pydantic import ValidationError
@@ -34,10 +35,40 @@ _ACTIVE_VALID_SELECT = (
     "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
     "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)"
 )
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _EPISODE_REF_PREFIXES = ("episode:", "episode/v1/")
+_ID_BATCH = 500
 EvidenceTenantResolver = Callable[[ChatStorageEvidenceRef], Awaitable[str | None]]
-_SCHEMA = """
+# Schema 3 keys every derived-page invalidation by the principal whose committed forget queued it, so an entry
+# is only ever honoured for that principal (issue:88963719257b). Schema 2 keyed it by (tenant, episode) alone.
+_DERIVATIVE_FORGETS_COLUMNS = """(
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    source_episode_id TEXT NOT NULL,
+    forget_event_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, user_id, source_episode_id)
+)"""
+_LEGACY_DERIVATIVE_FORGETS = "user_derivative_forgets_schema2"
+# A schema-2 entry keeps a principal only when exactly one principal of its tenant recorded an applied forget
+# under the entry's event id. Event ids are retry-stable per command, so a second match means the id was reused
+# across principals, and the entry's authoriser cannot be told apart from the episode's owner.
+_MIGRATE_LEGACY_DERIVATIVE_FORGETS = f"""
+INSERT INTO user_derivative_forgets
+    (tenant_id, agent_id, user_id, source_episode_id, forget_event_id, created_at)
+SELECT legacy.tenant_id, MIN(events.agent_id), MIN(events.user_id), legacy.source_episode_id,
+       legacy.forget_event_id, legacy.created_at
+FROM {_LEGACY_DERIVATIVE_FORGETS} AS legacy
+JOIN user_knowledge_events AS events
+    ON events.tenant_id = legacy.tenant_id AND events.event_id = legacy.forget_event_id
+WHERE events.result_status = 'applied'
+    AND json_valid(events.command_payload)
+    AND json_extract(events.command_payload, '$.operation') = 'forget'
+GROUP BY legacy.tenant_id, legacy.source_episode_id
+HAVING COUNT(*) = 1
+"""
+_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS user_memory_schema (
     component TEXT PRIMARY KEY,
     version INTEGER NOT NULL
@@ -83,14 +114,22 @@ CREATE TABLE IF NOT EXISTS user_knowledge_suppressions (
     blocked_evidence_hashes TEXT NOT NULL,
     PRIMARY KEY (tenant_id, agent_id, user_id, claim_key)
 );
-CREATE TABLE IF NOT EXISTS user_derivative_forgets (
-    tenant_id TEXT NOT NULL,
-    source_episode_id TEXT NOT NULL,
-    forget_event_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (tenant_id, source_episode_id)
-);
+CREATE TABLE IF NOT EXISTS user_derivative_forgets {_DERIVATIVE_FORGETS_COLUMNS};
 """
+
+
+class ForgetPrincipal(NamedTuple):
+    """The trusted principal whose committed forget queued a derived-page invalidation.
+
+    Attributes:
+        tenant_id: Tenant of the forget.
+        agent_id: Agent whose user memory held the forgotten fact.
+        user_id: User who forgot the fact.
+    """
+
+    tenant_id: str
+    agent_id: str
+    user_id: str
 
 
 class UserMemoryStore:
@@ -631,10 +670,11 @@ class UserMemoryStore:
                     for episode_id in self._source_episode_ids(evidence_refs):
                         await database.execute(
                             "INSERT INTO user_derivative_forgets "
-                            "(tenant_id, source_episode_id, forget_event_id, created_at) VALUES (?, ?, ?, ?) "
-                            "ON CONFLICT(tenant_id, source_episode_id) DO UPDATE SET "
+                            "(tenant_id, agent_id, user_id, source_episode_id, forget_event_id, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(tenant_id, agent_id, user_id, source_episode_id) DO UPDATE SET "
                             "forget_event_id = excluded.forget_event_id, created_at = excluded.created_at",
-                            (scope.tenant_id, episode_id, command.event_id, now.isoformat()),
+                            (*identity, episode_id, command.event_id, now.isoformat()),
                         )
                     receipt = UserMemoryReceipt(
                         knowledge_id=current.knowledge_id,
@@ -648,22 +688,31 @@ class UserMemoryStore:
                 await self._rollback(database)
                 raise
 
-    async def derivative_forgets(self, tenant_id: str, forget_event_id: str) -> tuple[str, ...]:
-        """Return the source episodes a committed forget queued for derived-page invalidation.
+    async def derivative_forgets(self, principal: ForgetPrincipal, *, limit: int = _ID_BATCH) -> tuple[str, ...]:
+        """Return the source episodes this principal's committed forgets queued for derived-page invalidation.
+
+        Only the principal's own entries are returned, whatever forget event queued them: an entry another
+        principal queued is never handed to this one, even under a shared forget event id.
 
         Args:
-            tenant_id: Tenant whose queue is read.
-            forget_event_id: Retry-stable identity of the forget command that queued the episodes.
+            principal: Principal whose queue is read.
+            limit: Maximum number of entries returned.
 
         Returns:
-            Queued source-episode ids, oldest first. Empty when nothing is pending for that forget.
+            Queued source-episode ids, oldest first. Empty when nothing is pending for the principal.
+
+        Raises:
+            ValueError: If ``limit`` is not between 1 and 500.
         """
+        if limit < 1 or limit > _ID_BATCH:
+            raise ValueError(f"limit must be between 1 and {_ID_BATCH}")
         async with self._lock:
             database = await self._configure_locked()
             cursor = await database.execute(
                 "SELECT source_episode_id FROM user_derivative_forgets "
-                "WHERE tenant_id = ? AND forget_event_id = ? ORDER BY created_at, source_episode_id",
-                (tenant_id, forget_event_id),
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
+                "ORDER BY created_at, source_episode_id LIMIT ?",
+                (*principal, limit),
             )
             try:
                 rows = await cursor.fetchall()
@@ -671,12 +720,12 @@ class UserMemoryStore:
                 await self._close_cursor(cursor)
         return tuple(str(row[0]) for row in rows)
 
-    async def complete_derivative_forgets(self, tenant_id: str, episode_ids: Sequence[str]) -> int:
-        """Drop queued derived-page invalidations once they were carried out.
+    async def complete_derivative_forgets(self, principal: ForgetPrincipal, episode_ids: Sequence[str]) -> int:
+        """Drop this principal's queued derived-page invalidations once they were handled.
 
         Args:
-            tenant_id: Tenant whose queue is updated.
-            episode_ids: Source episodes whose derived pages were handled.
+            principal: Principal whose queue is updated; another principal's entries are never removed.
+            episode_ids: Source episodes whose invalidation was carried out or can never apply.
 
         Returns:
             Number of queue entries removed.
@@ -684,17 +733,22 @@ class UserMemoryStore:
         unique_ids = tuple(dict.fromkeys(episode_ids))
         if not unique_ids:
             return 0
-        placeholders = ", ".join("?" for _ in unique_ids)
+        removed = 0
         async with self._lock:
             database = await self._configure_locked()
-            cursor = await database.execute(
-                f"DELETE FROM user_derivative_forgets WHERE tenant_id = ? AND source_episode_id IN ({placeholders})",
-                (tenant_id, *unique_ids),
-            )
-            try:
-                return int(cursor.rowcount or 0)
-            finally:
-                await self._close_cursor(cursor)
+            for start in range(0, len(unique_ids), _ID_BATCH):
+                batch = unique_ids[start : start + _ID_BATCH]
+                placeholders = ", ".join("?" for _ in batch)
+                cursor = await database.execute(
+                    "DELETE FROM user_derivative_forgets WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
+                    f"AND source_episode_id IN ({placeholders})",
+                    (*principal, *batch),
+                )
+                try:
+                    removed += int(cursor.rowcount or 0)
+                finally:
+                    await self._close_cursor(cursor)
+        return removed
 
     async def _configure_locked(self) -> aiosqlite.Connection:
         """Open and migrate the user-owned schema while the lifecycle lock is held."""
@@ -708,20 +762,67 @@ class UserMemoryStore:
             await database.execute("PRAGMA secure_delete=ON")
             await database.executescript(_SCHEMA)
             cursor = await database.execute("SELECT version FROM user_memory_schema WHERE component = 'user_knowledge'")
-            row = await cursor.fetchone()
+            try:
+                row = await cursor.fetchone()
+            finally:
+                await self._close_cursor(cursor)
             if row is not None and int(row[0]) > _SCHEMA_VERSION:
                 raise ValueError(f"unsupported user memory schema version: {row[0]}")
-            await database.execute(
-                "INSERT INTO user_memory_schema (component, version) VALUES ('user_knowledge', ?) "
-                "ON CONFLICT(component) DO UPDATE SET version = excluded.version "
-                "WHERE user_memory_schema.version < excluded.version",
-                (_SCHEMA_VERSION,),
-            )
+            await database.execute("BEGIN IMMEDIATE")
+            try:
+                await self._migrate_derivative_forgets(database)
+                await database.execute(
+                    "INSERT INTO user_memory_schema (component, version) VALUES ('user_knowledge', ?) "
+                    "ON CONFLICT(component) DO UPDATE SET version = excluded.version "
+                    "WHERE user_memory_schema.version < excluded.version",
+                    (_SCHEMA_VERSION,),
+                )
+                await database.execute("COMMIT")
+            except BaseException:
+                await self._rollback(database)
+                raise
         except BaseException:
             await database.close()
             raise
         self._db = database
         return database
+
+    async def _migrate_derivative_forgets(self, database: aiosqlite.Connection) -> None:
+        """Give each schema-2 derived-page invalidation the principal that queued it, inside the caller's transaction.
+
+        Schema 2 keyed an entry by (tenant, source episode) only, so any user who later forgot under the same
+        event id could honour it. An entry is kept, under that principal, only when exactly one principal of its
+        tenant recorded an applied forget under its event id; any other entry has no provable principal and is
+        dropped rather than honoured for whoever owns the episode. A table already in the schema-3 shape is left
+        as it is, so concurrent openers migrate once.
+
+        Args:
+            database: Connection holding an immediate transaction.
+        """
+        cursor = await database.execute("PRAGMA table_info(user_derivative_forgets)")
+        try:
+            columns = {str(row[1]) for row in await cursor.fetchall()}
+        finally:
+            await self._close_cursor(cursor)
+        if "agent_id" in columns and "user_id" in columns:
+            return
+        await database.execute(f"ALTER TABLE user_derivative_forgets RENAME TO {_LEGACY_DERIVATIVE_FORGETS}")
+        await database.execute(f"CREATE TABLE user_derivative_forgets {_DERIVATIVE_FORGETS_COLUMNS}")
+        await database.execute(_MIGRATE_LEGACY_DERIVATIVE_FORGETS)
+        cursor = await database.execute(
+            f"SELECT (SELECT COUNT(*) FROM {_LEGACY_DERIVATIVE_FORGETS}), (SELECT COUNT(*) FROM user_derivative_forgets)"
+        )
+        try:
+            counts = await cursor.fetchone()
+        finally:
+            await self._close_cursor(cursor)
+        await database.execute(f"DROP TABLE {_LEGACY_DERIVATIVE_FORGETS}")
+        legacy, kept = (int(counts[0]), int(counts[1])) if counts is not None else (0, 0)
+        if legacy > kept:
+            self.logger.warning(
+                "user memory schema 3: dropped %d queued derived-page invalidation(s) with no provable principal",
+                legacy - kept,
+            )
 
     @staticmethod
     def _require_identity(scope: MemoryRequestScope) -> tuple[str, str, str]:

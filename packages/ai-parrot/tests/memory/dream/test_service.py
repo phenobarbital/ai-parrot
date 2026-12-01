@@ -19,7 +19,8 @@ from parrot.memory.agent_memory.attribution import (
     flush_tool_events,
     reset_tool_event_capture,
 )
-from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope, response_episode_id
+from parrot.memory.agent_memory.factory import create_memory_manager
+from parrot.memory.agent_memory.models import AgentMemoryConfig, MemoryEvent, MemoryRequestScope, response_episode_id
 from parrot.memory.agent_memory.toolkit import AgentMemoryToolkit
 from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
 from parrot.memory.dream import BrainService, DistilledKnowledge, DreamConfig
@@ -30,7 +31,9 @@ from parrot.memory.episodic.backends.faiss import FAISSBackend
 from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, EpisodicMemory, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.memory.episodic.tools import EpisodicMemoryToolkit
+from parrot.memory.unified.manager import UnifiedMemoryManager
 from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeCommand
+from parrot.memory.user.store import ForgetPrincipal
 from parrot.tools.abstract import ToolResult
 
 
@@ -745,7 +748,7 @@ async def test_forget_marks_the_users_sources_and_the_brain_drains_their_pages(
         for forgotten_id in (consolidated.episode_id, pending.episode_id, response_id):
             assert reread[forgotten_id].metadata.get("forgotten") is True
         assert "forgotten" not in reread[other_user.episode_id].metadata
-        assert await manager.user_memory_store.derivative_forgets("test-tenant", "forget-1") == (other_user.episode_id,)
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == ()
 
         await brain.run_now("test-tenant")
         assert await brain.search("saffron nebula", "test-tenant") == ""
@@ -826,3 +829,109 @@ async def test_drain_does_not_let_a_failing_tenant_starve_another(
         assert "Ember lattice" in await brain.search("ember lattice", "acme")
     finally:
         await agent.cleanup()
+
+
+def _principal(user_id: str) -> ForgetPrincipal:
+    """Return the forget principal of one user of the mixin agent."""
+    return ForgetPrincipal("test-tenant", "mixin-agent", user_id)
+
+
+async def _forget_manager(storage: Path) -> UnifiedMemoryManager:
+    """Open the manager the memory toolkit builds: user memory and SQLite episodes on one file, no brain."""
+    return await create_memory_manager(
+        AgentMemoryConfig(storage_path=str(storage), enable_episodic_memory=True, enable_user_memory=True),
+        namespace=MemoryNamespace(tenant_id="test-tenant", agent_id="mixin-agent"),
+    )
+
+
+async def _forget_fact(
+    manager: UnifiedMemoryManager,
+    user_id: str,
+    event_id: str,
+    *cited_episodes: EpisodicMemory,
+    command_episodes: tuple[EpisodicMemory, ...] = (),
+) -> str:
+    """Store one explicit fact citing ``cited_episodes``, then forget it under ``event_id``; return the status."""
+    scope = _user_scope(f"turn-{event_id}", user_id)
+    fact = await manager.user_memory_store.upsert(
+        UserKnowledgeCommand(
+            event_id=f"fact-{event_id}",
+            candidate=UserKnowledgeCandidate(
+                kind="preference",
+                value=f"Prefers the {event_id} routing",
+                provenance="explicit",
+                evidence_refs=(
+                    f"message:{event_id}",
+                    *(f"episode:{episode.episode_id}" for episode in cited_episodes),
+                ),
+            ),
+        ),
+        scope=scope,
+    )
+    receipt = await manager.forget_user_knowledge(
+        UserKnowledgeCommand(
+            event_id=event_id,
+            operation="forget",
+            knowledge_id=fact.knowledge_id,
+            expected_revision=fact.revision,
+            evidence_refs=tuple(f"episode:{episode.episode_id}" for episode in command_episodes),
+        ),
+        scope=scope,
+    )
+    return receipt.status
+
+
+async def _forgotten(manager: UnifiedMemoryManager, *episodes: EpisodicMemory) -> dict[str, bool]:
+    """Return whether each episode is marked ``forgotten``."""
+    reread = await manager.episodic._backend.get_by_ids(
+        [episode.episode_id for episode in episodes], {"agent_id": "mixin-agent"}
+    )
+    return {episode.episode_id: episode.metadata.get("forgotten") is True for episode in reread}
+
+
+def _user_episode(user_id: str, lesson: str) -> EpisodicMemory:
+    """Build one episode of a user of the mixin agent."""
+    return _episode("test-tenant", lesson, agent_id="mixin-agent", user_id=user_id)
+
+
+async def test_another_users_forget_never_reaches_an_episode_a_user_queued(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A queue entry is honoured only for the principal that queued it (issue:88963719257b).
+
+    User 1 cites user 2's episode in a forget whose hand-off fails, so the entry stays queued under user 1.
+    User 2 then forgets one of their own facts under the same forget event id: user 2's episode is marked,
+    the episode user 1 cited is not, and user 1's entry is neither consumed nor honoured by user 2. User 1's
+    next forget drops it unmarked, since it is not user 1's episode.
+    """
+    manager = await _forget_manager(tmp_path / "memory.sqlite3")
+    try:
+        cited_by_other = _user_episode("user-2", "Basalt comet routing suits user-2")
+        own = _user_episode("user-2", "Cobalt comet routing suits user-2")
+        for episode in (cited_by_other, own):
+            await _store_episode(manager.episodic, episode)
+
+        async def _unavailable(*_args: Any) -> list[EpisodicMemory]:
+            raise RuntimeError("episode store unavailable")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(manager.episodic, "get_episodes", _unavailable)
+            assert await _forget_fact(manager, "user-1", "shared-forget", command_episodes=(cited_by_other,)) == (
+                "applied"
+            )
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == (cited_by_other.episode_id,)
+
+        assert await _forget_fact(manager, "user-2", "shared-forget", own) == "applied"
+
+        assert await _forgotten(manager, cited_by_other, own) == {
+            cited_by_other.episode_id: False,
+            own.episode_id: True,
+        }
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-2")) == ()
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == (cited_by_other.episode_id,)
+
+        assert await _forget_fact(manager, "user-1", "later-forget") == "applied"
+        assert await _forgotten(manager, cited_by_other) == {cited_by_other.episode_id: False}
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == ()
+    finally:
+        await manager.cleanup()
