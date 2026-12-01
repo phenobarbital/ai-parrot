@@ -524,9 +524,7 @@ class ToolManager(MCPToolManagerMixin):
         """Copy an overlay after validating each key matches its tool name."""
         for key, tool in request_tools.items():
             if getattr(tool, "name", None) != key:
-                raise ValueError(
-                    f"request_tools key {key!r} does not match tool name {getattr(tool, 'name', None)!r}"
-                )
+                raise ValueError(f"request_tools key {key!r} does not match tool name {getattr(tool, 'name', None)!r}")
         return dict(request_tools)
 
     def _prepare_request_tool(self, tool: Any) -> None:

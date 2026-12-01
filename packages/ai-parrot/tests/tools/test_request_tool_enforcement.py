@@ -78,7 +78,9 @@ def _pipeline_with(*guardrails: Guardrail) -> GuardrailPipeline:
     return pipeline
 
 
-def _placement(placement: str, *, requires_confirmation: bool = False) -> tuple[ToolManager, _RecordingTool, dict[str, Any]]:
+def _placement(
+    placement: str, *, requires_confirmation: bool = False
+) -> tuple[ToolManager, _RecordingTool, dict[str, Any]]:
     """Return a manager, tool, and execution kwargs for one storage placement."""
     manager = ToolManager()
     tool = _RecordingTool(requires_confirmation=requires_confirmation)
@@ -160,7 +162,9 @@ async def test_request_tool_wins_name_collision_and_empty_overlay_falls_through(
     request_tool = _RecordingTool(result="request")
     manager.add_tool(persistent_tool)
 
-    assert await manager.execute_tool(request_tool.name, {}, request_tools={request_tool.name: request_tool}) == "request"
+    assert (
+        await manager.execute_tool(request_tool.name, {}, request_tools={request_tool.name: request_tool}) == "request"
+    )
     assert await manager.execute_tool(persistent_tool.name, {}, request_tools={}) == "persistent"
     assert await manager.execute_tool(persistent_tool.name, {}, request_tools=None) == "persistent"
     assert request_tool.calls == 1
