@@ -18,12 +18,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+
+# True only in the request task whose user PBAC allowed to use the brain admin tools. The tools check it
+# at execution time: a ToolManager holding them can be visible to other requests of a shared agent.
+brain_admin_grant: ContextVar[bool] = ContextVar("brain_admin_grant", default=False)
 
 
 class DreamState(BaseModel):
@@ -73,6 +79,14 @@ class DreamConfig(BaseModel):
             catch-up cycle at scheduler startup.
         failure_backoff_divisor: Divisor applied to ``interval_hours`` when
             rescheduling after a store failure (backoff = interval / divisor).
+        excluded_categories: Episode categories that are never consolidated.
+        include_unverified_turns: Whether ``query_resolution`` / ``partial``
+            conversation turns retain the FEAT-390 eligibility behaviour.
+        lease_retry_seconds: Standby retry interval for the scheduler lease.
+        heuristic_distill: Whether a runner without an LLM client copies
+            lessons into pages with the deterministic heuristic. When False,
+            such a runner consolidates nothing: only the LLM distill checks a
+            group for personal data.
     """
 
     importance_threshold: int = 5
@@ -82,6 +96,10 @@ class DreamConfig(BaseModel):
     distill_model: str = "gemini-3.1-flash-lite"
     startup_jitter_seconds: int = 60
     failure_backoff_divisor: int = 4
+    excluded_categories: list[str] = Field(default_factory=lambda: ["user_preference"])
+    include_unverified_turns: bool = False
+    lease_retry_seconds: int = Field(default=300, ge=1)
+    heuristic_distill: bool = True
 
 
 class DistilledKnowledge(BaseModel):
@@ -92,12 +110,14 @@ class DistilledKnowledge(BaseModel):
         body: Full distilled text body.
         category: One of ``lesson | decision | concept | note``.
         confidence: Model confidence in [0, 1].
+        personal_data: Whether the model could not avoid personal data.
     """
 
     title: str
     body: str
     category: str = "lesson"
     confidence: float = 0.5
+    personal_data: bool = False
 
 
 class DreamCycleReport(BaseModel):
@@ -115,6 +135,9 @@ class DreamCycleReport(BaseModel):
         pages_promoted: Page ids promoted to the org wiki this cycle.
         aborted: True if the cycle was aborted before completion.
         abort_reason: Human-readable reason for the abort, if any.
+        tenant_id: Tenant scope the cycle ran for.
+        groups_rejected_privacy: Groups not archived because they reported
+            personal data.
     """
 
     started_at: datetime
@@ -127,6 +150,8 @@ class DreamCycleReport(BaseModel):
     pages_promoted: list[str] = Field(default_factory=list)
     aborted: bool = False
     abort_reason: str | None = None
+    tenant_id: str | None = None
+    groups_rejected_privacy: int = 0
 
 
 def save_state(state: DreamState, path: Path | str) -> None:

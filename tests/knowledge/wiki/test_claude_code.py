@@ -77,7 +77,7 @@ class TestInstaller:
         # FEAT-570 TASK-3377: an empty/absent toolkit config appends a hint
         # naming `parrot toolkits install` as the replacement seeding surface.
         # FEAT-694 TASK-4407: managed parrot-ledger git hooks add one action.
-        assert len(actions) == 12
+        assert len(actions) == 13
         assert any("parrot toolkits install" in action for action in actions)
 
         assert (repo / ".parrot" / "wiki.json").exists()

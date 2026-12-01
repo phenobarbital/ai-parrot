@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,8 @@ class AgentMemoryMixin:
     _memory_manager: UnifiedMemoryManager | None = None
     _resolved_agent_memory_config: AgentMemoryConfig | None = None
     _brain_started: bool = False
+    _brain_owned: bool = False
+    _brain_client: Any = None
     _memory_tool_names: tuple[str, ...] = ()
 
     async def configure(self, app: Any = None) -> None:
@@ -169,6 +172,11 @@ class AgentMemoryMixin:
                 first_error = exc
             else:
                 self._brain_started = False
+        try:
+            await self._discard_owned_brain()
+        except BaseException as exc:
+            if first_error is None:
+                first_error = exc
 
         manager = self._memory_manager
         if manager is not None:
@@ -220,22 +228,7 @@ class AgentMemoryMixin:
             return
         if getattr(manager, "extraction_client_factory", None) is not None:
             return
-        factory = self.memory_extraction_client_factory
-        llm_config = getattr(self, "_llm_config", None)
-        if factory is None and llm_config is not None and llm_config.client_instance is None:
-            client_class = llm_config.client_class
-            if client_class is not None:
-                options = dict(llm_config.extra)
-                options.update(model=llm_config.model, temperature=0.0, max_tokens=1024)
-                options.pop("tool_manager", None)
-                redaction = getattr(self, "enable_redaction", False)
-
-                def factory() -> Any:
-                    """Construct an independent client from the resolved host configuration."""
-                    client = client_class(**options)
-                    client.enable_redaction = redaction
-                    return client
-
+        factory = self._independent_client_factory()
         if factory is None:
             # Custom live instances cannot safely be copied or reconstructed without their owner's factory.
             if not getattr(manager, "extraction_client", None) and not self.__dict__.get("_extraction_warning"):
@@ -254,6 +247,63 @@ class AgentMemoryMixin:
             return client
 
         manager.extraction_client_factory = owned_client
+
+    def _independent_client_factory(self) -> Callable[[], Any] | None:
+        """Return the owner's client factory, or one rebuilding the host's resolved client configuration.
+
+        Returns:
+            A zero-argument factory producing a client that never shares the response client's session,
+            or ``None`` when the host carries only a live client instance that cannot be safely copied.
+        """
+        factory = self.memory_extraction_client_factory
+        if factory is not None:
+            return factory
+        llm_config = getattr(self, "_llm_config", None)
+        if llm_config is None or llm_config.client_instance is not None:
+            return None
+        client_class = llm_config.client_class
+        if client_class is None:
+            return None
+        options = dict(llm_config.extra)
+        options.update(model=llm_config.model, temperature=0.0, max_tokens=1024)
+        options.pop("tool_manager", None)
+        redaction = getattr(self, "enable_redaction", False)
+
+        def factory() -> Any:
+            """Construct an independent client from the resolved host configuration."""
+            client = client_class(**options)
+            client.enable_redaction = redaction
+            return client
+
+        return factory
+
+    def _build_brain_client(self) -> Any:
+        """Build the brain's own distillation client, or return ``None`` when no independent client exists.
+
+        Returns:
+            A client distinct from the live response client, or ``None``.
+        """
+        factory = self._independent_client_factory()
+        if factory is None:
+            return None
+        client = factory()
+        if client is None or client is getattr(self, "_llm", None):
+            return None
+        return client
+
+    async def _discard_owned_brain(self) -> None:
+        """Drop a stopped brain this mixin built, so the next configure() rebuilds it on the live episodic store."""
+        if not self._brain_owned or self._brain_started:
+            return
+        client = self._brain_client
+        self.brain_service = None
+        self._brain_owned = False
+        self._brain_client = None
+        close = getattr(client, "close", None)
+        if callable(close):
+            result = close()
+            if inspect.isawaitable(result):
+                await result
 
     def _resolve_agent_memory_config(self) -> AgentMemoryConfig:
         """Resolve defaults, subclass policy, explicit config, then instance overrides."""
@@ -297,15 +347,33 @@ class AgentMemoryMixin:
         service = self.brain_service
         if service is None:
             try:
+                from parrot.memory.dream.models import DreamConfig
                 from parrot.memory.dream.service import BrainService
             except ImportError as exc:
                 raise ValueError("invalid_configuration: brain service is unavailable") from exc
 
             if manager.episodic is None:
                 raise ValueError("invalid_configuration: brain service requires episodic memory")
+            client = self._build_brain_client()
+            if client is None:
+                logger = getattr(self, "logger", None)
+                if logger is not None:
+                    logger.warning(
+                        "brain consolidation disabled: no independent LLM client checks lessons for personal data; "
+                        "set memory_extraction_client_factory"
+                    )
+            # Only the LLM distill checks for personal data, so this brain never falls back to copying lessons.
+            dream_options: dict[str, Any] = {"heuristic_distill": False}
+            model = getattr(client, "model", None)
+            if isinstance(model, str) and model:
+                dream_options["distill_model"] = model
+            self._brain_owned = True
+            self._brain_client = client
             service = BrainService(
                 agent_id=str(getattr(self, "name", None) or self.__class__.__name__),
                 episodic_store=manager.episodic,
+                llm_client=client,
+                config=DreamConfig(**dream_options),
             )
             self.brain_service = service
 
@@ -343,6 +411,11 @@ class AgentMemoryMixin:
                 first_error = exc
             else:
                 self._brain_started = False
+        try:
+            await self._discard_owned_brain()
+        except BaseException as exc:
+            if first_error is None:
+                first_error = exc
 
         try:
             await manager.cleanup()

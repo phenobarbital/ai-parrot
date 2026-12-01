@@ -445,6 +445,91 @@ def _install_gitignore(root: Path) -> str:
     return ".gitignore — added .parrot/"
 
 
+AGY_HOOKS_PATH = Path(".agents/hooks.json")
+AGY_GLOSSARY_GROUP = "parrot-wiki-glossary"
+
+
+def _load_hooks_file(path: Path) -> dict[str, Any]:
+    """Read ``.agents/hooks.json``; a missing or empty file is an empty document.
+
+    Args:
+        path: The hooks file.
+
+    Returns:
+        The parsed JSON object of named groups.
+
+    Raises:
+        RuntimeError: The file cannot be parsed or is not a JSON object.
+    """
+    if not path.exists():
+        return {}
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+        data = json.loads(raw) if raw else {}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"{path}: cannot parse — fix or remove it first: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{path}: not a JSON object — fix or remove it first")
+    return data
+
+
+def _save_hooks_file(path: Path, data: dict[str, Any]) -> None:
+    """Write the hooks document with two-space indentation and a trailing newline."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _install_glossary_hook(root: Path, *, portable: bool = False) -> str:
+    """Upsert the named PreInvocation group in .agents/hooks.json; idempotent.
+
+    ``PreInvocation`` takes a flat list of command handlers: a nested group is rejected by agy, which then
+    ignores the whole file.
+
+    Args:
+        root: Project root.
+        portable: Emit the bare ``wikitoolkit`` command instead of a resolved path.
+
+    Returns:
+        Human-readable status line.
+
+    Raises:
+        RuntimeError: The existing hooks file is malformed; it is left untouched.
+    """
+    path = root / AGY_HOOKS_PATH
+    data = _load_hooks_file(path)
+    binary = "wikitoolkit" if portable else assets.resolve_binary(root, "wikitoolkit")
+    group = {"PreInvocation": [{"type": "command", "command": f"{binary} glossary-hook --host agy", "timeout": 5}]}
+    if data.get(AGY_GLOSSARY_GROUP) == group:
+        return f"{AGY_HOOKS_PATH} — glossary prompt hook already current"
+    data[AGY_GLOSSARY_GROUP] = group
+    _save_hooks_file(path, data)
+    return f"{AGY_HOOKS_PATH} — glossary prompt hook installed"
+
+
+def _uninstall_glossary_hook(root: Path) -> str | None:
+    """Remove only our named group; None when nothing was removed.
+
+    Args:
+        root: Project root.
+
+    Returns:
+        Human-readable status line, or ``None``.
+
+    Raises:
+        RuntimeError: The existing hooks file is malformed; it is left untouched.
+    """
+    path = root / AGY_HOOKS_PATH
+    data = _load_hooks_file(path)
+    if AGY_GLOSSARY_GROUP not in data:
+        return None
+    del data[AGY_GLOSSARY_GROUP]
+    if data:
+        _save_hooks_file(path, data)
+    else:
+        path.unlink()
+    return f"{AGY_HOOKS_PATH} — glossary prompt hook removed"
+
+
 def install_google_integration(
     root: Path,
     config: Optional[WikiProjectConfig] = None,
@@ -494,6 +579,7 @@ def install_google_integration(
     actions.extend(_install_skills(root))
 
     actions.extend(_install_mcp(root, mcp_path=mcp_config_path, portable=portable))
+    actions.append(_install_glossary_hook(root, portable=portable))
 
     from parrot.mcp.toolkit_config import load_toolkits_config
 
@@ -578,6 +664,10 @@ def uninstall_google_integration(
         actions.append(f"{assets.PLUGIN_DIR}/plugin.json — removed")
     if plugin_dir.exists() and not any(plugin_dir.iterdir()):
         plugin_dir.rmdir()
+
+    removed = _uninstall_glossary_hook(root)
+    if removed:
+        actions.append(removed)
 
     if not actions:
         actions.append("nothing to remove — integration not installed")

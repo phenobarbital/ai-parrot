@@ -593,6 +593,8 @@ class WikiProjectConfig(BaseModel):
     Attributes:
         wiki_name: Wiki identifier; defaults to the repo directory name.
         storage_dir: Wiki storage directory, relative to the repo root.
+        glossary_source: Tracked Markdown term directory, relative to the
+            project root.
         backend: Retrieval-plane backend (``sqlite``, ``memory``, or
             ``arangodb``).
         include_suffixes: File suffixes scanned into the wiki; empty
@@ -631,6 +633,7 @@ class WikiProjectConfig(BaseModel):
 
     wiki_name: str = Field(default="codebase")
     storage_dir: str = Field(default=f"{PARROT_DIR}/wiki")
+    glossary_source: str = Field(default="wiki/glossary")
     backend: str = Field(default="sqlite")
     include_suffixes: list[str] = Field(default_factory=list)
     exclude_dirs: list[str] = Field(default_factory=list)
@@ -766,6 +769,17 @@ class WikiProjectConfig(BaseModel):
             ``<root>/.parrot/ledger``.
         """
         return root / PARROT_DIR / "ledger"
+
+    def glossary_path(self, root: Path) -> Path:
+        """Directory of the repository glossary plane (``.parrot/glossary``, FEAT-917).
+
+        Args:
+            root: Shared root (main checkout).
+
+        Returns:
+            ``<root>/.parrot/glossary``.
+        """
+        return root / PARROT_DIR / "glossary"
 
     def schema_path(self, root: Path) -> Path:
         """Directory of the shared SQL schema plane (``.parrot/schema``, FEAT-600).

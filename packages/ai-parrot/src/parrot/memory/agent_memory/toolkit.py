@@ -50,11 +50,16 @@ class AgentMemoryToolkit(AbstractToolkit):
         self.exclude_tools = operator_only if validated_config.enable_user_memory else (*operator_only, "memory_forget")
 
     async def _open(self) -> None:
-        """Construct configured stores; unwind partially acquired resources on failure."""
+        """Construct configured stores; unwind partially acquired resources on failure.
+
+        The factory does not run the manager's ``configure()``, so the forgets a failed hand-off left
+        queued are handed over here (``process_pending_forgets``, which never raises).
+        """
         if self._manager is not None:
             return
         manager = await create_memory_manager(self._config, namespace=self._namespace)
         self._manager = manager
+        await manager.process_pending_forgets()
 
     async def _close(self) -> None:
         """Drain and close owned resources, then allow a later lazy reopen."""
@@ -184,6 +189,9 @@ class AgentMemoryToolkit(AbstractToolkit):
     async def memory_forget(self, command: dict[str, Any]) -> dict[str, Any]:
         """Forget one user fact through the authorized scoped suppression service.
 
+        The fact's source episodes that belong to this user are marked ``forgotten``: the agent's brain
+        never consolidates them again and removes the pages it already derived from them.
+
         Args:
             command: Revision-checked forget command. Scope is never accepted from this payload.
 
@@ -196,7 +204,7 @@ class AgentMemoryToolkit(AbstractToolkit):
         trusted_command = UserKnowledgeCommand.model_validate(command)
         if trusted_command.operation != "forget":
             raise ValueError("memory_forget accepts only forget commands")
-        receipt = await manager.user_memory_store.forget(trusted_command, scope=self._request_scope())
+        receipt = await manager.forget_user_knowledge(trusted_command, scope=self._request_scope())
         return receipt.model_dump(mode="json")
 
     async def memory_sync(self) -> dict[str, Any]:

@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from parrot.knowledge.wiki.decisions.models import DecisionConfig
+from parrot.knowledge.wiki.glossary.models import GlossaryTerm
+from parrot.knowledge.wiki.glossary.service import GlossaryService
 from parrot.knowledge.wiki.mcp_server import build_wiki_tools, close_bundle, create_wiki_mcp_server
 from parrot.knowledge.wiki.project import WikiNamespaceConfig, WikiProjectConfig, save_project_config
 from parrot.knowledge.wiki.schema.store import SchemaStore
@@ -24,6 +26,7 @@ CONFIGS = [
     "decisions",
     "schema_present",
     "schema_absent",
+    "glossary_present",
     "federated",
     "bulk_on",
     "bulk_off",
@@ -69,6 +72,10 @@ def _configuration(config_name: str, root: Path) -> tuple[WikiProjectConfig, dic
             schema_dir = config.schema_path(root)
             schema_dir.mkdir(parents=True)
             SchemaStore(schema_dir / "schema.db")
+    elif config_name == "glossary_present":
+        (root / ".git").mkdir()
+        service = GlossaryService.from_root(root)
+        asyncio.run(service.add_term(GlossaryTerm(name="Fast Lane", definition="The quick SDD path.")))
     elif config_name == "federated":
         namespace_root = root / "namespace"
         namespace_config = WikiProjectConfig(wiki_name="namespace")
@@ -118,7 +125,11 @@ def test_manifest_matches_golden(config: str, transport: str, tmp_path: Path, mo
     asyncio.run(_seed_store(root, project_config))
     from parrot.knowledge.wiki import project
 
-    monkeypatch.setattr(project, "find_shared_root", lambda candidate: root if config.startswith("schema_") else None)
+    monkeypatch.setattr(
+        project,
+        "find_shared_root",
+        lambda candidate: root if config.startswith(("schema_", "glossary_")) else None,
+    )
     bundle = build_wiki_tools(root, project_config, **arguments)
     try:
         manifest = _manifest_for_transport(bundle, transport)

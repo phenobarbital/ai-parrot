@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock
 from parrot.memory.agent_memory import AgentMemoryMixin
 from parrot.knowledge.wiki import SQLiteWikiStore
 from parrot.memory.dream import BrainStore, DreamCycleRunner, DreamScheduler, DreamState
+from parrot.memory.dream.lease import SchedulerLease
+from parrot.memory.dream.scope import LOCK_FILENAME, BrainRegistry
 from parrot.memory.episodic.backends.faiss import FAISSBackend
 from parrot.memory.episodic.models import (
     EpisodeOutcome,
@@ -50,9 +52,14 @@ class TestEndToEnd:
         brain = BrainStore(tmp_path / "brain", wiki_name="brain-test-agent")
         runner = DreamCycleRunner(store, brain, namespace)
 
-        state_path = tmp_path / "dream_state.json"
-        scheduler = DreamScheduler(runner, state_path, interval_hours=24)
-        report = await scheduler.run_now()
+        registry = BrainRegistry(tmp_path / "brains", "test-agent")
+        lease = SchedulerLease(tmp_path / "brains" / LOCK_FILENAME)
+        scheduler = DreamScheduler(lambda tenant_id: runner, registry, lease, interval_hours=24)
+        try:
+            reports = await scheduler.run_now(namespace.tenant_id)
+        finally:
+            await scheduler.stop()
+        report = reports[0]
 
         assert report.aborted is False
         assert len(report.pages_written) == 1

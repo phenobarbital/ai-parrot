@@ -107,9 +107,10 @@ class WikiQueryTool(AbstractTool):
     )
     args_schema = WikiQueryInput
 
-    def __init__(self, store: BaseWikiStore):
+    def __init__(self, store: BaseWikiStore, glossary_dir: Path | None = None):
         super().__init__(name=self.name, description=self.description)
         self._store = store
+        self._glossary_dir = glossary_dir
 
     async def _execute(
         self,
@@ -121,7 +122,7 @@ class WikiQueryTool(AbstractTool):
         params = WikiQueryInput(
             question=question, budget_tokens=budget_tokens, namespace=namespace, include_symbols=include_symbols
         )
-        return (await op_query(self._store, params)).text
+        return (await op_query(self._store, params, glossary_dir=self._glossary_dir)).text
 
 
 class WikiPageTool(AbstractTool):
@@ -610,6 +611,7 @@ def create_wiki_tools(
     root: Path | None = None,
     config: WikiProjectConfig | None = None,
     ledger_service: Union["LedgerService", None] = None,
+    glossary_dir: Path | None = None,
 ) -> list[AbstractTool]:
     """Create the wiki tools bound to ``store``, plus ledger tools when ``ledger_service`` is provided.
 
@@ -621,6 +623,8 @@ def create_wiki_tools(
             the equivalent CLI commands (`cli.py:remember`/`note`).
         config: Wiki project config — see ``root``.
         ledger_service: Optional ledger service for ledger tools.
+        glossary_dir: Optional glossary-plane directory used to prepend matching
+            glossary definitions to ``wiki_query`` results.
 
     Returns:
         The six `AbstractTool` instances: wiki_query, wiki_page,
@@ -629,7 +633,7 @@ def create_wiki_tools(
     """
     storage_dir = config.storage_path(root) if root is not None and config is not None else None
     tools = [
-        WikiQueryTool(store),
+        WikiQueryTool(store, glossary_dir=glossary_dir),
         WikiPageTool(store),
         WikiRelatedTool(store),
         WikiRememberTool(store, storage_dir=storage_dir),
