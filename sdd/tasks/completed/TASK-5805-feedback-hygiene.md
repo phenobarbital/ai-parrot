@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-921 — bots-base-fixes
 **Spec**: `sdd/specs/bots-base-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -174,4 +174,19 @@ Work in `feat-FEAT-921-bots-base-fixes`. Verify the contract, implement, run the
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-01 · **Commit**: `fc42d53bd7` · **Verification**: verified
+
+- (f) `import_feedback` builds `created_at`/`updated_at` with `_utc_timestamp()` (naive → UTC, offsets → UTC);
+  `metadata["recorded_at"]` keeps the raw string.
+- (h) `CoderFeedbackStore.context(..., max_age_days: int | None = None)`: warns only when passed; `None` filters with
+  `_DEFAULT_MAX_AGE_DAYS = 90`. `SddCoderEngine._feedback_for` passes `policy.max_age_days` only when
+  `"max_age_days" in policy.model_fields_set` (call stays positional for the test stub). `FeedbackConfig.model_post_init`
+  uses `_caller_stacklevel()` (walks past pydantic frames; Python 3.11-compatible), so the warning names the caller.
+- (j) Public accessors `CoderFeedbackStore.read_records()`, `EpisodicMemoryStore.backend` (property) and
+  `EpisodicMemoryStore.invalidate_scope_cache()`; `import_feedback` uses only these. The private names stay
+  (`memory/dream/runner.py` and `store.py:717` still use them; out of scope).
+- Tests: `test_import_normalizes_recorded_at_to_utc`, `test_context_without_age_bound_does_not_warn`,
+  `test_feedback_config_warning_points_at_the_caller`, `test_import_uses_public_accessors`,
+  `test_default_policy_dispatch_emits_no_age_deprecation`. Mutation-checked: all 5 fail against the dev sources.
+- Validation (PYTHONPATH=packages/ai-parrot/src): `tests/memory/dynamics/test_feedback.py` +
+  `tests/flows/dev_loop/sdd_coder/test_feedback.py` → 65 passed.
