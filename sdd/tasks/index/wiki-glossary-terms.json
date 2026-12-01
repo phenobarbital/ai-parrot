@@ -520,6 +520,33 @@
       "file": "sdd/tasks/completed/TASK-5829-glossary-hand-named-term-files.md",
       "discovered_from": "issue:842a1cded1b5",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-5828",
+      "slug": "glossary-markdown-fixes",
+      "title": "Glossary term files round-trip losslessly; accent-only names collide; last-file deletion syncs",
+      "feature_id": "FEAT-917",
+      "feature": "wiki-glossary-terms",
+      "spec": "sdd/specs/wiki-glossary-terms.spec.md",
+      "status": "in-progress",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5786",
+        "TASK-5787",
+        "TASK-5793",
+        "TASK-5798"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Review follow-up (issue:41a71fff5fa7, issue:a7889a40ab23); edits files of TASK-5780/5783/5784/5786/5787/5793/5798.",
+      "assigned_to": null,
+      "started_at": "2026-12-01T14:47:52+00:00",
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5828-glossary-markdown-fixes.md",
+      "discovered_from": [
+        "issue:41a71fff5fa7",
+        "issue:a7889a40ab23"
+      ]
     }
   ]
 }
