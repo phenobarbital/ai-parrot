@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5808, TASK-5809, TASK-5810, TASK-5811, TASK-5812, TASK-5813, TASK-5814, TASK-5815
@@ -270,10 +270,10 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), execution 6395cce2-436a-43fe-b188-0d1d1158249c
+**Date**: 2026-12-01
+**Notes**: wiki/memory/agent-brain.md created and dream-cycle.md updated. Review fix 3575d0bb49 corrected false claims (feedback coder-feedback:5556180836486eee255024bf; verified by 10 passing test_service tests and parrot sdd techwiki check = ok). Closed with close_task.sh because finalize only checks the HEAD commit.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+Seat: minimax · Backend: nova · Model: minimax.minimax-m2.5 · Attempts: 1 · Duration: 300s · Tokens: 1338269/9451
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
