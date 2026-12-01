@@ -7,6 +7,7 @@ Tests cover:
   - Propagates ValueError for malformed permissions (caller handles catch).
   - DB-path and YAML-path produce equivalent evaluator policies (parity test).
 """
+
 from __future__ import annotations
 
 import pytest
@@ -16,13 +17,13 @@ from aiohttp.test_utils import make_mocked_request
 from parrot.registry.registry import AgentRegistry, BotConfig
 from parrot.auth.models import PolicyRuleConfig
 from navigator_auth.abac.context import EvalContext
-from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator, PolicyLoader
 from navigator_auth.abac.policies.resources import ResourceType
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def registry_with_mock_evaluator() -> AgentRegistry:
@@ -36,6 +37,7 @@ def registry_with_mock_evaluator() -> AgentRegistry:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("source", ["db", "yaml", "class"])
 def test_registration_with_real_evaluator(source: str) -> None:
@@ -78,17 +80,21 @@ def test_registration_with_real_evaluator(source: str) -> None:
 
 
 @pytest.mark.parametrize("source", ["db", "class"])
-def test_incomplete_conversion_does_not_load_partial_policies(source: str, caplog: pytest.LogCaptureFixture) -> None:
+def test_incomplete_conversion_does_not_load_partial_policies(
+    source: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A malformed DENY must not leave only the ALLOW rule registered."""
     registry = AgentRegistry()
     registry._evaluator = PolicyEvaluator()
     rules = [
         {"action": "agent:resolve", "groups": ["security"]},
-        {"action": "agent:resolve", "effect": "deny", "conditions": {"context": None, "environment": None}},
+        {"action": "agent:resolve", "effect": "deny", "groups": ["blocked"]},
     ]
-    # PolicyLoader expects a mapping for conditions and skips entries that fail.
-    rules[1]["conditions"] = {"context": {}}
-    rules[1]["resource"] = "invalid-resource-without-type"
+    # Simulate the loader's behavior when it cannot convert one rule.
+    converted = PolicyLoader.load_from_dict(
+        {"policies": [PolicyRuleConfig(**rules[0]).to_resource_policy("cve-analyst")]}
+    )
+    monkeypatch.setattr(PolicyLoader, "load_from_dict", MagicMock(return_value=converted))
 
     class Factory:
         policy_rules = rules
@@ -153,9 +159,7 @@ class TestRegisterDbBotPolicies:
 
     def test_empty_permissions_list_no_op(self, registry_with_mock_evaluator: AgentRegistry):
         """permissions=[] (empty) → 0, evaluator not called."""
-        n = registry_with_mock_evaluator.register_db_bot_policies(
-            "bot", {"permissions": []}
-        )
+        n = registry_with_mock_evaluator.register_db_bot_policies("bot", {"permissions": []})
         assert n == 0
         registry_with_mock_evaluator._evaluator.load_policies.assert_not_called()
 
@@ -184,10 +188,8 @@ class TestRegisterDbBotPolicies:
             "finance_bot",
             {
                 "permissions": [
-                    {"action": "agent:resolve", "effect": "allow",
-                     "groups": ["engineering", "ops"], "priority": 10},
-                    {"action": "agent:resolve", "effect": "deny",
-                     "roles": ["contractors"], "priority": 100},
+                    {"action": "agent:resolve", "effect": "allow", "groups": ["engineering", "ops"], "priority": 10},
+                    {"action": "agent:resolve", "effect": "deny", "roles": ["contractors"], "priority": 100},
                 ],
             },
         )

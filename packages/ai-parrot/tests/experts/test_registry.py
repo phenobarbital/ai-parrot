@@ -167,9 +167,7 @@ async def test_unknown_toolkit_name_is_skipped(expert_bundle: Path, caplog: pyte
 
 
 @pytest.mark.asyncio
-async def test_get_with_tenant_warns_and_returns_global(
-    expert_bundle: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_get_with_tenant_warns_and_returns_global(expert_bundle: Path, caplog: pytest.LogCaptureFixture) -> None:
     """A tenant is accepted but ignored in phase one, with a warning."""
     store = InMemoryWikiStore(expert_bundle / "wiki")
     registry = _registry(expert_bundle, store)
