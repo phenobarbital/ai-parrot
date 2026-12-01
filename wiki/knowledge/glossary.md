@@ -1,5 +1,5 @@
 ---
-title: "Glossary of Terms (FEAT-917)"
+title: "Glossary of Terms (FEAT 917)"
 summary: "Internal vocabulary matched deterministically and injected into bots and coding agents."
 ---
 
@@ -14,11 +14,11 @@ network request is made to detect them.
 
 ## Public API
 
-- [`GlossaryService`](ref:parrot.knowledge.wiki.glossary.GlossaryService) — reads and writes one glossary plane.
-- [`GlossaryView`](ref:parrot.knowledge.wiki.glossary.GlossaryView) — merges plane layers, matches and renders.
-- [`GlossaryTerm`](ref:parrot.knowledge.wiki.glossary.GlossaryTerm) — one sense of one term.
-- [`GlossaryMixin`](ref:parrot.bots.mixins.GlossaryMixin) — injects definitions into a bot's requests.
-- [`resolve_request_tenant`](ref:parrot.utils.tenancy.resolve_request_tenant) — tenant resolver shared with skills.
+- [`GlossaryService`](ref:parrot.knowledge.wiki.glossary.service) — reads and writes one glossary plane.
+- [`GlossaryView`](ref:parrot.knowledge.wiki.glossary.view) — merges plane layers, matches and renders.
+- [`GlossaryTerm`](ref:parrot.knowledge.wiki.glossary.models) — one sense of one term.
+- [`GlossaryMixin`](ref:parrot.bots.mixins.glossary) — injects definitions into a bot's requests.
+- [`resolve_request_tenant`](ref:parrot.utils.tenancy) — tenant resolver shared with skills.
 
 ## Configuration & Parameters
 
