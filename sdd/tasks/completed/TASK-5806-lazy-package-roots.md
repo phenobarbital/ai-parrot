@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-922 — wheel-only foreign repo: `parrot sdd` helpers and the procedure plane without a navconfig project
 **Spec**: `sdd/specs/sdd-test-wheel-only-foreign-repo-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -220,4 +220,28 @@ When you pick up this task:
 
 ## Completion Note
 
-<!-- Filled in when the task is closed. -->
+**Completed by**: Claude Code (/sdd-fix fork, Opus 5.5) · 2026-12-01 · code commit `adb7febdcf`
+
+- Seven package roots now resolve exports lazily (PEP 562): `parrot.skills`, `parrot.memory` (merged with the existing
+  `_DREAM_EXPORTS`), `parrot.memory.episodic`, `parrot.bots` (4 names added to `_LAZY_ATTRS`), `parrot.bots.flows`,
+  `parrot.bots.flows.core`, `parrot.human` (names added to the existing `_LAZY_EXPORTS`; `extend_path` kept first;
+  `HumanInteractionManager` annotations are now strings). Every `__all__` is unchanged.
+- How the chains were found: a fresh interpreter with `navconfig.bootstrap` replaced by a raising function, importing
+  each helper and printing the parrot frames of the traceback, iterated until clean. Seven roots were needed, more
+  than spec §1 first listed for the memory chain (`episodic` → `backends/faiss.py` → `parrot.utils`) and the gates chain
+  (`parrot.human` → `channels/cli.py`).
+- New `tests/sdd/test_sdd_helpers_import_light.py`: 20 tests. On `origin/dev` code, 6 fail (3 × `--help` tracebacks,
+  3 × navconfig bootstrapped at import). All 20 pass with the change.
+- Validation: `test_sdd_helpers_import_light.py` + `test_sdd_cli_import_light.py` + `skills/test_routing.py` +
+  `unit/test_skill_turn_wiring.py` → 47 passed. `pytest -m '' …::test_install_then_every_documented_helper_invocation`
+  → 1 passed (0/115 failures; it was 9/115 on the baseline tree `de3bcddd40`).
+- Regression sweep (equivalent prototype on the baseline tree; `tests/{skills,memory,human,bots,test_flow_primitives,
+  flows,sdd,unit}`, `-n 8`): 11894 passed, 203 failed, 72 errors. 245 of the failing ids also fail on clean
+  `origin/dev`. The other 30 all pass when re-run in isolation with the change: they are cross-test pollution in the
+  big xdist run (`'test_scope' is not a package`, duplicate-class `isinstance` failures after `sys.modules` purges).
+  Import-lightness and module-purging suites (`test_lazy_imports.py`, `test_minimal_install.py`, `bots/prompts`, …)
+  give the same 17 failure ids with and without the change. `tests/memory/unified/test_cross_session_recall.py::
+  test_user_knowledge_reaches_new_session` fails on clean `origin/dev` too (pre-existing).
+- No deviation from the spec. `ruff check` is clean. `black` was applied to the four files that were black-clean
+  before. `bots/flows/__init__.py`, `bots/flows/core/__init__.py` and `human/__init__.py` were not black-clean on dev,
+  so they were left unformatted to keep the diff focused.

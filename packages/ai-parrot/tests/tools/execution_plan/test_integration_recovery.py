@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+import time
 from typing import Any, Dict, Optional
 
 import pytest
@@ -67,11 +69,12 @@ class Process:
         )
 
 
-async def _run_until_b_checkpointed(proc: Process) -> str:
+async def _run_until_b_checkpointed(proc: Process, *, timeout: float = 5.0) -> str:
     """Interrupt a chain only after B is recorded in a checkpoint."""
     result = await proc.toolkit._run_plan(_chain_plan(), source="plan_name")
     run_id = result.result["run_id"]
-    for _ in range(200):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         checkpoint = await proc.store.latest(run_id)
         if checkpoint is not None and "b" in checkpoint.context.completion_order:
             task = proc.toolkit._run_tasks[run_id]
@@ -79,7 +82,11 @@ async def _run_until_b_checkpointed(proc: Process) -> str:
             with pytest.raises(asyncio.CancelledError):
                 await task
             return run_id
-        await asyncio.sleep(0)
+        task = proc.toolkit._run_tasks.get(run_id)
+        if task is not None and task.done():
+            exc = task.exception() if not task.cancelled() else None
+            raise AssertionError(f"Plan task terminated before B was checkpointed: {exc!r}")
+        await asyncio.sleep(0.01)
     raise AssertionError("B was not checkpointed before the bounded interruption")
 
 
@@ -240,3 +247,24 @@ async def test_expiration_identity_by_tier() -> None:
     assert expired.status == "error"
     assert expired.result["code"] == "missing_or_expired"
     assert set(ephemeral.store._bytes) == {"expired"}
+
+
+async def test_execution_plan_imports_cleanly_in_fresh_process() -> None:
+    """Importing ExecutionPlanToolkit in a fresh interpreter must not hit a circular import."""
+    env = os.environ.copy()
+    for snippet in (
+        "from parrot.tools.execution_plan import ExecutionPlanToolkit",
+        "from parrot.bots.flows.core.checkpoint import FlowCheckpointer",
+        "from parrot.bots.flows.core.checkpoint.checkpointer import FlowCheckpointer",
+        "from parrot.bots.flows.flow import AgentsFlow",
+    ):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            snippet,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        _, stderr = await proc.communicate()
+        assert proc.returncode == 0, f"{snippet!r} failed: {stderr.decode()}"

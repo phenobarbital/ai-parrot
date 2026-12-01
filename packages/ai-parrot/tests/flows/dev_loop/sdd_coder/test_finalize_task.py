@@ -485,6 +485,79 @@ def test_review_head_older_ancestor_is_accepted(tmp_path: Path, monkeypatch: pyt
     assert (repo_root / "sdd" / "tasks" / "completed" / task_md_path.name).exists()
 
 
+def test_unrelated_commit_on_top_does_not_block_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-task commit at HEAD no longer fails the close; only the task's commit is diffed (issue:ed7f13cf3767)."""
+    task_id, feature_slug = "TASK-9113", "finalize-demo-l"
+    task_md_path, repo_root, durable_root, implementation_sha = _review_binding_setup(
+        tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
+    )
+    # A host commit lands on top of the task's commit, touching a file the task does not declare.
+    host_file = repo_root / ".parrot" / "test_runners.toml"
+    host_file.parent.mkdir(parents=True, exist_ok=True)
+    host_file.write_text("timeout = 600\n", encoding="utf-8")
+    _git(["add", "--", ".parrot/test_runners.toml"], cwd=repo_root)
+    _git(["commit", "-q", "-m", "chore: raise pytest timeout"], cwd=repo_root)
+    new_head = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
+    assert new_head != implementation_sha
+    evidence = _build_evidence(
+        durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha
+    )
+
+    result = finalize_task(evidence=evidence, worktree=repo_root, expected_head=new_head)
+
+    assert result["replayed"] is False
+    assert result["implementation_sha"] == implementation_sha
+    assert (repo_root / "sdd" / "tasks" / "completed" / task_md_path.name).exists()
+    assert not task_md_path.exists()
+
+
+def test_task_commit_outside_head_history_is_stale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An implementation commit that is not an ancestor of HEAD is refused before any mutation."""
+    task_id, feature_slug = "TASK-9114", "finalize-demo-m"
+    task_md_path, repo_root, durable_root, implementation_sha = _review_binding_setup(
+        tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
+    )
+    # Move HEAD to a sibling of the task commit: the task commit is no longer in HEAD's history.
+    _git(["checkout", "-q", "-b", "side", "HEAD~1"], cwd=repo_root)
+    _git(["commit", "--allow-empty", "-q", "-m", "side"], cwd=repo_root)
+    side_head = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
+    evidence = _build_evidence(
+        durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha
+    )
+
+    with pytest.raises(TaskEvidenceStaleError, match="implementation_sha.*not an ancestor"):
+        finalize_task(evidence=evidence, worktree=repo_root, expected_head=side_head)
+
+    assert task_md_path.is_file()
+    assert not (repo_root / "sdd" / "tasks" / "completed").exists()
+
+
+def test_fix_commit_outside_head_history_is_stale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fix commit off HEAD's history is refused, and an unresolvable one is invalid input."""
+    task_id, feature_slug = "TASK-9115", "finalize-demo-n"
+    task_md_path, repo_root, durable_root, implementation_sha = _review_binding_setup(
+        tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
+    )
+    _git(["checkout", "-q", "-b", "side"], cwd=repo_root)
+    _git(["commit", "--allow-empty", "-q", "-m", "fix: off-branch correction"], cwd=repo_root)
+    off_branch_fix = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
+    _git(["checkout", "-q", "-"], cwd=repo_root)
+    evidence = _build_evidence(
+        durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha
+    )
+
+    evidence.fix_commits = [off_branch_fix]
+    with pytest.raises(TaskEvidenceStaleError, match="fix_commits entry.*not an ancestor"):
+        finalize_task(evidence=evidence, worktree=repo_root, expected_head=implementation_sha)
+
+    evidence.fix_commits = ["f" * 40]
+    with pytest.raises(InvalidEvidenceError, match="fix_commits entry.*could not be checked"):
+        finalize_task(evidence=evidence, worktree=repo_root, expected_head=implementation_sha)
+
+    assert task_md_path.is_file()
+    assert not (repo_root / "sdd" / "tasks" / "completed").exists()
+
+
 def test_review_fix_commits_must_be_in_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A review's reviewer corrections must all appear in the evidence's fix_commits."""
     task_id, feature_slug = "TASK-9112", "finalize-demo-k"

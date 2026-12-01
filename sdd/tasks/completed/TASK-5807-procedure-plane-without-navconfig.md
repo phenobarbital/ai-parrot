@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-922 — wheel-only foreign repo: `parrot sdd` helpers and the procedure plane without a navconfig project
 **Spec**: `sdd/specs/sdd-test-wheel-only-foreign-repo-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5806
@@ -180,4 +180,18 @@ When you pick up this task:
 
 ## Completion Note
 
-<!-- Filled in when the task is closed. -->
+**Completed by**: Claude Code (/sdd-fix fork, Opus 5.5) · 2026-12-01 · code commit `40eb04491f`
+
+- Root cause of `issue:0f0861c130bc` confirmed. On the baseline tree, `parrot sdd install` in a wheel-only foreign repo
+  printed `procedure index: skipped (FileExistsError: NavConfig initialization failed …)`. With only TASK-5806's lazy
+  roots, the step still skipped: `procedure.build()` → `producers.skill_specs` → `skills.parsers.resolve_skill_max_tokens`
+  → `from parrot.conf import SKILL_MAX_TOKENS` raised `FileExistsError`, and only `ImportError` was caught.
+- `resolve_skill_max_tokens` now catches `(ImportError, OSError)`. An explicit limit, or an importable `parrot.conf`,
+  still wins.
+- `_install_all_hosts` returns the installer's stdout. `test_wheel_only_procedure` puts the `procedure index` action
+  line into the `procedures.json` assertion message.
+- Two tests added to `test_sdd_helpers_import_light.py`. Both fail with the `parsers.py` change reverted, and both pass
+  with it.
+- Validation: the fast contract files give 79 passed. `pytest -m '' …::test_wheel_only_procedure
+  …::test_install_then_every_documented_helper_invocation` gives 2 passed (74 s).
+- No deviation from the spec.
