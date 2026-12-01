@@ -2271,8 +2271,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 # Without tools the client applies the schema natively in one
                 # call, so the in-band JSON hint is unnecessary.
                 structured_cfg = llm_kwargs.get("structured_output")
-                if use_tools and structured_cfg is not None and self._client_uses_split_structured_with_tools(
-                    client, llm_kwargs.get("model")
+                if (
+                    use_tools
+                    and structured_cfg is not None
+                    and self._client_uses_split_structured_with_tools(client, llm_kwargs.get("model"))
                 ):
                     output_type = getattr(structured_cfg, "output_type", None)
                     if isinstance(output_type, type) and issubclass(output_type, BaseModel):
