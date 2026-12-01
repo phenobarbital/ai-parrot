@@ -77,7 +77,7 @@ docs:
 
 ## Governing Decisions
 
-Decision audit not completed for revision 0.2: the render command exceeded a 45-second retry limit (exit 124). The previous pass was removed because it covered the pre-review design.
+<!-- decision-audit: input_digest=sha256:61e2736382c646df374a60f8a7f12979b36803a6e82b2735fd7b45823c61d980 evaluation_digest=sha256:a3911849aa67991d856f088b1caaf521c8ae5f6ec26794231c703a307fa69a0c rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -651,7 +651,80 @@ entries:
 
 ## Consequences
 
-Audit status: **not completed**. `parrot sdd spec consequences sdd/specs/pandas-agent-latency-and-dataset-router.spec.md --render --json` produced no report before the 45-second retry timeout (exit 124). Re-run before task decomposition; no decision-audit pass is claimed for this revision. Structural validation passed for frontmatter, decision YAML, declared source targets, and all five review mappings. See `artifacts/logs/pandas_latency_spec_consequences.log` and `artifacts/logs/pandas_latency_spec_structure.log`.
+<!-- decision-audit: input_digest=sha256:61e2736382c646df374a60f8a7f12979b36803a6e82b2735fd7b45823c61d980 evaluation_digest=sha256:a3911849aa67991d856f088b1caaf521c8ae5f6ec26794231c703a307fa69a0c rules_version=1 status=pass -->
+
+Audit status: `pass` (exit 0)
+
+Findings:
+- none
+
+Diagnostics:
+- none
+
+Coverage:
+- Subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, server, skills, tools
+- Unmapped tags: dataset-manager, google-client, latency, pandas-agent, routing
+- Targets resolved: 7/7
+- Impact complete: true
+- Inventory complete: true
+- Omitted ids: not recorded
+
+```json
+{
+  "coverage": {
+    "impact_complete": true,
+    "inventory_complete": true,
+    "omitted_ids": [],
+    "subsystems": [
+      "auth",
+      "bots",
+      "clients",
+      "config",
+      "flows",
+      "knowledge-graphindex",
+      "knowledge-pageindex",
+      "knowledge-wiki",
+      "memory",
+      "server",
+      "skills",
+      "tools"
+    ],
+    "targets_resolved": 7,
+    "targets_total": 7,
+    "unmapped_tags": [
+      "dataset-manager",
+      "google-client",
+      "latency",
+      "pandas-agent",
+      "routing"
+    ]
+  },
+  "diagnostics": [],
+  "evaluation_digest": "sha256:a3911849aa67991d856f088b1caaf521c8ae5f6ec26794231c703a307fa69a0c",
+  "exit_code": 0,
+  "findings": [],
+  "input_digest": "sha256:61e2736382c646df374a60f8a7f12979b36803a6e82b2735fd7b45823c61d980",
+  "snapshot": {
+    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
+    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
+    "inventory": {
+      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
+      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
+      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
+      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
+      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
+      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
+      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
+      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
+      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
+    },
+    "rules_version": 1,
+    "structural_revision": "sha256:ec735ec7172148bf75b95750ac262beee259a0da8b1e54b1389808dc95ea4344",
+    "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
+  },
+  "status": "pass"
+}
+```
 
 ## 8. Open Questions
 
