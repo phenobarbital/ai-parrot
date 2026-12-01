@@ -6488,7 +6488,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         output = await self._reformat_to_structured(
                             raw_text,
                             config,
-                            temperature=temperature,
+                            temperature=resolved_temp,
                             max_tokens=max_tokens,
                         )
                         if isinstance(output, str):
