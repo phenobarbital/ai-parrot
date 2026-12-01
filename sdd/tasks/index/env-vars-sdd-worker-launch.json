@@ -1,0 +1,118 @@
+{
+  "feature": "env-vars-sdd-worker-launch",
+  "feature_id": "FEAT-929",
+  "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T19:15:00Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_sdd_launch.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_launch_env.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:2c5d77e646d5a5fe53064e23d7952ab6a4c743824d687a2853745966e08f35b6"
+  },
+  "operator_clarifications": [
+    "2026-12-01: strict tmux isolation includes forwarded names already in inherited environments and derived notification payloads; task contracts supersede contradictory original spec transport prose.",
+    "2026-12-01: invalid assignment errors contain only the name, never the value; task contracts supersede raw-input diagnostic prose."
+  ],
+  "tasks": [
+    {
+      "id": "TASK-5836",
+      "slug": "worker-env-validation-handoff",
+      "title": "Validate worker assignments and secure single-use handoff",
+      "feature_id": "FEAT-929",
+      "feature": "env-vars-sdd-worker-launch",
+      "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Creates parse_env_assignments, reserved-name policy and read/write/discard handoff helpers in feature_launcher.py plus test_sdd_launch_env.py; no prerequisites or shared external mutations.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5836-worker-env-validation-handoff.md"
+    },
+    {
+      "id": "TASK-5837",
+      "slug": "worker-env-isolated-launch",
+      "title": "Isolate worker environment transport across tmux and foreground launches",
+      "feature_id": "FEAT-929",
+      "feature": "env-vars-sdd-worker-launch",
+      "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5836"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes parse_env_assignments, write_env_handoff, read_env_handoff and _discard_env_handoff from TASK-5836; serializes modifications to feature_launcher.py and test_sdd_launch_env.py created/modified by TASK-5836.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5837-worker-env-isolated-launch.md"
+    },
+    {
+      "id": "TASK-5838",
+      "slug": "worker-env-cli-option",
+      "title": "Expose repeatable worker env options with pre-import snapshot validation",
+      "feature_id": "FEAT-929",
+      "feature": "env-vars-sdd-worker-launch",
+      "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5837"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes launch(extra_env=) from TASK-5837 and parse_env_assignments from its TASK-5836 dependency; TASK-5837 also modifies test_sdd_launch_env.py, so CLI test additions serialize after it.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5838-worker-env-cli-option.md"
+    },
+    {
+      "id": "TASK-5839",
+      "slug": "worker-env-documentation",
+      "title": "Documentation \u2014 claude-native-sandbox worker environment variables",
+      "feature_id": "FEAT-929",
+      "feature": "env-vars-sdd-worker-launch",
+      "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5836",
+        "TASK-5837",
+        "TASK-5838"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents parse_env_assignments/read_env_handoff/write_env_handoff from TASK-5836, launch(extra_env=)/child transport from TASK-5837, and worker --env from TASK-5838. Required documentation runs after these APIs exist; only the declared wiki page is modified. TASK-5838 also owns the preceding CLI tests in test_sdd_launch_env.py, which this task extends with its documentation-check wrapper.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5839-worker-env-documentation.md"
+    }
+  ]
+}
