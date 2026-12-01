@@ -105,7 +105,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -115,8 +115,9 @@
       "parallelism_notes": "TASK-5809: imports is_eligible (memory/dream/eligibility.py) and reads DistilledKnowledge.personal_data, DreamCycleReport.tenant_id/groups_rejected_privacy (memory/dream/models.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5811-brain-runner-privacy.md"
+      "completed_at": "2026-12-01T02:51:46+00:00",
+      "file": "sdd/tasks/completed/TASK-5811-brain-runner-privacy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5812",
@@ -125,7 +126,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -137,8 +138,9 @@
       "parallelism_notes": "TASK-5808: imports BrainRegistry, scope_dir, STATE_FILENAME (memory/dream/scope.py); TASK-5809: reads DreamConfig.lease_retry_seconds and sets DreamCycleReport.tenant_id (models.py); TASK-5810: constructor takes SchedulerLease (memory/dream/lease.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5812-brain-scoped-scheduler.md"
+      "completed_at": "2026-12-01T02:51:46+00:00",
+      "file": "sdd/tasks/completed/TASK-5812-brain-scoped-scheduler.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5813",
