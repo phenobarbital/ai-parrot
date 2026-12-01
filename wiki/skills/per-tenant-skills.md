@@ -156,6 +156,10 @@ The method rebuilds the file views, refreshes the `<available_skills>` layers,
 and reconciles tenant DB registries. Removing a tenant tree removes its view
 and store on reload.
 
+## Tenant Resolution for Glossary
+
+The glossary subsystem uses the same tenant resolution mechanism as skills. The neutral resolver `parrot.utils.tenancy.resolve_request_tenant` is used to resolve the tenant for glossary operations. The skill-named functions in `parrot.skills.tenancy` remain as aliases with unchanged behavior. The `glossary` and `_glossary` names are reserved and cannot be used as tenant names.
+
 ## Troubleshooting
 
 - **Unknown tenant warning:** no `tenants/{tenant}/skills/` tree was discovered.
