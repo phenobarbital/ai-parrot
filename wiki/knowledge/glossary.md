@@ -1,127 +1,181 @@
 ---
 title: "Glossary of Terms (FEAT-917)"
-summary: "User guide for the glossary of terms integrated into WikiToolkit."
+summary: "Internal vocabulary matched deterministically and injected into bots and coding agents."
 ---
 
 # Glossary of Terms (FEAT-917)
 
 ## Purpose
 
-The glossary of terms is a dedicated subsystem for managing and resolving internal terms, jargon, acronyms, and project-specific vocabulary. It addresses the problem where models do not know what they do not know, leading to misinterpretation of terms that collide with ordinary words. The glossary provides a closed vocabulary for deterministic matching, ensuring that terms are resolved before being processed by the LLM.
+Questions often contain internal terms (jargon, acronyms, project nicknames) that a model cannot know. Jargon
+that collides with an ordinary word is not even flagged as unknown: it is silently misread. The glossary is a
+closed vocabulary, so finding its terms in a question is a *matching* problem. No LLM call, embedding call or
+network request is made to detect them.
 
 ## Public API
 
-- [`GlossaryService`](ref:parrot.knowledge.wiki.glossary.GlossaryService) — Core service for managing glossary terms.
-- [`GlossaryView`](ref:parrot.knowledge.wiki.glossary.GlossaryView) — View for rendering glossary terms.
-- [`GlossaryTerm`](ref:parrot.knowledge.wiki.glossary.GlossaryTerm) — Model for a glossary term.
-- [`GlossaryMixin`](ref:parrot.bots.mixins.GlossaryMixin) — Mixin for bots to integrate glossary functionality.
+- [`GlossaryService`](ref:parrot.knowledge.wiki.glossary.GlossaryService) — reads and writes one glossary plane.
+- [`GlossaryView`](ref:parrot.knowledge.wiki.glossary.GlossaryView) — merges plane layers, matches and renders.
+- [`GlossaryTerm`](ref:parrot.knowledge.wiki.glossary.GlossaryTerm) — one sense of one term.
+- [`GlossaryMixin`](ref:parrot.bots.mixins.GlossaryMixin) — injects definitions into a bot's requests.
+- [`resolve_request_tenant`](ref:parrot.utils.tenancy.resolve_request_tenant) — tenant resolver shared with skills.
 
 ## Configuration & Parameters
 
-### Term Model
+### Term model
 
-Each term in the glossary is defined by the following attributes:
+| Field | Meaning |
+|---|---|
+| `name` | Canonical name, human spelling |
+| `sense` | Kebab-case key; required when one name has several senses |
+| `definition` | Short definition, at most 400 characters |
+| `body` | Long explanation (Markdown) |
+| `aliases` | Acronyms, variants, plurals, other languages |
+| `language` | BCP-47 tag of the definition |
+| `status` | `active` or `deprecated` |
+| `case_sensitive` | Exact matching only, keeping case (acronyms) |
+| `replaced_by` | Replacement term id of a deprecated term |
+| `related` | Related term ids (one-hop expansion) |
+| `defines` | Wiki page or symbol ids the term defines |
 
-- **name**: Canonical name of the term (human-readable spelling).
-- **sense**: Optional sense identifier (kebab-case key) for terms with multiple meanings.
-- **definition**: Short definition (1–2 sentences, ≤ 400 characters).
-- **body**: Long explanation (Markdown).
-- **aliases**: List of acronyms, variants, plurals, or translations.
-- **language**: BCP-47 tag for the definition language (optional).
-- **status**: Term status (`active` or `deprecated`).
-- **case_sensitive**: Whether the term is case-sensitive (e.g., acronyms).
-- **replaced_by**: Term ID for deprecated terms (optional).
-- **related**: List of related term IDs.
-- **defines**: List of wiki page or symbol IDs that the term defines.
+Term ids are `term:<slug>` or `term:<slug>.<sense>`.
 
-### Glossary Plane Locations
+### Where planes live
 
-The glossary plane is stored in the following locations:
+A plane is a directory holding `glossary.db` and the compiled `bank.json`.
 
-- **Repository**: `.parrot/glossary/` (tracked as `wiki/glossary/*.md`).
-- **Deployments**:
-  - Shared: `AGENTS_DIR/_glossary` and `AGENTS_DIR/_glossary/tenants/<tenant>`.
-  - Agent-specific: `AGENTS_DIR/<agent>/glossary` and `AGENTS_DIR/<agent>/tenants/<tenant>/glossary`.
+- **Repository:** `<repository root>/.parrot/glossary/`. The tracked term files live in `wiki/glossary/*.md`
+  (`glossary_source` in the wiki project config) and `wikitoolkit build` syncs them into the plane.
+- **Deployments**, highest precedence first:
 
-Precedence order (highest to lowest):
-1. Agent-tenant
-2. Agent
-3. Shared-tenant
-4. Shared
+| Layer | Directory |
+|---|---|
+| agent-tenant | `AGENTS_DIR/<agent>/tenants/<tenant>/glossary` |
+| agent | `AGENTS_DIR/<agent>/glossary` |
+| shared-tenant | `AGENTS_DIR/_glossary/tenants/<tenant>` |
+| shared | `AGENTS_DIR/_glossary` |
 
-### Matching Rules
+A higher layer shadows a term of the same name or alias in a lower one.
 
-- **Exact Matching**: Longest exact match is prioritized.
-- **Fuzzy Matching**: Enabled by default for aliases ≥ 6 characters (1 edit up to 9 characters, 2 edits from 10 characters).
+### Matching rules
 
-### Budget
+- Exact matching ignores case and accents and takes the longest alias first.
+- Fuzzy matching is on by default and applies to aliases of 6 or more characters: one edit for 6–9 characters,
+  two edits from 10. Case-sensitive terms and shorter aliases match exactly only.
+- A name with several senses injects all of them; the model picks.
+- Only the first 4000 characters of a text are scanned.
 
-- **Max Terms**: 12 terms per request.
-- **Max Tokens**: ~600 tokens per request.
-- **Max Expansion**: 3 additional terms per request.
+### What the model sees
+
+```
+<glossary>
+Internal terms used in this request. Apply these meanings.
+- <name> (also: <alias>): <definition>
+- <name> — 2 senses, pick the one that fits:
+  1. <definition>
+  2. <definition>
+Also known, not shown — call define_term: <name>
+</glossary>
+```
+
+Defaults: 12 terms, about 600 tokens, and at most 3 related terms added by one-hop expansion.
+
+### Bot attributes
+
+| Attribute | Default | Meaning |
+|---|---|---|
+| `glossary_enabled` | `True` | Turn injection on or off |
+| `glossary_fuzzy` | `True` | Allow typo-tolerant matching |
+| `glossary_tenant_based` | `False` | Also read the request tenant's planes |
+| `glossary_budget` | `GlossaryBudget()` | `max_terms`, `max_tokens`, `max_expansion` |
+| `glossary_record_gaps` | `True` | Record unknown jargon-looking tokens |
 
 ## Usage Examples
 
 ### Bots
 
+Put the mixin before the agent class:
+
 ```python
+from parrot.bots import Agent
 from parrot.bots.mixins import GlossaryMixin
+from parrot.knowledge.wiki.glossary import GlossaryBudget
+
 
 class SupportAgent(GlossaryMixin, Agent):
     glossary_tenant_based = True
-    glossary_fuzzy = True
-    glossary_budget = GlossaryBudget(max_terms=12, max_tokens=600, max_expansion=3)
+    glossary_budget = GlossaryBudget(max_terms=8, max_tokens=400)
 ```
 
-### Coding Agents
+Definitions are appended to the system prompt on `ask`, `ask_stream` and `invoke`. The `define_term` tool, which
+returns a term's long explanation, is registered on the first request whose layers hold at least one term.
 
-```python
-# Using wiki_query
-result = await wiki_query("What is a seat?", tenant="example")
+### Coding agents
 
-# Using wikitoolkit query
-result = await wikitoolkit.query("What is a seat?", tenant="example")
+- `wiki_query` (MCP and framework tool) and `wikitoolkit query "<question>"` print a glossary block before the
+  results when the question uses a known term.
+- A prompt hook injects the same block when a prompt is submitted: `UserPromptSubmit` for Claude Code and codex,
+  `PreInvocation` for agy. It is installed with the wiki integration:
+
+```bash
+wikitoolkit claude install
+wikitoolkit codex install
+wikitoolkit google install
 ```
+
+- The MCP server mounts `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add` and
+  `glossary_gaps`, and serves term pages by their `term:` id, only when the repository plane already exists.
 
 ### Curation
 
+Every verb accepts `--dir <plane directory>` for deployment planes; without it the repository plane is used.
+
 ```bash
-# Add a term
-wikitoolkit glossary add --name "seat" --definition "A workspace in the system."
+wikitoolkit glossary add "Fast Lane" --definition "The quick SDD path." --alias fastlane
+wikitoolkit glossary show "fast lane"
+wikitoolkit glossary list --status active --json
+wikitoolkit glossary edit "fast lane" --add-alias "quick lane" --remove-alias fastlane
+wikitoolkit glossary deprecate "fast lane" --replaced-by "express lane"   # the replacement must exist
+wikitoolkit glossary remove "fast lane"
+wikitoolkit glossary resolve "use the fast lane"                          # print the injected block
+wikitoolkit glossary rebuild-bank
+wikitoolkit glossary import terms/
+wikitoolkit glossary export terms/
 
-# List terms
-wikitoolkit glossary list
-
-# Deprecate a term
-wikitoolkit glossary deprecate "seat" --replaced-by "workspace"
-
-# Manage gaps
 wikitoolkit glossary gaps list
-wikitoolkit glossary gaps promote "unknown-term"
+wikitoolkit glossary gaps promote TROC --name "T-ROC" --definition "The company."
+wikitoolkit glossary gaps dismiss KPI2
+wikitoolkit glossary gaps purge                                           # open gaps unseen for 90 days
 ```
 
-### Tenant Resolution
+`add` also takes `--sense`, `--body-file`, `--language` and `--case-sensitive`.
 
-The glossary uses `parrot.utils.tenancy.resolve_request_tenant` for tenant resolution. This resolver is shared with the skills subsystem and ensures consistent tenant handling across both features.
+### Term files
 
-### Prompt Hooks
+One sense per file. `import` and the build sync read these frontmatter keys: `name` (required), `sense`,
+`aliases`, `language`, `status`, `case_sensitive`, `replaced_by`, `related`, `defines`. The first paragraph is
+the definition; the rest is the body.
 
-- **Claude Code**: Uses the `UserPromptSubmit` event to inject glossary terms.
-- **codex**: Uses the `UserPromptSubmit` event to inject glossary terms.
-- **agy**: Uses the `PreInvocation` event to inject glossary terms.
+```markdown
+---
+name: Fast Lane
+aliases: [fastlane]
+---
+The quick SDD path.
 
-### Tools
-
-- **define_term**: A tool provided by `GlossaryToolkit` to retrieve the long definition of a term.
+Longer explanation.
+```
 
 ## Gotchas
 
-- **Case Sensitivity**: Terms marked as case-sensitive (e.g., acronyms) are compared without case-folding.
-- **Fuzzy Matching**: Only applies to aliases ≥ 6 characters.
-- **Budget Limits**: Exceeding the budget will truncate the list of terms injected into the prompt.
-- **Tenant Resolution**: Ensure `glossary_tenant_based` is set to `True` for tenant-specific glossaries.
+- codex runs project hooks only in a trusted project.
+- Only `add` and `import` create a plane. The other CLI verbs fail when there is none.
+- The build sync mirrors the source directory: deleting a term file removes its term.
+- `edit` and `remove` write `<slug>.md`; a term synced from a hand-named file keeps that file.
+- The gap queue stores tokens, counters and timestamps, never the question. Bots record gaps only into an
+  existing shared (or shared-tenant) plane, and nothing purges old gaps unless `gaps purge` is run.
+- A glossary failure never fails a request, a query or a hook; the answer simply has no definitions.
 
 ## Related
 
-- [Per-tenant Skills](per-tenant-skills.md) — How tenant resolution works for skills.
-- [WikiToolkit Documentation](https://phenobarbital.github.io/ai-parrot/docs/) — General WikiToolkit documentation.
+- [Per-tenant skills](../skills/per-tenant-skills.md) — the shared tenant resolution chain.
