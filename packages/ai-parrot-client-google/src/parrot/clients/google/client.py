@@ -155,13 +155,18 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         "gemini-4-argon",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-pro",
         "gemini-3.1-flash-lite",
+    )
+    # FEAT-931: models where even a tool-less server-side response_schema stalls TTFT (27-40s measured on
+    # 3.7/3.8 Flash). They get response_mime_type="application/json" plus a schema instruction in the prompt.
+    # Override per instance via the ``prompt_schema_prefixes`` constructor kwarg; ``()`` disables the gate.
+    _default_prompt_schema_prefixes: tuple[str, ...] = (
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
     )
     _sensitive_tool_result_names: frozenset[str] = frozenset({"python_repl", "python_repl_pandas"})
     # FEAT-931: ask()/ask_stream()/invoke() bind per-call tools in the client-owned ContextVar and dispatch
@@ -178,7 +183,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     # ``data``. Whitelisted Gemini 3.x models (configured via
     # ``combined_call_prefixes``) bypass this reformat step — see
     # ``_supports_combined_tools_and_schema``.
-    _default_reformat_model: str = GoogleModel.GEMINI_3_5_FLASH.value
+    _default_reformat_model: str = GoogleModel.GEMINI_3_6_FLASH.value
     # FEAT-181: Gemini requires ≥4096 tokens for CachedContent resources
     _min_cache_tokens: int = 4096
     # Default TTL for CachedContent resources (5 minutes)
@@ -190,6 +195,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         model_garden: bool = False,
         reformat_model: Optional[Union[str, GoogleModel]] = None,
         combined_call_prefixes: Optional[tuple[str, ...]] = None,
+        prompt_schema_prefixes: Optional[tuple[str, ...]] = None,
         generation_budget: Optional[GenerationBudget] = None,
         thinking_level: Optional[Union[str, Any]] = None,
         **kwargs,
@@ -224,6 +230,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             tuple(combined_call_prefixes)
             if combined_call_prefixes is not None
             else self._default_combined_call_prefixes
+        )
+        self._prompt_schema_prefixes: tuple[str, ...] = (
+            tuple(prompt_schema_prefixes)
+            if prompt_schema_prefixes is not None
+            else self._default_prompt_schema_prefixes
         )
         # The live E2E runner owns and shares this optional per-run budget.
         # ``None`` deliberately preserves every legacy caller's behavior.
@@ -548,6 +559,28 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         if not model:
             return False
         return model.startswith(("gemini-3-flash-preview",))
+
+    @staticmethod
+    def _uses_prompt_json_schema(
+        model: "str | GoogleModel | None",
+        prefixes: "tuple[str, ...]",
+    ) -> bool:
+        """Return True when ``model`` should use JSON mode plus a prompt schema."""
+        model = GoogleGenAIClient._as_model_str(model)
+        if not model or not prefixes:
+            return False
+        return any(model.startswith(prefix) for prefix in prefixes)
+
+    def _build_prompt_schema_instruction(self, output_config: StructuredOutputConfig) -> Optional[str]:
+        """Render a compact JSON Schema instruction for prompt-guided JSON mode."""
+        try:
+            schema = output_config.get_schema()
+        except Exception as exc:
+            self.logger.error(f"Failed to generate prompt JSON schema for Gemini: {exc}")
+            return None
+        return "Respond with a single JSON object that validates against this JSON Schema: " + json.dumps(
+            schema, separators=(",", ":")
+        )
 
     @staticmethod
     def _supports_combined_tools_and_schema(
@@ -1504,6 +1537,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return None
 
         generation_config["response_mime_type"] = "application/json"
+        if self._uses_prompt_json_schema(
+            model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+        ):
+            # JSON mode only: the schema travels in the prompt (see _build_prompt_schema_instruction).
+            return raw_schema
         if self._is_gemini4_model(model):
             generation_config["response_json_schema"] = raw_schema
             return raw_schema
@@ -4019,6 +4057,17 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             _manifest = self._build_closed_tool_manifest(_tool_names)
             system_prompt = f"{system_prompt}\n\n{_manifest}" if system_prompt else _manifest
 
+        if (
+            not _use_tools
+            and output_config
+            and self._uses_prompt_json_schema(
+                model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+            )
+        ):
+            instruction = self._build_prompt_schema_instruction(output_config)
+            if instruction and instruction not in (system_prompt or ""):
+                system_prompt = f"{system_prompt}\n\n{instruction}" if system_prompt else instruction
+
         final_config = GenerateContentConfig(
             system_instruction=system_prompt,
             safety_settings=[
@@ -4290,7 +4339,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         self._apply_structured_output_schema(structured_config, schema_config)
                     # Use a fast model for the reformatting call — this is
                     # just JSON conversion, not reasoning. The default is
-                    # ``_default_reformat_model`` (GEMINI_3_FLASH_PREVIEW);
+                    # ``_default_reformat_model`` (GEMINI_3_6_FLASH);
                     # override per-instance via the ``reformat_model``
                     # constructor kwarg. DO NOT downgrade to flash-lite:
                     # small models hallucinate rows when extracting tabular
@@ -4429,8 +4478,31 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         elif output_config and not use_tools:
             try:
                 final_output = await self._parse_structured_output(assistant_response_text, output_config)
-            except Exception:
+            except Exception as exc:
+                self.logger.warning(
+                    "No-tool structured parse raised %s for %s — falling back to a reformat call.",
+                    type(exc).__name__,
+                    model,
+                )
                 final_output = assistant_response_text
+            if isinstance(final_output, str):
+                self.logger.warning(
+                    "No-tool structured parse returned raw text for %s — falling back to a reformat call.",
+                    model,
+                )
+                final_output = await self._reformat_to_structured(
+                    assistant_response_text,
+                    output_config,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    generation_budget=generation_budget,
+                    history=history,
+                )
+                if isinstance(final_output, str):
+                    raise InvokeError(
+                        "GoogleGenAIClient.ask(): structured output requested but "
+                        f"{model} returned unparseable text even after reformat recovery."
+                    )
         else:
             final_output = assistant_response_text
 
@@ -4890,6 +4962,16 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 )
                 if schema_config:
                     self._apply_structured_output_schema(generation_config_args, schema_config, model=model)
+                    if (
+                        not _use_tools
+                        and self._uses_prompt_json_schema(
+                            model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+                        )
+                    ):
+                        instruction = self._build_prompt_schema_instruction(schema_config)
+                        if instruction and instruction not in (system_prompt or ""):
+                            system_prompt = f"{system_prompt}\n\n{instruction}" if system_prompt else instruction
+                            generation_config_args["system_instruction"] = system_prompt
                     if combined_mode and model.startswith("gemini-3.1-flash-lite"):
                         self.logger.debug(
                             "Combined tools+schema mode on %s: upstream evaluation flagged "
@@ -6538,6 +6620,17 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             config = self._build_invoke_structured_config(output_type, structured_output)
             resolved_model = self._resolve_invoke_model(model)
             max_tokens = self._resolve_max_tokens(max_tokens, resolved_model, for_invoke=True)
+
+            if (
+                config
+                and not use_tools
+                and self._uses_prompt_json_schema(
+                    resolved_model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+                )
+            ):
+                instruction = self._build_prompt_schema_instruction(config)
+                if instruction and instruction not in (resolved_prompt or ""):
+                    resolved_prompt = f"{resolved_prompt}\n\n{instruction}" if resolved_prompt else instruction
 
             # Per-loop cache contract (wiki/clients/per-loop-cache.md): build the client instead of
             # demanding the caller opened one — an async context manager is no longer required.
