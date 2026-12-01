@@ -13,9 +13,9 @@ side: a transactionally coherent cursor, a conservative no-op synchronization pa
 appends and opt-in timing diagnostics. It adds no dependency, schema migration or persistent connection.
 
 ## Public API
-- [LedgerStore](ref:parrot.knowledge.wiki.ledger.store.LedgerStore)
-- [LedgerLog](ref:parrot.knowledge.wiki.ledger.log.LedgerLog)
-- [LedgerIndex](ref:parrot.knowledge.wiki.ledger.index.LedgerIndex)
+- [LedgerStore](ref:parrot.knowledge.wiki.ledger.store)
+- [LedgerLog](ref:parrot.knowledge.wiki.ledger.log)
+- [LedgerIndex](ref:parrot.knowledge.wiki.ledger.index)
 
 Symbols added by FEAT-902, all in the modules above:
 - `LedgerStore.read_cursor()` returns one coherent `(byte_offset, last_event_id)` and propagates real
@@ -126,5 +126,5 @@ the claim-race cells are not evidence of a reuse benefit.
 - No automatic retry is added: a busy writer surfaces as `WikiStoreBusy` or a stale read warning.
 
 ## Related
-- [Measurement report](../../sdd/state/FEAT-902/benchmarks/report.md)
-- [Follow-up decision](../../sdd/state/FEAT-902/benchmarks/persistent-connections-followup.md)
+- [Measurement report](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-902/benchmarks/report.md)
+- [Follow-up decision](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-902/benchmarks/persistent-connections-followup.md)
