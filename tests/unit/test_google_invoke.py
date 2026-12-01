@@ -52,6 +52,10 @@ def _make_client():
     client.model = "gemini-2.5-flash"
     client._lightweight_model = "gemini-3-flash-lite"
     client._fallback_model = None
+    # __new__ skips constructor-owned routing and reformat settings.
+    client._combined_call_prefixes = GoogleGenAIClient._default_combined_call_prefixes
+    client._reformat_model = GoogleGenAIClient._default_reformat_model
+    client.temperature = 0
     client.logger = MagicMock()
     client._tool_manager = MagicMock()
     client._tool_manager.get_tool_schemas.return_value = []
@@ -153,8 +157,8 @@ class TestGoogleInvoke:
         """Two-call strategy: first call with tools, second with structured output."""
         call_count = 0
         responses = [
-            _make_mock_response("Alice is 30 years old"),
-            _make_mock_response('{"entities": ["Alice"], "count": 1}'),
+            _make_extractable_response("Alice is 30 years old"),
+            _make_extractable_response('{"entities": ["Alice"], "count": 1}'),
         ]
 
         async def mock_generate(**kwargs):
@@ -167,11 +171,10 @@ class TestGoogleInvoke:
         # Return empty list so GenerateContentConfig doesn't fail with invalid tool dicts
         mock_google_client._tool_manager.get_tool_schemas.return_value = []
 
-        result = await mock_google_client.invoke(
-            "Search and extract", output_type=ExtractedData, use_tools=True
-        )
+        result = await mock_google_client.invoke("Search and extract", output_type=ExtractedData, use_tools=True)
         assert isinstance(result, InvokeResult)
         assert call_count == 2  # Two calls were made
+        assert result.output == ExtractedData(entities=["Alice"], count=1)
 
     async def test_error_wrapped_in_invoke_error(self, mock_google_client):
         """Provider errors wrapped in InvokeError."""
@@ -210,11 +213,11 @@ class TestGoogleInvoke:
         part = SimpleNamespace(function_call=SimpleNamespace(name="my_tool", args={}))
         content = SimpleNamespace(parts=[part])
         candidate = SimpleNamespace(content=content, finish_reason="STOP")
-        
+
         class WarningProneResponse:
             def __init__(self):
                 self.candidates = [candidate]
-            
+
             @property
             def text(self) -> str:
                 raise AssertionError("Accessed .text property on response with function call!")
@@ -226,7 +229,7 @@ class TestGoogleInvoke:
     async def test_warn_free_from_gemini_with_function_call(self):
         """AIMessageFactory.from_gemini avoids accessing .text on responses with function calls."""
         from parrot.models.responses import AIMessageFactory
-        
+
         part = SimpleNamespace(function_call=SimpleNamespace(name="my_tool", args={}))
         content = SimpleNamespace(parts=[part])
         candidate = SimpleNamespace(content=content, finish_reason="STOP")
@@ -235,18 +238,18 @@ class TestGoogleInvoke:
             candidates_token_count=5,
             total_token_count=15,
         )
-        
+
         class WarningProneResponse:
             def __init__(self):
                 self.candidates = [candidate]
                 self.usage_metadata = usage_metadata
-            
+
             @property
             def text(self) -> str:
                 raise AssertionError("Accessed .text property on response with function call!")
 
         resp = WarningProneResponse()
-        
+
         # 1. When text_response is provided (even if empty)
         msg1 = AIMessageFactory.from_gemini(
             response=resp,

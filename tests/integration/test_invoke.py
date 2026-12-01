@@ -71,9 +71,7 @@ def _make_google_response(text: str = '{"name": "John", "age": 30}'):
 def _make_anthropic_response(text: str = '{"name": "John", "age": 30}'):
     """Anthropic-compatible mock response."""
     block = SimpleNamespace(text=text)
-    usage = SimpleNamespace(
-        **{"input_tokens": 10, "output_tokens": 5, "__dict__": {"input_tokens": 10, "output_tokens": 5}}
-    )
+    usage = SimpleNamespace(input_tokens=10, output_tokens=5, __dict__={"input_tokens": 10, "output_tokens": 5})
     return SimpleNamespace(content=[block], usage=usage)
 
 
@@ -134,8 +132,10 @@ def _make_google_client(response_text: str = '{"name": "John", "age": 30}'):
     client.model = "gemini-2.5-flash"
     client._lightweight_model = "gemini-3-flash-lite"
     client._fallback_model = None
-    # __new__ skips __init__, which sets the reformat-recovery model.
+    # __new__ skips constructor-owned routing and reformat settings.
     client._reformat_model = GoogleGenAIClient._default_reformat_model
+    client._combined_call_prefixes = GoogleGenAIClient._default_combined_call_prefixes
+    client.temperature = 0
     client.logger = MagicMock()
     client._tool_manager = MagicMock()
     client._tool_manager.get_tool_schemas.return_value = []
@@ -380,8 +380,21 @@ class TestInvokeTwoCall:
 
     async def test_single_call_without_tools(self, two_call_client):
         """Without tools, single call is made even with structured output."""
+        from parrot.clients.google.client import GoogleGenAIClient
+
+        # A structured single call receives JSON immediately; the two-call
+        # fixture's prose response would deliberately trigger reformat recovery.
+        if isinstance(two_call_client, GoogleGenAIClient):
+            generate = AsyncMock(return_value=_make_google_response('{"name": "John", "age": 30}'))
+            two_call_client.client.aio.models.generate_content = generate
+        else:
+            generate = AsyncMock(return_value=_make_openai_response('{"name": "John", "age": 30}'))
+            two_call_client.client.chat.completions.create = generate
+
         result = await two_call_client.invoke("Extract person", output_type=PersonInfo, use_tools=False)
         assert isinstance(result, InvokeResult)
+        assert result.output == PersonInfo(name="John", age=30)
+        generate.assert_awaited_once()
 
 
 class TestInvokeErrors:

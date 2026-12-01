@@ -50,6 +50,20 @@ def _append_confirmation(path: Path, lesson_id: str, solution_rev: str, sequence
         handle.write(json.dumps(event.model_dump(mode="json"), separators=(",", ":")) + "\n")
 
 
+def test_service_invalid_overlay_is_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An invalid active overlay must not silently fall back to the base config."""
+    _, primary, _ = _service(tmp_path, monkeypatch)
+    monkeypatch.setenv("WIKI_ENV", "test")
+    overlay = primary / ".parrot" / "wiki.test.json"
+    overlay.write_text('{"backend": "invalid-backend"}', encoding="utf-8")
+
+    service = ExperienceService.from_root(primary)
+
+    assert service.config.enabled is False
+    assert service.index is None
+    assert service.plane_dir is None
+
+
 @pytest.mark.asyncio
 async def test_service_tier_routing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Route raw scoped and local executables before basename normalization."""
@@ -160,7 +174,9 @@ async def test_match_failure_never_refreshes(tmp_path: Path, monkeypatch: pytest
 
 
 @pytest.mark.asyncio
-async def test_rebuild_publishes_hook_knobs_from_project_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_rebuild_publishes_hook_knobs_from_project_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify the service's non-default config is published for the stdlib hook after rebuild."""
     service, _, plane = _service(tmp_path, monkeypatch)
     service.config.advice_cooldown_seconds = 7
