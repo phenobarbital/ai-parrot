@@ -37,13 +37,7 @@ def layer_dirs(agents_dir: Path, agent_id: str, tenant: str | None) -> list[tupl
     Raises:
         ValueError: If ``agent_id`` or ``tenant`` is unsafe.
     """
-    if (
-        not isinstance(agent_id, str)
-        or not agent_id
-        or agent_id in {".", ".."}
-        or "/" in agent_id
-        or "\\" in agent_id
-    ):
+    if not isinstance(agent_id, str) or not agent_id or agent_id in {".", ".."} or "/" in agent_id or "\\" in agent_id:
         raise ValueError(f"Unsafe agent_id for path construction: {agent_id!r}")
 
     agents_root = agents_dir.expanduser().resolve()
