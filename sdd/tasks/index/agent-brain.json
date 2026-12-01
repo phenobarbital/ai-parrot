@@ -384,7 +384,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "parallel": false,
       "assigned_to": null,
@@ -393,9 +393,11 @@
         "TASK-5826"
       ],
       "parallelism_notes": "Edits user/store.py, unified/manager.py, test_service.py and wiki/memory/agent-brain.md after TASK-5826. Ledger follow-up issue:2504ff930098.",
-      "file": "sdd/tasks/active/TASK-5827-forget-queue-sweep.md",
+      "file": "sdd/tasks/completed/TASK-5827-forget-queue-sweep.md",
       "discovered_from": "issue:2504ff930098",
-      "started_at": "2026-12-01T14:36:25+00:00"
+      "started_at": "2026-12-01T14:36:25+00:00",
+      "completed_at": "2026-12-01T14:37:21+00:00",
+      "verification": "verified"
     }
   ]
 }

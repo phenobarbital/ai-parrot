@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5826
@@ -73,11 +73,11 @@ from parrot.memory.unified.manager import UnifiedMemoryManager
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: After a forget whose hand-off failed, the same user's next forget of another fact, under
+- [x] **AC-1**: After a forget whose hand-off failed, the same user's next forget of another fact, under
   another event id, marks both facts' episodes `forgotten` and empties the queue.
-- [ ] **AC-2**: `process_pending_forgets()` finishes one principal's entries while another principal's
+- [x] **AC-2**: `process_pending_forgets()` finishes one principal's entries while another principal's
   episode reads keep failing, and returns the number of episodes marked.
-- [ ] **AC-3**: A manager opened on the same database after a restart finishes the remaining entries in
+- [x] **AC-3**: A manager opened on the same database after a restart finishes the remaining entries in
   `configure()`.
 
 ## Validation Commands
@@ -97,4 +97,26 @@ the feature HEAD, after TASK-5826. Close with `scripts/sdd/close_task.sh TASK-58
 
 ## Completion Note
 
-_(filled on close)_
+- Task: TASK-5827
+- Feature: agent-brain
+- Implementation SHA: a8ba53ad90
+- Closed at (UTC): 2026-12-01T14:37:21+00:00
+- Resolves: `issue:2504ff930098` (claimed by `/sdd-fix`, actor `agent:sdd-fix:b416f3a2`)
+
+Implemented as specified. Behaviour to know:
+- Recovery points are the principal's next forget (any status, under any event id), every
+  `UnifiedMemoryManager.configure()`, and a direct `process_pending_forgets()` call. The agent mixin calls
+  `configure()` on start. `create_memory_manager` (the memory toolkit's path) does not, so there only the next
+  forget recovers. Nothing sweeps periodically while the process runs. A drain-side consumer would need
+  `BrainService` to own the user-memory store, which is out of scope.
+- `_forget_source_episodes` reads at most 500 entries per pass and loops until the principal's queue is
+  empty. It stops if a pass removes nothing, so it cannot spin on entries another sweep is clearing.
+
+Validation (baseline tree at `a8ba53ad90`, `PYTHONPATH=<tree>/packages/ai-parrot/src`):
+- `pytest packages/ai-parrot/tests/memory/dream/test_service.py packages/ai-parrot/tests/memory/user/test_forget.py -q`:
+  33 passed.
+- Mutation check: removing the sweep from `configure()` fails
+  `test_configure_hands_over_what_a_failed_hand_off_left_queued`.
+- `packages/ai-parrot/tests/memory/` plus `test_brain_admin_mount.py`: 587 passed, 7 skipped, 1 failed. The
+  same pre-existing `test_cross_session_recall` failure as TASK-5826.
+- `ruff check` and `black --check -l 120` on the changed files: clean.
