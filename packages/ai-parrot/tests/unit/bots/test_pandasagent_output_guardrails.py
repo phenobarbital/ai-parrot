@@ -270,6 +270,120 @@ async def test_transform_does_not_rescan_a_text_the_pipeline_already_judged():
     assert redactor.seen == [SECRET_TEXT, "see the attached answer"]
 
 
+async def test_pass_wrapper_is_judged_once() -> None:
+    """A distinct PASS wrapper receives one verdict across all answer slots."""
+    counting = _CountingGuardrail()
+    agent = _agent(_TextSecretClient(), counting)
+    structured = PandasAgentResponse(explanation="the wrapper")
+    response = AIMessage(
+        input="question",
+        model="fake",
+        provider="fake",
+        usage=_usage(),
+        output="the output",
+        response="the wrapper",
+        structured_output=structured,
+    )
+
+    await agent._guard_answer(response, structured)
+
+    assert counting.seen == ["the output", "the wrapper"]
+    assert response.response == structured.explanation == "the wrapper"
+
+
+async def test_structured_transform_reuses_original_and_result_verdicts() -> None:
+    """Structured answer copies reuse their original or already-redacted verdict."""
+    redactor = _RecordingRedactor()
+    agent = _agent(_TextSecretClient(), redactor)
+    structured = PandasAgentResponse(explanation=SECRET_TEXT)
+    redacted = SECRET_TEXT.replace(SECRET, "[REDACTED]")
+    response = AIMessage(
+        input="question",
+        model="fake",
+        provider="fake",
+        usage=_usage(),
+        output=structured,
+        response=SECRET_TEXT,
+        structured_output=PandasAgentResponse(explanation=redacted),
+        metadata={"explanation": SECRET_TEXT},
+    )
+
+    await agent._guard_answer(response, structured)
+
+    assert redactor.seen == [SECRET_TEXT]
+    assert response.response == structured.explanation == response.structured_output.explanation == redacted
+    assert response.metadata["explanation"] == redacted
+
+
+async def test_additional_slot_transformation_is_reused() -> None:
+    """A new explanation is scanned, and its transformed copy in a later slot is reused."""
+    redactor = _RecordingRedactor()
+    agent = _agent(_TextSecretClient(), redactor)
+    structured = PandasAgentResponse(explanation=SECRET_TEXT)
+    redacted = SECRET_TEXT.replace(SECRET, "[REDACTED]")
+    response = AIMessage(
+        input="question",
+        model="fake",
+        provider="fake",
+        usage=_usage(),
+        output=structured,
+        response="safe answer",
+        structured_output=PandasAgentResponse(explanation=redacted),
+        metadata={"explanation": "another answer"},
+    )
+
+    await agent._guard_answer(response, structured)
+
+    assert redactor.seen == ["safe answer", SECRET_TEXT, "another answer"]
+    assert structured.explanation == response.structured_output.explanation == redacted
+    assert response.response == "safe answer"
+    assert response.metadata["explanation"] == "another answer"
+
+
+async def test_verdict_cache_is_local_to_each_guard_call() -> None:
+    """Guarding the same message twice evaluates its text again in the second call."""
+    counting = _CountingGuardrail()
+    agent = _agent(_TextSecretClient(), counting)
+    structured = PandasAgentResponse(explanation="answer")
+    response = AIMessage(
+        input="question",
+        model="fake",
+        provider="fake",
+        usage=_usage(),
+        output=structured,
+        response="answer",
+        structured_output=structured,
+    )
+
+    await agent._guard_answer(response, structured)
+    await agent._guard_answer(response, structured)
+
+    assert counting.seen == ["answer", "answer"]
+    assert response.response == structured.explanation == "answer"
+
+
+async def test_wrapper_flag_report_is_preserved_without_rescanning() -> None:
+    """A wrapper's FLAG report reaches the caller and persistence does not evaluate it again."""
+
+    class WrapperFlag(_CountingGuardrail):
+        """Flag the wrapper while allowing the plain output."""
+
+        async def check(self, content: str, ctx: GuardrailContext) -> GuardrailResult:
+            self.seen.append(content)
+            if content == "see the attached answer":
+                return GuardrailResult(action=GuardrailAction.FLAG, report={"wrapper": True})
+            return GuardrailResult(action=GuardrailAction.PASS)
+
+    flag = WrapperFlag()
+    agent = _agent(_WrappedAnswerClient(), flag)
+
+    response = await agent.ask("hola", user_id="u", session_id="s", return_structured=False)
+
+    assert flag.seen == [SECRET_TEXT, "see the attached answer"]
+    assert response.metadata["guardrails"][flag.name] == {"wrapper": True}
+    assert response.response == "see the attached answer"
+
+
 async def test_no_guardrails_leaves_the_answer_untouched():
     agent = _agent(_TextSecretClient())
     response = await agent.ask("hola", user_id="u", session_id="s", return_structured=False)

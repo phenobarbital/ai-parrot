@@ -1379,17 +1379,16 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         ``PandasAgent.ask`` is a full override that never reaches ``BaseBot.ask``, so it runs the OUTPUT
         stage itself, on every return path, before the answer is remembered or persisted:
 
-        1. ``_run_output_pipeline`` judges a plain-text ``output`` exactly as ``BaseBot.ask`` does
-           (TRANSFORM, BLOCK and FLAG; a rewrite also reaches an aliased or wrapped ``response.response``).
-        2. Every other copy of the answer text that step 1 did not judge gets its own verdict:
+        1. A plain-text ``output`` gets an OUTPUT verdict (TRANSFORM, BLOCK and FLAG).
+        2. Every other copy of the answer text reuses that verdict or gets its own:
            ``response.response`` (the explanation beside a structured ``PandasAgentResponse``, chart config,
            HTML or A2UI ``output``, or a wrapper left alone because ``output`` passed), the ``explanation`` of
            each structured ``PandasAgentResponse`` (``data_response`` / ``structured_output``) and the
            ``metadata["explanation"]`` an infographic or interactive artifact records. No unjudged copy of the
            answer survives in the returned message.
 
-        Each distinct text is judged at most once: a text step 1 already judged (the original ``output``, a
-        wrapper ``_propagate_output_verdict`` scanned) reuses that verdict. A BLOCK on any of them replaces every
+        One local cache covers every slot, including original and transformed text. Each distinct text is
+        judged at most once per call. A BLOCK on any of them replaces every
         answer text with the canned notice ``BaseBot`` uses and sets ``metadata["error"] = "security_block"``;
         data, code and artifacts stay in place, as in ``_run_output_pipeline``. Without OUTPUT guardrails
         nothing runs.
@@ -1406,12 +1405,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         if not pipeline.has_guardrails:
             return response
 
-        before_output = response.output if isinstance(response.output, str) else None
-        before = response.response
-        response = await self._run_output_pipeline(response, method=method)
-
         # Every place the answer text lives, as (container, field): attributes, or a key of the metadata dict.
         slots: List[Tuple[Any, str]] = [(response, "response")]
+        if isinstance(response.output, str):
+            slots.insert(0, (response, "output"))
         models: List[PandasAgentResponse] = []
         for model in (data_response, response.structured_output):
             if isinstance(model, PandasAgentResponse) and not any(model is seen for seen in models):
@@ -1443,17 +1440,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         if response.metadata.get("error") == "security_block":
             return _block(response.metadata.get("block_reason"))
 
-        # Verdicts step 1 already reached, keyed by the text it judged (and by its result, itself judged).
+        # Keep actual verdicts in one loop so wrappers retain BLOCK and FLAG outcomes as well as transforms.
         judged: Dict[str, str] = {}
-        if before_output is not None and isinstance(response.output, str):
-            judged[before_output] = response.output
-            judged[response.output] = response.output
-            if response.output != before_output and isinstance(before, str) and before:
-                # A rewritten output is propagated to a distinct response text, which that step judged.
-                result = response.response if isinstance(response.response, str) else before
-                judged[before] = result
-                judged[result] = result
-
         ctx: Optional[GuardrailContext] = None
         for container, field in slots:
             text = _get(container, field)
@@ -1474,6 +1462,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 if outcome.blocked:
                     return _block(outcome.reason)
                 judged[text] = outcome.content if outcome.content is not None else text
+                judged[judged[text]] = judged[text]
             _set(container, field, judged[text])
         return response
 
@@ -1537,10 +1526,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 self.estimate_prompt_tokens(rendered_history, system_prompt, question),
             )
         try:
-            _stored_text = await self._stored_turn_text(
-                response,
-                str(answer_text) if answer_text else None,
-            )
+            # _guard_answer already judged every answer slot; persistence must reuse that verdict.
+            _stored_text = str(answer_text) if answer_text else None
             await self._persist_finalized_turn(
                 response,
                 question=question,
