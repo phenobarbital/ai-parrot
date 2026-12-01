@@ -242,7 +242,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "critical",
       "effort": "S",
       "depends_on": [
@@ -252,9 +252,11 @@
       "parallel": false,
       "parallelism_notes": "Appends to test_service.py (created by TASK-5813, extended by TASK-5816) and edits wiki/memory/agent-brain.md (TASK-5816). Ledger follow-up issue:eb779cdc4439 from the FEAT-889 feature review.",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-5821-record-lesson-request-tenant.md",
+      "file": "sdd/tasks/completed/TASK-5821-record-lesson-request-tenant.md",
       "discovered_from": "issue:eb779cdc4439",
-      "started_at": "2026-12-01T11:51:17+00:00"
+      "started_at": "2026-12-01T11:51:17+00:00",
+      "completed_at": "2026-12-01T11:51:25+00:00",
+      "verification": "verified"
     }
   ]
 }

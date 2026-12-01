@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5813, TASK-5816
@@ -82,14 +82,14 @@ from parrot.memory.episodic.tools import EpisodicMemoryToolkit
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: Through the mixin, a `record_lesson` call in a request of a tenant other than the agent's static
+- [x] **AC-1**: Through the mixin, a `record_lesson` call in a request of a tenant other than the agent's static
   tenant returns an error, writes no episode, and its lesson never appears in either tenant's brain.
-- [ ] **AC-2**: A request of the static tenant records the lesson under that tenant as an agent-level episode
+- [x] **AC-2**: A request of the static tenant records the lesson under that tenant as an agent-level episode
   (`user_id` and `session_id` unset), and `run_now` consolidates it into that tenant's brain only.
-- [ ] **AC-3**: Inside a request the lesson carries the request's room (and crew/model); outside a request the
+- [x] **AC-3**: Inside a request the lesson carries the request's room (and crew/model); outside a request the
   configured namespace is used unchanged.
-- [ ] **AC-4**: The refusal message doesn't name the configured tenant.
-- [ ] **AC-5**: `wiki/memory/agent-brain.md` no longer documents the limitation and describes the behaviour.
+- [x] **AC-4**: The refusal message doesn't name the configured tenant.
+- [x] **AC-5**: `wiki/memory/agent-brain.md` no longer documents the limitation and describes the behaviour.
 
 ## Validation Commands
 
@@ -109,4 +109,29 @@ fast-forwarded onto the live feature branch. Close with
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-5821
+- Feature: agent-brain
+- Implementation SHA: 7f316f5378
+- Closed at (UTC): 2026-12-01T11:51:25+00:00
+- Fix commits: none
+- Resolves: `issue:eb779cdc4439` (claimed by `/sdd-fix`)
+
+Implemented as specified. `EpisodicMemoryToolkit._lesson_namespace()` picks the write namespace.
+With no bound scope it is the configured namespace. A scope outside the configured namespace gives
+`None`, so `record_lesson` logs a WARNING, returns "Error recording lesson: this request is outside the
+agent's memory scope." and writes nothing. Otherwise the namespace comes from the request (tenant, agent,
+room, crew, model) with user and session from the configured namespace, so explicit lessons stay
+agent-level. `wiki/memory/agent-brain.md` replaces the "Known limitation: lesson tenant" section with the
+new behaviour. For a multi-tenant agent, explicit lessons are recorded for its static tenant only.
+
+Validation:
+- `pytest packages/ai-parrot/tests/memory/dream/test_service.py -q`: 12 passed.
+- FEAT-889 Validation Contract (all 13 targets): 113 passed.
+- `test_manager_real_store.py`, `test_episodic_memory.py`, `agent_memory/test_facade.py` together with
+  `test_service.py`: 98 passed.
+- Mutation check: against the pre-fix `tools.py`, both new tests fail. The tenant-B lesson was recorded
+  ("Lesson recorded ..."), and the roomed lesson was stored with `room_id=None`.
+- `ruff check` and `black --check -l 120` are clean on the changed Python files; `parrot sdd task graph`
+  and `parrot sdd techwiki check` pass.
+
+Not reviewed by an independent reviewer. Not exercised against a live multi-tenant HTTP deployment.
