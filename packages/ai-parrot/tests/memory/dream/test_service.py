@@ -256,3 +256,38 @@ async def test_mixin_constructs_real_service(monkeypatch: pytest.MonkeyPatch, tm
 
     assert not brain_service.scheduler.lease_held
     assert agent.host_cleaned is True
+
+
+class TestBrainDocs:
+    """FEAT-889 M7 — documentation pages exist and cover the operational model."""
+
+    _ROOT = Path(__file__).resolve().parents[5]
+
+    def test_agent_brain_page(self) -> None:
+        """wiki/memory/agent-brain.md has frontmatter and names the key concepts."""
+        page = self._ROOT / "wiki" / "memory" / "agent-brain.md"
+        text = page.read_text()
+
+        # Frontmatter check
+        assert text.startswith("---")
+        assert "title:" in text
+
+        # Key concepts
+        assert "tenants/" in text
+        assert "dream.lock" in text
+        assert "brain_admin_" in text
+        assert "superuser" in text
+        assert "forget_derived" in text
+        assert "excluded_categories" in text
+
+    def test_dream_cycle_page_points_to_scoped_model(self) -> None:
+        """dream-cycle.md links agent-brain.md and no longer recommends LongTermMemoryMixin."""
+        page = self._ROOT / "wiki" / "memory" / "dream-cycle.md"
+        text = page.read_text()
+
+        # Points to scoped model
+        assert "./agent-brain.md" in text or "agent-brain.md" in text
+
+        # No longer recommends the removed mixin (should mention it's removed, not show usage)
+        # The page should not have code examples using LongTermMemoryMixin
+        assert "class MyAgent(LongTermMemoryMixin" not in text
