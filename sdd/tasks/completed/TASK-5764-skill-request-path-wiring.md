@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-910 — Skill token limit, /trigger caching and question-routed skill loading
 **Spec**: `sdd/specs/skill-token-limit-and-trigger-caching.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5762
@@ -386,4 +386,16 @@ the prompt's finally cannot clean up an exception that precedes the prompt call.
 
 ## Completion Note
 
-Pending implementation; populated by the evidence-based task finalizer.
+
+- Task: TASK-5764
+- Feature: skill-token-limit-and-trigger-caching
+- Implementation SHA: 3c36dad62f22394230e0322d5764ff111c6f9fee
+- Closed at (UTC): 2026-11-30T22:32:52+00:00
+- Fix commits: 3c36dad62f22394230e0322d5764ff111c6f9fee
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:23d70889cdd89d82c7ee7a44 (tenant bound outside try; fixed in 3c36dad62f) |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 589s · Tokens: n/a |

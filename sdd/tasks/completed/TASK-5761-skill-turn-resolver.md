@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-910 — Skill token limit, /trigger caching and question-routed skill loading
 **Spec**: `sdd/specs/skill-token-limit-and-trigger-caching.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5760
@@ -327,4 +327,16 @@ def isolated_active_skill() -> Iterator[None]:
 
 ## Completion Note
 
-Pending implementation; populated by the evidence-based task finalizer.
+
+- Task: TASK-5761
+- Feature: skill-token-limit-and-trigger-caching
+- Implementation SHA: 2f4022ce361d2dfea4402e737d18352b5b7a80da
+- Closed at (UTC): 2026-11-30T22:05:31+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deferred | issue:fc9f5f908842 (low) |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 521s · Tokens: n/a |

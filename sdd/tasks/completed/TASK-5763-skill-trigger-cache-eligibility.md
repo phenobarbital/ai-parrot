@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-910 — Skill token limit, /trigger caching and question-routed skill loading
 **Spec**: `sdd/specs/skill-token-limit-and-trigger-caching.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -221,4 +221,8 @@ def test_layer_cacheable_flag() -> None:
 
 ## Completion Note
 
-Pending implementation; populated by the evidence-based task finalizer.
+Closed with `scripts/sdd/close_task.sh`, not `task finalize`: the finalizer only accepts the task at HEAD.
+
+- Implementation merge: c466b2e07e. Fix commits: none.
+- Validation: merge tier (wave 1) exit 0.
+- Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 214s · Tokens: n/a

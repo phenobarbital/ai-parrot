@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-910 — Skill token limit, /trigger caching and question-routed skill loading
 **Spec**: `sdd/specs/skill-token-limit-and-trigger-caching.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -347,4 +347,9 @@ must be bounded across registries that share the same model, not just per reques
 
 ## Completion Note
 
-Pending implementation; populated by the evidence-based task finalizer.
+Closed by hand: `task finalize` rejected it because a later commit sat at HEAD.
+
+- Implementation merge: e9fbaf4bfe. Fix commits: none.
+- Validation: merge tier (wave 1) exit 0.
+- Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 656s · Tokens: n/a
+- Deferred: issue:c67f65ea6534 (minor, routed search inflates access_count).

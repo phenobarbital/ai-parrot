@@ -19,7 +19,7 @@ dependency:
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 from pathlib import Path
 from pydantic import BaseModel, Field
 from ..tools.abstract import AbstractTool, ToolResult
@@ -405,6 +405,8 @@ class SkillFileToolkit(AbstractToolkit):
             to 64 KiB.
         view_provider: Optional callable returning the view for the current
             request. A ``None`` result uses ``file_registry``.
+        on_saved: Optional coroutine awaited after a learned skill is hot-added,
+            so the owning agent can refresh its views and indexes.
     """
 
     def __init__(
@@ -414,10 +416,12 @@ class SkillFileToolkit(AbstractToolkit):
         max_asset_bytes: int = 64 * 1024,
         *,
         view_provider: Optional[Callable[[], Any]] = None,
+        on_saved: Optional[Callable[[], Awaitable[None]]] = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self._file_registry = file_registry
+        self._on_saved = on_saved
         self._view_provider = view_provider
         self._learned_dir = learned_dir
         self._max_asset_bytes = max_asset_bytes
@@ -615,8 +619,10 @@ category: {category}
 
         # Validate via parser
         try:
-            skill = parse_skill_file(file_path)
+            skill = parse_skill_file(file_path, max_tokens=self._file_registry.max_tokens)
         except Exception as e:
+            reject = self._file_registry.reject_file(file_path, name, e)
+            self._file_registry.logger.warning("Skill rejected: %s: %s (%s)", reject.name, reject.reason, reject.detail)
             file_path.unlink(missing_ok=True)
             return ToolResult(
                 success=False,
@@ -627,6 +633,8 @@ category: {category}
 
         # Hot-add to registry
         self._file_registry.add(skill)
+        if self._on_saved is not None:
+            await self._on_saved()
 
         return ToolResult(
             status="done",
