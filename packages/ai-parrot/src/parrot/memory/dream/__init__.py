@@ -1,4 +1,4 @@
-"""Dream-cycle package: episodic -> wiki brain consolidation (FEAT-390).
+"""Scoped agent-brain and dream-cycle package (FEAT-889, FEAT-390).
 
 Exposes the data models, persistence helpers, and pipeline classes for the
 dream-cycle. See ``sdd/specs/dream-cycle-brain-consolidation.spec.md`` for
@@ -12,6 +12,7 @@ callers of ``parrot.memory`` who never touch the brain at all (post-review
 fix, code-reviewer finding on FEAT-390: eager imports here were reachable
 from ``import parrot.memory`` unconditionally).
 """
+
 # Map of exported name -> defining submodule (lazy import targets).
 _EXPORT_MODULES: dict[str, str] = {
     "BrainStore": "parrot.memory.dream.brain",
@@ -23,6 +24,11 @@ _EXPORT_MODULES: dict[str, str] = {
     "save_state": "parrot.memory.dream.models",
     "DreamCycleRunner": "parrot.memory.dream.runner",
     "DreamScheduler": "parrot.memory.dream.scheduler",
+    "BrainScope": "parrot.memory.dream.scope",
+    "BrainRegistry": "parrot.memory.dream.scope",
+    "SchedulerLease": "parrot.memory.dream.lease",
+    "BrainService": "parrot.memory.dream.service",
+    "is_eligible": "parrot.memory.dream.eligibility",
 }
 
 __all__ = list(_EXPORT_MODULES)
