@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-01T19:15:00Z",
-  "completed_at": null,
+  "completed_at": "2026-12-01T20:02:07+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -102,7 +102,7 @@
       "feature_id": "FEAT-929",
       "feature": "env-vars-sdd-worker-launch",
       "spec": "sdd/specs/env-vars-sdd-worker-launch.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -114,8 +114,9 @@
       "parallelism_notes": "Documents parse_env_assignments/read_env_handoff/write_env_handoff from TASK-5836, launch(extra_env=)/child transport from TASK-5837, and worker --env from TASK-5838. Required documentation runs after these APIs exist; only the declared wiki page is modified. TASK-5838 also owns the preceding CLI tests in test_sdd_launch_env.py, which this task extends with its documentation-check wrapper.",
       "assigned_to": null,
       "started_at": "2026-12-01T18:44:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5839-worker-env-documentation.md"
+      "completed_at": "2026-12-01T20:02:07+00:00",
+      "file": "sdd/tasks/completed/TASK-5839-worker-env-documentation.md",
+      "verification": "verified"
     }
   ]
 }
