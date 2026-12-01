@@ -59,7 +59,12 @@ Decisions taken during discovery (2026-12-01):
 - **Ambiguity**: when an alias has several senses, inject **all** candidate senses and let the
   answering model choose by context. No extra LLM call, no clarification turn.
 - **Detection lanes**: lexical (normalized n-gram / longest match) **plus typo-tolerant fuzzy**.
-  No embeddings and no LLM on the detection path.
+  No embeddings and no LLM on the detection path. The fuzzy lane is **on by default**, with a
+  per-agent switch to turn it off.
+- **Storage**: the glossary plane is **SQLite only** in v1; the Postgres / Arango wiki backends
+  are out of scope.
+- **Coding agents get prompt-time injection in v1**: a prompt-submission hook injects the
+  definitions of terms found in the user's prompt, in addition to the `wiki_query` preamble.
 
 Hard constraints:
 
@@ -245,7 +250,9 @@ so the glossary grows from observed holes. A gap is promoted to a term or dismis
 
 **Coding agent on the repo wiki.** Term pages show up in `wiki_query` like any other page. In
 addition, when the text of a query contains known glossary terms, their short definitions are
-prepended to the result, so the agent reads the vocabulary before the ranked pages.
+prepended to the result, so the agent reads the vocabulary before the ranked pages. A
+prompt-submission hook does the same at the start of a turn: glossary terms found in the user's
+prompt reach the coding agent as additional context before it plans anything.
 
 ### Internal Behavior
 
@@ -281,6 +288,12 @@ matched.
 
 **Injection (wiki).** `wiki_query` runs the same matcher over the query text and prepends a
 compact definitions section to the packed result, within the caller's token budget.
+
+**Injection (coding-agent prompt hook).** A new hook entry point, installed next to the existing
+PreToolUse nudge, receives the submitted prompt, runs the same matcher against the repository's
+glossary plane and returns the matched definitions as additional context. It follows the nudge
+hook's discipline: a payload-only prefilter before any plane is opened, a hard time budget, and
+silence (no output, success exit) on any failure or when nothing matched.
 
 **`define_term`.** A tool returning the full page of a term — body, aliases, related terms —
 resolved against the same effective view, by canonical name, alias or id.
@@ -325,6 +338,7 @@ plane. Only the token, counters and timestamps are stored — never the question
 - `glossary-define-term-tool`: agent tool returning the full definition of a term
 - `glossary-gap-queue`: recording, listing, promoting and dismissing unmatched jargon candidates
 - `glossary-curation-cli`: `wikitoolkit glossary` noun group and MCP tools for term management
+- `glossary-prompt-hook`: prompt-submission hook that injects matched term definitions for coding agents
 - `glossary-wiki-mount`: glossary plane attached to the federated wiki as a namespace, plus term definitions in `wiki_query`
 
 ### Modified Capabilities
@@ -345,7 +359,7 @@ plane. Only the token, counters and timestamps are stored — never the question
 | `parrot/skills/tenancy.py` | depends on | tenant validation and resolution; possible generalisation (open question) |
 | `parrot_tools/wiki/` | extends | `define_term` toolkit entry for agents |
 | `packages/ai-parrot/pyproject.toml` | none | `rapidfuzz` already core |
-| Coding-agent hooks (`wiki/claude_code/`) | none in v1 | prompt-time injection for coding agents is an open question |
+| Coding-agent hooks (`wiki/claude_code/hook.py`, `installer.py`) | extends | new prompt-submission hook entry point and its installer entry; other hosts pending an open question |
 
 No breaking changes: every surface is additive and opt-in.
 
@@ -545,10 +559,13 @@ from parrot.utils.helpers import RequestContext
 - [x] Where does the runtime glossary live? — *Owner: Jesus Lara*: in a dedicated glossary plane mounted by both the wiki and bots.
 - [ ] Tenant layout of the plane: one plane directory per tenant (mirrors `tenants/{tenant}/skills/`) or a single plane with a tenant attribute on each term? — *Owner: Jesus Lara*
 - [ ] Tenant resolution: reuse the skill-named binding (`current_skill_tenant`) or generalise it into a neutral request-tenant binding shared by skills and glossary? — *Owner: Jesus Lara*
-- [ ] Fuzzy thresholds: minimum alias length for the fuzzy lane and the edit-distance tolerance per length; should fuzzy be on or off by default? — *Owner: Jesus Lara*
+- [x] Is the fuzzy lane on or off by default? — *Owner: Jesus Lara*: on by default; a per-agent switch turns it off.
+- [ ] Fuzzy thresholds: minimum alias length for the fuzzy lane and the edit-distance tolerance per length. — *Owner: Jesus Lara*
 - [ ] Budget defaults: maximum number of terms and tokens for the injected block, and the one-hop expansion limit. — *Owner: Jesus Lara*
 - [ ] Gap-queue heuristics: which token shapes count as "jargon-looking", whether a common-word list per language is needed to cut noise, and the retention policy. — *Owner: Jesus Lara*
-- [ ] Prompt-time injection for coding agents: v1 covers `wiki_query`; is a prompt-submission hook for Claude Code (and equivalents for codex / agy, whose hook surfaces are unverified) in scope or a follow-up? — *Owner: Jesus Lara*
-- [ ] Where the plane lives on a server deployment (default directory per agent, configuration key), and whether the Postgres/Arango wiki backends must be supported in v1 or SQLite only. — *Owner: Jesus Lara*
+- [x] Is prompt-time injection for coding agents in v1 scope? — *Owner: Jesus Lara*: yes — v1 ships a prompt-submission hook in addition to the `wiki_query` preamble.
+- [ ] Which coding hosts get the prompt-submission hook in v1: Claude Code only, or also codex / agy (their hook surfaces are unverified and must be probed first)? — *Owner: Jesus Lara*
+- [x] Which storage backends must the glossary plane support in v1? — *Owner: Jesus Lara*: SQLite only; the Postgres / Arango wiki backends are out of scope.
+- [ ] Where the plane lives on a server deployment (default directory per agent, configuration key). — *Owner: Jesus Lara*
 - [ ] Is a Markdown-with-frontmatter import/export format for terms (the useful part of Option C) in v1 scope? — *Owner: Jesus Lara*
 - [ ] Should `define_term` and the injected block also be available on `ask_stream` and `invoke`, or `ask` only in v1? — *Owner: Jesus Lara*
