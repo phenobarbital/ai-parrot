@@ -71,6 +71,14 @@ Decisions taken during discovery (2026-12-01):
   mirroring skills.
 - **Tenant resolution**: a neutral request-tenant binding shared by skills and glossary, with the
   current skill-named functions kept as aliases.
+- **Fuzzy thresholds**: fuzzy applies only to aliases of 6+ characters — 1 edit up to 9
+  characters, 2 edits from 10. Acronyms and short aliases are exact-only. Configurable per agent.
+- **Injection budget**: 12 terms / about 600 tokens by default, one-hop expansion capped at 3
+  extra terms. Configurable per agent.
+- **Gap queue**: records atypical token shapes only (upper-case acronyms, CamelCase, tokens with
+  digits or hyphens, quoted phrases); no common-word list. Candidates not seen again within 90
+  days are purged.
+- **Bot call coverage**: the glossary is injected on `ask`, `ask_stream` and `invoke`.
 - **Import / export**: terms can be imported from and exported to Markdown files with
   frontmatter; the plane remains the source of truth.
 
@@ -571,12 +579,12 @@ from parrot.utils.helpers import RequestContext
 - [x] Tenant layout of the plane? — *Owner: Jesus Lara*: one plane per tenant — a global `glossary/` directory plus `tenants/{tenant}/glossary/`, mirroring the skills layout; a tenant never opens another tenant's file.
 - [x] How is the request tenant resolved? — *Owner: Jesus Lara*: generalise the skill-named binding into a neutral request-tenant binding shared by skills and glossary; the current skill names stay as aliases.
 - [x] Is the fuzzy lane on or off by default? — *Owner: Jesus Lara*: on by default; a per-agent switch turns it off.
-- [ ] Fuzzy thresholds: minimum alias length for the fuzzy lane and the edit-distance tolerance per length. — *Owner: Jesus Lara*
-- [ ] Budget defaults: maximum number of terms and tokens for the injected block, and the one-hop expansion limit. — *Owner: Jesus Lara*
-- [ ] Gap-queue heuristics: which token shapes count as "jargon-looking", whether a common-word list per language is needed to cut noise, and the retention policy. — *Owner: Jesus Lara*
+- [x] Fuzzy thresholds? — *Owner: Jesus Lara*: conservative — fuzzy only for aliases of 6+ characters; 1 edit up to 9 characters, 2 edits from 10; acronyms and short aliases are exact-only; configurable per agent.
+- [x] Budget defaults for the injected block? — *Owner: Jesus Lara*: 12 terms / about 600 tokens, one-hop expansion capped at 3 extra terms; configurable per agent.
+- [x] Gap-queue heuristics and retention? — *Owner: Jesus Lara*: atypical shapes only (upper-case acronyms, CamelCase, tokens with digits or hyphens, quoted phrases), no common-word list; candidates not seen again within 90 days are purged.
 - [x] Is prompt-time injection for coding agents in v1 scope? — *Owner: Jesus Lara*: yes — v1 ships a prompt-submission hook in addition to the `wiki_query` preamble.
 - [x] Which coding hosts get prompt-time injection in v1? — *Owner: Jesus Lara*: all three are mandatory — Claude Code, codex and agy. The codex / agy hook surfaces are unverified: the spec must probe them first and, where no prompt-submission event exists, deliver the injection through an alternative mechanism.
 - [x] Which storage backends must the glossary plane support in v1? — *Owner: Jesus Lara*: SQLite only; the Postgres / Arango wiki backends are out of scope.
-- [ ] Where the plane lives on a server deployment (default directory per agent, configuration key). — *Owner: Jesus Lara*
+- [ ] Where the planes live by default. Proposed, following the decisions above: `.parrot/glossary/` for the repository wiki (next to `.parrot/ledger/`), and `AGENTS_DIR/{agent_id}/glossary/` plus `AGENTS_DIR/{agent_id}/tenants/{tenant}/glossary/` for bots — is the bot glossary per agent, or shared by all agents of a deployment? — *Owner: Jesus Lara*
 - [x] Is a Markdown-with-frontmatter import/export format for terms in v1 scope? — *Owner: Jesus Lara*: yes, both import and export; the plane stays the source of truth.
-- [ ] Should `define_term` and the injected block also be available on `ask_stream` and `invoke`, or `ask` only in v1? — *Owner: Jesus Lara*
+- [x] On which bot calls is the glossary injected in v1? — *Owner: Jesus Lara*: `ask`, `ask_stream` and `invoke` — every path that sends a user question to the LLM.
