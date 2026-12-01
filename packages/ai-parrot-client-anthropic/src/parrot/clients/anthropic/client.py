@@ -131,6 +131,13 @@ class AnthropicClient(AbstractClient):
     # its own, much larger values. Lifting this one means teaching ``invoke()``
     # to stream for large budgets — a separate change.
     _default_max_tokens: int = 21333
+    REFUSAL_FALLBACK_BETA: str = "server-side-fallback-2026-07-01"
+    REFUSAL_FALLBACK_MODEL_PREFIXES: tuple = (
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-5",
+        "claude-sonnet-5-5",
+    )
 
     def __init__(
         self,
@@ -144,6 +151,8 @@ class AnthropicClient(AbstractClient):
         workspace_id: Optional[str] = None,
         aws_profile: Optional[str] = None,
         region_prefix: Optional[str] = None,
+        *,
+        refusal_fallbacks: Union[None, Literal["default"], Sequence[Union[str, ClaudeModel]]] = None,
         **kwargs,
     ):
         """Initialise an Anthropic client.
@@ -175,6 +184,9 @@ class AnthropicClient(AbstractClient):
                 ``bedrock`` backend (e.g. ``"us"``, ``"eu"``, ``"apac"``).
                 When provided, model IDs are translated to
                 ``"<prefix>.anthropic.<id>-vN:0"`` form.  ``None`` → no prefix.
+            refusal_fallbacks: Opt-in direct-provider fallback mode. ``"default"``
+                delegates fallback selection to Anthropic; a sequence specifies
+                fallback model IDs. Unsupported backends ignore this option.
             **kwargs: Forwarded to :class:`~parrot.clients.base.AbstractClient`.
         """
         self.api_key = api_key or config.get("ANTHROPIC_API_KEY")
@@ -237,6 +249,19 @@ class AnthropicClient(AbstractClient):
         if self._backend_name == "direct" and self.api_key:
             self.base_headers["x-api-key"] = self.api_key
         super().__init__(**kwargs)
+
+        if refusal_fallbacks == "default":
+            self._refusal_fallbacks: Union[str, List[str], None] = "default"
+        elif refusal_fallbacks is None:
+            self._refusal_fallbacks = None
+        else:
+            self._refusal_fallbacks = [self._model_str(model) for model in refusal_fallbacks]
+
+        if self._refusal_fallbacks is not None and self._backend_name != "direct":
+            self.logger.warning(
+                "AnthropicClient: refusal_fallbacks is only supported on the direct backend; ignoring it for %s.",
+                self._backend_name,
+            )
 
     # FEAT-232 observability: map the active backend to the ``client_name`` carried
     # on lifecycle events, which ``resolve_gen_ai_system`` turns into the OTel
@@ -420,15 +445,54 @@ class AnthropicClient(AbstractClient):
             )
         return self.client.messages
 
+    def _apply_refusal_fallbacks(self, payload: dict) -> dict:
+        """Decorate eligible direct requests in place while preserving explicit fallbacks."""
+        if (
+            self._refusal_fallbacks is None
+            or self._backend_name != "direct"
+            or "fallbacks" in payload
+            or not self._model_str(payload.get("model")).startswith(self.REFUSAL_FALLBACK_MODEL_PREFIXES)
+        ):
+            return payload
+
+        if self._refusal_fallbacks == "default":
+            payload["fallbacks"] = "default"
+        else:
+            payload["fallbacks"] = [{"model": model} for model in self._refusal_fallbacks]
+
+        betas = payload.setdefault("betas", [])
+        if self.REFUSAL_FALLBACK_BETA not in betas:
+            betas.append(self.REFUSAL_FALLBACK_BETA)
+        return payload
+
     async def _sdk_create(self, payload: dict) -> Any:
         """Sanitize and dispatch a non-streaming Messages request."""
+        payload = self._apply_refusal_fallbacks(payload)
         payload = self._sanitize_payload_for_model(payload)
         return await self._messages_resource(payload).create(**payload)
 
     def _sdk_stream(self, payload: dict) -> Any:
         """Sanitize and return the selected SDK streaming context manager."""
+        payload = self._apply_refusal_fallbacks(payload)
         payload = self._sanitize_payload_for_model(payload)
         return self._messages_resource(payload).stream(**payload)
+
+    @staticmethod
+    def _fallback_details(response: Any) -> Optional[Dict[str, str]]:
+        """Read the last fallback block, accepting object ``from_`` and dict aliases."""
+        content = response.get("content", []) if isinstance(response, dict) else getattr(response, "content", [])
+        for block in reversed(content or []):
+            block_type = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+            if block_type != "fallback":
+                continue
+            if isinstance(block, dict):
+                source = block.get("from", block.get("from_"))
+                target = block.get("to")
+            else:
+                source = getattr(block, "from_", getattr(block, "from", None))
+                target = getattr(block, "to", None)
+            return {"from": source, "to": target}
+        return None
 
     @staticmethod
     def _refusal_details(response: Any) -> Optional[Dict[str, Optional[str]]]:
@@ -869,6 +933,11 @@ class AnthropicClient(AbstractClient):
                 refusal_details["category"],
             )
 
+        fallback_details = self._fallback_details(result)
+        if fallback_details is not None:
+            ai_message.metadata["refusal_fallback"] = fallback_details
+            ai_message.model = fallback_details["to"]
+
         # FEAT-397: replace the last-round-only usage with the accumulated
         # multi-round total. For single-round calls (no tool use), the
         # accumulated total equals the last (only) round's usage, so this
@@ -1294,6 +1363,10 @@ class AnthropicClient(AbstractClient):
                     ai_message.model,
                     refusal_details["category"],
                 )
+            fallback_details = self._fallback_details(final_message)
+            if fallback_details is not None:
+                ai_message.metadata["refusal_fallback"] = fallback_details
+                ai_message.model = fallback_details["to"]
         else:
             ai_message = AIMessage(
                 input=original_prompt,
