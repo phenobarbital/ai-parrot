@@ -362,7 +362,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "parallel": false,
       "assigned_to": null,
@@ -371,9 +371,11 @@
         "TASK-5825"
       ],
       "parallelism_notes": "Edits user/store.py (schema 3) and unified/manager.py after TASK-5825, test_forget.py, test_service.py and wiki/memory/agent-brain.md. Ledger follow-up issue:88963719257b.",
-      "file": "sdd/tasks/active/TASK-5826-forget-queue-keyed-by-principal.md",
+      "file": "sdd/tasks/completed/TASK-5826-forget-queue-keyed-by-principal.md",
       "discovered_from": "issue:88963719257b",
-      "started_at": "2026-12-01T14:36:25+00:00"
+      "started_at": "2026-12-01T14:36:25+00:00",
+      "completed_at": "2026-12-01T14:36:32+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5827",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5825
@@ -90,12 +90,12 @@ from parrot.memory.user.store import UserMemoryStore
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: Two users who cite one episode under one forget event id each queue their own entry. Neither
+- [x] **AC-1**: Two users who cite one episode under one forget event id each queue their own entry. Neither
   overwrites the other's, and each reads only their own.
-- [ ] **AC-2**: When user 1 cites user 2's episode and the hand-off fails, user 2's later forget under the same
+- [x] **AC-2**: When user 1 cites user 2's episode and the hand-off fails, user 2's later forget under the same
   event id does not mark that episode, and user 1's entry stays queued under user 1.
-- [ ] **AC-3**: User 1's next forget drops that entry unmarked.
-- [ ] **AC-4**: Opening a schema-2 database keeps only entries with exactly one recorded principal, sets
+- [x] **AC-3**: User 1's next forget drops that entry unmarked.
+- [x] **AC-4**: Opening a schema-2 database keeps only entries with exactly one recorded principal, sets
   schema 3, and a second open changes nothing.
 
 ## Validation Commands
@@ -117,4 +117,34 @@ the feature HEAD. Close with `scripts/sdd/close_task.sh TASK-5826 agent-brain ve
 
 ## Completion Note
 
-_(filled on close)_
+- Task: TASK-5826
+- Feature: agent-brain
+- Implementation SHA: 06e66f86cc
+- Closed at (UTC): 2026-12-01T14:36:32+00:00
+- Resolves: `issue:88963719257b` (claimed by `/sdd-fix`, actor `agent:sdd-fix:b416f3a2`)
+
+Implemented as specified. Decisions:
+- An entry whose episode is not the principal's own (another user's episode cited as evidence, or an unknown
+  id) is dropped when the principal's entries are handed over. Only that principal ever reads it, so it can
+  never apply, and keeping it would re-read it on every forget. On a backend without `get_by_ids` (FAISS,
+  pgvector, Redis) `get_episodes` returns none with a WARNING, so such entries are dropped unmarked. Before,
+  they stayed queued but were never processed either.
+- Schema-2 migration: the principal is recovered from `user_knowledge_events`, where an applied forget keeps
+  its canonical JSON payload. Forget event ids are retry-stable per command, so an id that two principals
+  recorded is the reuse this issue describes, and such entries are dropped rather than attributed. The
+  rewrite runs in one `BEGIN IMMEDIATE` and checks the table's columns inside it, so concurrent openers
+  migrate once. A schema-2 process still running after the upgrade fails its forget INSERT
+  (`NOT NULL agent_id`), and one that opens the file afterwards refuses schema 3.
+
+Validation (baseline tree at `06e66f86cc`, `PYTHONPATH=<tree>/packages/ai-parrot/src`):
+- `pytest packages/ai-parrot/tests/memory/dream/test_service.py packages/ai-parrot/tests/memory/user/test_forget.py -q`:
+  31 passed.
+- Mutation check on the final tree: reading the queue by tenant only fails
+  `test_derivative_queue_is_keyed_by_the_forgetting_principal`, the migration test and
+  `test_another_users_forget_never_reaches_an_episode_a_user_queued`. Keeping ambiguous schema-2 entries
+  (`HAVING COUNT(*) >= 1`) fails the migration test. Keeping unowned entries, or dropping the ownership
+  filter, fails the forget tests.
+- `packages/ai-parrot/tests/memory/` plus `test_brain_admin_mount.py`: 587 passed, 7 skipped, 1 failed. The
+  failure is `test_cross_session_recall.py::test_user_knowledge_reaches_new_session`, which also fails at
+  `f9a030dced` without this change (fixed on `dev`).
+- `ruff check` and `black --check -l 120` on the changed files: clean.
