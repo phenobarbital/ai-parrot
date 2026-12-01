@@ -204,6 +204,28 @@
       "completed_at": "2026-12-01T00:36:35+00:00",
       "file": "sdd/tasks/completed/TASK-5757-anthropic-client-documentation.md",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-5776",
+      "slug": "anthropic-batch-results",
+      "title": "Read Message Batch results in the shape the API returns",
+      "feature_id": "FEAT-911",
+      "feature": "anthropic-upgrade",
+      "spec": "sdd/specs/anthropic-upgrade.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5753",
+        "TASK-5754"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Modifies batch_ask in client.py after TASK-5753/5754 and the 8a24cc8482 follow-ups; ledger fix for issue:840f39f93116.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5776-anthropic-batch-results.md",
+      "discovered_from": "issue:840f39f93116"
     }
   ]
 }
