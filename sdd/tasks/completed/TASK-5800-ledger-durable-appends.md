@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-919 — ledger-service-fixes-2
 **Spec**: `sdd/specs/ledger-service-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5799
@@ -248,4 +248,17 @@ Work in `feat-FEAT-919-ledger-service-fixes-2` after TASK-5799 is done. Implemen
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: claude-code:sdd-fix (fork, actor agent:sdd-fix:41502959)
+**Date**: 2026-12-01
+**Notes**: `append_durably(log, event)` added at the end of `ledger/log.py` with `LedgerIndex._append_durably`'s drain
+loop moved verbatim; `_append_durably` is now a one-line delegate (signature unchanged, existing monkeypatching tests
+green). `LedgerService.open_issue`/`acknowledge`, `CoderFeedbackStore.record`/`retract`, `CoderReviewStore.record` and
+`CoderSuspensionStore.record` call it; `grep to_thread(self.log.append` over the ledger package finds nothing. Wiki
+page: the FEAT-902 symbol bullet and the Cancellation guarantee name `append_durably`, every covered operation, the
+skipped best-effort sync after a cancelled open/acknowledge, and what is outside (sync `close_task.py`, shared-log
+`append_line`). Five tests added (three gated drain-on-cancel tests, a source guard, a docs content test); with the
+source and doc changes stashed all five fail (mutation check). Validation contract: 24 passed. Consumer sanity
+(sdd_coder test_feedback/test_suspensions, memory/dynamics test_feedback/test_coder_evidence, ledger from_dir/bulk):
+81 passed. ruff clean; black applied only to files that were black-clean (index.py and the docs test were not and
+were left unformatted). Code commit `ddcc875a00`.
+**Deviations from spec**: none
