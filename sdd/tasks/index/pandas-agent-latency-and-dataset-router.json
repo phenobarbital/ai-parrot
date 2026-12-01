@@ -203,7 +203,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -214,8 +214,9 @@
       "parallelism_notes": "Needs _route_data_tools/_collect_deferred_data_tools from TASK-5847 (bots/data.py, same file and test file) and GoogleGenAIClient.supports_enforced_request_tools=True from TASK-5843 (google/client.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5848-pandasagent-ask-routing.md"
+      "completed_at": "2026-12-01T22:53:52+00:00",
+      "file": "sdd/tasks/completed/TASK-5848-pandasagent-ask-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5849",
