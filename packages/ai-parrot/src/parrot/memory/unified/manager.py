@@ -27,6 +27,7 @@ from parrot.memory.unified.models import MemoryCandidate
 from parrot.memory.user.extraction import extract_user_knowledge
 from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand, UserMemoryReceipt
 from parrot.memory.user.store import MAX_QUERY_CHARS, UserMemoryStore
+from parrot.tools.abstract import ToolResult
 
 from .context import ContextAssembler
 from .models import MemoryConfig, MemoryContext
@@ -300,10 +301,10 @@ class UnifiedMemoryManager:
         """Route an observed event to its owning stores without replaying tool attempts.
 
         A response without verified outcome evidence becomes one PARTIAL episodic
-        record.  Tool observations remain owned by their execution hook, so they are
-        never replayed as either tool or response episodes here.  User extraction is
-        independent of episodic recording and preserves any durable write failures in
-        the returned receipt.
+        record.  An executed tool attempt becomes one TOOL_EXECUTION episode (FEAT-889
+        R8) and, when it failed while citing delivered memory, a review of that memory.
+        User extraction is independent of episodic recording and preserves any durable
+        write failures in the returned receipt.
 
         Args:
             event: Validated, scoped observation from one request lifecycle.
@@ -345,6 +346,64 @@ class UnifiedMemoryManager:
         )
 
     async def _record_tool_event(self, event: MemoryEvent) -> MemoryWriteReceipt:
+        """Record the attempt as a tool episode, then apply a cited runtime failure to delivered memory."""
+        episode_ids, statuses, failures = await self._record_tool_episode(event)
+        review = await self._review_tool_failure(event)
+        if review.status != "ignored":
+            statuses.append(review.status)
+        return MemoryWriteReceipt(
+            event_id=event.event_id,
+            scope=event.scope,
+            status=self._receipt_status(statuses),
+            episode_ids=tuple(episode_ids),
+            review_ids=review.review_ids,
+            failures=(*failures, *review.failures),
+        )
+
+    async def _record_tool_episode(self, event: MemoryEvent) -> tuple[list[str], list[str], list[str]]:
+        """Persist one executed tool attempt as a TOOL_EXECUTION episode (FEAT-889 R8).
+
+        The episode is stored under the request's namespace with a stable id, so a retried turn is
+        written once. A raised attempt is recorded as an explicit failure; a cancelled one has no
+        outcome and is skipped. Tool arguments are not part of the observed attempt and are not stored.
+
+        Args:
+            event: A ``tool`` event carrying the observed ``ToolAttempt`` and, optionally, the turn's query.
+
+        Returns:
+            The recorded episode ids, the component statuses and the recorded failures.
+        """
+        attempt = event.payload.get("attempt")
+        if (
+            not self.config.enable_episodic
+            or self.episodic is None
+            or not isinstance(attempt, ToolAttempt)
+            or attempt.terminal == "cancelled"
+        ):
+            return [], [], []
+        if attempt.terminal == "raised":
+            error = attempt.exception_class or "Exception"
+            if attempt.exception_message:
+                error = f"{error}: {attempt.exception_message}"
+            tool_result: Any = ToolResult(success=False, status="error", result=None, error=error)
+        else:
+            tool_result = attempt.returned
+        query = self._event_text(event.payload, "query")[:500]
+        try:
+            episode = await self.episodic.record_tool_episode(
+                namespace=self._namespace_for_scope(event.scope),
+                tool_name=attempt.tool_name,
+                tool_args={},
+                tool_result=tool_result,
+                user_query=query or None,
+                episode_id=self._tool_episode_id(event.event_id),
+            )
+        except Exception as exc:  # noqa: BLE001 - memory recording never changes the tool result
+            self.logger.warning("tool episode recording failed: %s", type(exc).__name__)
+            return [], ["storage_unavailable"], [f"episodic:{type(exc).__name__}"]
+        return [episode.episode_id], ["applied"], []
+
+    async def _review_tool_failure(self, event: MemoryEvent) -> MemoryWriteReceipt:
         """Apply only cited runtime failures against the active delivered manifest."""
         ignored = MemoryWriteReceipt(event_id=event.event_id, scope=event.scope, status="ignored")
         if self.episodic is None or not event.evidence_refs:
@@ -902,6 +961,11 @@ class UnifiedMemoryManager:
     def _response_episode_id(event_id: str) -> str:
         """Derive a stable episode ID from the response event so a retried turn is written once (spec F3)."""
         return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:response-episode:{event_id}"))
+
+    @staticmethod
+    def _tool_episode_id(event_id: str) -> str:
+        """Derive a stable episode ID from the tool event so a retried attempt is written once."""
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:tool-episode:{event_id}"))
 
     @staticmethod
     def _event_text(payload: dict[str, Any], *keys: str) -> str:

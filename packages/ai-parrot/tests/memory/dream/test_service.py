@@ -12,15 +12,23 @@ from unittest.mock import MagicMock
 import pytest
 
 from parrot.memory.agent_memory import AgentMemoryMixin
+from parrot.memory.agent_memory.attribution import (
+    bind_tool_event_capture,
+    capture_tool_attempt,
+    flush_tool_events,
+    reset_tool_event_capture,
+)
 from parrot.memory.agent_memory.models import MemoryRequestScope
 from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
 from parrot.memory.dream import BrainService, DistilledKnowledge, DreamConfig
+from parrot.memory.dream.eligibility import is_eligible
 from parrot.memory.dream.lease import SchedulerLease
 from parrot.memory.dream.scope import LOCK_FILENAME, TENANTS_DIRNAME
 from parrot.memory.episodic.backends.faiss import FAISSBackend
-from parrot.memory.episodic.models import EpisodeOutcome, EpisodicMemory, MemoryNamespace
+from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, EpisodicMemory, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.memory.episodic.tools import EpisodicMemoryToolkit
+from parrot.tools.abstract import ToolResult
 
 
 @pytest.fixture
@@ -570,3 +578,67 @@ class TestBrainDocs:
         # No longer recommends the removed mixin (should mention it's removed, not show usage)
         # The page should not have code examples using LongTermMemoryMixin
         assert "class MyAgent(LongTermMemoryMixin" not in text
+
+
+def _user_scope(turn_id: str) -> MemoryRequestScope:
+    """Return the server-resolved scope of one user turn on the mixin agent."""
+    return MemoryRequestScope(
+        tenant_id="test-tenant",
+        agent_id="mixin-agent",
+        user_id="user-1",
+        session_id="session-1",
+        turn_id=turn_id,
+        identity_provenance="server_resolved",
+    )
+
+
+async def _run_tool_turn(agent: _MockBrainAgent, turn_id: str) -> None:
+    """Capture one turn's tool attempts the way ToolManager does, then flush them with the turn's question."""
+    token = bind_tool_event_capture(_user_scope(turn_id), agent._memory_manager)
+    try:
+        await capture_tool_attempt(
+            "lookup_order",
+            terminal="returned",
+            returned=ToolResult(success=True, status="success", result="order 42 shipped"),
+        )
+        await capture_tool_attempt("charge_card", terminal="raised", exception=TimeoutError("gateway timed out"))
+        await capture_tool_attempt("slow_report", terminal="cancelled")
+        await flush_tool_events(query="Where is order 42?")
+    finally:
+        reset_tool_event_capture(token)
+
+
+async def test_tool_attempts_become_tool_episodes_through_the_mixin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Executed tool attempts are recorded as tool episodes on the unified path (R8, issue:7fcd5d52f2be).
+
+    A returned and a raised attempt each become one TOOL_EXECUTION episode under the request's scope, with
+    the turn's question as the situation; a cancelled attempt has no outcome and is skipped. The failure is
+    eligible for the brain, and a retried turn writes nothing new.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
+    await agent.configure()
+    try:
+        await _run_tool_turn(agent, "turn-7")
+        backend = agent._memory_manager.episodic._backend
+        stored = await backend.get_recent({"agent_id": "mixin-agent"}, limit=10)
+        by_tool = {episode.related_tools[0]: episode for episode in stored}
+
+        assert sorted(by_tool) == ["charge_card", "lookup_order"]
+        for episode in by_tool.values():
+            assert episode.category == EpisodeCategory.TOOL_EXECUTION
+            assert (episode.tenant_id, episode.user_id, episode.session_id) == ("test-tenant", "user-1", "session-1")
+            assert episode.situation == "Where is order 42?"
+        assert by_tool["lookup_order"].outcome == EpisodeOutcome.SUCCESS
+        failed = by_tool["charge_card"]
+        assert failed.outcome == EpisodeOutcome.FAILURE
+        assert "gateway timed out" in (failed.error_message or "")
+        assert is_eligible(failed, DreamConfig())
+
+        await _run_tool_turn(agent, "turn-7")
+        assert len(await backend.get_recent({"agent_id": "mixin-agent"}, limit=10)) == 2
+    finally:
+        await agent.cleanup()
+

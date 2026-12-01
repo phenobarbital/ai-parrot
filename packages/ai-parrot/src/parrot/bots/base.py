@@ -252,7 +252,7 @@ class BaseBot(AbstractBot):
             question: The user question of this turn.
             response_text: The persisted assistant text, or ``None``.
         """
-        await flush_tool_events()
+        await flush_tool_events(query=question)
         complete_memory = getattr(self, "complete_memory", None)
         if not callable(complete_memory):
             return

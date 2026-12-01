@@ -884,6 +884,7 @@ class EpisodicMemoryStore:
         tool_args: dict[str, Any],
         tool_result: Any,
         user_query: str | None = None,
+        episode_id: str | None = None,
     ) -> EpisodicMemory:
         """Record an episode from a tool execution.
 
@@ -899,6 +900,7 @@ class EpisodicMemoryStore:
             tool_args: Arguments passed to the tool.
             tool_result: The ToolResult from the tool execution.
             user_query: The original user query that triggered the tool.
+            episode_id: Stable id for the episode, so a retried attempt is written once.
 
         Returns:
             The stored episode.
@@ -942,6 +944,7 @@ class EpisodicMemoryStore:
             category=EpisodeCategory.TOOL_EXECUTION,
             related_tools=[tool_name],
             metadata={"outcome_verified": outcome_verified},
+            episode_id=episode_id,
         )
 
     async def record_crew_episode(
@@ -1289,6 +1292,7 @@ class EpisodicMemoryStore:
             return 0
 
         return await self._backend.update_metadata(episode_ids, {"consolidated_into": page_id})
+
 
     async def cleanup_expired(self) -> int:
         """Delete expired episodes from the backend.

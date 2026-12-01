@@ -153,7 +153,7 @@ deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 
 ## Gotchas
 
-- **Tool and outcome episodes are required**: unverified conversation turns are excluded, so an agent that records nothing else gets an empty brain
+- **Tool episodes come from the unified path**: every executed tool attempt becomes a `tool_execution` episode under the request's scope, with the turn's question as its situation. A raised attempt is a failure, a cancelled one is skipped, and the tool's arguments are not stored. Unverified conversation turns are excluded, so an agent that runs no tools and records no lessons gets an empty brain
 - **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified
 - **`forget_derived` deletes whole pages**: even when other episodes contributed; the remaining sources are not re-distilled in Phase 1
 - **Collection limit**: 5000 episodes per scope per cycle — older eligible episodes can be starved if the backlog is large
