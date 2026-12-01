@@ -76,3 +76,13 @@ def test_consolidated_and_low_importance_rejected() -> None:
     assert is_eligible(consolidated, config) is False
     assert is_eligible(low_importance, config) is False
     assert is_eligible(malformed, config) is False
+
+
+def test_forgotten_episode_rejected() -> None:
+    """Rule 1: an episode cited by a fact its user forgot never becomes brain knowledge (R7)."""
+    forgotten = _episode(importance=10, lesson_learned="kept", metadata={"forgotten": True})
+    kept = _episode(importance=10, lesson_learned="kept", metadata={"forgotten": False})
+    config = DreamConfig()
+
+    assert is_eligible(forgotten, config) is False
+    assert is_eligible(kept, config) is True

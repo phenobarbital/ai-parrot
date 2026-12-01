@@ -643,6 +643,54 @@ class UserMemoryStore:
                 await self._rollback(database)
                 raise
 
+    async def derivative_forgets(self, tenant_id: str, forget_event_id: str) -> tuple[str, ...]:
+        """Return the source episodes a committed forget queued for derived-page invalidation.
+
+        Args:
+            tenant_id: Tenant whose queue is read.
+            forget_event_id: Retry-stable identity of the forget command that queued the episodes.
+
+        Returns:
+            Queued source-episode ids, oldest first. Empty when nothing is pending for that forget.
+        """
+        async with self._lock:
+            database = await self._configure_locked()
+            cursor = await database.execute(
+                "SELECT source_episode_id FROM user_derivative_forgets "
+                "WHERE tenant_id = ? AND forget_event_id = ? ORDER BY created_at, source_episode_id",
+                (tenant_id, forget_event_id),
+            )
+            try:
+                rows = await cursor.fetchall()
+            finally:
+                await self._close_cursor(cursor)
+        return tuple(str(row[0]) for row in rows)
+
+    async def complete_derivative_forgets(self, tenant_id: str, episode_ids: Sequence[str]) -> int:
+        """Drop queued derived-page invalidations once they were carried out.
+
+        Args:
+            tenant_id: Tenant whose queue is updated.
+            episode_ids: Source episodes whose derived pages were handled.
+
+        Returns:
+            Number of queue entries removed.
+        """
+        unique_ids = tuple(dict.fromkeys(episode_ids))
+        if not unique_ids:
+            return 0
+        placeholders = ", ".join("?" for _ in unique_ids)
+        async with self._lock:
+            database = await self._configure_locked()
+            cursor = await database.execute(
+                f"DELETE FROM user_derivative_forgets WHERE tenant_id = ? AND source_episode_id IN ({placeholders})",
+                (tenant_id, *unique_ids),
+            )
+            try:
+                return int(cursor.rowcount or 0)
+            finally:
+                await self._close_cursor(cursor)
+
     async def _configure_locked(self) -> aiosqlite.Connection:
         """Open and migrate the user-owned schema while the lifecycle lock is held."""
         if self._db is not None:

@@ -19,6 +19,7 @@ from parrot.memory.agent_memory.attribution import (
     reset_tool_event_capture,
 )
 from parrot.memory.agent_memory.models import MemoryRequestScope
+from parrot.memory.agent_memory.toolkit import AgentMemoryToolkit
 from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
 from parrot.memory.dream import BrainService, DistilledKnowledge, DreamConfig
 from parrot.memory.dream.eligibility import is_eligible
@@ -28,6 +29,7 @@ from parrot.memory.episodic.backends.faiss import FAISSBackend
 from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, EpisodicMemory, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.memory.episodic.tools import EpisodicMemoryToolkit
+from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeCommand
 from parrot.tools.abstract import ToolResult
 
 
@@ -642,3 +644,79 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
     finally:
         await agent.cleanup()
 
+
+async def test_forget_removes_derived_brain_pages_through_the_toolkit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A user forget reaches the brain knowledge derived from the episodes its fact cites (R7, issue:7fcd5d52f2be).
+
+    The fact cites one of the user's episodes already consolidated into a page, and one not consolidated yet.
+    The forget deletes the page and keeps the second episode out of every later cycle. An episode of another
+    user, cited by the forget command itself, is never touched, and the forget's queue is cleared.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    storage = tmp_path / "memory.sqlite3"
+    agent = _MockBrainAgent(storage)
+    agent.memory_extraction_client_factory = _DistillClient
+    await agent.configure()
+    toolkit = AgentMemoryToolkit(
+        config={"storage_path": str(storage), "enable_user_memory": True, "enable_brain": True},
+        namespace={"tenant_id": "test-tenant", "agent_id": "mixin-agent", "user_id": "user-1"},
+    )
+    try:
+        store = agent._memory_manager.episodic
+        brain = agent.brain_service
+        consolidated = _episode(
+            "test-tenant", "Saffron nebula routing suits user-1", agent_id="mixin-agent", user_id="user-1"
+        )
+        other_user = _episode(
+            "test-tenant", "Basalt comet routing suits user-2", agent_id="mixin-agent", user_id="user-2"
+        )
+        await _store_episode(store, consolidated)
+        await _store_episode(store, other_user)
+        await brain.run_now("test-tenant")
+        assert "Saffron nebula" in await brain.search("saffron nebula", "test-tenant")
+        pending = _episode(
+            "test-tenant", "Quartz meteor routing suits user-1", agent_id="mixin-agent", user_id="user-1"
+        )
+        await _store_episode(store, pending)
+
+        manager = await toolkit._opened_manager()
+        fact = await manager.user_memory_store.upsert(
+            UserKnowledgeCommand(
+                event_id="fact-1",
+                candidate=UserKnowledgeCandidate(
+                    kind="preference",
+                    value="Prefers saffron nebula routing",
+                    provenance="explicit",
+                    evidence_refs=(f"episode:{consolidated.episode_id}", f"episode:{pending.episode_id}"),
+                ),
+            ),
+            scope=toolkit._request_scope(),
+        )
+        receipt = await toolkit.memory_forget(
+            {
+                "event_id": "forget-1",
+                "operation": "forget",
+                "knowledge_id": fact.knowledge_id,
+                "expected_revision": fact.revision,
+                "evidence_refs": [f"episode:{other_user.episode_id}"],
+            }
+        )
+
+        assert receipt["status"] == "applied"
+        assert await brain.search("saffron nebula", "test-tenant") == ""
+        assert await manager.user_memory_store.derivative_forgets("test-tenant", "forget-1") == ()
+        reread = {
+            episode.episode_id: episode
+            for episode in await store._backend.get_by_ids(
+                [consolidated.episode_id, pending.episode_id, other_user.episode_id], {"agent_id": "mixin-agent"}
+            )
+        }
+        assert reread[pending.episode_id].metadata.get("forgotten") is True
+        assert "forgotten" not in reread[other_user.episode_id].metadata
+        await brain.run_now("test-tenant")
+        assert await brain.search("quartz meteor", "test-tenant") == ""
+    finally:
+        await toolkit._close()
+        await agent.cleanup()

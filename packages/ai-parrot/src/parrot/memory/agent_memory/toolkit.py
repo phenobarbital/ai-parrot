@@ -44,6 +44,7 @@ class AgentMemoryToolkit(AbstractToolkit):
         self._config = validated_config
         self._namespace = validated_namespace
         self._manager: Any | None = None
+        self._forget_brain: Any | None = None
         # memory_cite/memory_review accept caller-chosen exposure ids and review signals, so they are
         # operator-only (CLI calls the methods directly) and never part of the LLM/MCP tool surface.
         operator_only = ("memory_cite", "memory_review")
@@ -60,6 +61,7 @@ class AgentMemoryToolkit(AbstractToolkit):
         """Drain and close owned resources, then allow a later lazy reopen."""
         manager = self._manager
         self._manager = None
+        self._forget_brain = None
         try:
             if manager is not None:
                 cleanup_task = asyncio.create_task(manager.cleanup())
@@ -184,6 +186,8 @@ class AgentMemoryToolkit(AbstractToolkit):
     async def memory_forget(self, command: dict[str, Any]) -> dict[str, Any]:
         """Forget one user fact through the authorized scoped suppression service.
 
+        With the brain enabled, the brain pages derived from the episodes the fact cites are deleted too.
+
         Args:
             command: Revision-checked forget command. Scope is never accepted from this payload.
 
@@ -196,8 +200,34 @@ class AgentMemoryToolkit(AbstractToolkit):
         trusted_command = UserKnowledgeCommand.model_validate(command)
         if trusted_command.operation != "forget":
             raise ValueError("memory_forget accepts only forget commands")
-        receipt = await manager.user_memory_store.forget(trusted_command, scope=self._request_scope())
+        receipt = await manager.forget_user_knowledge(
+            trusted_command,
+            scope=self._request_scope(),
+            brain_service=self._brain_for_forget(manager),
+        )
         return receipt.model_dump(mode="json")
+
+    def _brain_for_forget(self, manager: Any) -> Any | None:
+        """Return the brain whose derived pages a forget must reach, or ``None`` without a brain.
+
+        The manager's own brain when it has one; otherwise, with ``enable_brain``, a brain opened on the
+        agent's default root — the one the agent mixin builds. It is never started: it only deletes pages.
+
+        Args:
+            manager: The toolkit's opened memory manager.
+
+        Returns:
+            The brain service to update, or ``None``.
+        """
+        if manager.brain_service is not None:
+            return manager.brain_service
+        if not self._config.enable_brain or manager.episodic is None:
+            return None
+        if self._forget_brain is None:
+            from parrot.memory.dream.service import BrainService
+
+            self._forget_brain = BrainService(agent_id=self._namespace.agent_id, episodic_store=manager.episodic)
+        return self._forget_brain
 
     async def memory_sync(self) -> dict[str, Any]:
         """Report the durable replay state without reapplying committed reviews.

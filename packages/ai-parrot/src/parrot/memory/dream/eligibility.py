@@ -18,6 +18,9 @@ def _value(member: object) -> str:
 def is_eligible(episode: EpisodicMemory, config: DreamConfig) -> bool:
     """Apply the four rules of spec §2 "Eligibility". Pure; never raises.
 
+    Rule 1 also excludes an episode cited by a fact its user forgot (``metadata["forgotten"]``,
+    FEAT-889 R7): forgotten evidence never becomes brain knowledge.
+
     Args:
         episode: Candidate episode.
         config: Dream tunables (threshold, excluded categories, unverified-turn flag).
@@ -26,7 +29,8 @@ def is_eligible(episode: EpisodicMemory, config: DreamConfig) -> bool:
         True only when all four rules hold.
     """
     try:
-        if "consolidated_into" in (episode.metadata or {}):
+        metadata = episode.metadata or {}
+        if "consolidated_into" in metadata or metadata.get("forgotten"):
             return False
         category = _value(episode.category)
         if category in config.excluded_categories:

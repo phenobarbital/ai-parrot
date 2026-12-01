@@ -458,6 +458,65 @@ class UnifiedMemoryManager:
             ),
         )
 
+    async def forget_user_knowledge(
+        self,
+        command: UserKnowledgeCommand,
+        *,
+        scope: MemoryRequestScope,
+        brain_service: Any | None = None,
+    ) -> UserMemoryReceipt:
+        """Forget one user fact and the brain knowledge derived from the episodes it cites (FEAT-889 R7).
+
+        The forget commits first. With a brain, the source episodes that forget queued are then read
+        back, limited to the requesting user's own episodes: the pages they were consolidated into are
+        deleted and the episodes are excluded from every future cycle. The queue is cleared only when
+        that succeeds, so a failure leaves it for a retry of the same forget. A brain failure never
+        undoes or fails the committed forget.
+
+        Args:
+            command: Revision-checked forget command.
+            scope: Trusted principal of the request.
+            brain_service: Brain to update; defaults to the manager's own.
+
+        Returns:
+            The durable user-memory receipt.
+
+        Raises:
+            ValueError: If user memory is not enabled or the command is not a forget.
+        """
+        if self.user_memory_store is None:
+            raise ValueError("user memory is not explicitly enabled")
+        receipt = await self.user_memory_store.forget(command, scope=scope)
+        if receipt.status in {"applied", "duplicate"}:
+            await self._forget_derived_pages(command.event_id, scope, brain_service or self.brain_service)
+        return receipt
+
+    async def _forget_derived_pages(self, forget_event_id: str, scope: MemoryRequestScope, brain_service: Any) -> None:
+        """Carry out the derived-page invalidation one committed forget queued.
+
+        Args:
+            forget_event_id: Retry-stable identity of the committed forget.
+            scope: Trusted principal of the request; only this user's episodes are honoured.
+            brain_service: Brain whose derived pages are deleted, or ``None``.
+        """
+        if brain_service is None or self.episodic is None or self.user_memory_store is None or scope.user_id is None:
+            return
+        try:
+            episode_ids = await self.user_memory_store.derivative_forgets(scope.tenant_id, forget_event_id)
+            if not episode_ids:
+                return
+            episodes = await self.episodic.get_episodes(
+                episode_ids,
+                {"tenant_id": scope.tenant_id, "agent_id": scope.agent_id, "user_id": scope.user_id},
+            )
+            deleted = await brain_service.forget_derived(scope.tenant_id, episodes)
+            await self.episodic.mark_forgotten([episode.episode_id for episode in episodes])
+            await self.user_memory_store.complete_derivative_forgets(scope.tenant_id, episode_ids)
+        except Exception as exc:  # noqa: BLE001 - the forget is committed; the queue keeps the work
+            self.logger.warning("derived brain pages were not forgotten: %s", type(exc).__name__)
+            return
+        self.logger.info("forget removed %d derived brain page(s) for tenant %s", len(deleted), scope.tenant_id)
+
     @staticmethod
     def _delivered_memory_ref(
         delivered_ref: str, scope: MemoryRequestScope, memory_refs: tuple[MemoryRef, ...]

@@ -1293,6 +1293,46 @@ class EpisodicMemoryStore:
 
         return await self._backend.update_metadata(episode_ids, {"consolidated_into": page_id})
 
+    async def get_episodes(
+        self,
+        episode_ids: Sequence[str],
+        namespace_filter: dict[str, Any],
+    ) -> list[EpisodicMemory]:
+        """Read episodes by id, keeping only those inside a scope.
+
+        Thin passthrough over ``backend.get_by_ids()``. An unknown id and an id outside the scope are
+        both simply absent. A backend without an id lookup returns no episode, with a WARNING.
+
+        Args:
+            episode_ids: Episode ids to read.
+            namespace_filter: Scope dimensions every returned episode must match.
+
+        Returns:
+            The matching episodes.
+        """
+        reader = getattr(self._backend, "get_by_ids", None)
+        if not callable(reader):
+            logger.warning(
+                "Backend %s cannot read episodes by id; get_episodes() returns none",
+                type(self._backend).__name__,
+            )
+            return []
+        return await reader(list(episode_ids), namespace_filter)
+
+    async def mark_forgotten(self, episode_ids: list[str]) -> int:
+        """Exclude episodes from every future dream cycle without deleting them.
+
+        Used when a user forgets a fact that cites these episodes: they never become brain knowledge.
+
+        Args:
+            episode_ids: Episode ids to exclude.
+
+        Returns:
+            Number of episodes actually updated.
+        """
+        if not episode_ids:
+            return 0
+        return await self._backend.update_metadata(episode_ids, {"forgotten": True})
 
     async def cleanup_expired(self) -> int:
         """Delete expired episodes from the backend.

@@ -64,7 +64,7 @@ with no usable character (for example a non-Latin name) becomes `agent-<hash>`.
 
 An episode is eligible only when **all** of these hold:
 
-1. It has no `consolidated_into` metadata.
+1. It has no `consolidated_into` metadata and is not marked `forgotten` (a fact its user forgot cites it).
 2. Its category is not in `excluded_categories`.
 3. It is not an unverified conversation turn (`query_resolution` with outcome `partial`), unless
    `include_unverified_turns` is true.
@@ -151,11 +151,25 @@ user asks to be forgotten or data is retracted):
 deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 ```
 
+The user-memory forget calls it for you. `AgentMemoryToolkit.memory_forget` (and `wikitoolkit memory
+forget`) goes through `UnifiedMemoryManager.forget_user_knowledge`, which commits the forget, then:
+
+1. reads back the source episodes that forget queued — the `episode:<id>` evidence of the forgotten
+   fact and of the forget command — keeping only the requesting user's own episodes;
+2. deletes the pages they were consolidated into with `forget_derived`;
+3. marks them `forgotten`, so a cited episode that was not consolidated yet never will be;
+4. clears the queue. A brain failure never undoes the forget: the queue keeps the work, and a retry
+   of the same forget carries it out.
+
+With `enable_brain`, the toolkit opens the agent's default brain root for this (never starting its
+scheduler). A brain at a custom `brain_root` is not reachable from the toolkit. Facts extracted from
+conversation turns cite no episode, so their forget has no derived page to remove.
+
 ## Gotchas
 
 - **Tool episodes come from the unified path**: every executed tool attempt becomes a `tool_execution` episode under the request's scope, with the turn's question as its situation. A raised attempt is a failure, a cancelled one is skipped, and the tool's arguments are not stored. Unverified conversation turns are excluded, so an agent that runs no tools and records no lessons gets an empty brain
 - **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified
-- **`forget_derived` deletes whole pages**: even when other episodes contributed; the remaining sources are not re-distilled in Phase 1
+- **`forget_derived` deletes whole pages**: even when other episodes contributed — another user's lesson distilled into the same page goes with it; the remaining sources are not re-distilled in Phase 1
 - **Collection limit**: 5000 episodes per scope per cycle — older eligible episodes can be starved if the backlog is large
 - **`flock` is single-host/Linux only**: The scheduler lease uses `fcntl.flock`; cross-host coordination requires external coordination
 - **Admin toolkit is per-request**: It is mounted on the session-scoped ToolManager only when PBAC allows; no global registration
