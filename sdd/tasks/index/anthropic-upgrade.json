@@ -106,7 +106,7 @@
       "feature_id": "FEAT-911",
       "feature": "anthropic-upgrade",
       "spec": "sdd/specs/anthropic-upgrade.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -116,8 +116,9 @@
       "parallelism_notes": "TASK-5752 modifies the same client.py and its _sanitize_payload_for_model implementation; this task preserves those edits while replacing _sdk_create/_sdk_stream.",
       "assigned_to": null,
       "started_at": "2026-11-30T21:08:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5753-anthropic-beta-dispatch.md"
+      "completed_at": "2026-12-01T00:11:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5753-anthropic-beta-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5754",
