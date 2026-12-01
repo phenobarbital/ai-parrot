@@ -1,0 +1,72 @@
+{
+  "feature": "groq-client-fixes",
+  "feature_id": "FEAT-896",
+  "spec": "sdd/specs/groq-client-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T01:45:48+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-client-groq/tests/unit/test_groq_default_model.py",
+          "packages/ai-parrot-client-groq/tests/unit/test_groq_ask_stream_tools.py",
+          "packages/ai-parrot-client-groq/tests/unit/test_groq_multiround_usage.py",
+          "packages/ai-parrot/tests/test_groq_client.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:cb0bdb5284506aed4150d4b0e881f561038c7b788d0ded8489d6758391e98c5e"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5777",
+      "slug": "groq-model-resolution",
+      "title": "Groq model resolution — explicit > configured > openai/gpt-oss-120b",
+      "feature_id": "FEAT-896",
+      "feature": "groq-client-fixes",
+      "spec": "sdd/specs/groq-client-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": "claude-code:sdd-fix",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "shares groq/client.py with TASK-5778; serialized",
+      "discovered_from": "issue:9e15f2e959fe",
+      "file": "sdd/tasks/active/TASK-5777-groq-model-resolution.md"
+    },
+    {
+      "id": "TASK-5778",
+      "slug": "groq-stream-tool-loop",
+      "title": "Groq ask_stream() runs the tool loop and accepts BaseBot's kwargs",
+      "feature_id": "FEAT-896",
+      "feature": "groq-client-fixes",
+      "spec": "sdd/specs/groq-client-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": "claude-code:sdd-fix",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5777"
+      ],
+      "parallel": false,
+      "parallelism_notes": "shares groq/client.py with TASK-5777; serialized",
+      "discovered_from": "issue:3e76568cae48",
+      "file": "sdd/tasks/active/TASK-5778-groq-stream-tool-loop.md"
+    }
+  ]
+}
