@@ -399,7 +399,14 @@ def build_framework_tools(context: WikiOperationContext) -> tuple[list[Any], lis
     root, config, read_store, store = context.root, context.config, context.read_store, context.store
     from parrot.knowledge.wiki.tools import create_wiki_tools
 
-    tools = create_wiki_tools(read_store, root=root, config=config, ledger_service=context.ledger_service)
+    glossary = context.glossary_service
+    tools = create_wiki_tools(
+        read_store,
+        root=root,
+        config=config,
+        ledger_service=context.ledger_service,
+        glossary_dir=glossary.plane_dir if glossary is not None else None,
+    )
 
     # FEAT-498: symbol-plane tools share the same federated read store.
     with contextlib.redirect_stdout(sys.stderr):
@@ -423,6 +430,12 @@ def build_framework_tools(context: WikiOperationContext) -> tuple[list[Any], lis
         from parrot.knowledge.wiki.schema.tools import create_schema_tools
 
         tools = tools + create_schema_tools(read_store, root, config, context.schema_service)
+
+    # FEAT-917: glossary-plane tools; [] when no plane is mounted.
+    with contextlib.redirect_stdout(sys.stderr):
+        from parrot_tools.wiki.glossary import create_glossary_tools
+
+        tools = tools + create_glossary_tools(context.glossary_service)
 
     # FEAT-891: procedure-plane tool; [] when no plane has been built.
     with contextlib.redirect_stdout(sys.stderr):
