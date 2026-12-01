@@ -2004,7 +2004,13 @@ class BotManager:
             return False
 
         broadcast_service, nova_bot_factory = self._build_broadcast_service(app)
+        # require_auth: the route is reached without the global auth middleware
+        # (browsers cannot set Authorization on a WebSocket handshake, so hosts
+        # exclude /ws/voice from it), so the handler is the only gate. Without
+        # it an anonymous client could open Gemini Live sessions on the
+        # server's credentials and act as any user via the legacy ?user_id=.
         handler = VoiceChatHandler(
+            require_auth=True,
             broadcast_service=broadcast_service,
             nova_bot_factory=nova_bot_factory,
         )
