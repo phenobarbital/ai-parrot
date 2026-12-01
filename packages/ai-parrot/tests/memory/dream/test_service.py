@@ -233,6 +233,10 @@ def test_default_root_for_display_name(
     assert spaced.brain_root.name.startswith("Sales-Bot-")
     assert spaced.brain_root != dashed.brain_root
     assert BrainService("Sales Bot", fake_episodic_store).brain_root == spaced.brain_root
+    # A safe name spelled like a hashed one is hashed too, so it never takes the "Sales Bot" brain.
+    lookalike = BrainService(spaced.brain_root.name, fake_episodic_store)
+    assert lookalike.brain_root.parent == brains
+    assert lookalike.brain_root != spaced.brain_root
 
 
 def test_default_root_for_name_without_safe_characters(
@@ -582,21 +586,21 @@ class TestBrainDocs:
         assert "class MyAgent(LongTermMemoryMixin" not in text
 
 
-def _user_scope(turn_id: str) -> MemoryRequestScope:
+def _user_scope(turn_id: str, user_id: str = "user-1") -> MemoryRequestScope:
     """Return the server-resolved scope of one user turn on the mixin agent."""
     return MemoryRequestScope(
         tenant_id="test-tenant",
         agent_id="mixin-agent",
-        user_id="user-1",
-        session_id="session-1",
+        user_id=user_id,
+        session_id=f"session-{user_id}",
         turn_id=turn_id,
         identity_provenance="server_resolved",
     )
 
 
-async def _run_tool_turn(agent: _MockBrainAgent, turn_id: str) -> None:
+async def _run_tool_turn(agent: _MockBrainAgent, turn_id: str, user_id: str = "user-1") -> None:
     """Capture one turn's tool attempts the way ToolManager does, then flush them with the turn's question."""
-    token = bind_tool_event_capture(_user_scope(turn_id), agent._memory_manager)
+    token = bind_tool_event_capture(_user_scope(turn_id, user_id), agent._memory_manager)
     try:
         await capture_tool_attempt(
             "lookup_order",
@@ -617,7 +621,8 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
 
     A returned and a raised attempt each become one TOOL_EXECUTION episode under the request's scope, with
     the turn's question as the situation; a cancelled attempt has no outcome and is skipped. The failure is
-    eligible for the brain, and a retried turn writes nothing new.
+    eligible for the brain, and a retried turn writes nothing new, while another user reusing the turn id gets
+    episodes of their own.
     """
     monkeypatch.setenv("HOME", str(tmp_path))
     agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
@@ -631,7 +636,11 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
         assert sorted(by_tool) == ["charge_card", "lookup_order"]
         for episode in by_tool.values():
             assert episode.category == EpisodeCategory.TOOL_EXECUTION
-            assert (episode.tenant_id, episode.user_id, episode.session_id) == ("test-tenant", "user-1", "session-1")
+            assert (episode.tenant_id, episode.user_id, episode.session_id) == (
+                "test-tenant",
+                "user-1",
+                "session-user-1",
+            )
             assert episode.situation == "Where is order 42?"
         assert by_tool["lookup_order"].outcome == EpisodeOutcome.SUCCESS
         failed = by_tool["charge_card"]
@@ -641,6 +650,10 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
 
         await _run_tool_turn(agent, "turn-7")
         assert len(await backend.get_recent({"agent_id": "mixin-agent"}, limit=10)) == 2
+
+        await _run_tool_turn(agent, "turn-7", user_id="user-2")
+        other = await backend.get_recent({"agent_id": "mixin-agent", "user_id": "user-2"}, limit=10)
+        assert sorted(episode.related_tools[0] for episode in other) == ["charge_card", "lookup_order"]
     finally:
         await agent.cleanup()
 

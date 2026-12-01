@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 _DEFAULT_BRAINS_DIR = Path("~/.parrot/brains")
 _UNSAFE_RUN = re.compile(r"[^A-Za-z0-9._-]+")
+_HASHED_SUFFIX = re.compile(r"-[0-9a-f]{12}$")
 
 
 def _agent_dirname(agent_id: str) -> str:
@@ -37,7 +38,8 @@ def _agent_dirname(agent_id: str) -> str:
 
     A name that already is a safe segment is used unchanged. Any other name is sanitised and suffixed
     with a short hash of the raw name, so ``"Sales Bot"`` and ``"Sales-Bot"`` never share a brain root;
-    a name with no usable character becomes ``agent-<hash>``.
+    a name with no usable character becomes ``agent-<hash>``. Every hashed name ends in ``-<12 hex>``,
+    so a safe name that already ends that way is hashed too: an unchanged name can never equal a hashed one.
 
     Args:
         agent_id: The agent's display name.
@@ -51,7 +53,7 @@ def _agent_dirname(agent_id: str) -> str:
     if not agent_id.strip():
         raise ValueError(f"invalid_configuration: agent id {agent_id!r} cannot name a brain directory")
     dirname = _UNSAFE_RUN.sub("-", agent_id).lstrip("-._")
-    if dirname == agent_id:
+    if dirname == agent_id and not _HASHED_SUFFIX.search(dirname):
         return dirname
     digest = hashlib.sha256(agent_id.encode("utf-8")).hexdigest()[:12]
     return f"{dirname}-{digest}" if dirname else f"agent-{digest}"

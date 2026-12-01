@@ -396,7 +396,7 @@ class UnifiedMemoryManager:
                 tool_args={},
                 tool_result=tool_result,
                 user_query=query or None,
-                episode_id=self._tool_episode_id(event.event_id),
+                episode_id=self._tool_episode_id(event),
             )
         except Exception as exc:  # noqa: BLE001 - memory recording never changes the tool result
             self.logger.warning("tool episode recording failed: %s", type(exc).__name__)
@@ -1022,9 +1022,27 @@ class UnifiedMemoryManager:
         return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:response-episode:{event_id}"))
 
     @staticmethod
-    def _tool_episode_id(event_id: str) -> str:
-        """Derive a stable episode ID from the tool event so a retried attempt is written once."""
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:tool-episode:{event_id}"))
+    def _tool_episode_id(event: MemoryEvent) -> str:
+        """Derive a stable episode ID from the tool event and its full scope.
+
+        A retried attempt is written once, and two scopes that reuse a turn id never share an episode:
+        the tool event id alone hashes only the turn id, the attempt's position and the tool name.
+        """
+        scope = event.scope
+        identity = json.dumps(
+            [
+                scope.tenant_id,
+                scope.agent_id,
+                scope.user_id,
+                scope.session_id,
+                scope.room_id,
+                scope.crew_id,
+                scope.model_id,
+                scope.turn_id,
+                event.event_id,
+            ]
+        )
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:tool-episode:{identity}"))
 
     @staticmethod
     def _event_text(payload: dict[str, Any], *keys: str) -> str:
