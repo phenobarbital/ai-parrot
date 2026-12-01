@@ -283,6 +283,77 @@
       "started_at": "2026-12-01T11:58:38+00:00",
       "completed_at": "2026-12-01T11:59:05+00:00",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-5823",
+      "slug": "brain-dirname-collisions-and-legacy-path",
+      "title": "Brain directory names never collide, and a legacy brain under the raw agent name is reported",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "in-progress",
+      "priority": "low",
+      "effort": "XS",
+      "depends_on": [
+        "TASK-5813",
+        "TASK-5816",
+        "TASK-5822"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Edits service.py (TASK-5813, TASK-5814, TASK-5821, TASK-5822), test_service.py and wiki/memory/agent-brain.md (TASK-5816, TASK-5821, TASK-5822). Ledger follow-up issue:ec3e783f15ec from the FEAT-889 feature review.",
+      "assigned_to": null,
+      "file": "sdd/tasks/active/TASK-5823-brain-dirname-collisions-and-legacy-path.md",
+      "discovered_from": "issue:ec3e783f15ec",
+      "started_at": "2026-12-01T13:06:26+00:00",
+      "completed_at": null,
+      "verification": null
+    },
+    {
+      "id": "TASK-5824",
+      "slug": "tool-episodes-on-unified-path",
+      "title": "Executed tool attempts are recorded as tool episodes on the unified memory path (R8)",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "in-progress",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5822",
+        "TASK-5823"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Edits test_service.py and wiki/memory/agent-brain.md after TASK-5823; unified/manager.py, episodic/store.py, attribution.py and bots/base.py are FEAT-892 code no other FEAT-889 task touches. Ledger follow-up issue:7fcd5d52f2be (R8 half).",
+      "assigned_to": null,
+      "file": "sdd/tasks/active/TASK-5824-tool-episodes-on-unified-path.md",
+      "discovered_from": "issue:7fcd5d52f2be",
+      "started_at": "2026-12-01T13:06:26+00:00",
+      "completed_at": null,
+      "verification": null
+    },
+    {
+      "id": "TASK-5825",
+      "slug": "user-forget-reaches-derived-pages",
+      "title": "The user-memory forget reaches the brain pages derived from the episodes it cites (R7)",
+      "feature_id": "FEAT-889",
+      "feature": "agent-brain",
+      "spec": "sdd/specs/agent-brain.spec.md",
+      "status": "in-progress",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5809",
+        "TASK-5822",
+        "TASK-5824"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Edits unified/manager.py and episodic/store.py after TASK-5824, eligibility.py and test_eligibility.py (TASK-5809, TASK-5811), test_service.py and wiki/memory/agent-brain.md. Ledger follow-up issue:7fcd5d52f2be (R7 half).",
+      "assigned_to": null,
+      "file": "sdd/tasks/active/TASK-5825-user-forget-reaches-derived-pages.md",
+      "discovered_from": "issue:7fcd5d52f2be",
+      "started_at": "2026-12-01T13:06:26+00:00",
+      "completed_at": null,
+      "verification": null
     }
   ]
 }
