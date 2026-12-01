@@ -1,0 +1,267 @@
+"""Markdown term files: one sense per file, YAML frontmatter (FEAT-917)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+
+import yaml
+
+from parrot.knowledge.wiki.glossary.models import TERM_ID_PREFIX, GlossaryTerm, term_id_for
+from parrot.knowledge.wiki.glossary.service import GlossaryService
+
+logger = logging.getLogger(__name__)
+FRONTMATTER_DELIMITER = "---"
+ALLOWED_KEYS = frozenset(
+    {"name", "sense", "aliases", "language", "status", "case_sensitive", "replaced_by", "related", "defines"}
+)
+
+
+def term_file_name(term: GlossaryTerm) -> str:
+    """Return ``<slug>[.<sense>].md`` for ``term``."""
+    return term_id_for(term.name, term.sense)[len(TERM_ID_PREFIX) :] + ".md"
+
+
+def parse_term_file(path: Path) -> GlossaryTerm:
+    """Parse one term file.
+
+    Args:
+        path: Markdown term file to parse.
+
+    Returns:
+        The validated glossary term.
+
+    Raises:
+        ValueError: Naming the file and the offending key or missing part.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"{path}: could not read term file: {exc}") from exc
+
+    if not lines or lines[0].strip() != FRONTMATTER_DELIMITER:
+        raise ValueError(f"{path}: missing opening frontmatter delimiter")
+
+    try:
+        closing_index = next(
+            index for index, line in enumerate(lines[1:], start=1) if line.strip() == FRONTMATTER_DELIMITER
+        )
+    except StopIteration as exc:
+        raise ValueError(f"{path}: missing closing frontmatter delimiter") from exc
+
+    try:
+        metadata = yaml.safe_load("\n".join(lines[1:closing_index]))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: invalid YAML frontmatter: {exc}") from exc
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, dict):
+        raise ValueError(f"{path}: frontmatter must be a mapping")
+
+    unknown_keys = sorted((key for key in metadata if key not in ALLOWED_KEYS), key=str)
+    if unknown_keys:
+        raise ValueError(f"{path}: unknown frontmatter key {unknown_keys[0]!r}")
+    if "name" not in metadata or not metadata["name"]:
+        raise ValueError(f"{path}: missing required frontmatter key 'name'")
+
+    content_lines = lines[closing_index + 1 :]
+    while content_lines and not content_lines[0].strip():
+        content_lines.pop(0)
+    paragraph_end = next(
+        (index for index, line in enumerate(content_lines) if not line.strip()),
+        len(content_lines),
+    )
+    definition = "\n".join(content_lines[:paragraph_end]).strip()
+    if not definition:
+        raise ValueError(f"{path}: missing definition after frontmatter")
+    body = "\n".join(content_lines[paragraph_end + 1 :]).strip() if paragraph_end < len(content_lines) else ""
+
+    try:
+        return GlossaryTerm(**metadata, definition=definition, body=body)
+    except ValueError as exc:
+        raise ValueError(f"{path}: invalid term: {exc}") from exc
+
+
+def render_term_file(term: GlossaryTerm) -> str:
+    """Render ``term`` as a term file, omitting default-valued keys."""
+    metadata: dict[str, object] = {"name": term.name}
+    optional_values = (
+        ("sense", term.sense, None),
+        ("aliases", term.aliases, []),
+        ("language", term.language, None),
+        ("status", term.status, "active"),
+        ("case_sensitive", term.case_sensitive, False),
+        ("replaced_by", term.replaced_by, None),
+        ("related", term.related, []),
+        ("defines", term.defines, []),
+    )
+    for key, value, default in optional_values:
+        if value != default:
+            metadata[key] = value
+
+    frontmatter = yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False)
+    content = term.definition.strip()
+    if term.body.strip():
+        content = f"{content}\n\n{term.body.strip()}"
+    return f"{FRONTMATTER_DELIMITER}\n{frontmatter}{FRONTMATTER_DELIMITER}\n{content}\n"
+
+
+def write_through(term: GlossaryTerm, source_dir: Path) -> Path:
+    """Write or overwrite the term's file under ``source_dir``.
+
+    Args:
+        term: Term to render.
+        source_dir: Tracked glossary source directory.
+
+    Returns:
+        The written file path.
+    """
+    source_dir.mkdir(parents=True, exist_ok=True)
+    path = source_dir / term_file_name(term)
+    path.write_text(render_term_file(term), encoding="utf-8")
+    return path
+
+
+def remove_source_file(term_id: str, source_dir: Path) -> bool:
+    """Delete ``<term id without prefix>.md`` under ``source_dir``.
+
+    Args:
+        term_id: Stable ``term:`` identifier.
+        source_dir: Tracked glossary source directory.
+
+    Returns:
+        ``True`` when a file was removed.
+
+    Raises:
+        ValueError: If ``term_id`` does not use the glossary term prefix.
+    """
+    if not term_id.startswith(TERM_ID_PREFIX):
+        raise ValueError(f"invalid glossary term id: {term_id!r}")
+    relative_id = term_id[len(TERM_ID_PREFIX) :]
+    if not relative_id or Path(relative_id).name != relative_id:
+        raise ValueError(f"invalid glossary term id: {term_id!r}")
+    path = source_dir / f"{relative_id}.md"
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _import_paths(source: Path) -> list[Path]:
+    """Return deterministic term-file paths for an import source."""
+    if source.is_file():
+        return [source]
+    if source.is_dir():
+        return sorted(source.glob("*.md"))
+    raise FileNotFoundError(f"source does not exist: {source}")
+
+
+def _source_paths(source_dir: Path) -> list[Path] | None:
+    """Return source files, or ``None`` when the source directory is absent."""
+    if not source_dir.is_dir():
+        return None
+    return sorted(source_dir.glob("*.md"))
+
+
+def _error_message(path: Path, exc: Exception) -> str:
+    """Format a per-file error without repeating a path already in the message."""
+    message = str(exc)
+    return message if str(path) in message else f"{path}: {message}"
+
+
+async def import_terms(
+    service: GlossaryService,
+    source: Path,
+    *,
+    asserted_by: str | None = None,
+) -> tuple[int, list[str]]:
+    """Import one file or every ``*.md`` under a directory.
+
+    Args:
+        service: Writable glossary plane.
+        source: One term file or a directory of term files.
+        asserted_by: Optional authorship identifier passed to the service.
+
+    Returns:
+        A pair of imported-file count and per-file errors. Invalid files are skipped.
+    """
+    try:
+        paths = await asyncio.to_thread(_import_paths, source)
+    except OSError as exc:
+        return 0, [_error_message(source, exc)]
+
+    imported = 0
+    errors: list[str] = []
+    for path in paths:
+        try:
+            term = await asyncio.to_thread(parse_term_file, path)
+            await service.add_term(term, asserted_by=asserted_by)
+        except (OSError, ValueError) as exc:
+            errors.append(_error_message(path, exc))
+            continue
+        imported += 1
+    return imported, errors
+
+
+async def export_terms(service: GlossaryService, target_dir: Path) -> int:
+    """Write every term of the plane to ``target_dir``.
+
+    Args:
+        service: Glossary plane to export.
+        target_dir: Directory receiving one Markdown file per term.
+
+    Returns:
+        The number of files written.
+    """
+    terms = sorted(await service.list_terms(), key=term_file_name)
+    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
+    for term in terms:
+        await asyncio.to_thread(write_through, term, target_dir)
+    return len(terms)
+
+
+async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[int, int, list[str]]:
+    """Make the plane mirror ``source_dir`` according to the source-sync rules.
+
+    Args:
+        service: Writable glossary plane.
+        source_dir: Tracked directory containing term Markdown files.
+
+    Returns:
+        Counts of upserted and removed terms followed by per-file errors.
+    """
+    try:
+        paths = await asyncio.to_thread(_source_paths, source_dir)
+    except OSError as exc:
+        return 0, 0, [_error_message(source_dir, exc)]
+    if paths is None:
+        return 0, 0, []
+
+    existing_terms = {term_id_for(term.name, term.sense): term for term in await service.list_terms()}
+    source_files = await service.list_term_sources()
+    present_files = {path.relative_to(source_dir).as_posix() for path in paths}
+    upserted = 0
+    errors: list[str] = []
+
+    for path in paths:
+        relative_path = path.relative_to(source_dir).as_posix()
+        try:
+            term = await asyncio.to_thread(parse_term_file, path)
+            term_id = term_id_for(term.name, term.sense)
+            if existing_terms.get(term_id) != term or source_files.get(term_id) != relative_path:
+                await service.add_term(term, source_file=relative_path)
+                existing_terms[term_id] = term
+                source_files[term_id] = relative_path
+                upserted += 1
+        except (OSError, ValueError) as exc:
+            errors.append(_error_message(path, exc))
+
+    removed = 0
+    for term_id, source_file in sorted(source_files.items()):
+        if source_file in present_files:
+            continue
+        if await service.remove_term(term_id):
+            removed += 1
+    return upserted, removed, errors
