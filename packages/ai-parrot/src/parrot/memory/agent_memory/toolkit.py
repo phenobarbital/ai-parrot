@@ -50,11 +50,16 @@ class AgentMemoryToolkit(AbstractToolkit):
         self.exclude_tools = operator_only if validated_config.enable_user_memory else (*operator_only, "memory_forget")
 
     async def _open(self) -> None:
-        """Construct configured stores; unwind partially acquired resources on failure."""
+        """Construct configured stores; unwind partially acquired resources on failure.
+
+        The factory does not run the manager's ``configure()``, so the forgets a failed hand-off left
+        queued are handed over here (``process_pending_forgets``, which never raises).
+        """
         if self._manager is not None:
             return
         manager = await create_memory_manager(self._config, namespace=self._namespace)
         self._manager = manager
+        await manager.process_pending_forgets()
 
     async def _close(self) -> None:
         """Drain and close owned resources, then allow a later lazy reopen."""

@@ -39,6 +39,8 @@ from .models import MemoryConfig, MemoryContext
 from .routing import CrossDomainRouter
 
 logger = logging.getLogger(__name__)
+_FORGET_SWEEP_BATCH = 500
+"""Queued forget entries handed over per page (the user-memory store's largest page)."""
 
 
 @runtime_checkable
@@ -528,10 +530,13 @@ class UnifiedMemoryManager:
     async def _forget_source_episodes(self, principal: ForgetPrincipal) -> int:
         """Mark the episodes this principal's committed forgets queued as ``forgotten``. Never raises.
 
-        An entry is honoured only when its episode is the principal's own (same tenant, agent and user).
-        Any other entry — another user's episode cited as evidence, or an episode that does not exist —
-        can never be honoured, since no other principal ever reads it, and is dropped. Entries are
-        cleared only after their episodes are marked, so a failure leaves them queued.
+        An entry is honoured only when its episode is the principal's own (same tenant, agent and user):
+        the episode is marked, then the entry cleared. An entry whose episode exists but is another
+        user's (cited as evidence) can never be honoured, since no other principal ever reads it, and is
+        dropped. An entry whose episode is not found stays queued: the episode may still be written (a
+        response episode recorded after the forget), and is handed over by a later sweep. Entries are
+        read a page at a time in id order, so entries still waiting never hold up the rest. A failure
+        leaves the current page queued.
 
         Args:
             principal: Principal whose queue is handed over.
@@ -543,31 +548,43 @@ class UnifiedMemoryManager:
             return 0
         marked = 0
         dropped = 0
+        waiting = 0
+        after: str | None = None
         try:
             while True:
-                queued = await self.user_memory_store.derivative_forgets(principal)
+                queued = await self.user_memory_store.derivative_forgets(
+                    principal, after=after, limit=_FORGET_SWEEP_BATCH
+                )
                 if not queued:
                     break
+                # Look for the episode in any scope first: one written between the two reads is then the
+                # principal's own (marked) or not found (waiting), never mistaken for another user's.
+                present_ids = {episode.episode_id for episode in await self.episodic.get_episodes(queued, {})}
                 owned = await self.episodic.get_episodes(
                     queued,
                     {"tenant_id": principal.tenant_id, "agent_id": principal.agent_id, "user_id": principal.user_id},
                 )
                 owned_ids = [episode.episode_id for episode in owned]
+                foreign_ids = sorted(present_ids.difference(owned_ids))
                 await self.episodic.mark_forgotten(owned_ids)
-                removed = await self.user_memory_store.complete_derivative_forgets(principal, queued)
+                await self.user_memory_store.complete_derivative_forgets(principal, [*owned_ids, *foreign_ids])
                 marked += len(owned_ids)
-                dropped += len(queued) - len(owned_ids)
-                if removed == 0:
+                dropped += len(foreign_ids)
+                waiting += len(set(queued).difference(owned_ids, foreign_ids))
+                if len(queued) < _FORGET_SWEEP_BATCH:
                     break
+                after = queued[-1]
         except Exception as exc:  # noqa: BLE001 - the forget is committed; the queue keeps the work
             self.logger.warning(
                 "forgotten source episodes were not marked for tenant %s: %s", principal.tenant_id, type(exc).__name__
             )
-        if marked or dropped:
+        if marked or dropped or waiting:
             self.logger.info(
-                "forget marked %d source episode(s) and dropped %d foreign or unknown one(s) for tenant %s",
+                "forget marked %d source episode(s), dropped %d of other users and left %d not found yet "
+                "for tenant %s",
                 marked,
                 dropped,
+                waiting,
                 principal.tenant_id,
             )
         return marked

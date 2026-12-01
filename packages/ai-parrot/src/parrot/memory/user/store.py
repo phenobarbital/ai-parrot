@@ -51,23 +51,6 @@ _DERIVATIVE_FORGETS_COLUMNS = """(
     PRIMARY KEY (tenant_id, agent_id, user_id, source_episode_id)
 )"""
 _LEGACY_DERIVATIVE_FORGETS = "user_derivative_forgets_schema2"
-# A schema-2 entry keeps a principal only when exactly one principal of its tenant recorded an applied forget
-# under the entry's event id. Event ids are retry-stable per command, so a second match means the id was reused
-# across principals, and the entry's authoriser cannot be told apart from the episode's owner.
-_MIGRATE_LEGACY_DERIVATIVE_FORGETS = f"""
-INSERT INTO user_derivative_forgets
-    (tenant_id, agent_id, user_id, source_episode_id, forget_event_id, created_at)
-SELECT legacy.tenant_id, MIN(events.agent_id), MIN(events.user_id), legacy.source_episode_id,
-       legacy.forget_event_id, legacy.created_at
-FROM {_LEGACY_DERIVATIVE_FORGETS} AS legacy
-JOIN user_knowledge_events AS events
-    ON events.tenant_id = legacy.tenant_id AND events.event_id = legacy.forget_event_id
-WHERE events.result_status = 'applied'
-    AND json_valid(events.command_payload)
-    AND json_extract(events.command_payload, '$.operation') = 'forget'
-GROUP BY legacy.tenant_id, legacy.source_episode_id
-HAVING COUNT(*) = 1
-"""
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS user_memory_schema (
     component TEXT PRIMARY KEY,
@@ -706,7 +689,9 @@ class UserMemoryStore:
                 await self._close_cursor(cursor)
         return tuple(ForgetPrincipal(str(row[0]), str(row[1]), str(row[2])) for row in rows)
 
-    async def derivative_forgets(self, principal: ForgetPrincipal, *, limit: int = _ID_BATCH) -> tuple[str, ...]:
+    async def derivative_forgets(
+        self, principal: ForgetPrincipal, *, after: str | None = None, limit: int = _ID_BATCH
+    ) -> tuple[str, ...]:
         """Return the source episodes this principal's committed forgets queued for derived-page invalidation.
 
         Only the principal's own entries are returned, whatever forget event queued them: an entry another
@@ -714,10 +699,11 @@ class UserMemoryStore:
 
         Args:
             principal: Principal whose queue is read.
+            after: Return only episode ids after this one, to page past entries still waiting.
             limit: Maximum number of entries returned.
 
         Returns:
-            Queued source-episode ids, oldest first. Empty when nothing is pending for the principal.
+            Queued source-episode ids in id order. Empty when nothing more is pending for the principal.
 
         Raises:
             ValueError: If ``limit`` is not between 1 and 500.
@@ -728,9 +714,9 @@ class UserMemoryStore:
             database = await self._configure_locked()
             cursor = await database.execute(
                 "SELECT source_episode_id FROM user_derivative_forgets "
-                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
-                "ORDER BY created_at, source_episode_id LIMIT ?",
-                (*principal, limit),
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND source_episode_id > ? "
+                "ORDER BY source_episode_id LIMIT ?",
+                (*principal, after or "", limit),
             )
             try:
                 rows = await cursor.fetchall()
@@ -806,13 +792,16 @@ class UserMemoryStore:
         return database
 
     async def _migrate_derivative_forgets(self, database: aiosqlite.Connection) -> None:
-        """Give each schema-2 derived-page invalidation the principal that queued it, inside the caller's transaction.
+        """Give each schema-2 derived-page invalidation the principals that queued it, inside the caller's transaction.
 
         Schema 2 keyed an entry by (tenant, source episode) only, so any user who later forgot under the same
-        event id could honour it. An entry is kept, under that principal, only when exactly one principal of its
-        tenant recorded an applied forget under its event id; any other entry has no provable principal and is
-        dropped rather than honoured for whoever owns the episode. A table already in the schema-3 shape is left
-        as it is, so concurrent openers migrate once.
+        event id could honour it. An entry moves to every principal of its tenant whose forget suppression holds
+        the hash of the episode's ``episode:`` or ``episode/v1/`` reference: a forget hashes into its own
+        principal's suppression exactly the evidence it queues, so that hash proves the principal cited the
+        episode. Each principal later honours the entry only for its own episode. An entry no suppression
+        proves — its suppression was since replaced, or it came from ``event:`` evidence, whose reference the
+        episode id does not reveal — is dropped with a WARNING rather than honoured for whoever owns the
+        episode. A table already in the schema-3 shape is left as it is, so concurrent openers migrate once.
 
         Args:
             database: Connection holding an immediate transaction.
@@ -826,21 +815,64 @@ class UserMemoryStore:
             return
         await database.execute(f"ALTER TABLE user_derivative_forgets RENAME TO {_LEGACY_DERIVATIVE_FORGETS}")
         await database.execute(f"CREATE TABLE user_derivative_forgets {_DERIVATIVE_FORGETS_COLUMNS}")
-        await database.execute(_MIGRATE_LEGACY_DERIVATIVE_FORGETS)
+        citers = await self._evidence_citers(database)
         cursor = await database.execute(
-            f"SELECT (SELECT COUNT(*) FROM {_LEGACY_DERIVATIVE_FORGETS}), (SELECT COUNT(*) FROM user_derivative_forgets)"
+            f"SELECT tenant_id, source_episode_id, forget_event_id, created_at FROM {_LEGACY_DERIVATIVE_FORGETS}"
         )
         try:
-            counts = await cursor.fetchone()
+            legacy_rows = await cursor.fetchall()
         finally:
             await self._close_cursor(cursor)
+        unproven = 0
+        for tenant_id, episode_id, forget_event_id, created_at in legacy_rows:
+            principals: set[tuple[str, str]] = set()
+            for prefix in _EPISODE_REF_PREFIXES:
+                principals |= citers.get((str(tenant_id), self._evidence_hash(f"{prefix}{episode_id}")), set())
+            if not principals:
+                unproven += 1
+            for agent_id, user_id in sorted(principals):
+                await database.execute(
+                    "INSERT OR IGNORE INTO user_derivative_forgets "
+                    "(tenant_id, agent_id, user_id, source_episode_id, forget_event_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (tenant_id, agent_id, user_id, episode_id, forget_event_id, created_at),
+                )
         await database.execute(f"DROP TABLE {_LEGACY_DERIVATIVE_FORGETS}")
-        legacy, kept = (int(counts[0]), int(counts[1])) if counts is not None else (0, 0)
-        if legacy > kept:
+        if unproven:
             self.logger.warning(
-                "user memory schema 3: dropped %d queued derived-page invalidation(s) with no provable principal",
-                legacy - kept,
+                "user memory schema 3: dropped %d queued derived-page invalidation(s) no forget suppression cites",
+                unproven,
             )
+
+    @staticmethod
+    async def _evidence_citers(database: aiosqlite.Connection) -> dict[tuple[str, str], set[tuple[str, str]]]:
+        """Map each (tenant, evidence hash) a forget suppression holds to the (agent, user) principals holding it.
+
+        Args:
+            database: Open connection.
+
+        Returns:
+            The principals whose recorded forgets blocked each hashed evidence reference, per tenant.
+        """
+        citers: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        cursor = await database.execute(
+            "SELECT tenant_id, agent_id, user_id, blocked_evidence_hashes FROM user_knowledge_suppressions"
+        )
+        try:
+            rows = await cursor.fetchall()
+        finally:
+            await UserMemoryStore._close_cursor(cursor)
+        for tenant_id, agent_id, user_id, hashes_json in rows:
+            try:
+                hashes = json.loads(hashes_json)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(hashes, list):
+                continue
+            for evidence_hash in hashes:
+                if isinstance(evidence_hash, str):
+                    citers.setdefault((str(tenant_id), evidence_hash), set()).add((str(agent_id), str(user_id)))
+        return citers
 
     @staticmethod
     def _require_identity(scope: MemoryRequestScope) -> tuple[str, str, str]:

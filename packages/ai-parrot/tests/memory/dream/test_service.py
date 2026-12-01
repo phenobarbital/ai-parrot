@@ -1024,3 +1024,67 @@ async def test_configure_hands_over_what_a_failed_hand_off_left_queued(
         assert await restarted.user_memory_store.derivative_forget_principals() == ()
     finally:
         await restarted.cleanup()
+
+
+async def test_an_episode_not_found_yet_stays_queued_until_a_later_sweep(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A queued episode that is not written yet is neither marked nor dropped, and never holds up the rest.
+
+    The forget cites three episodes: the user's own, one of another user, and one not written yet (a response
+    episode recorded after the forget). With one entry per page, the sweep pages past the waiting entry: it
+    marks the user's own, drops the other user's and keeps the missing one. Once that episode is written, the
+    next sweep marks it.
+    """
+    monkeypatch.setattr("parrot.memory.unified.manager._FORGET_SWEEP_BATCH", 1)
+    manager = await _forget_manager(tmp_path / "memory.sqlite3")
+    try:
+        own = _user_episode("user-1", "Saffron nebula routing suits user-1")
+        late = _user_episode("user-1", "Quartz meteor routing suits user-1")
+        foreign = _user_episode("user-2", "Basalt comet routing suits user-2")
+        for episode in (own, foreign):
+            await _store_episode(manager.episodic, episode)
+
+        assert await _forget_fact(manager, "user-1", "forget-1", own, late, foreign) == "applied"
+
+        assert await _forgotten(manager, own, foreign) == {own.episode_id: True, foreign.episode_id: False}
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == (late.episode_id,)
+
+        await _store_episode(manager.episodic, late)
+        assert await manager.process_pending_forgets() == 1
+        assert await _forgotten(manager, late) == {late.episode_id: True}
+        assert await manager.user_memory_store.derivative_forget_principals() == ()
+    finally:
+        await manager.cleanup()
+
+
+async def test_the_memory_toolkit_hands_over_queued_forgets_when_it_opens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The toolkit's manager never runs ``configure()``, so opening the toolkit hands over queued forgets."""
+    storage = tmp_path / "memory.sqlite3"
+    toolkit_config = {"storage_path": str(storage), "enable_user_memory": True, "enable_episodic_memory": True}
+    namespace = {"tenant_id": "test-tenant", "agent_id": "mixin-agent", "user_id": "user-1"}
+    first = AgentMemoryToolkit(config=toolkit_config, namespace=namespace)
+    episode = _user_episode("user-1", "Saffron nebula routing suits user-1")
+    try:
+        manager = await first._opened_manager()
+        await _store_episode(manager.episodic, episode)
+
+        async def _refuse(_episode_ids: list[str]) -> int:
+            raise RuntimeError("episode store unavailable")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(manager.episodic, "mark_forgotten", _refuse)
+            assert await _forget_fact(manager, "user-1", "forget-1", episode) == "applied"
+        assert await _forgotten(manager, episode) == {episode.episode_id: False}
+    finally:
+        await first._close()
+
+    reopened = AgentMemoryToolkit(config=toolkit_config, namespace=namespace)
+    try:
+        manager = await reopened._opened_manager()
+        assert await _forgotten(manager, episode) == {episode.episode_id: True}
+        assert await manager.user_memory_store.derivative_forgets(_principal("user-1")) == ()
+    finally:
+        await reopened._close()

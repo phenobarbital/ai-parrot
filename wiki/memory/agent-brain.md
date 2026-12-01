@@ -159,20 +159,26 @@ turn an extracted fact came from) — in `user_derivative_forgets`, keyed by the
 (tenant, agent, user) and the episode. The manager then hands over every entry that principal has
 queued, whichever forget queued it:
 
-1. keeps only the principal's own episodes;
-2. marks them `forgotten`: they are never consolidated again;
-3. clears the entries. An entry whose episode is another user's, or does not exist, is dropped
-   unmarked: no other principal ever reads it, so it can never apply.
+1. marks the principal's own episodes `forgotten`: they are never consolidated again;
+2. clears those entries. It also drops each entry whose episode exists but belongs to another user,
+   unmarked: no other principal ever reads it, so it can never apply;
+3. leaves queued each entry whose episode is not found yet (for example, a response episode recorded
+   after the forget), for a later sweep.
 
 Only the principal that queued an entry reads it, so a user who cites another user's episode never
 gets it marked, whatever forget event id either of them uses. A hand-off that fails leaves the
 entries queued. The principal's next forget finishes them, and so does
-`UnifiedMemoryManager.process_pending_forgets()`, which every `configure()` runs. It sweeps each
-principal on its own, so one whose episodes keep failing never holds up another.
+`UnifiedMemoryManager.process_pending_forgets()`. It runs on every `configure()` (the agent mixin) and
+every time `AgentMemoryToolkit` opens its manager. It sweeps each principal on its own, so one whose
+episodes keep failing never holds up another. Entries are read a page at a time in id order, so
+waiting entries never hold up the rest.
 
-User-memory schema 3 brought this keying. Opening a schema-2 database moves each queued entry to the
-one principal that recorded an applied forget under its event id. An entry whose event id names
-several principals, or none, is dropped with a WARNING.
+User-memory schema 3 brought this keying. Opening a schema-2 database moves each queued entry to every
+principal whose forget suppression holds the hash of the episode's `episode:` or `episode/v1/`
+reference. A forget hashes exactly the evidence it queues into its own principal's suppression, so that
+hash proves the principal cited the episode, whatever forget event id it used. An entry that no
+suppression proves is dropped with a WARNING. That covers a suppression replaced since, and an entry
+queued from `event:` evidence, since the episode id does not reveal that reference.
 
 The agent's own brain then removes what those episodes were consolidated into.
 `BrainService.drain_forgotten()` runs in the process holding the scheduler lease, under the cycle lock,
@@ -185,8 +191,8 @@ so one failing scope never holds up another. So:
 - a derived page stays readable until the next drain, a few minutes, and only while the agent runs;
 - the brain's own root is used, wherever it lives;
 - a failure on either side never undoes the committed forget: the queue (forget side, retried on the
-  principal's next forget or the next `configure()`) or the episode flags (brain side) keep the work
-  for a retry.
+  principal's next forget, the next `configure()` or the next toolkit open) or the episode flags (brain
+  side) keep the work for a retry.
 
 Listing forgotten episodes needs the SQLite episode backend, the one `create_memory_manager` builds;
 another backend logs one WARNING and its derived pages are not removed.
