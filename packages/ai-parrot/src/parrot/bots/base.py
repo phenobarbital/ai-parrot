@@ -40,6 +40,28 @@ from parrot.memory.agent_memory.runtime import (
     reset_memory_exposure,
     reset_memory_scope,
 )
+# FEAT-176: Lifecycle Events
+# FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
+# via the parrot.core.events.lifecycle re-export facade.
+from parrot.core.events.lifecycle import TraceContext
+from parrot.core.events.lifecycle.events import (
+    BeforeInvokeEvent,
+    AfterInvokeEvent,
+    InvokeFailedEvent,
+)
+
+# FEAT-228: Per-agent cost & usage metrics — bind agent identity around each invocation
+# user_id/session_id ContextVars: per-user usage attribution in OTEL span attributes
+# current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
+from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
+from parrot.observability.cost import last_call_cost as _last_call_cost
+from parrot.observability.context import (
+    current_agent_name,
+    current_memory_key_id,
+    current_session_id,
+    current_tenant,
+    current_user_id,
+)
 
 
 def _get_interactive_result_class() -> Optional[type]:
@@ -109,29 +131,6 @@ def with_call_identity(method: Callable[..., Any]) -> Callable[..., Any]:
 
     return wrapper
 
-
-# FEAT-176: Lifecycle Events
-# FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
-# via the parrot.core.events.lifecycle re-export facade.
-from parrot.core.events.lifecycle import TraceContext
-from parrot.core.events.lifecycle.events import (
-    BeforeInvokeEvent,
-    AfterInvokeEvent,
-    InvokeFailedEvent,
-)
-
-# FEAT-228: Per-agent cost & usage metrics — bind agent identity around each invocation
-# user_id/session_id ContextVars: per-user usage attribution in OTEL span attributes
-# current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
-from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
-from parrot.observability.cost import last_call_cost as _last_call_cost
-from parrot.observability.context import (
-    current_agent_name,
-    current_memory_key_id,
-    current_session_id,
-    current_tenant,
-    current_user_id,
-)
 
 # FEAT-252 (TASK-1612): the module-level egress scrubber singleton that used
 # to live here was removed in FEAT-396 (TASK-2029) — the unified OUTPUT
@@ -286,14 +285,6 @@ class BaseBot(AbstractBot):
         """
         if not self.logger.isEnabledFor(logging.DEBUG):
             return
-
-        layer_names: list[str] = []
-        if self._prompt_builder is not None:
-            layer_names = self._prompt_builder.layer_names
-
-        vec_meta = (vector_metadata or {}).get("vector", {}) or {}
-        search_results = vec_meta.get("search_results_count", 0)
-        sources = vec_meta.get("sources", [])
 
         # self.logger.debug(
         #     "[%s] %s() prompt builder layers: %s",
@@ -941,7 +932,7 @@ class BaseBot(AbstractBot):
             # Create system prompt (no vector context)
             system_prompt = await self.create_system_prompt(user_id=user_id, session_id=session_id, **kwargs)
             if memory_context:
-                system_prompt = f"{system_prompt}\n\n{memory_context}"
+                system_prompt = self._with_prompt_addition(system_prompt, f"\n\n{memory_context}")
             self._capture_rendered_prompt(system_prompt)
 
             # Configure LLM if needed

@@ -2290,7 +2290,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         return await self._maybe_inject_task_recall(history, budget, result, rendered, memory)
 
     def estimate_prompt_tokens(
-        self, rendered: Sequence[HistoryMessage], system_prompt: Optional[str], prompt: str
+        self, rendered: Sequence[HistoryMessage], system_prompt: "Optional[Union[str, List]]", prompt: str
     ) -> int:
         """Estimate the prompt's token cost for calibration pairing.
 
@@ -2305,6 +2305,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """
         counter = self.conversation_memory.token_counter if self.conversation_memory else get_default_counter()
         total = sum(counter.count(m.content) for m in rendered)
+        if isinstance(system_prompt, list):  # cache segments (prompt_caching=True)
+            system_prompt = "".join(getattr(segment, "text", str(segment)) for segment in system_prompt)
         total += counter.count(system_prompt or "")
         total += counter.count(prompt or "")
         return total

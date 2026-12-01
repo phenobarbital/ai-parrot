@@ -1677,36 +1677,47 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # Handle output mode in system prompt
             if output_mode != OutputMode.DEFAULT:
                 _mode = output_mode if isinstance(output_mode, str) else getattr(output_mode, "value", "default")
-                system_prompt += OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
+                system_prompt = self._with_prompt_addition(
+                    system_prompt, OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
+                )
                 # Get the Output Mode Prompt
                 # For TABLE output, do NOT append GridJS system prompt (it conflicts with structured output).
                 if output_mode != OutputMode.TABLE:
                     if system_prompt_addon := self.formatter.get_system_prompt(output_mode):
-                        system_prompt += system_prompt_addon
+                        system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addon)
 
                 if output_mode == OutputMode.A2UI and component_hint:
-                    system_prompt += build_component_prompt(component_hint)
+                    system_prompt = self._with_prompt_addition(system_prompt, build_component_prompt(component_hint))
 
                 if output_mode == OutputMode.MSTEAMS:
-                    system_prompt += (
-                        "\nIMPORTANT: For MS Teams output:\n"
-                        "1. Do NOT include markdown tables in your textual explanation.\n"
-                        "2. Provide only a clear textual summary and analysis.\n"
-                        "3. The data table will be displayed separately."
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nIMPORTANT: For MS Teams output:\n"
+                            "1. Do NOT include markdown tables in your textual explanation.\n"
+                            "2. Provide only a clear textual summary and analysis.\n"
+                            "3. The data table will be displayed separately."
+                        ),
                     )
                 elif output_mode == OutputMode.TEXT:
-                    system_prompt += (
-                        "\nPLAIN TEXT RULES:\n"
-                        "- Do NOT use markdown tables (| col | col |), headers (#), "
-                        "bold (**text**), or any markdown formatting.\n"
-                        "- Present tabular facts as 'Label: value' lines, one per line.\n"
-                        "- Use short sentences and paragraphs.\n"
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nPLAIN TEXT RULES:\n"
+                            "- Do NOT use markdown tables (| col | col |), headers (#), "
+                            "bold (**text**), or any markdown formatting.\n"
+                            "- Present tabular facts as 'Label: value' lines, one per line.\n"
+                            "- Use short sentences and paragraphs.\n"
+                        ),
                     )
                 else:
-                    system_prompt += (
-                        "\nMARKDOWN FORMATTING RULES:\n"
-                        "- If you include a markdown table in your response, you MUST precede it with TWO blank lines (\\n\\n).\n"
-                        "- Do not attach tables directly to the previous paragraph.\n"
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nMARKDOWN FORMATTING RULES:\n"
+                            "- If you include a markdown table in your response, you MUST precede it with TWO blank lines (\\n\\n).\n"
+                            "- Do not attach tables directly to the previous paragraph.\n"
+                        ),
                     )
 
             # Configure LLM if needed
@@ -1799,7 +1810,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     if isinstance(output_type, type) and issubclass(output_type, BaseModel):
                         addendum = self._build_fast_path_json_addendum(output_type)
                         if addendum:
-                            llm_kwargs["system_prompt"] += addendum
+                            llm_kwargs["system_prompt"] = self._with_prompt_addition(
+                                llm_kwargs["system_prompt"], addendum
+                            )
 
                 # Call the LLM
                 response: AIMessage = await client.ask(**llm_kwargs)

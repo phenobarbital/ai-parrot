@@ -8,7 +8,10 @@ import pytest
 
 from parrot.bots.base import BaseBot
 from parrot.bots.data import PandasAgent
+from parrot.bots.prompts.builder import PromptBuilder
+from parrot.bots.prompts.segments import CacheableSegment
 from parrot.memory import InMemoryConversation
+from parrot.models.outputs import OutputMode
 from parrot.models.responses import AIMessage, CompletionUsage
 from parrot.observability.context import current_user_id
 from parrot.skills.mixin import SkillRegistryMixin
@@ -240,3 +243,56 @@ async def test_data_agent_resets_request_state_on_invalid_tenant(tmp_path: Path)
         await agent.ask("hello", user_id="tenant-probe", use_conversation_history=False, use_tools=False)
 
     assert current_user_id.get() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output_mode", [OutputMode.TEXT, OutputMode.MSTEAMS, OutputMode.TABLE])
+async def test_data_agent_appends_to_cached_prompt_segments(output_mode: OutputMode) -> None:
+    """Output-mode text becomes whole segments, never one entry per character."""
+    client = _RecordingClient()
+    agent = PandasAgent(
+        name="cached-data-probe", llm="google:gemini-2.5-flash", injection_detection=False, prompt_caching=True
+    )
+    agent._llm = client
+
+    await agent.ask(
+        "hello", output_mode=output_mode, use_conversation_history=False, use_tools=False, return_structured=False
+    )
+
+    system_prompt = client.calls[-1]["system_prompt"]
+    assert isinstance(system_prompt, list)
+    assert all(isinstance(segment, CacheableSegment) for segment in system_prompt)
+    marker = {
+        OutputMode.TEXT: "PLAIN TEXT RULES",
+        OutputMode.MSTEAMS: "For MS Teams output",
+        OutputMode.TABLE: "MARKDOWN FORMATTING RULES",
+    }[output_mode]
+    assert marker in system_prompt[-1].text
+
+
+@pytest.mark.asyncio
+async def test_invoke_keeps_cached_segments_with_memory_context() -> None:
+    """invoke() appends memory as a segment instead of formatting the list into text."""
+    client = _RecordingClient()
+    bot = BaseBot(name="cached-invoke", llm="google:gemini-2.5-flash", injection_detection=False, prompt_caching=True)
+    bot._llm = client
+    bot.get_client = lambda: client
+    bot._prompt_builder = PromptBuilder.default()
+
+    async def memory(*_: object) -> tuple[str, None]:
+        return "REMEMBERED", None
+
+    bot._prepare_agent_memory = memory
+    await bot.invoke("hello")
+
+    system_prompt = client.calls[-1]["system_prompt"]
+    assert isinstance(system_prompt, list)
+    assert system_prompt[-1].text.strip() == "REMEMBERED"
+
+
+def test_prompt_token_estimate_accepts_segments() -> None:
+    """The compaction estimate counts a segment list like the equivalent string."""
+    bot = _base_bot(_RecordingClient())
+    segments = [CacheableSegment(text="alpha ", cacheable=True), CacheableSegment(text="beta", cacheable=False)]
+
+    assert bot.estimate_prompt_tokens([], segments, "q") == bot.estimate_prompt_tokens([], "alpha beta", "q")

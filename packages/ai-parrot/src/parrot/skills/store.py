@@ -14,6 +14,7 @@ import asyncio
 import difflib
 import inspect
 import json
+import os
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -52,7 +53,6 @@ from .models import (
     SkillVersion,
 )
 
-
 _SYNC_EMBEDDING_CONCURRENCY = 4
 _SYNC_EMBEDDING_GATES: dict[int, tuple[Any, threading.BoundedSemaphore]] = {}
 _SYNC_EMBEDDING_GATES_LOCK = threading.Lock()
@@ -77,7 +77,26 @@ def _run_sync_embedding(model: Any, function: Any, *args: Any, **kwargs: Any) ->
 
 def _is_async_callable(function: Any) -> bool:
     """Return whether a function or callable object has a native async entry point."""
-    return inspect.iscoroutinefunction(function) or inspect.iscoroutinefunction(getattr(function, "__call__", None))
+    if inspect.iscoroutinefunction(function):
+        return True
+    return callable(function) and inspect.iscoroutinefunction(type(function).__call__)
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    """Write ``data`` as JSON through a temporary file, so readers never see a partial write."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(temporary, "w") as handle:
+            json.dump(data, handle, indent=2)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_json(path: Path) -> Any:
+    """Read one JSON document."""
+    with open(path, "r") as handle:
+        return json.load(handle)
 
 
 def _normalize_embedding(value: Any, *, allow_zero: bool = False) -> np.ndarray:
@@ -133,7 +152,7 @@ def apply_unified_diff(base_content: str, diff_content: str) -> str:
         line = diff_lines[i]
 
         # Skip header lines
-        if line.startswith("---") or line.startswith("+++"):
+        if line.startswith(("---", "+++")):
             i += 1
             continue
 
@@ -227,6 +246,7 @@ class SkillRegistry:
         # Embedding
         self._embedding_model_name = embedding_model
         self._embedding_model = None
+        self._disk_lock = asyncio.Lock()
         self.dimension = dimension
 
         # Storage
@@ -675,7 +695,7 @@ class SkillRegistry:
 
         results: list[SkillSearchResult] = []
 
-        for idx, distance in zip(indices[0], distances[0]):
+        for idx, distance in zip(indices[0], distances[0], strict=True):
             if idx < 0 or idx >= len(self._skill_ids):
                 continue
 
@@ -931,13 +951,9 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
         if self._faiss_index is None:
             return
 
-        # Find index
-        if skill_id in self._skill_ids:
-            idx = self._skill_ids.index(skill_id)
-            # FAISS doesn't support in-place updates easily
-            # For production, consider using IndexIDMap
-            # For now, we just add (duplicates handled by search filtering)
-
+        # FAISS doesn't support in-place updates easily
+        # For production, consider using IndexIDMap
+        # For now, we just add (duplicates handled by search filtering)
         faiss.normalize_L2(embedding.reshape(1, -1))
         self._faiss_index.add(embedding.reshape(1, -1))
         if skill_id not in self._skill_ids:
@@ -965,18 +981,13 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
 
         self.persistence_path.mkdir(parents=True, exist_ok=True)
 
-        # Save skills
-        skills_file = self.persistence_path / "skills.json"
-        with open(skills_file, "w") as f:
-            json.dump({k: v.to_dict() for k, v in self._skills.items()}, f, indent=2)
-
-        # Save versions
-        versions_file = self.persistence_path / "versions.json"
-        versions_data = {}
-        for skill_id, versions in self._versions.items():
-            versions_data[skill_id] = [v.to_dict() for v in versions]
-        with open(versions_file, "w") as f:
-            json.dump(versions_data, f, indent=2)
+        # One save at a time, snapshotting inside the lock so the newest state wins;
+        # the writes run off the event loop.
+        async with self._disk_lock:
+            skills_data = {k: v.to_dict() for k, v in self._skills.items()}
+            versions_data = {skill_id: [v.to_dict() for v in versions] for skill_id, versions in self._versions.items()}
+            await asyncio.to_thread(_write_json_atomic, self.persistence_path / "skills.json", skills_data)
+            await asyncio.to_thread(_write_json_atomic, self.persistence_path / "versions.json", versions_data)
 
     async def _load_from_disk(self) -> None:
         """Load data from disk."""
@@ -987,16 +998,14 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
         versions_file = self.persistence_path / "versions.json"
 
         if skills_file.exists():
-            with open(skills_file, "r") as f:
-                data = json.load(f)
-                self._skills = {k: Skill.from_dict(v) for k, v in data.items()}
+            data = await asyncio.to_thread(_read_json, skills_file)
+            self._skills = {k: Skill.from_dict(v) for k, v in data.items()}
 
         if versions_file.exists():
-            with open(versions_file, "r") as f:
-                data = json.load(f)
-                self._versions = {}
-                for skill_id, versions in data.items():
-                    self._versions[skill_id] = [SkillVersion.from_dict(v) for v in versions]
+            data = await asyncio.to_thread(_read_json, versions_file)
+            self._versions = {}
+            for skill_id, versions in data.items():
+                self._versions[skill_id] = [SkillVersion.from_dict(v) for v in versions]
 
         # Rebuild FAISS index
         if self._faiss_index is not None and self._skills:

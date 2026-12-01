@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -533,9 +534,10 @@ async def test_sync_inference_is_offloaded_bounded_and_cancellation_safe() -> No
                 self.active -= 1
             return np.array([[1.0, 0.0]], dtype=np.float32)
 
+    waiter = ThreadPoolExecutor(max_workers=1)  # keeps the default pool for the code under test
+
     async def wait_until_set(event: threading.Event) -> None:
-        while not event.is_set():
-            await asyncio.sleep(0)
+        assert await asyncio.get_running_loop().run_in_executor(waiter, event.wait, 2.0)
 
     model = BlockingEncoder()
     first_registry = SkillRegistry(dimension=2)
@@ -569,6 +571,7 @@ async def test_sync_inference_is_offloaded_bounded_and_cancellation_safe() -> No
     finally:
         model.release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+        waiter.shutdown(wait=False)
 
 
 @pytest.mark.asyncio
