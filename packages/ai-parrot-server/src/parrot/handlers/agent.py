@@ -1669,8 +1669,23 @@ class AgentTalk(SafeUploadMixin, BaseView):
             task = asyncio.create_task(continuation)
             _BACKGROUND_AGENT_REQUESTS.add(task)
             task.add_done_callback(self._finish_background_request)
-            return await asyncio.shield(self._background_ready)
+            try:
+                return await asyncio.shield(self._background_ready)
+            except asyncio.CancelledError:
+                # The continuation still owns its lock/session. If its caller
+                # disconnected before acknowledgement, nobody will await a
+                # later setup failure: explicitly observe that future.
+                self._background_ready.add_done_callback(self._observe_abandoned_background_request)
+                raise
         return await continuation
+
+    def _observe_abandoned_background_request(self, future: asyncio.Future[web.Response]) -> None:
+        """Retrieve setup errors after the HTTP acknowledgement waiter leaves."""
+        if not future.cancelled() and (error := future.exception()) is not None:
+            self.logger.error(
+                "Background agent request failed after caller disconnected",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
     def _finish_background_request(self, task: asyncio.Task[web.Response]) -> None:
         """Publish early validation failures and retrieve detached task errors."""

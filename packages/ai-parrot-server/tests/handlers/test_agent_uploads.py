@@ -465,3 +465,28 @@ async def test_invalid_background_method_still_returns_client_error(method: str)
     assert response.status == 400
     assert agent.calls == 0
     assert not agent._http_request_lock.locked()
+
+
+async def test_cancelled_background_waiter_observes_late_setup_failure() -> None:
+    """A disconnected caller cannot leave a later setup exception unobserved."""
+    agent = _ScopedAgent()
+    handler = _scoped_handler(agent, None, method_name="maintenance", background=True)
+    started, release, logged = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def fail_setup(*_: Any) -> None:
+        started.set()
+        await release.wait()
+        raise RuntimeError("late setup failure")
+
+    handler._hydrate_cold_session = fail_setup
+    handler.logger.error.side_effect = lambda *args, **kwargs: logged.set()
+    task = asyncio.create_task(unwrap(AgentTalk.post)(handler))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    await asyncio.wait_for(logged.wait(), 2)
+    handler.logger.error.assert_called_once()
+    assert str(handler.logger.error.call_args.kwargs["exc_info"][1]) == "late setup failure"
+    assert not agent._http_request_lock.locked()
