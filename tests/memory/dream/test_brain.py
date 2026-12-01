@@ -78,9 +78,7 @@ class TestBrainStore:
         first = await brain.remember("first brain page", title="First")
         second = await brain.remember("second brain page", title="Second")
 
-        deleted = await brain.delete_pages(
-            [first["page_id"], "mem-unknown", first["page_id"]]
-        )
+        deleted = await brain.delete_pages([first["page_id"], "mem-unknown", first["page_id"]])
 
         assert deleted == [first["page_id"]]
         assert "first brain page" not in await brain.search("first brain")

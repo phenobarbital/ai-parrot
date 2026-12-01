@@ -1,4 +1,5 @@
 """FEAT-889 M1 — brain scope and registry."""
+
 from pathlib import Path
 
 import pytest

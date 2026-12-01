@@ -6,6 +6,7 @@ directories under ``tenants/`` is the set of known scopes, so it survives a rest
 registry file. A FEAT-390 ``wiki.db`` directly under ``brain_root`` is legacy: detected, never
 read or written.
 """
+
 from __future__ import annotations
 
 import logging
