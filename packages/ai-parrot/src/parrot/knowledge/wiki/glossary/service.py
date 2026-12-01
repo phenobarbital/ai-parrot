@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Sequence
 
 from parrot.knowledge.wiki.glossary.bank import load_bank, write_bank
+from parrot.knowledge.wiki.glossary.gaps import GAP_RETENTION_DAYS
 from parrot.knowledge.wiki.glossary.locations import DB_NAME
 from parrot.knowledge.wiki.glossary.matcher import normalize_text
 from parrot.knowledge.wiki.glossary.models import (
@@ -16,6 +19,7 @@ from parrot.knowledge.wiki.glossary.models import (
     TERM_CATEGORY,
     AliasBank,
     BankEntry,
+    GapCandidate,
     GlossaryLayer,
     GlossaryTerm,
     TermStatus,
@@ -25,6 +29,7 @@ from parrot.knowledge.wiki.glossary.models import (
 )
 from parrot.knowledge.wiki.project import find_shared_root, load_effective_config, sqlite_policy_from_config
 from parrot.knowledge.wiki.glossary.store import GlossaryStore
+from parrot.knowledge.wiki.store import WikiStoreBusy
 
 VERSION_META_KEY = "glossary_version"
 _LIST_LIMIT = 100_000
@@ -216,3 +221,88 @@ class GlossaryService:
     async def _bump(self) -> None:
         await self._store.set_meta(VERSION_META_KEY, str(time.time_ns()))
         await self.rebuild_bank()
+
+    async def record_gaps(self, tokens: Sequence[str]) -> int:
+        """Upsert counters for ``tokens`` and return rows written.
+
+        A busy writer lock is swallowed because glossary gap recording is best-effort.
+        """
+        if not tokens:
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        written = 0
+        try:
+            async with self._store.glossary_transaction("glossary_record_gaps") as conn:
+                for token in tokens:
+                    async with conn.execute(
+                        """
+                        INSERT INTO glossary_gaps (token, count, first_seen, last_seen, status)
+                        SELECT ?, 1, ?, ?, 'open'
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM glossary_gaps WHERE token = ? AND status = 'dismissed'
+                        )
+                        ON CONFLICT(token) DO UPDATE SET
+                            count = count + 1,
+                            last_seen = excluded.last_seen
+                        WHERE status != 'dismissed'
+                        """,
+                        (token, now, now, token),
+                    ) as cursor:
+                        written += cursor.rowcount
+        except WikiStoreBusy:
+            self.logger.debug("glossary gap recording skipped: writer busy")
+            return 0
+        return written
+
+    async def list_gaps(self, *, status: str = "open", limit: int = 50) -> list[GapCandidate]:
+        """Return gap rows ordered by count and recency, or [] before table creation."""
+        if limit <= 0:
+            return []
+        async with self._store._read() as conn:
+            async with conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'glossary_gaps'"
+            ) as cursor:
+                if await cursor.fetchone() is None:
+                    return []
+            async with conn.execute(
+                """
+                SELECT token, count, first_seen, last_seen, status
+                FROM glossary_gaps
+                WHERE status = ?
+                ORDER BY count DESC, last_seen DESC
+                LIMIT ?
+                """,
+                (status, limit),
+            ) as cursor:
+                rows = await cursor.fetchall()
+        return [GapCandidate.model_validate(dict(row)) for row in rows]
+
+    async def dismiss_gap(self, token: str) -> bool:
+        """Mark a gap token as dismissed, returning whether it existed."""
+        async with self._store.glossary_transaction("glossary_dismiss_gap") as conn:
+            async with conn.execute(
+                "UPDATE glossary_gaps SET status = 'dismissed' WHERE token = ?", (token,)
+            ) as cursor:
+                return cursor.rowcount > 0
+
+    async def promote_gap(self, token: str, term: GlossaryTerm) -> str:
+        """Add ``token`` as a term alias, write the term, then remove its gap row."""
+        promoted = term
+        if token not in term.aliases:
+            promoted = term.model_copy(update={"aliases": [*term.aliases, token]})
+        term_id = await self.add_term(promoted)
+        async with self._store.glossary_transaction("glossary_promote_gap") as conn:
+            await conn.execute("DELETE FROM glossary_gaps WHERE token = ?", (token,))
+        return term_id
+
+    async def purge_gaps(self, *, now: datetime | None = None) -> int:
+        """Delete open gaps older than the configured retention window."""
+        current_time = now or datetime.now(timezone.utc)
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=timezone.utc)
+        cutoff = (current_time.astimezone(timezone.utc) - timedelta(days=GAP_RETENTION_DAYS)).isoformat()
+        async with self._store.glossary_transaction("glossary_purge_gaps") as conn:
+            async with conn.execute(
+                "DELETE FROM glossary_gaps WHERE status = 'open' AND last_seen < ?", (cutoff,)
+            ) as cursor:
+                return cursor.rowcount
