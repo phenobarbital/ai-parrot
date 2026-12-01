@@ -91,9 +91,10 @@
       "feature_id": "FEAT-921",
       "feature": "bots-base-fixes",
       "spec": "sdd/specs/bots-base-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "effort": "S",
-      "assigned_to": "claude-code:sdd-fix"
+      "assigned_to": "claude-code:sdd-fix",
+      "started_at": "2026-12-01T02:12:22+00:00"
     }
   ]
 }
