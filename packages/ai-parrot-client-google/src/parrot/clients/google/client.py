@@ -1722,7 +1722,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             #      live only for the duration of this call. Win on collisions.
             #   2. ``self.tool_manager.all_tools()`` — persistent tools.
             declarations_by_category = defaultdict(list)
-            request_tools = getattr(self, "_request_tools", None) or {}
+            request_tools = self._current_request_tools()
             seen_names: set = set()
             tool_sources = []
             tool_sources.extend(request_tools.values())
@@ -2182,7 +2182,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         return None
 
     def _has_registered_tool(self, tool_name: str) -> bool:
-        """Return True if ``tool_name`` is registered in the ToolManager."""
+        """Return True if ``tool_name`` is visible in this request's tool scope."""
+        if tool_name in self._current_request_tools():
+            return True
         tm = getattr(self, "tool_manager", None)
         if tm is None:
             return False
@@ -2325,15 +2327,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         parameters: Dict[str, Any],
         tool_context: Optional[Dict[str, Any]] = None,
     ) -> Any:
-        """Resolve and execute a tool.
-
-        Request-scoped tools (passed via ``ask(tools=[...])`` and held in
-        ``self._request_tools`` for the duration of one call) are checked
-        first and executed directly via ``AbstractTool.execute()`` — they
-        are not registered in the ToolManager. If the name is not found
-        in the overlay, fall through to the base implementation which
-        dispatches via ``self.tool_manager``.
-        """
+        """Translate Google tool names, then dispatch through the ToolManager."""
         # Translate any Gemini-sanitized alias back to the real tool name so
         # request-scoped and ToolManager lookups (keyed by the original name)
         # succeed. Identity entries make this a no-op for already-valid names.
@@ -2350,39 +2344,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             parameters = self._adapt_computer_use_args(tool_name, dict(parameters or {}))
             tool_name = mapped
 
-        request_tools = getattr(self, "_request_tools", None) or {}
-        if tool_name in request_tools:
-            tool = request_tools[tool_name]
-            ctx = tool_context or getattr(self, "_tool_context", None)
-            if ctx:
-                # Filter ctx keys to those the tool actually declares —
-                # request-scoped tools that don't accept ``user_id`` /
-                # ``session_id`` would otherwise raise ``TypeError``.
-                accepted = self._tool_param_names(tool_name)
-                if accepted is None:
-                    filtered_ctx = ctx
-                else:
-                    filtered_ctx = {k: v for k, v in ctx.items() if k in accepted}
-                merged = {**filtered_ctx, **parameters}
-            else:
-                merged = dict(parameters)
-            perm_ctx = getattr(self, "_permission_context", None)
-            if perm_ctx is not None:
-                merged["_permission_context"] = perm_ctx
-            try:
-                result = await tool.execute(**merged)
-                if isinstance(result, ToolResult):
-                    if result.status == "error":
-                        raise ValueError(result.error)
-                    return result.result
-                return result
-            except Exception as exc:
-                self.logger.error(
-                    "Error executing request-scoped tool %s: %s",
-                    tool_name,
-                    exc,
-                )
-                raise
         return await super()._execute_tool(tool_name, parameters, tool_context)
 
     async def _handle_multiturn_function_calls(
@@ -3709,6 +3670,53 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         stop_tools: Optional[set] = None,
         **kwargs,
     ) -> AIMessage:
+        """Ask Google while keeping request-only tools scoped to this call."""
+        _request_tools_token = self.bind_request_tools(tools)
+        try:
+            return await self._ask_with_request_tools(
+                prompt,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                files=files,
+                system_prompt=system_prompt,
+                structured_output=structured_output,
+                history=history,
+                tools=tools,
+                use_tools=use_tools,
+                use_thinking=use_thinking,
+                thinking_level=thinking_level,
+                deep_research=deep_research,
+                file_search_store_names=file_search_store_names,
+                lazy_loading=lazy_loading,
+                max_iterations=max_iterations,
+                stop_tools=stop_tools,
+                **kwargs,
+            )
+        finally:
+            self.reset_request_tools(_request_tools_token)
+
+    async def _ask_with_request_tools(
+        self,
+        prompt: str,
+        model: Union[str, GoogleModel] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        system_prompt: Optional[str] = None,
+        structured_output: Union[type, StructuredOutputConfig] = None,
+        history: Optional[Sequence[HistoryMessage]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        use_tools: Optional[bool] = None,
+        use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        deep_research: bool = False,
+        file_search_store_names: Optional[List[str]] = None,
+        lazy_loading: bool = False,
+        max_iterations: int = 15,
+        stop_tools: Optional[set] = None,
+        **kwargs,
+    ) -> AIMessage:
         """
         Ask a question to Google's Generative AI with support for parallel tool calls.
 
@@ -3798,13 +3806,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             }.items()
             if v is not None
         }
-
-        # Per-call overlay of request-scoped tools. Tools passed via
-        # ``tools=[...]`` are NOT registered into the persistent ToolManager —
-        # they are combined with manager tools only when building this call's
-        # function declarations and when looking up a tool to execute.
-        # Indexed by tool name; request-scoped tools win on collisions.
-        self._request_tools = {getattr(t, "name", None): t for t in (tools or []) if getattr(t, "name", None)}
 
         # FEAT-524: the bot supplies the rendered history. Two shapes are
         # needed here: `history` as google.genai Content objects for
@@ -4479,10 +4480,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # Override provider to distinguish from Vertex AI
         ai_message.provider = "google_genai"
 
-        # Drop the per-call request-tools overlay so its bound state does
-        # not leak into subsequent calls.
-        self._request_tools = {}
-
         # FEAT-176: lifecycle event — AfterClientCallEvent
         _lc_google_usage = getattr(ai_message, "usage", None)
         _lc_google_duration_ms = (time.perf_counter() - ask_started) * 1000
@@ -4619,6 +4616,82 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         structured_output: Union[type, StructuredOutputConfig] = None,
         history: Optional[Sequence[HistoryMessage]] = None,
         retry_config: Optional[StreamingRetryConfig] = None,
+        on_max_tokens: Optional[str] = "retry",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        use_tools: Optional[bool] = None,
+        use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        deep_research: bool = False,
+        agent_config: Optional[Dict[str, Any]] = None,
+        lazy_loading: bool = False,
+        max_iterations: int = 15,
+        **kwargs,
+    ) -> AsyncIterator[Union[str, AIMessage]]:
+        """Stream Google output with request-only tools isolated to its producer task."""
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
+
+        async def _produce() -> None:
+            _request_tools_token = self.bind_request_tools(tools)
+            try:
+                async for item in self._ask_stream_with_request_tools(
+                    prompt,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    files=files,
+                    system_prompt=system_prompt,
+                    structured_output=structured_output,
+                    history=history,
+                    retry_config=retry_config,
+                    on_max_tokens=on_max_tokens,
+                    tools=tools,
+                    use_tools=use_tools,
+                    use_thinking=use_thinking,
+                    thinking_level=thinking_level,
+                    deep_research=deep_research,
+                    agent_config=agent_config,
+                    lazy_loading=lazy_loading,
+                    max_iterations=max_iterations,
+                    **kwargs,
+                ):
+                    await queue.put(("item", item))
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                await queue.put(("error", exc))
+            finally:
+                self.reset_request_tools(_request_tools_token)
+                await queue.put(("done", None))
+
+        producer = asyncio.create_task(_produce())
+        try:
+            while True:
+                kind, value = await queue.get()
+                if kind == "item":
+                    yield value
+                elif kind == "error":
+                    raise value
+                else:
+                    return
+        finally:
+            if not producer.done():
+                producer.cancel()
+            try:
+                await producer
+            except asyncio.CancelledError:
+                pass
+
+    async def _ask_stream_with_request_tools(
+        self,
+        prompt: str,
+        model: Union[str, GoogleModel] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        system_prompt: Optional[str] = None,
+        structured_output: Union[type, StructuredOutputConfig] = None,
+        history: Optional[Sequence[HistoryMessage]] = None,
+        retry_config: Optional[StreamingRetryConfig] = None,
         on_max_tokens: Optional[str] = "retry",  # "retry", "notify", "ignore"
         tools: Optional[List[Dict[str, Any]]] = None,
         use_tools: Optional[bool] = None,
@@ -4711,9 +4784,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         history = self._format_history(_rendered)
 
         _use_tools = use_tools if use_tools is not None else getattr(self, "enable_tools", False)
-
-        # Per-call overlay
-        self._request_tools = {getattr(t, "name", None): t for t in (tools or []) if getattr(t, "name", None)}
 
         try:
             if _use_tools:
@@ -5171,7 +5241,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             )
             raise
         finally:
-            self._request_tools = {}
+            pass
 
     async def batch_ask(self, requests: List[Dict[str, Any]]) -> List[AIMessage]:
         """Process multiple requests in batch. Delegates to ask_batch for efficiency."""
@@ -6322,6 +6392,38 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         tools: Optional[list] = None,
         thinking_level: Optional[Union[str, Any]] = None,
     ) -> InvokeResult:
+        """Invoke Google with a request-tool overlay scoped to this call."""
+        _request_tools_token = self.bind_request_tools(tools if use_tools else None)
+        try:
+            return await self._invoke_with_request_tools(
+                prompt,
+                output_type=output_type,
+                structured_output=structured_output,
+                model=model,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                use_tools=use_tools,
+                tools=tools,
+                thinking_level=thinking_level,
+            )
+        finally:
+            self.reset_request_tools(_request_tools_token)
+
+    async def _invoke_with_request_tools(
+        self,
+        prompt: str,
+        *,
+        output_type: Optional[type] = None,
+        structured_output: Optional[StructuredOutputConfig] = None,
+        model: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        use_tools: bool = False,
+        tools: Optional[list] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+    ) -> InvokeResult:
         """Lightweight stateless invocation for GoogleGenAIClient.
 
         Uses ``generation_config`` with ``response_mime_type="application/json"``
@@ -6375,10 +6477,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             )
             needs_two_call = bool(use_tools and config is not None and not combined_mode)
 
-            # Expose any per-call tools during tool building and execution.
-            prev_request_tools = getattr(self, "_request_tools", None)
-            if tools:
-                self._request_tools = {getattr(t, "name", None): t for t in tools if getattr(t, "name", None)}
             try:
                 if needs_two_call:
                     # --- Legacy two-call path for non-whitelisted models ---
@@ -6493,10 +6591,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     # Extract raw text from final response safely
                     raw_text = self._safe_extract_text(final_response)
             finally:
-                if prev_request_tools is None:
-                    self._request_tools = {}
-                else:
-                    self._request_tools = prev_request_tools
+                pass
 
             # Parse output
             output: Any = raw_text
