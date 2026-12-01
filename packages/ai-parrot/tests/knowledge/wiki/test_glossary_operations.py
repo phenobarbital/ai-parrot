@@ -90,6 +90,7 @@ async def test_add_writes_through(tmp_path):
     result = await op_glossary_add(svc, GlossaryAddInput(name="Fast Lane", definition="Quick path."))
     assert result.data == {"term_id": "term:fast-lane"}
     assert (svc.source_dir / "fast-lane.md").exists()
+    assert await svc.list_term_sources() == {"term:fast-lane": "fast-lane.md"}
 
 
 async def test_list_and_gaps(service):
