@@ -65,6 +65,14 @@ Decisions taken during discovery (2026-12-01):
   are out of scope.
 - **Coding agents get prompt-time injection in v1**: a prompt-submission hook injects the
   definitions of terms found in the user's prompt, in addition to the `wiki_query` preamble.
+  **Claude Code, codex and agy are all mandatory**; where a host has no prompt-submission
+  event, an alternative delivery mechanism must be found.
+- **Tenant layout**: one plane per tenant (global `glossary/` plus `tenants/{tenant}/glossary/`),
+  mirroring skills.
+- **Tenant resolution**: a neutral request-tenant binding shared by skills and glossary, with the
+  current skill-named functions kept as aliases.
+- **Import / export**: terms can be imported from and exported to Markdown files with
+  frontmatter; the plane remains the source of truth.
 
 Hard constraints:
 
@@ -338,7 +346,9 @@ plane. Only the token, counters and timestamps are stored — never the question
 - `glossary-define-term-tool`: agent tool returning the full definition of a term
 - `glossary-gap-queue`: recording, listing, promoting and dismissing unmatched jargon candidates
 - `glossary-curation-cli`: `wikitoolkit glossary` noun group and MCP tools for term management
-- `glossary-prompt-hook`: prompt-submission hook that injects matched term definitions for coding agents
+- `glossary-prompt-hook`: prompt-time injection of matched term definitions for coding agents (Claude Code, codex, agy)
+- `glossary-import-export`: Markdown-with-frontmatter import and export of terms
+- `request-tenant-binding`: neutral per-request tenant binding shared by skills and glossary
 - `glossary-wiki-mount`: glossary plane attached to the federated wiki as a namespace, plus term definitions in `wiki_query`
 
 ### Modified Capabilities
@@ -356,10 +366,11 @@ plane. Only the token, counters and timestamps are stored — never the question
 | `parrot/knowledge/wiki/operations.py` | modifies | `op_query` definitions preamble |
 | `parrot/bots/mixins/` (new mixin) | extends | resolves the question and installs the prompt layer |
 | `parrot/bots/prompts/` | depends on | `PromptLayer` / `PromptBuilder`; no change expected |
-| `parrot/skills/tenancy.py` | depends on | tenant validation and resolution; possible generalisation (open question) |
+| `parrot/skills/tenancy.py`, `parrot/skills/mixin.py` | modifies | the tenant binding is generalised into a neutral request-tenant binding; skill-named functions remain as aliases, behaviour unchanged |
+| `parrot/knowledge/wiki/codex/`, `parrot/knowledge/wiki/google/` | extends | prompt-time injection for codex and agy; mechanism depends on a hook-surface probe |
 | `parrot_tools/wiki/` | extends | `define_term` toolkit entry for agents |
 | `packages/ai-parrot/pyproject.toml` | none | `rapidfuzz` already core |
-| Coding-agent hooks (`wiki/claude_code/hook.py`, `installer.py`) | extends | new prompt-submission hook entry point and its installer entry; other hosts pending an open question |
+| Coding-agent hooks (`wiki/claude_code/hook.py`, `installer.py`) | extends | new prompt-submission hook entry point and its installer entry |
 
 No breaking changes: every surface is additive and opt-in.
 
@@ -557,15 +568,15 @@ from parrot.utils.helpers import RequestContext
 - [x] What happens when an alias has several senses? — *Owner: Jesus Lara*: inject all candidate senses; the answering model chooses.
 - [x] Which detection lanes ship in v1? — *Owner: Jesus Lara*: lexical plus typo-tolerant fuzzy; no embeddings, no LLM.
 - [x] Where does the runtime glossary live? — *Owner: Jesus Lara*: in a dedicated glossary plane mounted by both the wiki and bots.
-- [ ] Tenant layout of the plane: one plane directory per tenant (mirrors `tenants/{tenant}/skills/`) or a single plane with a tenant attribute on each term? — *Owner: Jesus Lara*
-- [ ] Tenant resolution: reuse the skill-named binding (`current_skill_tenant`) or generalise it into a neutral request-tenant binding shared by skills and glossary? — *Owner: Jesus Lara*
+- [x] Tenant layout of the plane? — *Owner: Jesus Lara*: one plane per tenant — a global `glossary/` directory plus `tenants/{tenant}/glossary/`, mirroring the skills layout; a tenant never opens another tenant's file.
+- [x] How is the request tenant resolved? — *Owner: Jesus Lara*: generalise the skill-named binding into a neutral request-tenant binding shared by skills and glossary; the current skill names stay as aliases.
 - [x] Is the fuzzy lane on or off by default? — *Owner: Jesus Lara*: on by default; a per-agent switch turns it off.
 - [ ] Fuzzy thresholds: minimum alias length for the fuzzy lane and the edit-distance tolerance per length. — *Owner: Jesus Lara*
 - [ ] Budget defaults: maximum number of terms and tokens for the injected block, and the one-hop expansion limit. — *Owner: Jesus Lara*
 - [ ] Gap-queue heuristics: which token shapes count as "jargon-looking", whether a common-word list per language is needed to cut noise, and the retention policy. — *Owner: Jesus Lara*
 - [x] Is prompt-time injection for coding agents in v1 scope? — *Owner: Jesus Lara*: yes — v1 ships a prompt-submission hook in addition to the `wiki_query` preamble.
-- [ ] Which coding hosts get the prompt-submission hook in v1: Claude Code only, or also codex / agy (their hook surfaces are unverified and must be probed first)? — *Owner: Jesus Lara*
+- [x] Which coding hosts get prompt-time injection in v1? — *Owner: Jesus Lara*: all three are mandatory — Claude Code, codex and agy. The codex / agy hook surfaces are unverified: the spec must probe them first and, where no prompt-submission event exists, deliver the injection through an alternative mechanism.
 - [x] Which storage backends must the glossary plane support in v1? — *Owner: Jesus Lara*: SQLite only; the Postgres / Arango wiki backends are out of scope.
 - [ ] Where the plane lives on a server deployment (default directory per agent, configuration key). — *Owner: Jesus Lara*
-- [ ] Is a Markdown-with-frontmatter import/export format for terms (the useful part of Option C) in v1 scope? — *Owner: Jesus Lara*
+- [x] Is a Markdown-with-frontmatter import/export format for terms in v1 scope? — *Owner: Jesus Lara*: yes, both import and export; the plane stays the source of truth.
 - [ ] Should `define_term` and the injected block also be available on `ask_stream` and `invoke`, or `ask` only in v1? — *Owner: Jesus Lara*
