@@ -181,6 +181,7 @@ class EpisodicMemoryStore:
         self._default_ttl_days = default_ttl_days
         self._importance_scorer = importance_scorer
         self._recall_strategy = recall_strategy
+        self._warned_no_forgotten_query = False
         self._citations: OrderedDict[str, MemoryCitation] = OrderedDict()
         self._released_citations: OrderedDict[str, None] = OrderedDict()
         self._review_revisions: dict[str, int] = {}
@@ -1333,6 +1334,47 @@ class EpisodicMemoryStore:
         if not episode_ids:
             return 0
         return await self._backend.update_metadata(episode_ids, {"forgotten": True})
+
+    async def get_forgotten_derivations(
+        self,
+        namespace_filter: dict[str, Any],
+        limit: int = 500,
+    ) -> list[EpisodicMemory]:
+        """Return forgotten episodes whose derived brain page is not removed yet.
+
+        Thin passthrough over ``backend.get_forgotten_derivations()``. A backend without it returns no
+        episode, with one WARNING per store.
+
+        Args:
+            namespace_filter: Scope dimensions every returned episode must match.
+            limit: Maximum number of episodes to return.
+
+        Returns:
+            The matching episodes.
+        """
+        reader = getattr(self._backend, "get_forgotten_derivations", None)
+        if not callable(reader):
+            if not getattr(self, "_warned_no_forgotten_query", False):
+                self._warned_no_forgotten_query = True
+                logger.warning(
+                    "Backend %s cannot list forgotten episodes; their derived brain pages are not removed",
+                    type(self._backend).__name__,
+                )
+            return []
+        return await reader(namespace_filter, limit)
+
+    async def mark_derivation_removed(self, episode_ids: list[str]) -> int:
+        """Record that the brain page derived from these forgotten episodes is gone.
+
+        Args:
+            episode_ids: Forgotten episodes whose page was deleted or found absent.
+
+        Returns:
+            Number of episodes actually updated.
+        """
+        if not episode_ids:
+            return 0
+        return await self._backend.update_metadata(episode_ids, {"forgotten_page_removed": True})
 
     async def cleanup_expired(self) -> int:
         """Delete expired episodes from the backend.

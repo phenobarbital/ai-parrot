@@ -13,7 +13,12 @@ from pathlib import Path
 import aiosqlite
 from pydantic import ValidationError
 
-from parrot.memory.agent_memory.models import ChatStorageEvidenceRef, MemoryRequestScope
+from parrot.memory.agent_memory.models import (
+    EVENT_REF_PREFIX,
+    ChatStorageEvidenceRef,
+    MemoryRequestScope,
+    response_episode_id,
+)
 from parrot.memory.lexical import query_terms
 
 from .models import UserKnowledge, UserKnowledgeCandidate, UserKnowledgeCommand, UserMemoryReceipt
@@ -845,9 +850,18 @@ class UserMemoryStore:
 
     @staticmethod
     def _source_episode_ids(references: tuple[str, ...]) -> tuple[str, ...]:
-        """Extract explicit source-episode lineage without importing brain internals."""
+        """Extract source-episode lineage without importing brain internals.
+
+        ``episode:<id>`` names an episode directly; ``event:<id>`` — the evidence extraction gives a fact
+        drawn from a turn — names the response episode that turn was recorded under.
+        """
         episode_ids: list[str] = []
         for reference in references:
+            if reference.startswith(EVENT_REF_PREFIX):
+                event_id = reference[len(EVENT_REF_PREFIX) :]
+                if event_id:
+                    episode_ids.append(response_episode_id(event_id))
+                continue
             for prefix in _EPISODE_REF_PREFIXES:
                 if reference.startswith(prefix):
                     episode_id = reference[len(prefix) :]

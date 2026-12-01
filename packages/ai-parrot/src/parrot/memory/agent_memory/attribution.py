@@ -139,13 +139,8 @@ async def record_tool_event(event: MemoryEvent) -> None:
     capture.events.append(event)
 
 
-async def flush_tool_events(query: str | None = None) -> None:
-    """Admit buffered attempts only after the provider produced a completed response.
-
-    Args:
-        query: The user question of the turn, attached to each tool event so the manager can record
-            it as the situation of the tool episode (FEAT-889 R8).
-    """
+async def flush_tool_events() -> None:
+    """Admit buffered attempts only after the provider produced a completed response."""
     capture = _tool_capture.get()
     if capture is None or capture.completed:
         return
@@ -164,8 +159,6 @@ async def flush_tool_events(query: str | None = None) -> None:
         return
     try:
         for event in capture.events:
-            if query:
-                event = event.model_copy(update={"payload": {**event.payload, "query": query}})
             try:
                 await record_event(event)
             except Exception as exc:  # noqa: BLE001 - memory capture cannot change tool/provider results

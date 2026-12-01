@@ -297,3 +297,44 @@ async def test_stop_waits_for_in_flight_run_now(tmp_path: Path) -> None:
     await asyncio.wait_for(asyncio.gather(cycle, stopping), timeout=5)
     assert scheduler.lease_held is False
     assert scheduler._states == {}
+
+
+async def test_loop_and_run_now_drain_only_in_the_lease_holder(tmp_path: Path) -> None:
+    """The drain hook runs on each wake of the lease-holding loop and after run_now; never without the lease."""
+    _scope(tmp_path, "t1")
+    drained = asyncio.Event()
+    calls: list[str] = []
+
+    async def drain() -> None:
+        calls.append("drain")
+        drained.set()
+
+    registry = BrainRegistry(tmp_path, "a1")
+    holder = DreamScheduler(
+        lambda tenant_id: StubRunner(),
+        registry,
+        SchedulerLease(tmp_path / LOCK_FILENAME),
+        config=DreamConfig(startup_jitter_seconds=0),
+        drain=drain,
+    )
+    other = DreamScheduler(
+        lambda tenant_id: StubRunner(),
+        registry,
+        SchedulerLease(tmp_path / LOCK_FILENAME),
+        config=DreamConfig(startup_jitter_seconds=0),
+        drain=drain,
+    )
+    try:
+        await holder.start()
+        await asyncio.wait_for(drained.wait(), timeout=5)
+        assert calls == ["drain"]
+
+        reports = await other.run_now("t1")
+        assert reports[0].aborted
+        assert calls == ["drain"]
+
+        await holder.run_now("t1")
+        assert calls == ["drain", "drain"]
+    finally:
+        await holder.stop()
+        await other.stop()

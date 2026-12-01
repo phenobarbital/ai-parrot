@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -18,7 +19,7 @@ from parrot.memory.agent_memory.attribution import (
     flush_tool_events,
     reset_tool_event_capture,
 )
-from parrot.memory.agent_memory.models import MemoryRequestScope
+from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope, response_episode_id
 from parrot.memory.agent_memory.toolkit import AgentMemoryToolkit
 from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
 from parrot.memory.dream import BrainService, DistilledKnowledge, DreamConfig
@@ -599,7 +600,7 @@ def _user_scope(turn_id: str, user_id: str = "user-1") -> MemoryRequestScope:
 
 
 async def _run_tool_turn(agent: _MockBrainAgent, turn_id: str, user_id: str = "user-1") -> None:
-    """Capture one turn's tool attempts the way ToolManager does, then flush them with the turn's question."""
+    """Capture one turn's tool attempts the way ToolManager does, then flush them after the response."""
     token = bind_tool_event_capture(_user_scope(turn_id, user_id), agent._memory_manager)
     try:
         await capture_tool_attempt(
@@ -609,7 +610,7 @@ async def _run_tool_turn(agent: _MockBrainAgent, turn_id: str, user_id: str = "u
         )
         await capture_tool_attempt("charge_card", terminal="raised", exception=TimeoutError("gateway timed out"))
         await capture_tool_attempt("slow_report", terminal="cancelled")
-        await flush_tool_events(query="Where is order 42?")
+        await flush_tool_events()
     finally:
         reset_tool_event_capture(token)
 
@@ -620,7 +621,8 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
     """Executed tool attempts are recorded as tool episodes on the unified path (R8, issue:7fcd5d52f2be).
 
     A returned and a raised attempt each become one TOOL_EXECUTION episode under the request's scope, with
-    the turn's question as the situation; a cancelled attempt has no outcome and is skipped. The failure is
+    the tool's name — never the user's question — as the situation; a cancelled attempt has no outcome and is
+    skipped. The failure is
     eligible for the brain, and a retried turn writes nothing new, while another user reusing the turn id gets
     episodes of their own.
     """
@@ -641,7 +643,7 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
                 "user-1",
                 "session-user-1",
             )
-            assert episode.situation == "Where is order 42?"
+            assert episode.situation == f"Tool execution: {episode.related_tools[0]}"
         assert by_tool["lookup_order"].outcome == EpisodeOutcome.SUCCESS
         failed = by_tool["charge_card"]
         assert failed.outcome == EpisodeOutcome.FAILURE
@@ -658,14 +660,16 @@ async def test_tool_attempts_become_tool_episodes_through_the_mixin(
         await agent.cleanup()
 
 
-async def test_forget_removes_derived_brain_pages_through_the_toolkit(
+async def test_forget_marks_the_users_sources_and_the_brain_drains_their_pages(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A user forget reaches the brain knowledge derived from the episodes its fact cites (R7, issue:7fcd5d52f2be).
 
-    The fact cites one of the user's episodes already consolidated into a page, and one not consolidated yet.
-    The forget deletes the page and keeps the second episode out of every later cycle. An episode of another
-    user, cited by the forget command itself, is never touched, and the forget's queue is cleared.
+    The fact cites one of the user's episodes already consolidated into a page, one not consolidated yet, and
+    (as extraction does) the ``event:`` of the turn it came from. The forget marks all three ``forgotten`` and
+    clears their queue entries; the agent's own brain removes the page on its next drain and never consolidates
+    the pending episode. An episode of another user, cited by the forget command itself, is not touched and
+    its queue entry is left alone.
     """
     monkeypatch.setenv("HOME", str(tmp_path))
     storage = tmp_path / "memory.sqlite3"
@@ -693,6 +697,14 @@ async def test_forget_removes_derived_brain_pages_through_the_toolkit(
             "test-tenant", "Quartz meteor routing suits user-1", agent_id="mixin-agent", user_id="user-1"
         )
         await _store_episode(store, pending)
+        turn = MemoryEvent(
+            event_id="resp-turn-9",
+            kind="response",
+            scope=_user_scope("turn-9"),
+            observed_at=datetime.now(UTC),
+            payload={"query": "I prefer saffron nebula routing", "response": "Noted."},
+        )
+        await agent._memory_manager.record_event(turn)
 
         manager = await toolkit._opened_manager()
         fact = await manager.user_memory_store.upsert(
@@ -702,7 +714,11 @@ async def test_forget_removes_derived_brain_pages_through_the_toolkit(
                     kind="preference",
                     value="Prefers saffron nebula routing",
                     provenance="explicit",
-                    evidence_refs=(f"episode:{consolidated.episode_id}", f"episode:{pending.episode_id}"),
+                    evidence_refs=(
+                        f"episode:{consolidated.episode_id}",
+                        f"episode:{pending.episode_id}",
+                        f"event:{turn.event_id}",
+                    ),
                 ),
             ),
             scope=toolkit._request_scope(),
@@ -718,18 +734,64 @@ async def test_forget_removes_derived_brain_pages_through_the_toolkit(
         )
 
         assert receipt["status"] == "applied"
-        assert await brain.search("saffron nebula", "test-tenant") == ""
-        assert await manager.user_memory_store.derivative_forgets("test-tenant", "forget-1") == ()
+        response_id = response_episode_id(turn.event_id)
         reread = {
             episode.episode_id: episode
             for episode in await store._backend.get_by_ids(
-                [consolidated.episode_id, pending.episode_id, other_user.episode_id], {"agent_id": "mixin-agent"}
+                [consolidated.episode_id, pending.episode_id, other_user.episode_id, response_id],
+                {"agent_id": "mixin-agent"},
             )
         }
-        assert reread[pending.episode_id].metadata.get("forgotten") is True
+        for forgotten_id in (consolidated.episode_id, pending.episode_id, response_id):
+            assert reread[forgotten_id].metadata.get("forgotten") is True
         assert "forgotten" not in reread[other_user.episode_id].metadata
+        assert await manager.user_memory_store.derivative_forgets("test-tenant", "forget-1") == (other_user.episode_id,)
+
         await brain.run_now("test-tenant")
+        assert await brain.search("saffron nebula", "test-tenant") == ""
         assert await brain.search("quartz meteor", "test-tenant") == ""
     finally:
         await toolkit._close()
+        await agent.cleanup()
+
+
+async def test_drain_retries_a_failed_deletion_and_removes_pages_written_after_the_forget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The brain's drain removes a page a cycle wrote from an already-forgotten episode, and retries failures (R7).
+
+    The episode is marked ``forgotten`` first, then a page is written from it — what a cycle that collected it
+    before the forget does. A drain whose deletion fails leaves the page pending; the next drain removes it and
+    records the removal, after which nothing is pending.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = _MockBrainAgent(tmp_path / "memory.sqlite3")
+    await agent.configure()
+    try:
+        store = agent._memory_manager.episodic
+        brain = agent.brain_service
+        episode = _episode(
+            "test-tenant", "Cinder aurora routing suits user-1", agent_id="mixin-agent", user_id="user-1"
+        )
+        await _store_episode(store, episode)
+        await store.mark_forgotten([episode.episode_id])
+        tenant_brain = brain.registry.get("test-tenant")
+        page = await tenant_brain.remember("Cinder aurora routing suits user-1", title="Cinder aurora routing")
+        await store.mark_consolidated([episode.episode_id], page["page_id"])
+        assert "Cinder aurora" in await brain.search("cinder aurora", "test-tenant")
+
+        async def _refuse(_page_id: str) -> bool:
+            raise RuntimeError("wiki store unavailable")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(tenant_brain._store, "delete_page", _refuse)
+            assert await brain.drain_forgotten() == []
+        assert "Cinder aurora" in await brain.search("cinder aurora", "test-tenant")
+
+        assert await brain.drain_forgotten() == [page["page_id"]]
+        assert await brain.search("cinder aurora", "test-tenant") == ""
+        [reread] = await store._backend.get_by_ids([episode.episode_id], {"agent_id": "mixin-agent"})
+        assert reread.metadata.get("forgotten_page_removed") is True
+        assert await brain.drain_forgotten() == []
+    finally:
         await agent.cleanup()

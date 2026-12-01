@@ -110,6 +110,7 @@ class BrainService:
             SchedulerLease(self.brain_root / LOCK_FILENAME),
             interval_hours=interval_hours,
             config=self._config,
+            drain=self.drain_forgotten,
         )
         self._started = False
         self._admin_toolkit: Any = None
@@ -188,6 +189,53 @@ class BrainService:
         deleted = await store.delete_pages(page_ids)
         self.logger.info("Deleted %d derived brain page(s) for tenant %s", len(deleted), tenant_id)
         return deleted
+
+    async def drain_forgotten(self, limit: int = 500) -> list[str]:
+        """Delete the pages derived from episodes their users forgot (FEAT-889 R7). Never raises.
+
+        The user-memory forget only marks its source episodes ``forgotten``; this brain removes what they
+        were consolidated into. The scheduler calls it in the lease-holding process, under the cycle lock,
+        after every cycle and on every wake, so it never races a cycle that is writing a page from an
+        episode forgotten meanwhile. A page deleted or already absent is recorded on its episodes
+        (``forgotten_page_removed``); one whose deletion failed stays pending for the next drain.
+
+        Args:
+            limit: Maximum number of forgotten episodes handled per drain.
+
+        Returns:
+            The page ids removed (deleted, or found already absent).
+        """
+        try:
+            episodes = await self._episodic_store.get_forgotten_derivations({"agent_id": self.agent_id}, limit)
+        except Exception as exc:  # noqa: BLE001 - the scheduler loop must keep running
+            self.logger.warning("Forgotten-episode drain could not read episodes: %s", exc)
+            return []
+        pages_by_tenant: dict[str, dict[str, list[str]]] = {}
+        pageless: list[str] = []
+        for episode in episodes:
+            page_id = (episode.metadata or {}).get("consolidated_into")
+            if isinstance(page_id, str) and page_id:
+                pages_by_tenant.setdefault(episode.tenant_id, {}).setdefault(page_id, []).append(episode.episode_id)
+            else:
+                pageless.append(episode.episode_id)
+        removed: list[str] = []
+        try:
+            await self._episodic_store.mark_derivation_removed(pageless)
+        except Exception as exc:  # noqa: BLE001 - retried on the next drain
+            self.logger.warning("Forgotten-episode drain could not record page-less episodes: %s", exc)
+        for tenant_id, pages in pages_by_tenant.items():
+            try:
+                handled, _failed = await self._registry.get(tenant_id).remove_pages(list(pages))
+                await self._episodic_store.mark_derivation_removed(
+                    [episode_id for page_id in handled for episode_id in pages[page_id]]
+                )
+            except Exception as exc:  # noqa: BLE001 - retried on the next drain
+                self.logger.warning("Forgotten-episode drain failed for tenant %s: %s", tenant_id, exc)
+                continue
+            removed.extend(handled)
+        if removed:
+            self.logger.info("Removed %d brain page(s) derived from forgotten episodes", len(removed))
+        return removed
 
     def admin_toolkit(self) -> "BrainAdminToolkit":
         """The administrator toolkit for this brain (one cached instance). Never self-registered."""

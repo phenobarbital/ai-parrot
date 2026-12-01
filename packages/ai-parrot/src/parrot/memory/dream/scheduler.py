@@ -12,9 +12,10 @@ import asyncio
 import contextlib
 import logging
 import random
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from .lease import SchedulerLease
 from .models import DreamConfig, DreamCycleReport, DreamState, load_state, save_state
@@ -36,8 +37,21 @@ class DreamScheduler:
         lease: SchedulerLease,
         interval_hours: float = 24.0,
         config: DreamConfig | None = None,
+        drain: Callable[[], Awaitable[Any]] | None = None,
     ) -> None:
+        """Build a scheduler; nothing runs until :meth:`start` or :meth:`run_now`.
+
+        Args:
+            runner_factory: Builds the cycle runner of one tenant scope.
+            registry: The agent's per-tenant brain stores.
+            lease: The agent-wide scheduler lease.
+            interval_hours: Hours between two cycles of one scope.
+            config: Dream tunables.
+            drain: Called under the cycle lock after every cycle and on every wake of the lease-holding
+                loop (FEAT-889 R7: removing pages derived from forgotten episodes).
+        """
         self.logger = logging.getLogger(__name__)
+        self._drain = drain
         self._runner_factory = runner_factory
         self._registry = registry
         self._lease = lease
@@ -121,7 +135,9 @@ class DreamScheduler:
                 for current_tenant in tenants
             ]
 
-        return [await self._run_scope(current_tenant) for current_tenant in tenants]
+        reports = [await self._run_scope(current_tenant) for current_tenant in tenants]
+        await self._run_drain()
+        return reports
 
     async def _standby(self) -> None:
         """Retry the lease periodically and take over the loop when acquired."""
@@ -148,6 +164,7 @@ class DreamScheduler:
                         await asyncio.sleep(random.uniform(0, self._config.startup_jitter_seconds))
 
                 await self._visit_due_scopes()
+                await self._run_drain()
                 await asyncio.sleep(self._seconds_until_next_wake(datetime.now(UTC)))
             except asyncio.CancelledError:
                 raise
@@ -155,6 +172,16 @@ class DreamScheduler:
                 check_catch_up = False
                 self.logger.warning("DreamScheduler loop iteration failed: %s", exc)
                 await asyncio.sleep(1)
+
+    async def _run_drain(self) -> None:
+        """Run the drain hook under the cycle lock, in the lease holder only, without raising."""
+        if self._drain is None or not self._lease.held:
+            return
+        async with self._cycle_lock:
+            try:
+                await self._drain()
+            except Exception as exc:  # noqa: BLE001 - scheduler must never raise drain failures
+                self.logger.warning("DreamScheduler(%s): drain failed: %s", self._registry.agent_id, exc)
 
     def _state_for(self, tenant_id: str) -> DreamState:
         """Return the cached state for a scope, loading it on first use."""

@@ -18,7 +18,12 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 from parrot.memory.abstract import ConversationMemory
 from parrot.memory.agent_memory.attribution import ToolAttempt, build_tool_signal, validate_citation
-from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope, MemoryWriteReceipt
+from parrot.memory.agent_memory.models import (
+    MemoryEvent,
+    MemoryRequestScope,
+    MemoryWriteReceipt,
+    response_episode_id,
+)
 from parrot.memory.dynamics.models import MemoryExposure, MemoryRef
 from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
@@ -365,10 +370,12 @@ class UnifiedMemoryManager:
 
         The episode is stored under the request's namespace with a stable id, so a retried turn is
         written once. A raised attempt is recorded as an explicit failure; a cancelled one has no
-        outcome and is skipped. Tool arguments are not part of the observed attempt and are not stored.
+        outcome and is skipped. No user text is stored: the situation is the tool's name, never the
+        user's question (it would carry personal details into a brain shared by the tenant), and the
+        tool's arguments are not part of the observed attempt.
 
         Args:
-            event: A ``tool`` event carrying the observed ``ToolAttempt`` and, optionally, the turn's query.
+            event: A ``tool`` event carrying the observed ``ToolAttempt``.
 
         Returns:
             The recorded episode ids, the component statuses and the recorded failures.
@@ -388,14 +395,12 @@ class UnifiedMemoryManager:
             tool_result: Any = ToolResult(success=False, status="error", result=None, error=error)
         else:
             tool_result = attempt.returned
-        query = self._event_text(event.payload, "query")[:500]
         try:
             episode = await self.episodic.record_tool_episode(
                 namespace=self._namespace_for_scope(event.scope),
                 tool_name=attempt.tool_name,
                 tool_args={},
                 tool_result=tool_result,
-                user_query=query or None,
                 episode_id=self._tool_episode_id(event),
             )
         except Exception as exc:  # noqa: BLE001 - memory recording never changes the tool result
@@ -463,20 +468,21 @@ class UnifiedMemoryManager:
         command: UserKnowledgeCommand,
         *,
         scope: MemoryRequestScope,
-        brain_service: Any | None = None,
     ) -> UserMemoryReceipt:
-        """Forget one user fact and the brain knowledge derived from the episodes it cites (FEAT-889 R7).
+        """Forget one user fact and hand the brain knowledge derived from it to the brain (FEAT-889 R7).
 
-        The forget commits first. With a brain, the source episodes that forget queued are then read
-        back, limited to the requesting user's own episodes: the pages they were consolidated into are
-        deleted and the episodes are excluded from every future cycle. The queue is cleared only when
-        that succeeds, so a failure leaves it for a retry of the same forget. A brain failure never
-        undoes or fails the committed forget.
+        The forget commits first. The source episodes it queued — the fact's ``episode:`` evidence and
+        the response episode of each ``event:`` evidence — are then read back, limited to the requesting
+        user's own episodes, and marked ``forgotten``: they are never consolidated again, and the agent's
+        own brain deletes the pages they were consolidated into on its next drain
+        (:meth:`BrainService.drain_forgotten`), under its scheduler lease. The queue entries of those
+        episodes are cleared only once they are marked, so a failure leaves them for a retry of the same
+        forget, and never undoes or fails the committed forget. Entries of episodes that are not the
+        requester's are left alone: another user may have queued them under the same event id.
 
         Args:
             command: Revision-checked forget command.
             scope: Trusted principal of the request.
-            brain_service: Brain to update; defaults to the manager's own.
 
         Returns:
             The durable user-memory receipt.
@@ -488,34 +494,33 @@ class UnifiedMemoryManager:
             raise ValueError("user memory is not explicitly enabled")
         receipt = await self.user_memory_store.forget(command, scope=scope)
         if receipt.status in {"applied", "duplicate"}:
-            await self._forget_derived_pages(command.event_id, scope, brain_service or self.brain_service)
+            await self._forget_source_episodes(command.event_id, scope)
         return receipt
 
-    async def _forget_derived_pages(self, forget_event_id: str, scope: MemoryRequestScope, brain_service: Any) -> None:
-        """Carry out the derived-page invalidation one committed forget queued.
+    async def _forget_source_episodes(self, forget_event_id: str, scope: MemoryRequestScope) -> None:
+        """Mark the requester's own episodes a committed forget queued as ``forgotten``.
 
         Args:
             forget_event_id: Retry-stable identity of the committed forget.
             scope: Trusted principal of the request; only this user's episodes are honoured.
-            brain_service: Brain whose derived pages are deleted, or ``None``.
         """
-        if brain_service is None or self.episodic is None or self.user_memory_store is None or scope.user_id is None:
+        if self.episodic is None or self.user_memory_store is None or scope.user_id is None:
             return
         try:
-            episode_ids = await self.user_memory_store.derivative_forgets(scope.tenant_id, forget_event_id)
-            if not episode_ids:
+            queued = await self.user_memory_store.derivative_forgets(scope.tenant_id, forget_event_id)
+            if not queued:
                 return
-            episodes = await self.episodic.get_episodes(
-                episode_ids,
+            owned = await self.episodic.get_episodes(
+                queued,
                 {"tenant_id": scope.tenant_id, "agent_id": scope.agent_id, "user_id": scope.user_id},
             )
-            deleted = await brain_service.forget_derived(scope.tenant_id, episodes)
-            await self.episodic.mark_forgotten([episode.episode_id for episode in episodes])
-            await self.user_memory_store.complete_derivative_forgets(scope.tenant_id, episode_ids)
+            owned_ids = [episode.episode_id for episode in owned]
+            await self.episodic.mark_forgotten(owned_ids)
+            await self.user_memory_store.complete_derivative_forgets(scope.tenant_id, owned_ids)
         except Exception as exc:  # noqa: BLE001 - the forget is committed; the queue keeps the work
-            self.logger.warning("derived brain pages were not forgotten: %s", type(exc).__name__)
+            self.logger.warning("forgotten source episodes were not marked: %s", type(exc).__name__)
             return
-        self.logger.info("forget removed %d derived brain page(s) for tenant %s", len(deleted), scope.tenant_id)
+        self.logger.info("forget marked %d source episode(s) for tenant %s", len(owned_ids), scope.tenant_id)
 
     @staticmethod
     def _delivered_memory_ref(
@@ -1019,7 +1024,7 @@ class UnifiedMemoryManager:
     @staticmethod
     def _response_episode_id(event_id: str) -> str:
         """Derive a stable episode ID from the response event so a retried turn is written once (spec F3)."""
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"parrot:agent-memory:response-episode:{event_id}"))
+        return response_episode_id(event_id)
 
     @staticmethod
     def _tool_episode_id(event: MemoryEvent) -> str:

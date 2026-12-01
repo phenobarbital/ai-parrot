@@ -189,6 +189,31 @@ class BrainStore:
                 )
         return deleted
 
+    async def remove_pages(self, page_ids: Sequence[str]) -> tuple[list[str], list[str]]:
+        """Delete pages, telling a page that is gone apart from one that could not be deleted.
+
+        Unlike :meth:`delete_pages`, an absent page counts as handled — the goal is that it no longer
+        exists — and a failed deletion is reported instead of being only logged, so a caller can retry.
+
+        Args:
+            page_ids: Page ids to delete. Duplicates are handled once.
+
+        Returns:
+            ``(handled, failed)``: pages deleted or already absent, and pages that are still present
+            because their deletion raised.
+        """
+        handled: list[str] = []
+        failed: list[str] = []
+        for page_id in dict.fromkeys(page_ids):
+            try:
+                await self._store.delete_page(page_id)
+            except Exception as exc:  # noqa: BLE001 - memory must never raise; the caller retries
+                self.logger.warning("BrainStore.remove_pages failed for %s in %s: %s", page_id, self.wiki_name, exc)
+                failed.append(page_id)
+            else:
+                handled.append(page_id)
+        return handled, failed
+
     async def copy_page_to(self, page_id: str, other: BrainStore) -> str:
         """Copy a page into another BrainStore, preserving attribution.
 
