@@ -29,6 +29,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "SchedulerLease": "parrot.memory.dream.lease",
     "BrainService": "parrot.memory.dream.service",
     "is_eligible": "parrot.memory.dream.eligibility",
+    "BrainAdminToolkit": "parrot.memory.dream.toolkit",
 }
 
 __all__ = list(_EXPORT_MODULES)

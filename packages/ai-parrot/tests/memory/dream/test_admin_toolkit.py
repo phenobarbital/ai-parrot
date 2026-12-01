@@ -1,0 +1,84 @@
+"""FEAT-889 M6 — BrainAdminToolkit."""
+
+from pathlib import Path
+
+import pytest
+
+from parrot.memory.dream import BrainAdminToolkit, BrainService
+from parrot.memory.episodic.backends.faiss import FAISSBackend
+from parrot.memory.episodic.store import EpisodicMemoryStore
+from parrot.observability.context import current_tenant
+
+EXPECTED = {
+    "brain_admin_search",
+    "brain_admin_list_pages",
+    "brain_admin_read_page",
+    "brain_admin_cycle_status",
+    "brain_admin_run_cycle",
+}
+
+
+@pytest.fixture
+def service(tmp_path: Path) -> BrainService:
+    """Return a real brain service backed by an in-memory episodic store."""
+    return BrainService(
+        "agent-a",
+        EpisodicMemoryStore(backend=FAISSBackend(dimension=4)),
+        brain_root=tmp_path / "brains",
+    )
+
+
+def test_admin_tools_require_permission(service: BrainService) -> None:
+    """Every generated tool carries brain.admin and the brain_admin_ prefix."""
+    tools = service.admin_toolkit().get_tools_sync()
+
+    assert {tool.name for tool in tools} == EXPECTED
+    assert all(tool._required_permissions == frozenset({"brain.admin"}) for tool in tools)
+
+
+def test_admin_toolkit_cached(service: BrainService) -> None:
+    """admin_toolkit() returns the same instance twice."""
+    assert isinstance(service.admin_toolkit(), BrainAdminToolkit)
+    assert service.admin_toolkit() is service.admin_toolkit()
+
+
+async def test_search_and_pages_default_to_request_tenant(service: BrainService) -> None:
+    """tenant_id=None uses current_tenant; explicit tenant_id overrides it."""
+    remembered = await service.registry.get("acme").remember("Acme tungsten procedure", title="Acme procedure")
+    toolkit = service.admin_toolkit()
+    token = current_tenant.set("acme")
+    try:
+        assert "Acme tungsten procedure" in await toolkit.search("tungsten")
+        assert [page["concept_id"] for page in await toolkit.list_pages()] == [remembered["page_id"]]
+        page = await toolkit.read_page(remembered["page_id"])
+        assert page is not None
+        assert page["body"] == "Acme tungsten procedure"
+        assert await toolkit.list_pages(tenant_id="globex") == []
+    finally:
+        current_tenant.reset(token)
+
+    with pytest.raises(ValueError, match="tenant_id is required when the request has no tenant"):
+        await toolkit.search("tungsten")
+    with pytest.raises(ValueError, match="tenant_id is required when the request has no tenant"):
+        await toolkit.list_pages()
+    with pytest.raises(ValueError, match="tenant_id is required when the request has no tenant"):
+        await toolkit.read_page(remembered["page_id"])
+
+
+async def test_cycle_status_and_run_cycle(service: BrainService) -> None:
+    """cycle_status lists known tenants and lease flag; run_cycle returns JSON reports."""
+    await service.registry.get("acme").remember("Acme tungsten procedure", title="Acme procedure")
+    toolkit = service.admin_toolkit()
+
+    try:
+        status = await toolkit.cycle_status()
+        assert status["agent_id"] == "agent-a"
+        assert status["lease_held"] is False
+        assert set(status["tenants"]) == {"acme"}
+
+        reports = await toolkit.run_cycle("acme")
+        assert len(reports) == 1
+        assert reports[0]["tenant_id"] == "acme"
+        assert isinstance(reports[0]["started_at"], str)
+    finally:
+        await service.scheduler.stop()

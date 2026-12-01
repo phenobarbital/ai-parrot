@@ -1,0 +1,74 @@
+"""BrainAdminToolkit — administrator-only inspection of an agent's brain (FEAT-889 M6).
+
+Never registered on the agent's own ToolManager. The agent HTTP handler mounts it on the
+session-scoped ToolManager only when PBAC allows the user (``tool:brain_admin_*`` is denied to
+everyone outside ``superuser`` by ``policies/tools.yaml``).
+"""
+
+from __future__ import annotations
+
+from typing import Any, ClassVar
+
+from parrot.observability.context import current_tenant
+from parrot.tools.decorators import requires_permission
+from parrot.tools.toolkit import AbstractToolkit
+
+from .service import BrainService
+
+
+class BrainAdminToolkit(AbstractToolkit):
+    """Administrator-only inspection of an agent's brain."""
+
+    tool_prefix = "brain_admin"
+    read_tools: ClassVar[frozenset[str]] = frozenset({"search", "list_pages", "read_page", "cycle_status"})
+
+    def __init__(self, service: BrainService, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._service = service
+
+    def _tenant(self, tenant_id: str | None) -> str | None:
+        """Explicit tenant, else the request tenant (may be None)."""
+        return tenant_id or current_tenant.get()
+
+    @requires_permission("brain.admin")
+    async def search(self, query: str, tenant_id: str | None = None) -> str:
+        """Search the brain of a tenant. Defaults to the tenant of the request."""
+        tenant = self._tenant(tenant_id)
+        if tenant is None:
+            raise ValueError("tenant_id is required when the request has no tenant")
+        return await self._service.search(query, tenant)
+
+    @requires_permission("brain.admin")
+    async def list_pages(self, tenant_id: str | None = None, category: str | None = None) -> list[dict[str, Any]]:
+        """List the pages of a tenant's brain."""
+        tenant = self._tenant(tenant_id)
+        if tenant is None:
+            raise ValueError("tenant_id is required when the request has no tenant")
+        return await self._service.registry.get(tenant).list_pages(category=category)
+
+    @requires_permission("brain.admin")
+    async def read_page(self, page_id: str, tenant_id: str | None = None) -> dict[str, Any] | None:
+        """Read one brain page in full."""
+        tenant = self._tenant(tenant_id)
+        if tenant is None:
+            raise ValueError("tenant_id is required when the request has no tenant")
+        return await self._service.registry.get(tenant).get_page(page_id)
+
+    @requires_permission("brain.admin")
+    async def cycle_status(self) -> dict[str, Any]:
+        """Lease holder flag, known tenants and each tenant's cycle state."""
+        scheduler = self._service.scheduler
+        return {
+            "agent_id": self._service.agent_id,
+            "lease_held": scheduler.lease_held,
+            "tenants": {
+                tenant_id: scheduler.read_state(tenant_id).model_dump(mode="json")
+                for tenant_id in self._service.registry.known_tenants()
+            },
+        }
+
+    @requires_permission("brain.admin")
+    async def run_cycle(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        """Trigger a dream cycle now and return its reports."""
+        reports = await self._service.run_now(self._tenant(tenant_id))
+        return [report.model_dump(mode="json") for report in reports]
