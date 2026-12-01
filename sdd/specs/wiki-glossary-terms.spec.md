@@ -61,8 +61,8 @@ before the LLM call.
 - G5. One neutral request-tenant resolver shared by skills and glossary; skill-named functions
   remain as aliases with unchanged behaviour.
 - G6. Coding agents get the same definitions two ways: a preamble in `wiki_query` /
-  `wikitoolkit query`, and **prompt-time injection in Claude Code, codex and agy** (all three
-  mandatory).
+  `wikitoolkit query`, and **prompt-time injection by hook in Claude Code, codex and agy** (all
+  three mandatory, all three verified by live probe).
 - G7. Curation through a `wikitoolkit glossary` noun group and MCP tools, including a **gap
   queue** of unmatched jargon-looking tokens and **Markdown import / export**.
 - G8. A glossary failure never fails a request, a query or a hook.
@@ -82,7 +82,7 @@ before the LLM call.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c1d2d06c9f729880010071a5555ea9b1474d11d94bada045bf0183d44079eaa1 evaluation_digest=sha256:fcde2954332516719e60bfc9f84f9d368a5d9f59d7724deb92481594969864f7 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2b1c1105616d495019f7bf4beaf0e315a366974c99dd6132e14bddf98837e199 evaluation_digest=sha256:d177762084cdd5d924c3228250fa823d0a6d89192b71ea64ca2a4b729ee3be4e rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -131,8 +131,8 @@ glossary can resolve the tenant before `BaseBot` binds it.
             ▼                                             ▼     wiki_query preamble
    GlossaryMixin (bots)                         glossary-hook (coding hosts)
    ask / ask_stream / invoke                    claude: UserPromptSubmit
-   → ContextVar → create_system_prompt          codex / agy: hook or static block
-   GlossaryToolkit.define_term                  (per-host delivery fixed by M11 probe)
+   → ContextVar → create_system_prompt          codex:  UserPromptSubmit
+   GlossaryToolkit.define_term                  agy:    PreInvocation
 ```
 
 ### Integration Points
@@ -148,7 +148,7 @@ glossary can resolve the tenant before `BaseBot` binds it.
 | `wikitoolkit` console entry (`entry.py`) | modifies | light dispatch of `glossary-hook` |
 | `AbstractBot.create_system_prompt` / `BaseBot.ask` / `ask_stream` / `invoke` | wraps | cooperative overrides in `GlossaryMixin`; neither file is edited |
 | `parrot.skills.tenancy` / `SkillRegistryMixin._resolve_tenant` | modifies | delegate to the neutral resolver; names and behaviour preserved |
-| Claude Code / codex / agy wiki installers | extends | prompt-hook entry or managed static block |
+| Claude Code / codex / agy wiki installers | extends | prompt-hook entry per host |
 | `parrot_tools.wiki` | extends | framework wrappers for the glossary operations |
 
 ### Data Models
@@ -227,7 +227,7 @@ class SupportAgent(GlossaryMixin, Agent):
     glossary_tenant_based = True
 ```
 
-CLI: `wikitoolkit glossary add|show|list|edit|deprecate|remove|import|export|gaps|sync-context|rebuild-bank`.
+CLI: `wikitoolkit glossary add|show|list|edit|deprecate|remove|import|export|gaps|resolve|rebuild-bank`.
 MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `glossary_gaps`.
 
 ---
@@ -248,8 +248,8 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
 | M8: Operations and wiki mount | yes | operation names, mount key and edit sites fixed | — |
 | M9: CLI | yes | verbs and options fixed below | — |
 | M10: Bot mixin and toolkit | yes | override set, ContextVar and attributes fixed below | — |
-| M11: Prompt hook runtime | **no** | Claude Code and agy events, payload keys and envelopes verified live (§6) | codex payload and injection shape still need the operator-run probe (§8 Q1b) |
-| M12: Host installers | **no** | Claude Code and agy hook entries fixed; static-block format fixed | codex delivery (hook or static block) depends on Q1b |
+| M11: Prompt hook runtime | yes | events, payload keys and envelopes verified live for the three hosts (§6 Host hook facts); per-host contract fixed below | — |
+| M12: Host installers | yes | hook entry shape per host fixed below; merge-by-command (Claude Code, codex) and own named group (agy) | — |
 | M13: Documentation | yes | page paths fixed in §10 | — |
 
 ### Module 1: Request-tenant resolver
@@ -609,7 +609,7 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
   # import PATH         · export DIR
   # gaps list [--limit N] [--json] · gaps promote TOKEN --name NAME --definition TEXT · gaps dismiss TOKEN · gaps purge
   # resolve TEXT        (prints the block the matcher would inject)
-  # rebuild-bank        · sync-context [--host codex|agy]   (M12)
+  # rebuild-bank
 
   # parrot/knowledge/wiki/cli.py  (modifies cli.py:2739 — append after the `decisions` LazyGroup)
   # wiki.add_command(LazyGroup(name="glossary", import_path="parrot.knowledge.wiki.glossary.cli",
@@ -691,14 +691,16 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
     once. The first task of this module checks that rule in a multi-turn interactive session
     and, if `invocationNum` does not restart per user turn, replaces it with a per-conversation
     "last injected prompt hash" file under the plane directory.
-  - `codex` — pending the operator-run probe (§8 Q1b). Candidate: event `UserPromptSubmit`,
-    same envelope as Claude Code. If the probe fails, `HOST_DELIVERY["codex"] = "static"`.
+  - `codex` — event `UserPromptSubmit`; prompt = `payload["prompt"]`; same envelope as Claude
+    Code.
+  - Plane lookup: the hook resolves the repository root from `payload["cwd"]` by walking up to
+    the shared root, and stays silent when no bank is found. codex reported the *parent* of the
+    `--cd` directory as `cwd` in the probe, so the hook must not assume `cwd` is the root.
 - **Interface Skeleton**:
   ```python
   # glossary/hook.py  (new)
   HOSTS = ("claude", "codex", "agy")
   HOOK_SUBCOMMAND = "glossary-hook"
-  HOST_DELIVERY: dict[str, str]   # {"claude": "hook", "agy": "hook", "codex": <"hook" | "static" per Q1b>}
 
   def extract_prompt(host: str, payload: Mapping[str, Any]) -> str | None:
       """The submitted prompt for ``host``, or None when the payload does not carry one."""
@@ -714,36 +716,42 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
   #   next to `claude-hook`, so the click path behaves identically)
   ```
 
-### Module 12: Host installers and static context block
+### Module 12: Host installers
 - **Path**: modifies `parrot/knowledge/wiki/claude_code/{assets,installer}.py`,
-  `parrot/knowledge/wiki/codex/installer.py`, `parrot/knowledge/wiki/google/installer.py`;
-  new `glossary/static_context.py`
-- **Responsibility**: register prompt-time delivery per host. Claude Code: a `UserPromptSubmit`
-  entry merged into `.claude/settings.json`, identified and de-duplicated like the existing
-  PreToolUse entry. codex and agy: according to `HOST_DELIVERY` — a hook entry
-  (`.codex/hooks.json` event entry identified by its command; `.agents/hooks.json` named group
-  `parrot-wiki-glossary`), or a **managed static block** in `AGENTS.md` / `GEMINI.md` between
-  `<!-- parrot:glossary:begin -->` and `<!-- parrot:glossary:end -->`. The static block is a
-  compact index of active terms (name, aliases, short definition) capped at 60 terms / 1 500
-  tokens, refreshed by `wikitoolkit glossary sync-context` and after every CLI term write.
-  Uninstall removes exactly what install added.
-- **Depends on**: M3, M5, M11.
+  `parrot/knowledge/wiki/codex/installer.py`, `parrot/knowledge/wiki/google/installer.py`
+- **Responsibility**: register the glossary prompt hook for each host, idempotently, and remove
+  exactly that on uninstall.
+  - Claude Code — a `UserPromptSubmit` entry merged into `.claude/settings.json`, identified
+    and de-duplicated by its command like the existing PreToolUse entry.
+  - codex — a `UserPromptSubmit` entry merged into `.codex/hooks.json`, identified by its
+    command; every foreign event and entry in the file is preserved.
+  - agy — its own named group `parrot-wiki-glossary` in `.agents/hooks.json` holding a flat
+    `PreInvocation` command list; other groups are left untouched.
+  - Entry shape for all three: `{"type": "command", "command": "<wikitoolkit> glossary-hook --host <host>", "timeout": 5}`.
+- **Depends on**: M11.
 - **Interface Skeleton**:
   ```python
-  # glossary/static_context.py  (new)
-  GLOSSARY_BEGIN = "<!-- parrot:glossary:begin -->"
-  GLOSSARY_END = "<!-- parrot:glossary:end -->"
-  def render_static_block(bank: Mapping[str, Any], *, max_terms: int = 60, max_tokens: int = 1500) -> str: ...
-  def sync_static_context(root: Path, host: str) -> str | None:
-      """Upsert (or remove, when the bank is empty) the managed block in the host's rules file.
-      Returns a one-line status, or None when the host does not use static delivery."""
-
-  # claude_code/installer.py  (new function, called from the integration install)
-  def _install_prompt_hook(root: Path, *, portable: bool = False) -> str:
-      """Merge the UserPromptSubmit glossary entry into .claude/settings.json; idempotent."""
   # claude_code/assets.py
   GLOSSARY_HOOK_SUBCOMMAND = "glossary-hook"
-  def glossary_hook_command(root: Path, *, portable: bool = False) -> str: ...
+  def glossary_hook_command(root: Path, host: str, *, portable: bool = False) -> str:
+      """Command line of the glossary hook for ``host``; absolute binary path unless portable,
+      resolved like hook_command (assets.py:131)."""
+
+  # claude_code/installer.py  (new functions, called from the integration install / uninstall)
+  def _install_prompt_hook(root: Path, *, portable: bool = False) -> str:
+      """Merge the UserPromptSubmit glossary entry into .claude/settings.json; idempotent."""
+  def _uninstall_prompt_hook(root: Path) -> str | None: ...
+
+  # codex/installer.py
+  def _install_glossary_hook(root: Path, *, portable: bool = False) -> str:
+      """Merge the UserPromptSubmit glossary entry into .codex/hooks.json; idempotent."""
+  def _uninstall_glossary_hook(root: Path) -> str | None: ...
+
+  # google/installer.py
+  AGY_GLOSSARY_GROUP = "parrot-wiki-glossary"
+  def _install_glossary_hook(root: Path, *, portable: bool = False) -> str:
+      """Upsert the named PreInvocation group in .agents/hooks.json; idempotent."""
+  def _uninstall_glossary_hook(root: Path) -> str | None: ...
   ```
 
 ### Module 13: Documentation
@@ -787,7 +795,7 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
 | `test_hook_envelopes` / `test_hook_silent_paths` | M11 | per-host envelope; no bank / no match / bad payload → no output, exit 0 |
 | `test_hook_entry_fast_path` | M11 | `entry.main` dispatches `glossary-hook` without importing the click CLI |
 | `test_claude_prompt_hook_install_idempotent` | M12 | one entry after repeated installs; uninstall removes it |
-| `test_static_block_sync` | M12 | block upserted, capped, removed when the bank is empty |
+| `test_codex_agy_hook_install_preserves_foreign` | M12 | codex entry and agy named group are added idempotently; existing events and groups are untouched; uninstall removes only ours |
 
 ### Integration Tests
 | Test | Description |
@@ -868,9 +876,12 @@ def agents_dir(tmp_path: Path) -> Path:
   to today's.
 - [ ] Term pages are reachable through the federated wiki as `term:<slug>` in a read-only
   `glossary` namespace.
-- [ ] Claude Code (`UserPromptSubmit`) and agy (`PreInvocation`) receive glossary definitions at
-  prompt time through a hook; codex receives them through a hook or the managed static block,
-  as fixed by §8 Q1b. agy receives the block once per user prompt, not once per model invocation.
+- [ ] Claude Code (`UserPromptSubmit`), codex (`UserPromptSubmit`) and agy (`PreInvocation`)
+  receive glossary definitions at prompt time through a hook. agy receives the block once per
+  user prompt, not once per model invocation.
+- [ ] Installing the hooks preserves every foreign entry in `.claude/settings.json`,
+  `.codex/hooks.json` and `.agents/hooks.json`, is idempotent, and uninstall removes only the
+  glossary entries.
 - [ ] `wikitoolkit build` syncs the tracked term files under `glossary_source` (default
   `wiki/glossary/`) into the repository plane: new and changed files are upserted, terms whose
   file was deleted are removed, and a sync failure does not fail the build.
@@ -1042,10 +1053,20 @@ stdin and returns a magic word, and a prompt asking the model to repeat it.
   group shape with a `UserPromptSubmit` key does **not** fire (the model answered NONE, no
   payload was captured). `PreInvocation` runs before every model invocation of a turn; whether
   `invocationNum` restarts at `"0"` on each user turn of an interactive session was not probed.
-- **codex**: project hooks live in `.codex/hooks.json` (`{"hooks": {"<Event>": [{"matcher", "hooks": [...]}]}}`);
-  they do **not** fire under `--ignore-user-config`; `additionalContext` from `PostToolUse`
-  reaches the model as a `developer` message. The installed binary (0.172.0) contains the string
-  `UserPromptSubmit` — *unverified as a working hook event*.
+- **codex** (FEAT-887): project hooks live in `.codex/hooks.json`
+  (`{"hooks": {"<Event>": [{"matcher", "hooks": [...]}]}}`); they do **not** fire under
+  `--ignore-user-config`; `additionalContext` from `PostToolUse` reaches the model as a
+  `developer` message.
+- **codex-cli 0.172.0** — *probe* (operator-run, `codex exec --dangerously-bypass-hook-trust`):
+  a `UserPromptSubmit` entry (`{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command",
+  "command": …, "timeout": 5}]}]}}`, no matcher) fires. Payload keys: `session_id`, `turn_id`,
+  `transcript_path`, `cwd`, `hook_event_name`, `model`, `permission_mode`, **`prompt`**.
+  Printing `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}`
+  reaches the model (verified with only that hook registered and no tool call).
+  Project hooks load **only in a trusted project**: in an untrusted throwaway workspace neither
+  `UserPromptSubmit` nor a control `PreToolUse` hook fired; passing
+  `-c projects."<path>".trust_level="trusted"` did not help, `codex exec --trust` did. The
+  payload `cwd` was the parent of the `--cd` directory.
 - **agy** (FEAT-887): hooks live in `.agents/hooks.json` as named groups; one invalid named hook
   makes agy ignore the whole file.
 - `.codex/hooks.json` and `.agents/hooks.json` are written today by `parrot/sdd/installer.py`
@@ -1104,7 +1125,6 @@ Verified against: `a8be7b81b2`
 | `packages/ai-parrot/src/parrot/knowledge/wiki/glossary/cli.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/glossary/toolkit.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/glossary/hook.py` | CREATE | — | — | — |
-| `packages/ai-parrot/src/parrot/knowledge/wiki/glossary/static_context.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/bots/mixins/glossary.py` | CREATE | — | — | — |
 | `packages/ai-parrot-tools/src/parrot_tools/wiki/glossary.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/project.py` | MODIFY | `    def schema_path(self, root: Path) -> Path:` | `project.py:770` | 1 |
@@ -1152,10 +1172,12 @@ Verified against: `a8be7b81b2`
   outside the hook's stdout envelope.
 
 ### Known Risks / Gotchas
-- **The codex prompt hook is unverified.** Only string evidence in the binary exists. A codex
-  hook probe needs the hook-trust bypass flag, which an auto-mode session refuses — it must be
-  an operator run. If codex has no working event, the managed static block is its delivery
-  (§8 Q1b). Claude Code and agy were verified live.
+- **codex hooks need a trusted project and are skipped under `--ignore-user-config`.** In an
+  untrusted repository, and in review-profile invocations, the glossary hook does not run; those
+  sessions still get definitions through the `wiki_query` preamble. The codex installer reports
+  this in its status line; no static fallback ships in v1.
+- **codex reported the parent directory as `cwd`** in the probe; the hook walks up to the shared
+  root instead of trusting `cwd`.
 - **agy `PreInvocation` fires on every model invocation**, not once per user prompt; the hook
   injects only on `invocationNum == "0"` and M11 must confirm that rule across turns.
 - **Two writers for host hook files.** `.codex/hooks.json` and `.agents/hooks.json` are owned
@@ -1200,7 +1222,7 @@ No new dependency is added.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c1d2d06c9f729880010071a5555ea9b1474d11d94bada045bf0183d44079eaa1 evaluation_digest=sha256:fcde2954332516719e60bfc9f84f9d368a5d9f59d7724deb92481594969864f7 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2b1c1105616d495019f7bf4beaf0e315a366974c99dd6132e14bddf98837e199 evaluation_digest=sha256:d177762084cdd5d924c3228250fa823d0a6d89192b71ea64ca2a4b729ee3be4e rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1254,10 +1276,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/wiki-glossary-terms.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:fcde2954332516719e60bfc9f84f9d368a5d9f59d7724deb92481594969864f7",
+  "evaluation_digest": "sha256:d177762084cdd5d924c3228250fa823d0a6d89192b71ea64ca2a4b729ee3be4e",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:c1d2d06c9f729880010071a5555ea9b1474d11d94bada045bf0183d44079eaa1",
+  "input_digest": "sha256:2b1c1105616d495019f7bf4beaf0e315a366974c99dd6132e14bddf98837e199",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1283,7 +1305,7 @@ Coverage:
 ## 8. Open Questions
 
 - [x] Q1a. Prompt-time delivery for Claude Code and agy? — *Resolved by live probe (2026-12-01)*: both use a hook. Claude Code `UserPromptSubmit` (prompt under `prompt`, `hookSpecificOutput.additionalContext`); agy `PreInvocation` (prompt under `lastUserInput`, `injectSteps` system message). See §6 "Host hook facts".
-- [ ] Q1b. Prompt-time delivery for codex: does `UserPromptSubmit` fire from `.codex/hooks.json`, where is the prompt in the payload, and does `additionalContext` reach the model? Needs an operator-run probe (the hook-trust bypass flag is refused in an auto-mode session). If it does not work, codex uses the managed static block. — *Owner: Jesus Lara*
+- [x] Q1b. Prompt-time delivery for codex? — *Resolved by operator-run live probe (2026-12-01)*: a hook. codex `UserPromptSubmit` fires from `.codex/hooks.json` in a trusted project, the prompt is under `prompt`, and `hookSpecificOutput.additionalContext` reaches the model. All three hosts use a hook, so the managed static block is dropped from v1. See §6 "Host hook facts".
 - [x] Q2. Sharing the repository glossary between clones: proposed default is a tracked
   directory of term files imported by hand with `wikitoolkit glossary import`; should
   `wikitoolkit build` import it automatically from a configured directory? — *Owner: Jesus Lara*: yes, wikitoolkit build import it automatically.
@@ -1320,16 +1342,15 @@ Coverage:
   - M5 → M3, M4. M6 → M3, M4. M7 → M2, M3.
   - M8 → M3, M4, M5, M6. M9 → M3, M5, M6, M7.
   - M10 → M1, M3, M5, M6.
-  - M11 → M3, M4, M5. M12 → M3, M5, M11.
+  - M11 → M3, M4, M5. M12 → M11.
   - M13 → all.
   - M1 and M2 run concurrently; M4, M7 can start as soon as M3 lands; M8, M9, M10 and M11 have no
     edge between them and run concurrently once their inputs exist.
 - **Shared files** (their tasks are serialized):
   - `parrot/knowledge/wiki/cli.py` — M9 (group registration, query preamble) and M11 (hidden hook command).
   - `parrot/knowledge/wiki/glossary/service.py` — M3 and M6.
-  - `parrot/knowledge/wiki/glossary/cli.py` — M9 and M12 (`sync-context`).
-- **Exclusive resources**: the M11 live probe (uses the real host CLIs; operator-run for codex);
-  installer asset-copy regeneration in M12.
+- **Exclusive resources**: installer asset-copy regeneration in M12; the agy multi-turn check
+  in M11 uses the real host CLI.
 - **Cross-feature dependencies**: none must merge first. `parrot/knowledge/wiki/cli.py`,
   `mcp_server.py`, `transport.py` and `parrot/skills/` are high-traffic; rebase before M8 / M9 / M1.
 
@@ -1367,3 +1388,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-01 | Jesus Lara (with Claude) | Initial draft from the brainstorm |
 | 0.2 | 2026-12-01 | Jesus Lara (with Claude) | Q2 resolved (tracked term files + auto-import on build); Claude Code and agy prompt hooks verified by live probe; codex probe pending |
+| 0.3 | 2026-12-01 | Jesus Lara (with Claude) | codex prompt hook verified by operator-run probe; all hosts use a hook; managed static block dropped; M11 and M12 delegation-eligible |
