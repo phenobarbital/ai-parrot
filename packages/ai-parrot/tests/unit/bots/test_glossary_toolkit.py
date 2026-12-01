@@ -135,3 +135,42 @@ async def test_define_term_uses_the_tenant_of_the_call(tmp_path, tenant, expecte
     assert f"definition of {expected}" in prompt
     assert f"definition of {expected}" in str(answer)
     assert "definition of globex" not in str(answer)
+
+
+class _StreamingBase(FakeBase):
+    """Streams two chunks, each carrying what ``define_term`` answers at that step."""
+
+    _tenant_id = "globex"
+
+    async def ask_stream(self, question, **kwargs):
+        for _ in range(2):
+            yield str(await self.tool_manager.tools[0]._execute(term="sabana"))
+
+
+class _StreamingBot(GlossaryMixin, _StreamingBase):
+    glossary_tenant_based = True
+
+
+async def test_stream_keeps_its_tenant_however_it_is_driven(tmp_path):
+    """One task per chunk, and two interleaved streams, must never cross tenants."""
+    for name in ("acme", "initech", "globex"):
+        service = GlossaryService.from_dir(tmp_path / "_glossary" / "tenants" / name, read_only=False)
+        await service.add_term(GlossaryTerm(name="Sábana", definition=f"definition of {name}"))
+    bot = _StreamingBot(tmp_path)
+    first = bot.ask_stream("la sabana", tenant="acme")
+    second = bot.ask_stream("la sabana", tenant="initech")
+
+    answers = []
+    for stream in (first, second, first, second):
+        answers.append(await asyncio.create_task(stream.__anext__()))
+    await first.aclose()
+    await second.aclose()
+
+    for answer, expected in zip(answers, ("acme", "initech", "acme", "initech"), strict=True):
+        assert f"definition of {expected}" in answer
+
+    interleaved = bot.ask_stream("la sabana", tenant="acme")
+    await interleaved.__anext__()
+    # Abandoned without aclose: nothing of the call may stay bound in this context.
+    assert "definition of globex" in str(await bot.tool_manager.tools[0]._execute(term="sabana"))
+    await interleaved.aclose()

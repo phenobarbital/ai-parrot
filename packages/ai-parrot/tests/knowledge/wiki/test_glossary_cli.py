@@ -165,3 +165,15 @@ def test_add_on_existing_term_keeps_unsupplied_fields(tmp_path: Path) -> None:
     output = _cli("show", "lane", "--dir", plane).output
     assert "Definition: new" in output
     assert "Aliases: track" in output
+
+
+def test_repo_plane_refuses_a_different_name_with_the_same_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorded source file equals the new one on a collision; that is not a rename."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
+    assert _cli("add", "C++", "--definition", "A compiled language.", "--alias", "cpp").exit_code == 0
+
+    result = _cli("add", "C#", "--definition", "A managed language.")
+
+    assert result.exit_code != 0
+    assert "name: C++" in (tmp_path / "wiki" / "glossary" / "c.md").read_text(encoding="utf-8")

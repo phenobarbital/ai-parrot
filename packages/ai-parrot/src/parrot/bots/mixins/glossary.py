@@ -274,8 +274,9 @@ class GlossaryMixin:
             The base method's response.
         """
         tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
-        token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
+        token = None
         try:
+            token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
             return await super().ask(question, *args, **kwargs)  # type: ignore[misc]
         finally:
             self._exit_glossary(token)
@@ -292,14 +293,36 @@ class GlossaryMixin:
         Yields:
             The chunks of the base method.
         """
+        # Each step of an async generator runs in the context of whoever drives it, so nothing may stay
+        # bound across a ``yield``: resolve once, then bind around each step of the base stream.
         tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
-        token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
+        token = None
         try:
-            async for chunk in super().ask_stream(question, *args, **kwargs):  # type: ignore[misc]
-                yield chunk
+            token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
+            call_tenant = _glossary_call_tenant.get()
+            block = _glossary_block.get()
         finally:
             self._exit_glossary(token)
             self._unbind_glossary_tenant(tenant_token)
+
+        stream = super().ask_stream(question, *args, **kwargs)  # type: ignore[misc]
+        iterator = stream.__aiter__()
+        try:
+            while True:
+                tenant_step = _glossary_call_tenant.set(call_tenant)
+                block_step = _glossary_block.set(block)
+                try:
+                    chunk = await iterator.__anext__()
+                except StopAsyncIteration:
+                    break
+                finally:
+                    _glossary_block.reset(block_step)
+                    _glossary_call_tenant.reset(tenant_step)
+                yield chunk
+        finally:
+            close = getattr(iterator, "aclose", None)
+            if close is not None:
+                await close()
 
     async def invoke(self, question: str, *args: Any, **kwargs: Any) -> Any:
         """Run the base ``invoke`` with the glossary block bound.
@@ -313,8 +336,9 @@ class GlossaryMixin:
             The base method's response.
         """
         tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
-        token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
+        token = None
         try:
+            token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
             return await super().invoke(question, *args, **kwargs)  # type: ignore[misc]
         finally:
             self._exit_glossary(token)

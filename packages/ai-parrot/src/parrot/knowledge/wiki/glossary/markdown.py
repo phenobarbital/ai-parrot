@@ -272,7 +272,7 @@ async def sync_from_source(service: GlossaryService, source_dir: Path) -> tuple[
         if existing_terms.get(term_id) == term and source_files.get(term_id) == relative_path:
             continue
         try:
-            await service.add_term(term, source_file=relative_path)
+            await service.add_term(term, source_file=relative_path, allow_rename=True)
         except (OSError, ValueError) as exc:
             errors.append(_error_message(source_dir / relative_path, exc))
             continue

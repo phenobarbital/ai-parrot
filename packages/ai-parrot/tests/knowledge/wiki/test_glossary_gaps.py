@@ -89,3 +89,17 @@ def test_secret_looking_text_is_never_a_candidate(text):
 def test_ordinary_jargon_survives_the_secret_filter():
     text = 'ask T-ROC about KPI2, SdrPlanner, sync-down and "the weekly sheet"'
     assert jargon_candidates(text, []) == ["T-ROC", "KPI2", "SdrPlanner", "sync-down", "the weekly sheet"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mail JSmith99@acme.com about it",
+        "maria.lopez@AcmeCorp.com",
+        "open https://intranet.local/reset/AbC123xYz",
+        "https://x.io/share?k=Zq9LmT4pRw",
+        "see www.AcmeCorp.com/Q3-plan",
+    ],
+)
+def test_unquoted_addresses_are_never_candidates(text):
+    assert jargon_candidates(text, []) == []

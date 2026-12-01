@@ -21,6 +21,8 @@ _SECRET_PREFIX_RE = re.compile(
     r"^(?:(?:sk|pk|rk)[-_]|(?:AKIA|ASIA)[0-9A-Z]|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AIza|ya29|eyJ|hf_|npm_)"
 )
 _HEX_RE = re.compile(r"[0-9a-fA-F]{16,}")
+# E-mail addresses and URLs: nothing inside them is a candidate (names, hosts, reset tokens).
+_ADDRESS_RE = re.compile(r"\S+@\S+|[A-Za-z][\w+.-]*://\S+|www\.\S+")
 
 # A single quote only delimits a phrase when it is not inside a word: apostrophes ("don't", "John's") are
 # not quotes, and treating them as such would store fragments of the question in the gap queue.
@@ -75,6 +77,7 @@ def jargon_candidates(text: str, consumed: Sequence[tuple[int, int]]) -> list[st
         return []
     candidates: list[tuple[int, str]] = []
     quoted_spans: list[tuple[int, int]] = []
+    private_spans = [match.span() for match in _ADDRESS_RE.finditer(text)]
     for match in _QUOTED_PHRASE_RE.finditer(text):
         span = match.span()
         quoted_spans.append(span)
@@ -84,12 +87,13 @@ def jargon_candidates(text: str, consumed: Sequence[tuple[int, int]]) -> list[st
             and len(phrase.split()) <= MAX_QUOTED_WORDS
             and not _overlaps(span, consumed)
             and not _is_private_phrase(phrase)
+            and not _overlaps(span, private_spans)
         ):
             candidates.append((span[0], phrase))
 
     for match in _WORD_TOKEN_RE.finditer(text):
         span = match.span()
-        if _overlaps(span, consumed) or _overlaps(span, quoted_spans):
+        if _overlaps(span, consumed) or _overlaps(span, quoted_spans) or _overlaps(span, private_spans):
             continue
         token = match.group()
         if _is_jargon_shape(token) and not _looks_secret(token):

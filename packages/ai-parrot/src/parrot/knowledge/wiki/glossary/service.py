@@ -109,13 +109,16 @@ class GlossaryService:
         *,
         asserted_by: str | None = None,
         source_file: str | None = None,
+        allow_rename: bool = False,
     ) -> str:
         """Upsert a term page, attrs and edges, then rebuild the compiled bank."""
         term_id = term_id_for(term.name, term.sense)
         current = await self._term_by_id(term_id)
         if current is not None:
             recorded = (await self._store.get_attrs(term_id)).get(ATTR_SOURCE_FILE)
-            same_file = source_file is not None and source_file == recorded
+            # The CLI and the add operation derive the file name from the id, so a colliding name arrives
+            # with the recorded file too: only the sync, which read that file, knows it was renamed.
+            same_file = allow_rename and source_file is not None and source_file == recorded
             if _spelling_key(current.name) != _spelling_key(term.name) and not same_file:
                 raise ValueError(f"{term.name!r} and {current.name!r} share the id {term_id}; give one a `sense`")
             source_file = source_file or recorded

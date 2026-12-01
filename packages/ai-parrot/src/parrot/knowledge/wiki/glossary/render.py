@@ -9,20 +9,32 @@ from typing import Any, Mapping, Sequence
 LAYER_ORDER = ("agent_tenant", "agent", "shared_tenant", "shared", "repo")
 HEADER = "Internal terms used in this request. Apply these meanings."
 MAX_ALIASES_SHOWN = 3
-# A "<" that opens something reading as a glossary tag, however it is spaced or punctuated.
-_FENCE_RE = re.compile(r"<(?=[\W_]*glossary)", re.IGNORECASE)
-# Invisible characters that could split the tag name and slip past the pattern above.
-_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u2060\ufeff"))
+# Something reading as a glossary tag after a "<", however it is spaced or punctuated.
+_FENCE_RE = re.compile(r"[\W_]*glossary", re.IGNORECASE)
+
+
+def _fold(text: str) -> str:
+    """How a reader sees ``text``: compatibility forms folded, invisible and combining characters gone."""
+    folded = unicodedata.normalize("NFKC", text)
+    return "".join(character for character in folded if unicodedata.category(character) not in ("Cf", "Mn"))
 
 
 def _safe(value: object) -> str:
     """Return ``value`` as one line of data that cannot close or open the glossary block.
 
-    Names, definitions and the typed surface are curator, model or user text placed in a prompt.
+    Names, definitions and the typed surface are curator, model or user text placed in a prompt. Only
+    the ``<`` of a (possibly disguised) glossary tag is replaced; everything else stays as written.
     """
-    text = str(value).translate(_INVISIBLE)
-    text = "".join(" " if unicodedata.category(character) == "Cc" else character for character in text)
-    return _FENCE_RE.sub("\u2039", " ".join(text.split()))
+    text = "".join(" " if unicodedata.category(character) == "Cc" else character for character in str(value))
+    text = " ".join(text.split())
+    return "".join(
+        (
+            "\u2039"
+            if unicodedata.normalize("NFKC", character) == "<" and _FENCE_RE.match(_fold(text[index + 1 :]))
+            else character
+        )
+        for index, character in enumerate(text)
+    )
 
 
 def estimate_tokens(text: str) -> int:
