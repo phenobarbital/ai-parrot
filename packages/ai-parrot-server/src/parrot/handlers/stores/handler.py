@@ -8,6 +8,7 @@ from aiohttp import web
 from datamodel.parsers.json import json_encoder
 from navconfig.logging import logging
 from navigator.views import BaseView
+from ..uploads import SafeUploadMixin
 from navigator_auth.decorators import is_authenticated, user_session
 
 from parrot.conf import async_default_dsn, VECTOR_HANDLER_MAX_FILE_SIZE
@@ -34,7 +35,7 @@ DEFAULT_VIDEO_PROMPT = "Analyze and describe the content of this video in detail
 
 @is_authenticated()
 @user_session()
-class VectorStoreHandler(BaseView):
+class VectorStoreHandler(SafeUploadMixin, BaseView):
     """REST API for vector store lifecycle management.
 
     Endpoints:

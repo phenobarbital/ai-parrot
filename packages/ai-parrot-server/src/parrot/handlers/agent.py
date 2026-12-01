@@ -43,6 +43,7 @@ from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
 from .user_objects import UserObjectsHandler
+from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
@@ -129,7 +130,7 @@ def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequ
 
 @is_authenticated()
 @user_session()
-class AgentTalk(BaseView):
+class AgentTalk(SafeUploadMixin, BaseView):
     """
     AgentTalk Handler - Universal agent conversation interface.
 

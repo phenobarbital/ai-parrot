@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging
+import asyncio
+import tempfile
+from collections.abc import AsyncIterator
+from pathlib import Path
 from inspect import unwrap
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -12,6 +16,118 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from parrot.handlers.agent import AgentTalk
+from parrot.handlers.agent_voice import AgentVoiceTalk, AgentTranscribeOnly
+from parrot.handlers.chat import ChatHandler, BotManagement
+from parrot.handlers.comm_center import CommCenterHandler
+from parrot.handlers.stores.handler import VectorStoreHandler
+
+UPLOAD_HANDLERS = (
+    AgentTalk,
+    AgentVoiceTalk,
+    AgentTranscribeOnly,
+    ChatHandler,
+    BotManagement,
+    CommCenterHandler,
+    VectorStoreHandler,
+)
+
+
+class _UploadPart:
+    """Multipart part with real content and asynchronous chunk delivery."""
+
+    def __init__(self, filename: str | None, content: bytes, name: str = "file") -> None:
+        self.filename = filename
+        self.name = name
+        self.headers = {"Content-Type": "text/plain"}
+        self.content = content
+
+    async def read_chunk(self) -> bytes:
+        """Yield once to allow concurrent upload writers to interleave."""
+        await asyncio.sleep(0)
+        content, self.content = self.content, b""
+        return content
+
+    async def text(self) -> str:
+        """Return a textual form field."""
+        return self.content.decode()
+
+
+def _upload_request(parts: list[_UploadPart]) -> SimpleNamespace:
+    """Build the multipart reader consumed by the installed Navigator writer."""
+
+    async def reader() -> AsyncIterator[_UploadPart]:
+        for part in parts:
+            yield part
+
+    return SimpleNamespace(
+        headers={"Content-Type": "multipart/form-data; boundary=test"},
+        multipart=AsyncMock(side_effect=reader),
+    )
+
+
+@pytest.mark.parametrize("handler_type", UPLOAD_HANDLERS)
+@pytest.mark.parametrize("absolute", [False, True])
+async def test_upload_filename_cannot_select_path(
+    handler_type: type, absolute: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even an explicit preserve request cannot overwrite a client-selected path."""
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(upload_dir))
+    sentinel = tmp_path / "outside.txt"
+    sentinel.write_bytes(b"original")
+    filename = str(sentinel) if absolute else "../outside.txt"
+    handler = handler_type.__new__(handler_type)
+    request = _upload_request([_UploadPart(filename, b"untrusted")])
+
+    files, fields = await handler.handle_upload(request, preserve_filenames=True)
+
+    uploaded = files["file"][0]
+    assert sentinel.read_bytes() == b"original"
+    assert uploaded["file_path"].parent == upload_dir
+    assert uploaded["file_path"].read_bytes() == b"untrusted"
+    assert uploaded["file_name"] == filename
+    assert uploaded["mime_type"] == "text/plain"
+    assert fields == {}
+
+
+@pytest.mark.parametrize("handler_type", UPLOAD_HANDLERS)
+async def test_duplicate_upload_names_are_independent(
+    handler_type: type, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same-name files remain independent both within and across requests."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    first = handler_type.__new__(handler_type)
+    second = handler_type.__new__(handler_type)
+    results = await asyncio.gather(
+        first.handle_upload(_upload_request([_UploadPart("same.txt", b"one"), _UploadPart("same.txt", b"two")])),
+        second.handle_upload(_upload_request([_UploadPart("same.txt", b"three")])),
+    )
+    entries = [entry for files, _ in results for entry in files["file"]]
+    assert len({entry["file_path"] for entry in entries}) == 3
+    assert [entry["file_path"].read_bytes() for entry in entries] == [b"one", b"two", b"three"]
+    assert all(entry["file_name"] == "same.txt" for entry in entries)
+
+
+async def test_upload_filter_fields_and_default_extension(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Safe allocation preserves Navigator's field filter and extension contracts."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    handler = AgentTalk.__new__(AgentTalk)
+    handler._request = _upload_request(
+        [
+            _UploadPart("ignored.txt", b"skip", name="other"),
+            _UploadPart("report", b"kept"),
+            _UploadPart(None, b"summarize", name="query"),
+        ]
+    )
+
+    files, fields = await handler.handle_upload(form_key="file", ext=".data")
+
+    assert set(files) == {"file"}
+    assert files["file"][0]["file_path"].suffix == ".data"
+    assert files["file"][0]["file_path"].read_bytes() == b"kept"
+    assert fields == {"query": "summarize"}
+    assert len(list(tmp_path.iterdir())) == 1
 
 
 def _make_handler() -> AgentTalk:
