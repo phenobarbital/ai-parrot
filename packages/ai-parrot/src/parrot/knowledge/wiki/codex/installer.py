@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import tomllib
@@ -424,6 +425,144 @@ def _install_gitignore(root: Path) -> str:
     return ".gitignore — added .parrot/"
 
 
+GLOSSARY_HOOKS_PATH = Path(".codex/hooks.json")
+_GLOSSARY_EVENT = "UserPromptSubmit"
+_GLOSSARY_TRUST_NOTE = "(codex runs project hooks only in a trusted project)"
+
+
+def _load_hooks_file(path: Path) -> dict[str, Any]:
+    """Read ``.codex/hooks.json``; a missing or empty file is an empty document.
+
+    Args:
+        path: The hooks file.
+
+    Returns:
+        The parsed JSON object.
+
+    Raises:
+        RuntimeError: The file cannot be parsed or does not have the expected shape.
+    """
+    if not path.exists():
+        return {}
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+        data = json.loads(raw) if raw else {}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"{path}: cannot parse — fix or remove it first: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{path}: not a JSON object — fix or remove it first")
+    hooks = data.get("hooks", {})
+    if not isinstance(hooks, dict) or not isinstance(hooks.get(_GLOSSARY_EVENT, []), list):
+        raise RuntimeError(f"{path}: unexpected 'hooks' structure — fix or remove it first")
+    return data
+
+
+def _save_hooks_file(path: Path, data: dict[str, Any]) -> None:
+    """Write the hooks document with two-space indentation and a trailing newline."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _is_glossary_handler(handler: Any) -> bool:
+    """Whether a hook handler runs our ``glossary-hook --host codex`` command."""
+    command = handler.get("command") if isinstance(handler, dict) else None
+    if not isinstance(command, str):
+        return False
+    tokens = command.split()
+    return "glossary-hook" in tokens and ("--host", "codex") in zip(tokens, tokens[1:], strict=False)
+
+
+def _strip_glossary_handlers(entries: list[Any], replacement: Optional[dict[str, Any]]) -> tuple[list[Any], bool]:
+    """Drop our handlers from event entries, optionally upgrading the first one in place.
+
+    Args:
+        entries: The ``UserPromptSubmit`` entry list.
+        replacement: Handler that takes the first managed slot; ``None`` removes all of ours.
+
+    Returns:
+        The new entry list (foreign entries and handlers untouched) and whether one of ours was found.
+    """
+    result: list[Any] = []
+    found = False
+    for entry in entries:
+        handlers = entry.get("hooks") if isinstance(entry, dict) else None
+        if not isinstance(handlers, list) or not any(_is_glossary_handler(h) for h in handlers):
+            result.append(entry)
+            continue
+        kept: list[Any] = []
+        for handler in handlers:
+            if not _is_glossary_handler(handler):
+                kept.append(handler)
+                continue
+            if not found and replacement is not None:
+                kept.append(replacement)
+            found = True
+        if kept:
+            result.append({**entry, "hooks": kept})
+    return result, found
+
+
+def _install_glossary_hook(root: Path, *, portable: bool = False) -> str:
+    """Merge the UserPromptSubmit glossary entry into .codex/hooks.json; idempotent.
+
+    Args:
+        root: Project root.
+        portable: Emit the bare ``wikitoolkit`` command instead of a resolved path.
+
+    Returns:
+        Human-readable status line.
+
+    Raises:
+        RuntimeError: The existing hooks file is malformed; it is left untouched.
+    """
+    path = root / GLOSSARY_HOOKS_PATH
+    data = _load_hooks_file(path)
+    binary = "wikitoolkit" if portable else assets.resolve_binary(root, "wikitoolkit")
+    handler = {"type": "command", "command": f"{binary} glossary-hook --host codex", "timeout": 5}
+
+    hooks = data.get("hooks", {})
+    before = hooks.get(_GLOSSARY_EVENT, [])
+    after, found = _strip_glossary_handlers(before, handler)
+    if not found:
+        after.append({"hooks": [handler]})
+    if after == before:
+        return f"{GLOSSARY_HOOKS_PATH} — glossary prompt hook already current {_GLOSSARY_TRUST_NOTE}"
+    data["hooks"] = {**hooks, _GLOSSARY_EVENT: after}
+    _save_hooks_file(path, data)
+    return f"{GLOSSARY_HOOKS_PATH} — glossary prompt hook installed {_GLOSSARY_TRUST_NOTE}"
+
+
+def _uninstall_glossary_hook(root: Path) -> str | None:
+    """Remove only our glossary handler; None when nothing was removed.
+
+    Args:
+        root: Project root.
+
+    Returns:
+        Human-readable status line, or ``None``.
+
+    Raises:
+        RuntimeError: The existing hooks file is malformed; it is left untouched.
+    """
+    path = root / GLOSSARY_HOOKS_PATH
+    data = _load_hooks_file(path)
+    hooks = data.get("hooks", {})
+    after, found = _strip_glossary_handlers(hooks.get(_GLOSSARY_EVENT, []), None)
+    if not found:
+        return None
+    if after:
+        hooks[_GLOSSARY_EVENT] = after
+    else:
+        del hooks[_GLOSSARY_EVENT]
+    if not hooks:
+        del data["hooks"]
+    if data:
+        _save_hooks_file(path, data)
+    else:
+        path.unlink()
+    return f"{GLOSSARY_HOOKS_PATH} — glossary prompt hook removed"
+
+
 def install_codex_integration(
     root: Path,
     config: Optional[WikiProjectConfig] = None,
@@ -475,6 +614,7 @@ def install_codex_integration(
 
     actions.append(_install_mcp(root, remote=remote, portable=portable))
     actions.append(_install_rules(root, portable=portable))
+    actions.append(_install_glossary_hook(root, portable=portable))
     if gitignore:
         actions.append(_install_gitignore(root))
     if bookstore:
@@ -530,6 +670,10 @@ def uninstall_codex_integration(root: Path) -> list[str]:
             else:
                 rules_path.unlink()
             actions.append(f"{assets.RULES_PATH} — WikiToolkit permissions removed")
+
+    removed = _uninstall_glossary_hook(root)
+    if removed:
+        actions.append(removed)
 
     if not actions:
         actions.append("nothing to remove — integration not installed")
