@@ -1,6 +1,7 @@
 """Worker assignment validation and private handoff regression tests."""
 
 from __future__ import annotations
+import builtins
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ import stat
 import subprocess
 import sys
 import pytest
+from click.testing import CliRunner
+from parrot.cli import cli as devloop
 from parrot.flows.dev_loop import feature_launcher as launcher
 
 SECRET = "s3cr3t-sentinel-value"
@@ -467,3 +470,86 @@ def test_env_file_child_runs_under_python_dash_s(handoff_dir: Path) -> None:
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert not path.parent.exists()
+
+
+# --- CLI ---------------------------------------------------------------------------------------------------
+
+
+def _stub_launch(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """Replace ``launch`` with a recorder."""
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(launcher, "launch", lambda key, **kwargs: seen.update(key=key, **kwargs) or 0)
+    return seen
+
+
+@pytest.mark.parametrize("host", ["claude", "google"])
+@pytest.mark.parametrize("key", ["FEAT-768", "NAV-1"])
+def test_cli_env_option_parses_and_forwards(monkeypatch: pytest.MonkeyPatch, host: str, key: str) -> None:
+    """Repeated assignments and bare values reach launch as one validated mapping."""
+    seen = _stub_launch(monkeypatch)
+    args = ["sdd", "launch", "worker", key, "--host", host, "--env", "A=1", "--env", "B=", "--env", "C=x=y"]
+    args += ["--env", "SCRATCH_DSN", "--env", "A=2"]
+    result = CliRunner().invoke(devloop, args, env={"SCRATCH_DSN": SECRET})
+    assert result.exit_code == 0, result.output
+    assert seen["key"] == key and seen["host"] == host
+    assert seen["extra_env"] == {"A": "2", "B": "", "C": "x=y", "SCRATCH_DSN": SECRET}
+    result = CliRunner().invoke(devloop, ["sdd", "launch", "worker", key])
+    assert result.exit_code == 0 and seen["extra_env"] == {}
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "PYTHONPATH=SECRET",
+        "PYTHONPATH",
+        "PARROT_SDD_X=SECRET",
+        "PARROT_SDD_SANDBOX_MODE=SECRET",
+        "BAD-NAME=SECRET",
+        "=SECRET",
+    ],
+)
+def test_cli_env_reserved_name_exits_two(monkeypatch: pytest.MonkeyPatch, assignment: str) -> None:
+    """Reserved and invalid names fail before any launch side effect."""
+    monkeypatch.setattr(launcher, "launch", lambda *a, **k: pytest.fail("launch must not be called"))
+    result = CliRunner().invoke(
+        devloop, ["sdd", "launch", "worker", "FEAT-768", "--env", assignment], env={"PYTHONPATH": "SECRET"}
+    )
+    assert result.exit_code == 2
+    assert result.output.startswith("launch-worker: --env ")
+    assert "SECRET" not in result.output
+    if assignment.startswith("PARROT_SDD_SANDBOX_MODE"):
+        assert "--sandbox" in result.output
+
+
+def test_cli_env_bare_name_uses_pre_import_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Values injected during the lazy import cannot be forwarded by bare name."""
+    seen = _stub_launch(monkeypatch)
+    monkeypatch.setenv("EXPORTED", "before")
+    real_import = builtins.__import__
+
+    def spying_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "parrot.flows.dev_loop":
+            monkeypatch.setenv("FROM_DOTENV", SECRET)
+            monkeypatch.setenv("EXPORTED", "after")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", spying_import)
+    result = CliRunner().invoke(devloop, ["sdd", "launch", "worker", "FEAT-768", "--env", "FROM_DOTENV"])
+    assert result.exit_code == 2 and "FROM_DOTENV is not set" in result.output and SECRET not in result.output
+    monkeypatch.setenv("EXPORTED", "before")
+    result = CliRunner().invoke(devloop, ["sdd", "launch", "worker", "FEAT-768", "--env", "EXPORTED"])
+    assert result.exit_code == 0, result.output
+    assert seen["extra_env"] == {"EXPORTED": "before"}
+
+
+def test_cli_env_help_and_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Expose NAME[=VALUE] and keep args after -- for the worker host."""
+    result = CliRunner().invoke(devloop, ["sdd", "launch", "worker", "--help"])
+    assert result.exit_code == 0 and "--env NAME[=VALUE]" in result.output
+    seen = _stub_launch(monkeypatch)
+    result = CliRunner().invoke(
+        devloop, ["sdd", "launch", "worker", "FEAT-768", "--env", "A=1", "--", "--verbose", "--env", "X=1"]
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["extra_env"] == {"A": "1"}
+    assert list(seen["claude_args"]) == ["--verbose", "--env", "X=1"]
