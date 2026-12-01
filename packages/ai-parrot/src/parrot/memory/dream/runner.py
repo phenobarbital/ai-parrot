@@ -6,6 +6,7 @@ collect -> cluster -> distill -> archive -> mark -> promote.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -131,6 +132,12 @@ class DreamCycleRunner:
 
             groups = await self._cluster(episodes)
             report.groups_formed = len(groups)
+            lessonless: list[list[EpisodicMemory]] = []
+            if self._llm_client is None:
+                # The heuristic can never distill these; they must not occupy the per-cycle slots.
+                lessonless = [g for g in groups if not any(ep.lesson_learned for ep in g)]
+                groups = [g for g in groups if any(ep.lesson_learned for ep in g)]
+                report.groups_skipped += len(lessonless)
             groups_to_process = groups[: self._config.max_groups_per_cycle]
             deferred_groups = groups[self._config.max_groups_per_cycle :]
 
@@ -151,7 +158,7 @@ class DreamCycleRunner:
                 if pending_min_created_at is None or group_min < pending_min_created_at:
                     pending_min_created_at = group_min
 
-            for deferred_group in deferred_groups:
+            for deferred_group in [*deferred_groups, *lessonless]:
                 _note_pending(deferred_group)
 
             for group in groups_to_process:
@@ -517,7 +524,9 @@ class DreamCycleRunner:
             )
             counts[cat] = counts.get(cat, 0) + 1
         dominant = max(counts, key=counts.get) if counts else "note"
-        title = f"{dominant.replace('_', ' ').title()} pattern"[:80]
+        # The page id derives from title + category: without a per-content suffix, groups overwrite each other.
+        digest = hashlib.sha1(body.encode()).hexdigest()[:8]
+        title = f"{dominant.replace('_', ' ').title()} pattern"[:70] + f" {digest}"
 
         return DistilledKnowledge(
             title=title,

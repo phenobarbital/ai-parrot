@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from parrot.memory.dream import BrainAdminToolkit, BrainService
+from parrot.memory.dream.models import brain_admin_grant
 from parrot.memory.episodic.backends.faiss import FAISSBackend
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.observability.context import current_tenant
@@ -26,6 +27,30 @@ def service(tmp_path: Path) -> BrainService:
         EpisodicMemoryStore(backend=FAISSBackend(dimension=4)),
         brain_root=tmp_path / "brains",
     )
+
+
+@pytest.fixture(autouse=True)
+def granted():
+    """Run each test as an authorised request."""
+    token = brain_admin_grant.set(True)
+    yield
+    brain_admin_grant.reset(token)
+
+
+async def test_tools_refuse_without_request_grant(service: BrainService) -> None:
+    """A request that was not authorised cannot use the tools, even through a shared ToolManager."""
+    toolkit = service.admin_toolkit()
+    brain_admin_grant.set(False)
+
+    for call in (
+        toolkit.search("q", "acme"),
+        toolkit.list_pages("acme"),
+        toolkit.read_page("mem-x", "acme"),
+        toolkit.cycle_status(),
+        toolkit.run_cycle("acme"),
+    ):
+        with pytest.raises(PermissionError):
+            await call
 
 
 def test_admin_tools_require_permission(service: BrainService) -> None:

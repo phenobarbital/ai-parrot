@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from parrot.memory.dream.models import brain_admin_grant
 from parrot.tools.manager import ToolManager
 from parrot.tools.toolkit import AbstractToolkit
 
@@ -108,6 +109,18 @@ async def test_mount_revokes_cached_session() -> None:
 
     await _sync(_Guardian(), toolkit, manager)
     assert set(manager.list_tools()) == first_tools
+
+
+async def test_grant_follows_the_pbac_decision() -> None:
+    """The execution grant is set only for an allowed request and cleared on every other outcome."""
+    toolkit = _FakeBrainAdminToolkit()
+    manager = ToolManager()
+
+    await _sync(_Guardian(), toolkit, manager)
+    assert brain_admin_grant.get() is True
+
+    await _sync(_Guardian(denied=["brain_admin_search"]), toolkit, manager)
+    assert brain_admin_grant.get() is False
 
 
 def test_sync_runs_before_filter() -> None:

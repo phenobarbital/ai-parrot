@@ -18,12 +18,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+
+# True only in the request task whose user PBAC allowed to use the brain admin tools. The tools check it
+# at execution time: a ToolManager holding them can be visible to other requests of a shared agent.
+brain_admin_grant: ContextVar[bool] = ContextVar("brain_admin_grant", default=False)
 
 
 class DreamState(BaseModel):

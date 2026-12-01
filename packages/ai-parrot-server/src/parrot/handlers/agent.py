@@ -36,6 +36,7 @@ except ImportError:
 from navigator.views import BaseView
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
+from ..memory.dream.models import brain_admin_grant
 from ..bots.search import WebSearchAgent
 from ..models.responses import AIMessage, AgentResponse
 from ..outputs import OutputMode, OutputFormatter
@@ -306,6 +307,7 @@ class AgentTalk(BaseView):
             agent: The resolved bot; its ``brain_service`` (FEAT-892 mixin) may be absent or None.
             tool_manager: Session-scoped ToolManager (never the agent's own manager).
         """
+        brain_admin_grant.set(False)
         prefix = "brain_admin_"
         allowed = False
         toolkit = None
@@ -348,6 +350,7 @@ class AgentTalk(BaseView):
         if allowed:
             try:
                 tool_manager.register_toolkit(toolkit)
+                brain_admin_grant.set(True)
                 return
             except Exception as exc:  # noqa: BLE001 - strip partial registrations
                 self.logger.error("Brain admin tool registration failed (fail-closed): %s", exc)
@@ -1666,6 +1669,9 @@ class AgentTalk(BaseView):
             if user_tool_manager is None:
                 user_tool_manager = await self._hydrate_cold_session(agent, request_session, user_id)
             user_tool_manager = await self._apply_user_toolkit_overrides(agent, request_session, user_tool_manager)
+
+        # FEAT-889: no brain admin grant unless this request's own PBAC check sets it.
+        brain_admin_grant.set(False)
 
         # PBAC tool filtering — filter session-scoped ToolManager by policy
         # Only modify the session-scoped clone, never the agent's original

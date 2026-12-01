@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from parrot.memory.dream import BrainStore, DreamCycleRunner, DreamState
+from parrot.memory.dream import BrainStore, DreamConfig, DreamCycleRunner, DreamState
 from parrot.memory.episodic.backends.faiss import FAISSBackend
 from parrot.memory.episodic.models import (
     EpisodeCategory,
@@ -233,3 +233,36 @@ async def test_unverified_turn_and_preference_not_consolidated(
     assert report.pages_written == []
     assert "consolidated_into" not in unverified.metadata
     assert "consolidated_into" not in preference.metadata
+
+
+async def test_lessonless_groups_do_not_fill_the_cycle_cap(
+    episodic_store: EpisodicMemoryStore,
+    backend: FAISSBackend,
+    brain: BrainStore,
+    namespace: MemoryNamespace,
+) -> None:
+    """An older lesson-less group does not take the only slot from a group with a lesson."""
+    await backend.store(_episode(category=EpisodeCategory.ERROR_RECOVERY))
+    await backend.store(_episode(lesson_learned="Retry with a smaller batch"))
+    runner = DreamCycleRunner(episodic_store, brain, namespace, config=DreamConfig(max_groups_per_cycle=1))
+
+    report = await runner.run_cycle(DreamState(agent_id="test-agent"))
+
+    assert len(report.pages_written) == 1
+    assert report.groups_skipped == 1
+
+
+async def test_heuristic_pages_do_not_overwrite_each_other(
+    episodic_store: EpisodicMemoryStore,
+    backend: FAISSBackend,
+    brain: BrainStore,
+    namespace: MemoryNamespace,
+) -> None:
+    """Two groups of the same category with different lessons yield two pages."""
+    await backend.store(_episode(lesson_learned="Lesson gamma", related_tools=["alpha"]))
+    await backend.store(_episode(lesson_learned="Lesson delta", related_tools=["beta"]))
+    runner = DreamCycleRunner(episodic_store, brain, namespace)
+
+    report = await runner.run_cycle(DreamState(agent_id="test-agent"))
+
+    assert len(set(report.pages_written)) == 2

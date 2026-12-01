@@ -110,15 +110,16 @@ class MyAgent(BasicAgent):
 ```
 
 The mixin builds `BrainService(agent_id=<agent name>, episodic_store=...)` with the default root,
-configuration and **no LLM client**, so distillation uses the lessons-only heuristic. To use an LLM
-or other settings, assign your own `BrainService` to `brain_service` before `configure()`.
+configuration and **no LLM client**, so distillation uses the lessons-only heuristic: only episodes
+with a lesson produce pages, lessons are copied as written, and no personal-data check runs.
 
 ### Administrator Tools (Superuser Only)
 
 The agent HTTP handler mounts `BrainAdminToolkit` on the session-scoped `ToolManager` only when PBAC
 allows it. `policies/tools.yaml` denies `tool:brain_admin_*` to every group except `superuser`, and
 each tool also requires the `brain.admin` permission. Without PBAC, on any error, and on every other
-channel, the tools are absent.
+channel, the tools are not mounted. Each tool also refuses to run unless the current request was
+itself authorised, because a shared agent can expose one request's `ToolManager` to another.
 
 ```python
 # As a superuser, you can call:
@@ -150,6 +151,12 @@ deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 - **Policy is enforcing**: `deny_brain_admin_non_superuser` has `enforcing: true` because `allow_superuser_all` also allows the `admin` group, and other rules allow `tool:*`
 - **Legacy brains are orphaned**: A FEAT-390 `wiki.db` directly under `brain_root` is detected, logged once as a WARNING, and never read or written — move it under `tenants/<tenant>/` by hand
 - **`redact_text` covers secrets, not personal data**: personal data is handled only by the distill prompt and the `personal_data` flag
+
+### Known limitation: lesson tenant
+
+`record_lesson` writes under the agent's static tenant, not the request tenant, so such lessons are
+consolidated into the static tenant's brain. Do not enable the brain for a multi-tenant agent until
+this is fixed in the memory integration layer.
 
 ## Related
 

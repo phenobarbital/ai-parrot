@@ -13,6 +13,7 @@ from parrot.observability.context import current_tenant
 from parrot.tools.decorators import requires_permission
 from parrot.tools.toolkit import AbstractToolkit
 
+from .models import brain_admin_grant
 from .service import BrainService
 
 
@@ -26,6 +27,11 @@ class BrainAdminToolkit(AbstractToolkit):
         super().__init__(**kwargs)
         self._service = service
 
+    def _require_grant(self) -> None:
+        """Fail closed unless the current request was authorised to use these tools."""
+        if not brain_admin_grant.get():
+            raise PermissionError("brain admin tools are not authorised for this request")
+
     def _tenant(self, tenant_id: str | None) -> str | None:
         """Explicit tenant, else the request tenant (may be None)."""
         return tenant_id or current_tenant.get()
@@ -33,6 +39,7 @@ class BrainAdminToolkit(AbstractToolkit):
     @requires_permission("brain.admin")
     async def search(self, query: str, tenant_id: str | None = None) -> str:
         """Search the brain of a tenant. Defaults to the tenant of the request."""
+        self._require_grant()
         tenant = self._tenant(tenant_id)
         if tenant is None:
             raise ValueError("tenant_id is required when the request has no tenant")
@@ -41,6 +48,7 @@ class BrainAdminToolkit(AbstractToolkit):
     @requires_permission("brain.admin")
     async def list_pages(self, tenant_id: str | None = None, category: str | None = None) -> list[dict[str, Any]]:
         """List the pages of a tenant's brain."""
+        self._require_grant()
         tenant = self._tenant(tenant_id)
         if tenant is None:
             raise ValueError("tenant_id is required when the request has no tenant")
@@ -49,6 +57,7 @@ class BrainAdminToolkit(AbstractToolkit):
     @requires_permission("brain.admin")
     async def read_page(self, page_id: str, tenant_id: str | None = None) -> dict[str, Any] | None:
         """Read one brain page in full."""
+        self._require_grant()
         tenant = self._tenant(tenant_id)
         if tenant is None:
             raise ValueError("tenant_id is required when the request has no tenant")
@@ -57,6 +66,7 @@ class BrainAdminToolkit(AbstractToolkit):
     @requires_permission("brain.admin")
     async def cycle_status(self) -> dict[str, Any]:
         """Lease holder flag, known tenants and each tenant's cycle state."""
+        self._require_grant()
         scheduler = self._service.scheduler
         return {
             "agent_id": self._service.agent_id,
@@ -70,5 +80,6 @@ class BrainAdminToolkit(AbstractToolkit):
     @requires_permission("brain.admin")
     async def run_cycle(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
         """Trigger a dream cycle now and return its reports."""
+        self._require_grant()
         reports = await self._service.run_now(self._tenant(tenant_id))
         return [report.model_dump(mode="json") for report in reports]
