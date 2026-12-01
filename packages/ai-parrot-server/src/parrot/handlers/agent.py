@@ -43,6 +43,7 @@ from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
 from .user_objects import UserObjectsHandler
+from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
@@ -69,6 +70,8 @@ if TYPE_CHECKING:
 
 # FEAT-146: Web HITL ContextVar helpers
 from .web_hitl import set_current_web_session, reset_current_web_session
+
+_BACKGROUND_AGENT_REQUESTS: set[asyncio.Task[web.Response]] = set()
 
 # ---------------------------------------------------------------------------
 # FEAT-204: PausedEnvelope — structured HTTP-200 reply for HITL suspend
@@ -129,7 +132,7 @@ def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequ
 
 @is_authenticated()
 @user_session()
-class AgentTalk(BaseView):
+class AgentTalk(SafeUploadMixin, BaseView):
     """
     AgentTalk Handler - Universal agent conversation interface.
 
@@ -806,9 +809,7 @@ class AgentTalk(BaseView):
         session_key = f"{ref}_tool_manager"
         if request_session.get(session_key) is not None:
             return None
-        return await self.user_objects_handler._hydrate_oauth_toolkits(
-            str(user_id), ref, session_key, request_session
-        )
+        return await self.user_objects_handler._hydrate_oauth_toolkits(str(user_id), ref, session_key, request_session)
 
     def _check_methods(self, bot: AbstractBot, method_name: str):
         """Check if the method exists in the bot and is callable."""
@@ -907,8 +908,9 @@ class AgentTalk(BaseView):
         final_kwargs = method_params | remaining_kwargs
         try:
             if use_background:
-                self.request.app.loop.create_task(method(**final_kwargs))
-                return self.json_response({"message": "Request is being processed in the background."})
+                self._background_ready.set_result(
+                    self.json_response({"message": "Request is being processed in the background."})
+                )
 
             response = await method(**final_kwargs)
             if isinstance(response, web.Response):
@@ -1613,7 +1615,6 @@ class AgentTalk(BaseView):
           separator) is a JSON object with the AIMessage metadata envelope.
         """
         qs = self.query_parameters(self.request)
-        app = self.request.app
         method_name = self.request.match_info.get("method_name", None)
 
         # PBAC agent access guard — real-time policy evaluation (agent:chat)
@@ -1638,8 +1639,6 @@ class AgentTalk(BaseView):
         with contextlib.suppress(AttributeError):
             request_session = self.request.session or await get_session(self.request)
 
-        # conversation (session_id) — already extracted by _get_user_session()
-        session_id = user_session
         # Support method invocation via body or query parameter in addition to the
         # /{agent_id}/{method_name} route so clients don't need to construct a
         # different URL for maintenance operations like refresh_data.
@@ -1652,6 +1651,106 @@ class AgentTalk(BaseView):
             agent_name = self._get_agent_name(data) or "<unknown>"
             return self.error(f"Agent '{agent_name}' not found.", status=404)
         agent: AbstractBot = agent_or_response
+        continuation = self._run_agent_request(
+            agent,
+            data=data,
+            attachments=attachments,
+            qs=qs,
+            method_name=method_name,
+            user_id=user_id,
+            user_session=user_session,
+            request_session=request_session,
+            is_user_bot=is_user_bot,
+        )
+        if method_name and data.get("background", False):
+            # The acknowledgement is published only after method validation.
+            # The task owns the complete session/lock lifetime after responding.
+            self._background_ready = asyncio.get_running_loop().create_future()
+            task = asyncio.create_task(continuation)
+            _BACKGROUND_AGENT_REQUESTS.add(task)
+            task.add_done_callback(self._finish_background_request)
+            try:
+                return await asyncio.shield(self._background_ready)
+            except asyncio.CancelledError:
+                # The continuation still owns its lock/session. If its caller
+                # disconnected before acknowledgement, nobody will await a
+                # later setup failure: explicitly observe that future.
+                self._background_ready.add_done_callback(self._observe_abandoned_background_request)
+                raise
+        return await continuation
+
+    def _observe_abandoned_background_request(self, future: asyncio.Future[web.Response]) -> None:
+        """Retrieve setup errors after the HTTP acknowledgement waiter leaves."""
+        if not future.cancelled() and (error := future.exception()) is not None:
+            self.logger.error(
+                "Background agent request failed after caller disconnected",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    def _finish_background_request(self, task: asyncio.Task[web.Response]) -> None:
+        """Publish early validation failures and retrieve detached task errors."""
+        _BACKGROUND_AGENT_REQUESTS.discard(task)
+        ready = self._background_ready
+        if task.cancelled():
+            if not ready.done():
+                ready.cancel()
+            return
+        error = task.exception()
+        if error is not None:
+            if not ready.done():
+                ready.set_exception(error)
+            else:
+                self.logger.error("Background agent request failed", exc_info=(type(error), error, error.__traceback__))
+            return
+        response = task.result()
+        if not ready.done():
+            ready.set_result(response)
+        elif response.status >= 400:
+            self.logger.error("Background agent request returned HTTP %s", response.status)
+
+    async def _run_agent_request(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
+        """Serialize HTTP users of a bot and restore exact tool/client bindings."""
+        lock = getattr(agent, "_http_request_lock", None)
+        if lock is None:
+            # No await between lookup and assignment: all handlers for this bot
+            # use the same lock, including requests using the default manager.
+            lock = agent._http_request_lock = asyncio.Lock()
+        async with lock:
+            original_manager = agent.tool_manager
+            original_enabled = agent.enable_tools
+            client = getattr(agent, "_llm", None)
+            missing = object()
+            client_manager = getattr(client, "tool_manager", missing)
+            client_enabled = getattr(client, "enable_tools", missing)
+            try:
+                return await self._post_with_agent(agent, **kwargs)
+            finally:
+                agent.tool_manager = original_manager
+                agent.enable_tools = original_enabled
+                if client is not None:
+                    for name, value in (("tool_manager", client_manager), ("enable_tools", client_enabled)):
+                        if value is missing:
+                            with contextlib.suppress(AttributeError):
+                                delattr(client, name)
+                        else:
+                            setattr(client, name, value)
+
+    async def _post_with_agent(
+        self,
+        agent: AbstractBot,
+        *,
+        data: Dict[str, Any],
+        attachments: Dict[str, Any],
+        qs: Dict[str, Any],
+        method_name: Optional[str],
+        user_id: Optional[str],
+        user_session: Optional[str],
+        request_session: Any,
+        is_user_bot: bool,
+    ) -> web.Response:
+        """Continue a parsed request while holding the shared agent's lock."""
+        app = self.request.app
+        session_id = user_session
         agent_name = agent.name
 
         if data.pop("tenant", None) is not None:
@@ -1775,97 +1874,97 @@ class AgentTalk(BaseView):
         _hitl_token = set_current_web_session(ws_channel_id or session_id)
         start_time = time.perf_counter()  # safe default; overwritten inside try
 
-        # --- WebSearchAgent-specific flags ---
-        _ws_originals = {}  # saved originals for restore
-        if isinstance(agent, WebSearchAgent):
-            _ws_flag_keys = {
-                "contrastive_search": bool,
-                "contrastive_prompt": str,
-                "synthesize": bool,
-                "synthesize_prompt": str,
-            }
-            for key, expected_type in _ws_flag_keys.items():
-                if key in data:
-                    value = data.pop(key)
-                    _ws_originals[key] = getattr(agent, key, None)
-                    setattr(agent, key, expected_type(value))
-            if _ws_originals:
-                self.logger.info(
-                    "WebSearchAgent '%s': applied per-request flags: %s",
-                    agent.name,
-                    list(_ws_originals.keys()),
-                )
-
-        # Temporarily swap in user's ToolManager if configured via PATCH
+        _ws_originals = {}
         original_tool_manager = agent.tool_manager
         original_enable_tools = agent.enable_tools
-        if user_tool_manager:
-            agent.tool_manager = user_tool_manager
-            if user_tool_manager.tool_count() > 0:
-                agent.enable_tools = True
-            with contextlib.suppress(Exception):
-                agent.sync_tools()
-            self.logger.debug(
-                "Swapped agent '%s' tool_manager with user's session ToolManager (%d tools).",
-                agent.name,
-                user_tool_manager.tool_count(),
-            )
-
-        # Configure session-scoped DatasetManager for PandasAgent
         original_dataset_manager = None
         user_dataset_manager = None
-        # Import PandasAgent here to avoid circular imports
-        from ..bots.data import PandasAgent
-
-        if isinstance(agent, PandasAgent):
-            original_dataset_manager = getattr(agent, "_dataset_manager", None)
-            user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
-                request_session, agent, agent_name=agent.name
-            )
-            if user_dataset_manager:
-                # PBAC dataset filtering — remove denied datasets before agent receives them
-                await self._filter_datasets_for_user(user_dataset_manager)
-                agent.attach_dm(user_dataset_manager)
-                # Evict table source DataFrames from the previous turn.
-                # Table sources hold query-specific data (columns/filters vary
-                # per SQL) so the LLM must call fetch_dataset again with a
-                # fresh SQL appropriate to the new question.
-                evicted = user_dataset_manager.evict_table_sources()
-                self.logger.debug(
-                    "Attached session DatasetManager to agent '%s' " "(%d datasets, evicted %d stale table sources).",
-                    agent.name,
-                    len(user_dataset_manager.list_dataframes()),
-                    evicted,
-                )
-
-        # Create session-isolated PythonPandasTool so concurrent requests
-        # don't share/overwrite each other's DataFrames in locals/globals.
         original_pandas_tool = None
         session_pandas_tool = None
-        if isinstance(agent, PandasAgent):
-            original_pandas_tool = agent._get_python_pandas_tool()
-            if original_pandas_tool:
-                dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
-                session_pandas_tool = original_pandas_tool.create_session_clone(
-                    dataset_manager=dm,
-                )
-                # Swap in the ToolManager
-                agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
-                # Point the sync callback and repl_locals at the session tool
-                if dm:
-                    dm.set_on_change(lambda: self._sync_session_pandas(agent, session_pandas_tool, dm))
-                    dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
+        upload_errors = None
+        turn_auth = None
+        turn_scope = contextlib.ExitStack()
+        try:
+            # --- WebSearchAgent-specific flags ---
+            if isinstance(agent, WebSearchAgent):
+                _ws_flag_keys = {
+                    "contrastive_search": bool,
+                    "contrastive_prompt": str,
+                    "synthesize": bool,
+                    "synthesize_prompt": str,
+                }
+                for key, expected_type in _ws_flag_keys.items():
+                    if key in data:
+                        value = data.pop(key)
+                        _ws_originals[key] = getattr(agent, key, None)
+                        setattr(agent, key, expected_type(value))
+                if _ws_originals:
+                    self.logger.info(
+                        "WebSearchAgent '%s': applied per-request flags: %s",
+                        agent.name,
+                        list(_ws_originals.keys()),
+                    )
+
+            # Temporarily swap in user's ToolManager if configured via PATCH
+            if user_tool_manager is not None:
+                agent.tool_manager = user_tool_manager
+                agent.enable_tools = user_tool_manager.tool_count() > 0
+                with contextlib.suppress(Exception):
+                    agent.sync_tools()
                 self.logger.debug(
-                    "Created session-isolated PythonPandasTool for agent '%s'.",
+                    "Swapped agent '%s' tool_manager with user's session ToolManager (%d tools).",
                     agent.name,
+                    user_tool_manager.tool_count(),
                 )
 
-        upload_errors = None
-        turn_scope = contextlib.ExitStack()
-        self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
-        turn_scope.enter_context(track_turn())
-        turn_auth = None
-        try:
+            # Configure session-scoped DatasetManager for PandasAgent
+            # Import PandasAgent here to avoid circular imports
+            from ..bots.data import PandasAgent
+
+            if isinstance(agent, PandasAgent):
+                original_dataset_manager = getattr(agent, "_dataset_manager", None)
+                user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
+                    request_session, agent, agent_name=agent.name
+                )
+                if user_dataset_manager:
+                    # PBAC dataset filtering — remove denied datasets before agent receives them
+                    await self._filter_datasets_for_user(user_dataset_manager)
+                    agent.attach_dm(user_dataset_manager)
+                    # Evict table source DataFrames from the previous turn.
+                    # Table sources hold query-specific data (columns/filters vary
+                    # per SQL) so the LLM must call fetch_dataset again with a
+                    # fresh SQL appropriate to the new question.
+                    evicted = user_dataset_manager.evict_table_sources()
+                    self.logger.debug(
+                        "Attached session DatasetManager to agent '%s' "
+                        "(%d datasets, evicted %d stale table sources).",
+                        agent.name,
+                        len(user_dataset_manager.list_dataframes()),
+                        evicted,
+                    )
+
+            # Create session-isolated PythonPandasTool so concurrent requests
+            # don't share/overwrite each other's DataFrames in locals/globals.
+            if isinstance(agent, PandasAgent):
+                original_pandas_tool = agent._get_python_pandas_tool()
+                if original_pandas_tool:
+                    dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
+                    session_pandas_tool = original_pandas_tool.create_session_clone(
+                        dataset_manager=dm,
+                    )
+                    # Swap in the ToolManager
+                    agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
+                    # Point the sync callback and repl_locals at the session tool
+                    if dm:
+                        dm.set_on_change(lambda: self._sync_session_pandas(agent, session_pandas_tool, dm))
+                        dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
+                    self.logger.debug(
+                        "Created session-isolated PythonPandasTool for agent '%s'.",
+                        agent.name,
+                    )
+
+            self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
+            turn_scope.enter_context(track_turn())
             async with agent.session(request=self.request, app=app, user_id=user_id, session_id=user_session) as bot:
                 if method_name:
                     return await self._execute_agent_method(
@@ -2074,7 +2173,7 @@ class AgentTalk(BaseView):
                     agent.name,
                 )
             # Restore agent's original tool_manager
-            if user_tool_manager:
+            if user_tool_manager is not None:
                 agent.tool_manager = original_tool_manager
                 agent.enable_tools = original_enable_tools
                 with contextlib.suppress(Exception):
@@ -2084,8 +2183,11 @@ class AgentTalk(BaseView):
                     agent.name,
                 )
             # Restore agent's original DatasetManager for PandasAgent
-            if user_dataset_manager and original_dataset_manager is not None:
-                agent.attach_dm(original_dataset_manager)
+            if user_dataset_manager:
+                if original_dataset_manager is None:
+                    agent._dataset_manager = None
+                else:
+                    agent.attach_dm(original_dataset_manager)
                 self.logger.debug(
                     "Restored agent '%s' original DatasetManager.",
                     agent.name,

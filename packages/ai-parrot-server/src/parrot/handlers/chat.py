@@ -31,6 +31,7 @@ except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
 from .models import BotModel
+from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
 from .studio.access import studio_scope_kwargs
 
@@ -38,7 +39,7 @@ from .studio.access import studio_scope_kwargs
 
 @is_authenticated()
 @user_session()
-class ChatHandler(BaseView):
+class ChatHandler(SafeUploadMixin, BaseView):
     """
     ChatHandler.
     description: Chat Handler for Parrot Application.
@@ -415,11 +416,8 @@ class ChatHandler(BaseView):
             )
         # Resolve user-defined bots first (session cache → DB), then system bots.
         chatbot: Optional[AbstractBot] = None
-        is_user_bot = False
         try:
             chatbot = await manager.get_user_bot(self.request, name)
-            if chatbot is not None:
-                is_user_bot = True
         except Exception:  # noqa: BLE001
             pass
         if chatbot is None:
@@ -708,7 +706,7 @@ class BotHandler(BaseView):
 
 @is_authenticated()
 @user_session()
-class BotManagement(BaseView):
+class BotManagement(SafeUploadMixin, BaseView):
     """BotManagement.
     description: Bot Management Handler for Parrot Application.
     Use this handler to list all available chatbots, upload files, and delete chatbots.
