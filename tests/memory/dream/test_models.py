@@ -1,4 +1,7 @@
 """Unit tests for parrot.memory.dream.models (TASK-1983)."""
+
+from datetime import UTC, datetime
+
 from parrot.memory.dream import (
     DistilledKnowledge,
     DreamConfig,
@@ -58,9 +61,34 @@ def test_distilled_knowledge_defaults():
 
 
 def test_dream_cycle_report_defaults():
-    from datetime import UTC, datetime
-
     report = DreamCycleReport(started_at=datetime.now(UTC))
     assert report.episodes_collected == 0
     assert report.pages_written == []
     assert report.aborted is False
+
+
+def test_dream_config_feat889_defaults() -> None:
+    """FEAT-889 fields default to the safe values of spec §2."""
+    first = DreamConfig()
+    second = DreamConfig()
+
+    assert first.excluded_categories == ["user_preference"]
+    assert first.excluded_categories is not second.excluded_categories
+    assert first.include_unverified_turns is False
+    assert first.lease_retry_seconds == 300
+    try:
+        DreamConfig(lease_retry_seconds=0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("lease_retry_seconds=0 must fail validation")
+
+
+def test_privacy_fields_defaults() -> None:
+    """personal_data defaults to False; report tenant_id None, groups_rejected_privacy 0."""
+    knowledge = DistilledKnowledge(title="t", body="b")
+    report = DreamCycleReport(started_at=datetime.now(UTC))
+
+    assert knowledge.personal_data is False
+    assert report.tenant_id is None
+    assert report.groups_rejected_privacy == 0
