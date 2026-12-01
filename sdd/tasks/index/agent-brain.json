@@ -48,7 +48,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -56,8 +56,9 @@
       "parallelism_notes": "No dependency: creates scope.py and only adds methods to brain.py (no other task touches either file).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5808-brain-scope-registry.md"
+      "completed_at": "2026-12-01T02:39:48+00:00",
+      "file": "sdd/tasks/completed/TASK-5808-brain-scope-registry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5809",
@@ -66,7 +67,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -74,8 +75,9 @@
       "parallelism_notes": "No dependency: creates eligibility.py and only adds fields to models.py, which no other task edits.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5809-brain-eligibility.md"
+      "completed_at": "2026-12-01T02:39:49+00:00",
+      "file": "sdd/tasks/completed/TASK-5809-brain-eligibility.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5810",
@@ -84,7 +86,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -92,8 +94,9 @@
       "parallelism_notes": "No dependency: lease.py is stdlib-only (fcntl/os) and imports nothing from this feature.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5810-brain-scheduler-lease.md"
+      "completed_at": "2026-12-01T02:39:49+00:00",
+      "file": "sdd/tasks/completed/TASK-5810-brain-scheduler-lease.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5811",
@@ -188,7 +191,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
@@ -196,8 +199,9 @@
       "parallelism_notes": "No dependency: handler reaches the toolkit duck-typed via agent.brain_service.admin_toolkit() and the fixed brain_admin_ prefix; tests use a local fake toolkit; touches handlers/agent.py and policies/tools.yaml only.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5815-brain-admin-mount-policy.md"
+      "completed_at": "2026-12-01T02:39:50+00:00",
+      "file": "sdd/tasks/completed/TASK-5815-brain-admin-mount-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5816",
