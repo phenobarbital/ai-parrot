@@ -78,7 +78,7 @@
       "feature_id": "FEAT-930",
       "feature": "episodic-cache-fixes",
       "spec": "sdd/specs/episodic-cache-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -86,8 +86,9 @@
       ],
       "parallel": true,
       "parallelism_notes": "Depends on TASK-5834: both modify episodic/store.py and tests/test_episodic_memory.py, so they are serialized (file overlap).",
-      "assigned_to": "unassigned",
-      "file": "sdd/tasks/active/TASK-5835-redacted-review-signature.md"
+      "assigned_to": "agent:sdd-fix:5d2639dd",
+      "file": "sdd/tasks/active/TASK-5835-redacted-review-signature.md",
+      "started_at": "2026-12-01T17:25:41+00:00"
     }
   ]
 }
