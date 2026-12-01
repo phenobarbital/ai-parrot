@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -266,10 +266,10 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), execution 6395cce2-436a-43fe-b188-0d1d1158249c
+**Date**: 2026-12-01
+**Notes**: SchedulerLease added. Review fix 8fee9c2a80: the PID was written without truncating dream.lock (feedback coder-feedback:32ed05ed55c900dc80525584; test_lock_file_holds_only_the_holder_pid passes). Closed with close_task.sh because finalize only checks the HEAD commit.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 70s · Tokens: 252938/3193
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

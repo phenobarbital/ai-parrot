@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5809
@@ -365,10 +365,10 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), execution 6395cce2-436a-43fe-b188-0d1d1158249c
+**Date**: 2026-12-01
+**Notes**: Runner uses is_eligible, forbids personal data, rejects personal_data groups, builds heuristic pages from lessons only and redacts title/body; no review fixes; 99 dream tests green. Closed with close_task.sh because finalize only checks the HEAD commit.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 247s · Tokens: n/a
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

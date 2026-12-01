@@ -137,6 +137,30 @@ policies:
     enforcing: false
 
   # -----------------------------------------------------------------------
+  # FEAT-889: brain administrator tools are for superusers only.
+  # Enforcing, because allow_superuser_all (defaults.yaml, priority 100) also
+  # allows the admin group and devops_all_tools allows tool:* at priority 30.
+  # -----------------------------------------------------------------------
+  - name: deny_brain_admin_non_superuser
+    effect: deny
+    description: >
+      Brain administrator tools (bulk inspection of an agent's brain and
+      triggering dream cycles) are restricted to the superuser group.
+    resources:
+      - "tool:brain_admin_*"
+    actions:
+      - "tool:execute"
+      - "tool:list"
+      - "tool:configure"
+    subjects:
+      groups:
+        - "*"
+      exclude_groups:
+        - superuser
+    priority: 90
+    enforcing: true
+
+  # -----------------------------------------------------------------------
   # Explicit deny: contractors cannot execute admin or infrastructure tools.
   # -----------------------------------------------------------------------
   - name: deny_contractors_admin_tools

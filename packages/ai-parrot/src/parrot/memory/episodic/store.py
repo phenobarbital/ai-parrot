@@ -181,6 +181,7 @@ class EpisodicMemoryStore:
         self._default_ttl_days = default_ttl_days
         self._importance_scorer = importance_scorer
         self._recall_strategy = recall_strategy
+        self._warned_no_forgotten_query = False
         self._citations: OrderedDict[str, MemoryCitation] = OrderedDict()
         self._released_citations: OrderedDict[str, None] = OrderedDict()
         self._review_revisions: dict[str, int] = {}
@@ -884,6 +885,10 @@ class EpisodicMemoryStore:
         tool_args: dict[str, Any],
         tool_result: Any,
         user_query: str | None = None,
+        episode_id: str | None = None,
+        *,
+        redact_text: bool = False,
+        error_class: str | None = None,
     ) -> EpisodicMemory:
         """Record an episode from a tool execution.
 
@@ -892,6 +897,8 @@ class EpisodicMemoryStore:
         ``status`` fields the tool set explicitly (FEAT-892 E4); a result
         that sets neither is recorded as ``PARTIAL`` with
         ``metadata["outcome_verified"] = False`` rather than as a success.
+        When redaction is requested, it keeps only the exception class and
+        classified error type from tool text.
 
         Args:
             namespace: Scoping dimensions.
@@ -899,6 +906,9 @@ class EpisodicMemoryStore:
             tool_args: Arguments passed to the tool.
             tool_result: The ToolResult from the tool execution.
             user_query: The original user query that triggered the tool.
+            episode_id: Stable id for the episode, so a retried attempt is written once.
+            redact_text: Whether to omit the result and raw error text from the episode.
+            error_class: Exception class retained in a redacted error message.
 
         Returns:
             The stored episode.
@@ -918,18 +928,27 @@ class EpisodicMemoryStore:
         error_type = None
         error_message = None
         if error:
-            error_message = str(error)[:500]
+            raw_error = str(error)[:500]
             # Try to classify error type
-            error_lower = error_message.lower()
+            error_lower = raw_error.lower()
             for etype in _KNOWN_ERROR_TYPES:
                 if etype in error_lower:
                     error_type = etype
                     break
+            if redact_text:
+                label = error_class or "tool error"
+                error_message = f"{label} ({error_type})" if error_type else label
+            else:
+                error_message = raw_error
 
         outcome_details = None
         result_val = getattr(tool_result, "result", None)
-        if result_val is not None:
+        if result_val is not None and not redact_text:
             outcome_details = str(result_val)[:200]
+
+        metadata: dict[str, Any] = {"outcome_verified": outcome_verified}
+        if redact_text:
+            metadata["text_redacted"] = True
 
         return await self.record_episode(
             namespace=namespace,
@@ -941,7 +960,8 @@ class EpisodicMemoryStore:
             error_message=error_message,
             category=EpisodeCategory.TOOL_EXECUTION,
             related_tools=[tool_name],
-            metadata={"outcome_verified": outcome_verified},
+            metadata=metadata,
+            episode_id=episode_id,
         )
 
     async def record_crew_episode(
@@ -1289,6 +1309,88 @@ class EpisodicMemoryStore:
             return 0
 
         return await self._backend.update_metadata(episode_ids, {"consolidated_into": page_id})
+
+    async def get_episodes(
+        self,
+        episode_ids: Sequence[str],
+        namespace_filter: dict[str, Any],
+    ) -> list[EpisodicMemory]:
+        """Read episodes by id, keeping only those inside a scope.
+
+        Thin passthrough over ``backend.get_by_ids()``. An unknown id and an id outside the scope are
+        both simply absent. A backend without an id lookup returns no episode, with a WARNING.
+
+        Args:
+            episode_ids: Episode ids to read.
+            namespace_filter: Scope dimensions every returned episode must match.
+
+        Returns:
+            The matching episodes.
+        """
+        reader = getattr(self._backend, "get_by_ids", None)
+        if not callable(reader):
+            logger.warning(
+                "Backend %s cannot read episodes by id; get_episodes() returns none",
+                type(self._backend).__name__,
+            )
+            return []
+        return await reader(list(episode_ids), namespace_filter)
+
+    async def mark_forgotten(self, episode_ids: list[str]) -> int:
+        """Exclude episodes from every future dream cycle without deleting them.
+
+        Used when a user forgets a fact that cites these episodes: they never become brain knowledge.
+
+        Args:
+            episode_ids: Episode ids to exclude.
+
+        Returns:
+            Number of episodes actually updated.
+        """
+        if not episode_ids:
+            return 0
+        return await self._backend.update_metadata(episode_ids, {"forgotten": True})
+
+    async def get_forgotten_derivations(
+        self,
+        namespace_filter: dict[str, Any],
+        limit: int = 500,
+    ) -> list[EpisodicMemory]:
+        """Return forgotten episodes whose derived brain page is not removed yet.
+
+        Thin passthrough over ``backend.get_forgotten_derivations()``. A backend without it returns no
+        episode, with one WARNING per store.
+
+        Args:
+            namespace_filter: Scope dimensions every returned episode must match.
+            limit: Maximum number of episodes to return.
+
+        Returns:
+            The matching episodes.
+        """
+        reader = getattr(self._backend, "get_forgotten_derivations", None)
+        if not callable(reader):
+            if not getattr(self, "_warned_no_forgotten_query", False):
+                self._warned_no_forgotten_query = True
+                logger.warning(
+                    "Backend %s cannot list forgotten episodes; their derived brain pages are not removed",
+                    type(self._backend).__name__,
+                )
+            return []
+        return await reader(namespace_filter, limit)
+
+    async def mark_derivation_removed(self, episode_ids: list[str]) -> int:
+        """Record that the brain page derived from these forgotten episodes is gone.
+
+        Args:
+            episode_ids: Forgotten episodes whose page was deleted or found absent.
+
+        Returns:
+            Number of episodes actually updated.
+        """
+        if not episode_ids:
+            return 0
+        return await self._backend.update_metadata(episode_ids, {"forgotten_page_removed": True})
 
     async def cleanup_expired(self) -> int:
         """Delete expired episodes from the backend.
