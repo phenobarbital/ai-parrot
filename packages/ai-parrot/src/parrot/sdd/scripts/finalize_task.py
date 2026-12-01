@@ -75,9 +75,10 @@ class InvalidEvidenceError(FinalizeTaskError):
 
 
 class TaskEvidenceStaleError(FinalizeTaskError):
-    """HEAD moved, evidence does not match `expected_head`, or a closed task's
-    journal already recorded a different operation (a new SHA/evidence
-    payload requires a deliberate new operation, never a silent redo)."""
+    """HEAD moved, the evidence names a commit outside `expected_head`'s
+    history, or a closed task's journal already recorded a different
+    operation (a new SHA/evidence payload requires a deliberate new
+    operation, never a silent redo)."""
 
     error_code = "task_evidence_stale"
 
@@ -135,17 +136,45 @@ def _utcnow_iso() -> str:
 
 
 def _validate_expected_head(evidence: TaskCompletionEvidence, expected_head: str, repo_root: Path) -> None:
-    """Reject a malformed, mismatched or stale `expected_head` before any mutation."""
+    """Reject a malformed or stale `expected_head`, or task commits outside its history, before any mutation.
+
+    `expected_head` must be the worktree HEAD (the stale-input guard). The task's own commits --
+    `implementation_sha` and every `fix_commits` entry -- must be ancestors of (or equal to) it, not HEAD
+    itself: an unrelated commit on top (a host fix, an earlier task's `sdd:` close commit) must not block the
+    close, and the fidelity check diffs only the commits the evidence names (issue:ed7f13cf3767).
+    """
     if not _FULL_SHA_RE.match(expected_head or ""):
         raise InvalidEvidenceError(f"expected_head must be a full 40-hex-char git SHA, got {expected_head!r}")
-    if evidence.implementation_sha != expected_head:
-        raise TaskEvidenceStaleError(
-            f"evidence.implementation_sha {evidence.implementation_sha!r} != expected_head {expected_head!r}"
-        )
     current_head = _run_git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
     if current_head != expected_head:
         raise TaskEvidenceStaleError(
             f"worktree HEAD {current_head!r} has moved away from expected_head {expected_head!r}"
+        )
+    _require_in_history("evidence.implementation_sha", evidence.implementation_sha, expected_head, repo_root)
+    for fix_sha in evidence.fix_commits:
+        _require_in_history("evidence.fix_commits entry", fix_sha, expected_head, repo_root)
+
+
+def _require_in_history(label: str, sha: str, expected_head: str, repo_root: Path) -> None:
+    """Require *sha* to be an ancestor of (or equal to) *expected_head* in *repo_root*.
+
+    Args:
+        label: Which evidence field *sha* came from, for the error message.
+        sha: The commit the evidence attributes to the task.
+        expected_head: The verified worktree HEAD.
+        repo_root: Repository the commits are resolved in.
+
+    Raises:
+        TaskEvidenceStaleError: *sha* exists but is not in HEAD's history.
+        InvalidEvidenceError: *sha* cannot be resolved to a commit in *repo_root*.
+    """
+    lineage = _run_git(["merge-base", "--is-ancestor", sha, expected_head], cwd=repo_root, check=False)
+    if lineage.returncode == 1:
+        raise TaskEvidenceStaleError(f"{label} {sha!r} is not an ancestor of expected_head {expected_head!r}")
+    if lineage.returncode != 0:
+        raise InvalidEvidenceError(
+            f"{label} {sha!r} could not be checked against expected_head {expected_head!r} "
+            f"({lineage.stderr.strip() or 'git error'})"
         )
 
 
@@ -592,7 +621,8 @@ def finalize_task(*, evidence: TaskCompletionEvidence, worktree: Path, expected_
         if not report.ok:
             raise InvalidEvidenceError(
                 f"fidelity check failed for {evidence.task_id}: unexpected={report.unexpected} "
-                f"sdd_touched={report.sdd_touched}"
+                f"sdd_touched={report.sdd_touched} (only implementation_sha and fix_commits are diffed; when HEAD "
+                "holds an unrelated commit, name the task's own commit as implementation_sha)"
             )
 
         closed_at = journal.get("closed_at") if journal and journal.get("operation_key") == operation_key else None
@@ -645,7 +675,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m scripts.sdd.finalize_task", description=__doc__)
     parser.add_argument("--evidence", required=True, help="Path to a JSON file with a TaskCompletionEvidence payload")
     parser.add_argument("--worktree", required=True, help="Path to the task's git worktree")
-    parser.add_argument("--expected-head", required=True, help="Full 40-hex git SHA the caller expects HEAD to be")
+    parser.add_argument(
+        "--expected-head",
+        required=True,
+        help=(
+            "Full 40-hex git SHA the caller expects HEAD to be; the evidence's implementation_sha and "
+            "fix_commits must be ancestors of (or equal to) it"
+        ),
+    )
     args = parser.parse_args(argv)
 
     evidence_path = Path(args.evidence)
