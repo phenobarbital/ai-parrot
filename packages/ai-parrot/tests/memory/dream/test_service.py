@@ -182,10 +182,10 @@ async def test_legacy_brain_warning_once(
     finally:
         await service.stop()
 
-    warnings = [record.getMessage() for record in caplog.records if "legacy FEAT-390 brain ignored" in record.getMessage()]
-    assert warnings == [
-        f"legacy FEAT-390 brain ignored; move it under tenants/<tenant>/ by hand: {legacy_path}"
+    warnings = [
+        record.getMessage() for record in caplog.records if "legacy FEAT-390 brain ignored" in record.getMessage()
     ]
+    assert warnings == [f"legacy FEAT-390 brain ignored; move it under tenants/<tenant>/ by hand: {legacy_path}"]
     assert legacy_path.read_bytes() == b"legacy-brain"
     assert legacy_path.stat().st_mtime_ns == legacy_mtime
 

@@ -12,6 +12,7 @@ callers of ``parrot.memory`` who never touch the brain at all (post-review
 fix, code-reviewer finding on FEAT-390: eager imports here were reachable
 from ``import parrot.memory`` unconditionally).
 """
+
 # Map of exported name -> defining submodule (lazy import targets).
 _EXPORT_MODULES: dict[str, str] = {
     "BrainStore": "parrot.memory.dream.brain",
