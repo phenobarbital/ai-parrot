@@ -82,7 +82,7 @@ before the LLM call.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:2b1c1105616d495019f7bf4beaf0e315a366974c99dd6132e14bddf98837e199 evaluation_digest=sha256:d177762084cdd5d924c3228250fa823d0a6d89192b71ea64ca2a4b729ee3be4e rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:3883aed43f3af751222a1a743b93fa9f54c8a1673b83c901d8a10162c233b92f evaluation_digest=sha256:b6284eef0f608a37edeb497c302a43a27850474883bdc9a591ad92979ff0cac9 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -546,6 +546,14 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
 - **Responsibility**: transport-neutral glossary operations, their registration under
   `mount="glossary"` (mounted whenever a glossary service is present), the read-only namespace
   attachment, the `wiki_query` preamble and the framework tool wrappers.
+- **Mount rule**: the MCP server opens the repository plane only when
+  `config.glossary_path(root) / "glossary.db"` already exists — it never creates a plane — so
+  every existing configuration (and its golden MCP manifest) is unchanged. A new
+  `glossary_present` manifest configuration covers the mounted surface.
+- **Single source for descriptions**: `glossary/operations.py` exports
+  `GLOSSARY_OPERATIONS: dict[str, tuple[type[BaseModel], str]]` (name → input model,
+  description); the `_SPECS` entries and the framework wrappers both read it, because the
+  manifest test asserts that each wrapper's description and schema equal its descriptor's.
 - **Depends on**: M3, M4, M5, M6.
 - **Interface Skeleton**:
   ```python
@@ -688,9 +696,8 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
   - `agy` — event `PreInvocation`; prompt = `payload["lastUserInput"]`; envelope
     `{"injectSteps": [{"systemMessage": {"systemMessage": block}}]}`. The hook injects only when
     `payload["invocationNum"] == "0"`, so a turn with several model invocations gets the block
-    once. The first task of this module checks that rule in a multi-turn interactive session
-    and, if `invocationNum` does not restart per user turn, replaces it with a per-conversation
-    "last injected prompt hash" file under the plane directory.
+    once. Verified: `invocationNum` restarts at `"0"` on every user turn (§6 Host hook facts),
+    so no extra state is needed.
   - `codex` — event `UserPromptSubmit`; prompt = `payload["prompt"]`; same envelope as Claude
     Code.
   - Plane lookup: the hook resolves the repository root from `payload["cwd"]` by walking up to
@@ -808,27 +815,42 @@ MCP: `glossary_define`, `glossary_resolve`, `glossary_list`, `glossary_add`, `gl
 
 tests:
 - packages/ai-parrot/tests/skills/test_request_tenant_binding.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_models.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_plane.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_matcher.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_view_render.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_gaps.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_markdown.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_operations.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_cli.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_hook.py
-- packages/ai-parrot/tests/knowledge/wiki/glossary/test_host_install.py
+- packages/ai-parrot/tests/unit/test_skill_tenancy.py
+- packages/ai-parrot/tests/unit/test_skill_tenant_mixin.py
+- packages/ai-parrot/tests/unit/test_skill_tenant_hardening.py
+- packages/ai-parrot/tests/unit/test_ask_tenant_binding.py
+- packages/ai-parrot/tests/skills/test_routing.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_models.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_matcher.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_bank.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_plane.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_view_render.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_gaps.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_markdown.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_operations.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_wiki_mount.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_framework_tools.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_hook.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_cli.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_query_build.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_install_claude.py
+- packages/ai-parrot/tests/knowledge/wiki/test_glossary_install_codex_agy.py
 - packages/ai-parrot/tests/unit/bots/test_glossary_mixin.py
+- packages/ai-parrot/tests/unit/bots/test_glossary_toolkit.py
 - packages/ai-parrot/tests/knowledge/wiki/test_transport_descriptors.py
 - packages/ai-parrot/tests/knowledge/wiki/test_mcp_server_namespaces.py
+- packages/ai-parrot/tests/knowledge/wiki/test_mcp_manifest_golden.py
 - packages/ai-parrot/tests/knowledge/wiki/test_wiki_operations.py
 - packages/ai-parrot/tests/knowledge/wiki/test_cli_surface.py
 - packages/ai-parrot/tests/knowledge/wiki/test_hook_startup.py
 - packages/ai-parrot/tests/knowledge/wiki/test_claude_installer_portable.py
 - packages/ai-parrot/tests/knowledge/wiki/test_codex_installer_conventions.py
 - packages/ai-parrot/tests/knowledge/wiki/test_google_installer_conventions.py
-- packages/ai-parrot/tests/skills/test_routing.py
 markers: none
+
+Glossary tests live flat in `packages/ai-parrot/tests/knowledge/wiki/` with a `test_glossary_`
+prefix (no new test package, so no shared `__init__.py` / `conftest.py` to own); each file
+defines its own fixtures.
 
 ### Test Data / Fixtures
 ```python
@@ -1051,8 +1073,11 @@ stdin and returns a magic word, and a prompt asking the model to repeat it.
   `workspacePaths`, `artifactDirectoryPath`; numeric values arrive as strings (`"0"`). Printing
   `{"injectSteps": [{"systemMessage": {"systemMessage": text}}]}` reaches the model. The same
   group shape with a `UserPromptSubmit` key does **not** fire (the model answered NONE, no
-  payload was captured). `PreInvocation` runs before every model invocation of a turn; whether
-  `invocationNum` restarts at `"0"` on each user turn of an interactive session was not probed.
+  payload was captured). `PreInvocation` runs before every model invocation of a turn.
+  *Probe (multi-turn, `agy --print … --conversation <id>`)*: turn 1 with one tool call produced
+  `invocationNum` `"0"` then `"1"` (same `lastUserInput`); turn 2 in the same conversation produced
+  `"0"` again with the new `lastUserInput`. `invocationNum == "0"` therefore marks exactly the
+  first invocation of each user prompt.
 - **codex** (FEAT-887): project hooks live in `.codex/hooks.json`
   (`{"hooks": {"<Event>": [{"matcher", "hooks": [...]}]}}`); they do **not** fire under
   `--ignore-user-config`; `additionalContext` from `PostToolUse` reaches the model as a
@@ -1095,6 +1120,12 @@ stdin and returns a magic word, and a prompt asking the model to repeat it.
   `op_query` is called only from `transport.py:322` and `parrot_tools/wiki/tools.py:124`.
 - ~~`packages/ai-parrot/tests/bots/mixins/`~~ — does not exist; bot unit tests live in
   `packages/ai-parrot/tests/unit/bots/`.
+- **`BaseBot` already binds the tenant on every call**: `_resolve_call_tenant(tenant, ctx)`
+  (`parrot/bots/base.py:87` — explicit, then `ctx.kwargs["tenant"]`, no validation) and
+  `BaseBot._bind_call_tenant` (`base.py:163`) set `current_tenant` inside `ask` (`:1345`),
+  `ask_stream` (`:2154`) and `invoke` (`:840`). M1 does not change them; the glossary mixin
+  resolves the tenant itself, with the same precedence, because it runs before that binding.
+  `ctx` defaults to `parrot.utils.helpers._current_ctx.get()` there, and the mixin does the same.
 - **Correction to the brainstorm**: it listed "a generic tenant ContextVar" as missing. One
   exists — `parrot.observability.context.current_tenant` (FEAT-710), already aliased by
   `parrot.skills.tenancy`. What is missing is a neutral *resolver*, which M1 adds.
@@ -1179,7 +1210,8 @@ Verified against: `a8be7b81b2`
 - **codex reported the parent directory as `cwd`** in the probe; the hook walks up to the shared
   root instead of trusting `cwd`.
 - **agy `PreInvocation` fires on every model invocation**, not once per user prompt; the hook
-  injects only on `invocationNum == "0"` and M11 must confirm that rule across turns.
+  injects only on `invocationNum == "0"`, which the multi-turn probe confirmed is the first
+  invocation of each user prompt.
 - **Two writers for host hook files.** `.codex/hooks.json` and `.agents/hooks.json` are owned
   today by `parrot/sdd/installer.py`. The wiki installers must merge by command (codex) or by
   their own named group (agy) and must not drop foreign entries; an invalid agy group disables
@@ -1222,7 +1254,7 @@ No new dependency is added.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:2b1c1105616d495019f7bf4beaf0e315a366974c99dd6132e14bddf98837e199 evaluation_digest=sha256:d177762084cdd5d924c3228250fa823d0a6d89192b71ea64ca2a4b729ee3be4e rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:3883aed43f3af751222a1a743b93fa9f54c8a1673b83c901d8a10162c233b92f evaluation_digest=sha256:b6284eef0f608a37edeb497c302a43a27850474883bdc9a591ad92979ff0cac9 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1276,10 +1308,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/wiki-glossary-terms.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:d177762084cdd5d924c3228250fa823d0a6d89192b71ea64ca2a4b729ee3be4e",
+  "evaluation_digest": "sha256:b6284eef0f608a37edeb497c302a43a27850474883bdc9a591ad92979ff0cac9",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:2b1c1105616d495019f7bf4beaf0e315a366974c99dd6132e14bddf98837e199",
+  "input_digest": "sha256:3883aed43f3af751222a1a743b93fa9f54c8a1673b83c901d8a10162c233b92f",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1389,3 +1421,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-01 | Jesus Lara (with Claude) | Initial draft from the brainstorm |
 | 0.2 | 2026-12-01 | Jesus Lara (with Claude) | Q2 resolved (tracked term files + auto-import on build); Claude Code and agy prompt hooks verified by live probe; codex probe pending |
 | 0.3 | 2026-12-01 | Jesus Lara (with Claude) | codex prompt hook verified by operator-run probe; all hosts use a hook; managed static block dropped; M11 and M12 delegation-eligible |
+| 0.4 | 2026-12-01 | Jesus Lara (with Claude) | agy multi-turn `invocationNum` verified; Validation Contract aligned with the task test files; BaseBot tenant binding recorded; MCP mount rule and single description source fixed |
