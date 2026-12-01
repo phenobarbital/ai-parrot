@@ -55,6 +55,7 @@ class _FakeStream:
     @property
     def text_stream(self) -> Any:
         """Return an empty async text iterator."""
+
         async def chunks() -> Any:
             if False:
                 yield ""
@@ -140,7 +141,9 @@ def test_fallbacks_skipped_for_ineligible_model() -> None:
     ("backend", "kwargs"),
     [("bedrock", {}), ("aws", {"aws_region": "us-east-1", "workspace_id": "workspace"})],
 )
-def test_fallbacks_ignored_on_bedrock_backend(backend: str, kwargs: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+def test_fallbacks_ignored_on_bedrock_backend(
+    backend: str, kwargs: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
     """Unsupported backends warn once at construction and never decorate."""
     with caplog.at_level("WARNING"):
         client = AnthropicClient(api_key="test-key", backend=backend, refusal_fallbacks="default", **kwargs)
@@ -163,8 +166,13 @@ async def test_fallback_served_metadata() -> None:
         ]
     )
     client = AnthropicClient(api_key="test-key", refusal_fallbacks="default")
-    beta_messages = SimpleNamespace(create=AsyncMock(return_value=response), stream=MagicMock(return_value=_FakeStream(response)))
-    _bind_sdk(client, SimpleNamespace(messages=SimpleNamespace(create=AsyncMock()), beta=SimpleNamespace(messages=beta_messages)))
+    beta_messages = SimpleNamespace(
+        create=AsyncMock(return_value=response), stream=MagicMock(return_value=_FakeStream(response))
+    )
+    _bind_sdk(
+        client,
+        SimpleNamespace(messages=SimpleNamespace(create=AsyncMock()), beta=SimpleNamespace(messages=beta_messages)),
+    )
 
     assert AnthropicClient._fallback_details({"content": []}) is None
     assert AnthropicClient._fallback_details(response) == {"from": "claude-opus-5", "to": "claude-sonnet-5"}
