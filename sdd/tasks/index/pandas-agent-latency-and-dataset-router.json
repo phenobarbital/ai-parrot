@@ -248,7 +248,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -258,8 +258,9 @@
       "parallelism_notes": "Needs the routed ask() from TASK-5848 (and, through it, session_data_tool_scope from TASK-5847 in bots/data.py) to exercise session clones as request tools; only task touching handlers/agent.py.",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5850-agenttalk-router-session-tools.md"
+      "completed_at": "2026-12-01T23:14:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5850-agenttalk-router-session-tools.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5851",
