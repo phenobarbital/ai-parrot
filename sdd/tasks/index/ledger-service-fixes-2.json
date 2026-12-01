@@ -67,9 +67,10 @@
       "feature_id": "FEAT-919",
       "feature": "ledger-service-fixes-2",
       "spec": "sdd/specs/ledger-service-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "effort": "S",
-      "assigned_to": "claude-code:sdd-fix"
+      "assigned_to": "claude-code:sdd-fix",
+      "started_at": "2026-12-01T01:51:39+00:00"
     }
   ]
 }
