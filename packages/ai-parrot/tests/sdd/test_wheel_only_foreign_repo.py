@@ -21,14 +21,16 @@ from typing import Callable
 
 import pytest
 
-from parrot.sdd.cli import VERBS
+from parrot.sdd.cli import VERBS, sdd
 
 pytestmark = pytest.mark.integration  # FEAT-563 auto-mark covers only integration/ dirs — mark explicitly
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 INVOCATION_RE = re.compile(r"parrot sdd ([a-z]+) ([a-z0-9-]+)((?: [^\n`]*)?)")  # C30: `parrot sdd <noun> <verb> [argv]`
-#: Installer verbs and the re-mounted groups that are not helper passthroughs (no VERBS row / no C3 scenario).
-NON_HELPER_NOUNS = frozenset({"install", "uninstall", "status", "ledger", "launch"})
+#: Top-level `parrot sdd` commands with no VERBS row: the installer verbs and the re-mounted `ledger`, `launch` and
+#: (lazy) `experts` groups. They are not helper passthroughs and have no C3 scenario. Derived from the CLI so a newly
+#: mounted group is skipped too; reading `sdd.commands` never resolves a lazy group (issue:1cd256d1b85c).
+NON_HELPER_NOUNS = frozenset(sdd.commands) - frozenset(VERBS)
 #: A `\`-continued shell line is one command: join before matching, or the flags on the next lines are lost.
 CONTINUATION_RE = re.compile(r"\\\n[ \t]*")
 #: The argv ends at the first shell control operator — e.g. the C16 frontmatter hook
@@ -375,6 +377,7 @@ class Scenario:
     tools: tuple[str, ...] = ("git",)
     stdin: Callable[[Path], str] | None = None  # e.g. the worktree_environment hook's PreToolUse payload
     expect_stdout: str = ""  # substring the helper's stdout must contain (e.g. '"permissionDecision": "deny"')
+    expect_silent: bool = False  # non-help invocations must not write to stdout
     #: Documented argv texts that are prose fragments (an abbreviated flag list, a sentence), not full command
     #: lines: they are exercised as ``--help`` so the helper is still dispatched and loaded.
     prose: tuple[str, ...] = ()
@@ -385,6 +388,20 @@ class Scenario:
 _FEATURE = Scenario(prepare=_seed_feature)
 _WORKTREE = Scenario(prepare=_seed_worktree)
 _ANY_CLEAN = (0, 1, 2)  # a controlled refusal is fine; a traceback is not
+
+
+def _experience_hook_post(repo: Path) -> str:
+    """Return a bounded successful Claude post-hook payload for a foreign checkout."""
+    return json.dumps(
+        {
+            "session_id": "wheel-smoke",
+            "cwd": str(repo),
+            "tool_name": "Bash",
+            "tool_input": {"command": "gh api --version"},
+            "tool_use_id": "wheel-smoke-command",
+        }
+    )
+
 
 SCENARIOS: dict[str, Scenario] = {
     "backfill_taxonomy": Scenario(prepare=_seed_feature),
@@ -510,11 +527,23 @@ SCENARIOS: dict[str, Scenario] = {
     "check_task_state": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),
     "id_ledger": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),
     "migrate_index": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),
+    "experience_cli": Scenario(
+        prepare=_seed_feature,
+        placeholders={"<task-file>": "sdd/tasks/active/TASK-001-demo-task.md"},
+        expect_silent=True,
+        # the assets mention `parrot sdd experience record` as prose (its flags are authored per lesson), so it
+        # is exercised as `--help`: the verb is still dispatched and loaded.
+        prose=("record",),
+    ),
+    "experience_hook": Scenario(prepare=_seed_feature, stdin=_experience_hook_post),
     # FEAT-891: the procedure graph; `check` may refuse cleanly, a traceback is never accepted.
     "procedure": Scenario(
         prepare=_seed_feature,
         expect_exit=_ANY_CLEAN,
-        placeholders={"<task.md>": "sdd/tasks/active/TASK-001-demo-task.md"},
+        placeholders={
+            "<task.md>": "sdd/tasks/active/TASK-001-demo-task.md",
+            "<task-file>": "sdd/tasks/active/TASK-001-demo-task.md",
+        },
     ),
 }
 
@@ -664,6 +693,15 @@ def _install_all_hosts(repo: Path, env: dict[str, str]) -> None:
     _commit_push(repo, "sdd: install")
 
 
+def test_non_helper_nouns_are_the_commands_without_a_verbs_row() -> None:
+    """The skipped nouns cover the installer verbs and every re-mounted group, lazy ones included (issue:1cd256d1b85c).
+
+    No wheel is built: this reads the `parrot sdd` command registry only.
+    """
+    assert {"install", "uninstall", "status", "ledger", "launch", "experts"} <= NON_HELPER_NOUNS
+    assert NON_HELPER_NOUNS.isdisjoint(VERBS)
+
+
 def test_install_then_every_documented_helper_invocation(
     managed_home: Path, tools_dir: Path, foreign_repo: tuple[Path, Path], tmp_path: Path
 ) -> None:
@@ -713,6 +751,8 @@ def test_install_then_every_documented_helper_invocation(
             problems.append("traceback on stderr")
         if scenario.expect_stdout and argv != ["--help"] and scenario.expect_stdout not in result.stdout:
             problems.append(f"stdout lacks {scenario.expect_stdout!r}")
+        if scenario.expect_silent and argv != ["--help"] and result.stdout:
+            problems.append(f"stdout is not silent: {result.stdout[-400:]}")
         if problems:
             failures.append(
                 f"{name} {documented!r} -> {argv}: {'; '.join(problems)}\n  stdout: {result.stdout[-400:]}\n"

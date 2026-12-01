@@ -280,6 +280,18 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "state": ("check_task_state", (), "Read-only backstop for stalled task files."),
         "review": ("review_checkpoint", (), "Review: prepare | validate | record."),
     },
+    "experience": {
+        "init": ("experience_cli", ("init",), "Initialize the experience plane."),
+        "brief": ("experience_cli", ("brief",), "Show known pitfalls."),
+        "record": ("experience_cli", ("record",), "Record a candidate lesson."),
+        "list": ("experience_cli", ("list",), "List experience lessons."),
+        "show": ("experience_cli", ("show",), "Show one lesson."),
+        "retire": ("experience_cli", ("retire",), "Retire one lesson."),
+        "sync": ("experience_cli", ("sync",), "Sync global experience events."),
+        "export": ("experience_cli", ("export",), "Export shared lesson definitions."),
+        "rebuild": ("experience_cli", ("rebuild",), "Rebuild experience indexes."),
+        "hook": ("experience_hook", (), "Handle a host hook event."),
+    },
     "ids": {
         "reserve": ("reserve_ids", (), "Reserve TASK/FEAT ids on the git-native ledger."),
         "check": ("check_id_collisions", (), "Scan for TASK/FEAT id collisions."),
@@ -403,9 +415,11 @@ from parrot.sdd.launch_cli import launch as _launch  # noqa: E402  light: click 
 
 sdd.add_command(_launch)
 
-from parrot.sdd.experts_cli import experts as _experts  # noqa: E402
-
-sdd.add_command(_experts)
+# Lazy: parrot.sdd.experts_cli pulls in parrot.experts -> parrot.bots -> navconfig, whose bootstrap raises in a
+# repository without an env/ directory. Every other `parrot sdd` command must stay import-light.
+sdd.add_command(
+    _LazyProxyGroup("experts", "parrot.sdd.experts_cli:experts", help="Expert delegation helpers."),
+)
 
 for _noun, _verbs in VERBS.items():
     _group = sdd.group(name=_noun, help=f"SDD {_noun} helpers.")(lambda: None)

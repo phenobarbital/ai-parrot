@@ -63,6 +63,7 @@ from ..bots.prompts.domain_layers import (
 )
 from parrot_tools.whatif import WhatIfTool, WHATIF_SYSTEM_PROMPT
 from parrot_tools.prophetforecast import ProphetForecastTool
+from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_scope
 
 # FEAT-197: InfographicRenderResult is imported lazily inside the method
 # to avoid circular imports at module load time.
@@ -1476,6 +1477,110 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             _set(container, field, judged[text])
         return response
 
+    async def _finalize_answered_turn(
+        self,
+        response: AIMessage,
+        data_response: Optional[PandasAgentResponse],
+        *,
+        question: str,
+        user_id: Optional[str],
+        session_id: Optional[str],
+        turn_id: str,
+        use_history: bool,
+        compaction_result: Any,
+        rendered_history: Any,
+        system_prompt: Any,
+        memory_scope: Any,
+    ) -> AIMessage:
+        """Guard, remember, persist and complete one answered ``ask()`` turn (FEAT-893, FEAT-886, issue:8c0bd89928bc).
+
+        The single finalization of ``PandasAgent.ask``: the formatter path and every early return (infographic,
+        interactive artifact, inline A2UI emit) call it, so no answered turn skips AnswerMemory, conversation memory,
+        the turn bus or agent-memory completion. The answer gets ONE OUTPUT verdict (``_guard_answer``); the stored
+        text is that judged ``response.response`` (the explanation or A2UI placeholder, never an HTML ``output``), so
+        the OUTPUT guardrails do not run a second time on it. A failed save does not fail the request: it is logged at
+        ERROR with ids only, as before FEAT-886.
+
+        Args:
+            response: The message ``ask()`` is about to return.
+            data_response: The LLM's structured ``PandasAgentResponse`` for this turn, if any.
+            question: The user question of this turn.
+            user_id: Transport user id.
+            session_id: Conversation session id.
+            turn_id: The turn id ``ask()`` assigned (used when the response carries none).
+            use_history: Whether conversation memory is in use for this call.
+            compaction_result: The history compaction result of this call, or ``None``.
+            rendered_history: The rendered history sent to the model (for the compaction commit estimate).
+            system_prompt: The system prompt sent to the model (for the compaction commit estimate).
+            memory_scope: The agent-memory request scope of this call.
+
+        Returns:
+            The guarded ``response`` (the same instance, mutated in place).
+        """
+        response = await self._guard_answer(response, data_response)
+        answer_text = getattr(response, "response", None) or response.content
+
+        await self.answer_memory.store_interaction(
+            response.turn_id,
+            question,
+            answer_text,
+        )
+
+        # Persist the turn into conversation_memory so subsequent questions in the same session see prior context:
+        # PandasAgent reads from conversation_memory, while ChatStorage writes to a separate Redis namespace.
+        # The post-processed `answer_text` stays authoritative over `response.to_text` (which would dump a whole
+        # DataFrame for an empty answer).
+        _commit = None
+        if compaction_result is not None:
+            _commit = self.build_compaction_commit(
+                compaction_result,
+                self.estimate_prompt_tokens(rendered_history, system_prompt, question),
+            )
+        try:
+            _stored_text = await self._stored_turn_text(
+                response,
+                str(answer_text) if answer_text else None,
+            )
+            await self._persist_finalized_turn(
+                response,
+                question=question,
+                user_id=user_id,
+                session_id=session_id,
+                turn_id=response.turn_id or turn_id,
+                use_history=use_history,
+                compaction=_commit,
+                assistant_text=_stored_text or "",
+            )
+            await self._complete_agent_memory(
+                scope=memory_scope,
+                question=question,
+                response_text=_stored_text,
+            )
+        except Exception as _save_exc:  # noqa: BLE001 - the answer is returned regardless
+            self.logger.error(
+                "persisting turn_id=%s failed (%s); the answer is still returned",
+                response.turn_id or turn_id,
+                type(_save_exc).__name__,
+            )
+
+        # Post-response: episodic / mixin-provided hook
+        _post_q, _post_resp = question, response
+        _post_uid, _post_sid = user_id, session_id
+
+        async def _fire_post_ask() -> None:
+            try:
+                await self._on_post_ask(
+                    _post_q,
+                    _post_resp,
+                    user_id=_post_uid,
+                    session_id=_post_sid,
+                )
+            except Exception as _post_exc:
+                self.logger.debug("_on_post_ask hook failed: %s", _post_exc)
+
+        asyncio.create_task(_fire_post_ask())
+        return response
+
     @with_call_identity
     async def ask(
         self,
@@ -1540,12 +1645,19 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         _memory_scope_token = bind_memory_scope(_memory_scope)
         _memory_exposure_token = bind_memory_exposure(None)
         _memory_context_exposure_token = None
+        _tenant_token = None
+        _skill_scope = enter_active_skill_scope()
 
         # Use default temperature of 0 if not specified
         if "temperature" not in kwargs:
             kwargs["temperature"] = 0.0
 
         try:
+            # Bound inside the try: an invalid tenant id raises, and the
+            # request ContextVars above must still be reset by ``finally``.
+            _enter = getattr(self, "_enter_skill_tenant", None)
+            if _enter is not None:
+                _tenant_token = _enter(kwargs.get("tenant"), ctx)
             a2ui_component = kwargs.pop("a2ui_component", None)
 
             # Get conversation history (no vector search for PandasAgent)
@@ -1601,6 +1713,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         ctx.output_mode = _resolved_mode
 
             component_hint = get_component_hint(ctx) or a2ui_component
+            # After output-mode routing: its internal LLM call must not take the /trigger skill.
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
 
             # Apply agent-level default (e.g. output_mode=TEXT in constructor)
             # when neither the caller nor the router resolved a specific mode.
@@ -1660,42 +1774,54 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 vector_context=vector_context,
                 metadata=vector_metadata,
                 user_context=user_context,
+                memory_context=_routed_skill_context or None,
                 tools_enabled=use_tools,
                 **kwargs,
             )
             # Handle output mode in system prompt
             if output_mode != OutputMode.DEFAULT:
                 _mode = output_mode if isinstance(output_mode, str) else getattr(output_mode, "value", "default")
-                system_prompt += OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
+                system_prompt = self._with_prompt_addition(
+                    system_prompt, OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
+                )
                 # Get the Output Mode Prompt
                 # For TABLE output, do NOT append GridJS system prompt (it conflicts with structured output).
                 if output_mode != OutputMode.TABLE:
                     if system_prompt_addon := self.formatter.get_system_prompt(output_mode):
-                        system_prompt += system_prompt_addon
+                        system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addon)
 
                 if output_mode == OutputMode.A2UI and component_hint:
-                    system_prompt += build_component_prompt(component_hint)
+                    system_prompt = self._with_prompt_addition(system_prompt, build_component_prompt(component_hint))
 
                 if output_mode == OutputMode.MSTEAMS:
-                    system_prompt += (
-                        "\nIMPORTANT: For MS Teams output:\n"
-                        "1. Do NOT include markdown tables in your textual explanation.\n"
-                        "2. Provide only a clear textual summary and analysis.\n"
-                        "3. The data table will be displayed separately."
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nIMPORTANT: For MS Teams output:\n"
+                            "1. Do NOT include markdown tables in your textual explanation.\n"
+                            "2. Provide only a clear textual summary and analysis.\n"
+                            "3. The data table will be displayed separately."
+                        ),
                     )
                 elif output_mode == OutputMode.TEXT:
-                    system_prompt += (
-                        "\nPLAIN TEXT RULES:\n"
-                        "- Do NOT use markdown tables (| col | col |), headers (#), "
-                        "bold (**text**), or any markdown formatting.\n"
-                        "- Present tabular facts as 'Label: value' lines, one per line.\n"
-                        "- Use short sentences and paragraphs.\n"
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nPLAIN TEXT RULES:\n"
+                            "- Do NOT use markdown tables (| col | col |), headers (#), "
+                            "bold (**text**), or any markdown formatting.\n"
+                            "- Present tabular facts as 'Label: value' lines, one per line.\n"
+                            "- Use short sentences and paragraphs.\n"
+                        ),
                     )
                 else:
-                    system_prompt += (
-                        "\nMARKDOWN FORMATTING RULES:\n"
-                        "- If you include a markdown table in your response, you MUST precede it with TWO blank lines (\\n\\n).\n"
-                        "- Do not attach tables directly to the previous paragraph.\n"
+                    system_prompt = self._with_prompt_addition(
+                        system_prompt,
+                        (
+                            "\nMARKDOWN FORMATTING RULES:\n"
+                            "- If you include a markdown table in your response, you MUST precede it with TWO blank lines (\\n\\n).\n"
+                            "- Do not attach tables directly to the previous paragraph.\n"
+                        ),
                     )
 
             # Configure LLM if needed
@@ -1712,7 +1838,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # any concurrent ask() on the same client.
             async with self._llm as client:
                 llm_kwargs = {
-                    "prompt": question,
+                    "prompt": _skill_question,
                     "system_prompt": system_prompt,
                     "model": kwargs.get("model", self._llm_model),
                     "temperature": kwargs.get("temperature", 0.0),
@@ -1788,7 +1914,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     if isinstance(output_type, type) and issubclass(output_type, BaseModel):
                         addendum = self._build_fast_path_json_addendum(output_type)
                         if addendum:
-                            llm_kwargs["system_prompt"] += addendum
+                            llm_kwargs["system_prompt"] = self._with_prompt_addition(
+                                llm_kwargs["system_prompt"], addendum
+                            )
 
                 # Call the LLM
                 response: AIMessage = await client.ask(**llm_kwargs)
@@ -1809,6 +1937,23 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 data_response: Optional[PandasAgentResponse] = (
                     response.output if isinstance(response.output, PandasAgentResponse) else None
                 )
+
+                async def _finalize(answered: AIMessage) -> AIMessage:
+                    # issue:8c0bd89928bc — every return below (the formatter path AND the five early returns) goes
+                    # through the same guard → AnswerMemory → persist → completion step, so no answered turn is lost.
+                    return await self._finalize_answered_turn(
+                        answered,
+                        data_response,
+                        question=question,
+                        user_id=user_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        use_history=bool(use_conversation_history and memory),
+                        compaction_result=compaction_result,
+                        rendered_history=rendered_history,
+                        system_prompt=system_prompt,
+                        memory_scope=_memory_scope,
+                    )
 
                 # FEAT-221: in STRUCTURED_MAP mode the agent calls the spatial_filter
                 # tool which returns a SpatialResult. Route the SpatialResult to
@@ -2163,7 +2308,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                                 "InfographicRenderResult detected (A2UI) — bypassing formatter: " "artifact_id=%s",
                                 infographic_envelope.artifact_id,
                             )
-                            return await self._guard_answer(response, data_response)
+                            return await _finalize(response)
                         self.logger.warning(
                             "InfographicRenderResult requested output_mode=A2UI but no "
                             "A2UI envelope was produced; falling back to the HTML lane. "
@@ -2186,7 +2331,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         infographic_envelope.enhanced,
                         len(explanation or ""),
                     )
-                    return await self._guard_answer(response, data_response)  # skip formatter + reformat
+                    return await _finalize(response)  # skip formatter + reformat
 
                 # Interactive artifact: same early-return pattern, no data_variables.
                 interactive_envelope = self._extract_last_interactive_result(response.tool_calls)
@@ -2199,7 +2344,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                             "InteractiveRenderResult detected (A2UI) — bypassing formatter: " "artifact_id=%s",
                             interactive_envelope.artifact_id,
                         )
-                        return await self._guard_answer(response, data_response)
+                        return await _finalize(response)
                     explanation = self._finalize_interactive_response(
                         response,
                         interactive_envelope,
@@ -2211,7 +2356,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         interactive_envelope.enhanced,
                         len(explanation or ""),
                     )
-                    return await self._guard_answer(response, data_response)  # skip formatter + reformat
+                    return await _finalize(response)  # skip formatter + reformat
 
                 if (
                     output_mode == OutputMode.A2UI
@@ -2226,7 +2371,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     if outcome.status == "degraded":
                         self.logger.info("Inline A2UI emit degraded (%s): %s", component_hint, outcome.reason)
                     else:
-                        return await self._guard_answer(response, data_response)
+                        return await _finalize(response)
 
                 # A2UI was requested but nothing rendered a surface this turn
                 # (toolkit not registered, or the LLM answered in prose). There
@@ -2369,84 +2514,17 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         if response.content == getattr(response, "response", None) or not response.content:
                             response.content = answer_text
 
-                # FEAT-893: the answer this turn returns, remembers and persists carries ONE OUTPUT verdict.
-                # After the repair above, `response.response` is the str answer whenever there is one.
-                response = await self._guard_answer(response, data_response)
-                answer_text = getattr(response, "response", None) or response.content
-
-                await self.answer_memory.store_interaction(
-                    response.turn_id,
-                    question,
-                    answer_text,
-                )
-
-                # Persist the turn into conversation_memory so subsequent
-                # questions in the same session see prior context. Without
-                # this, render_history() always sees an empty history because
-                # PandasAgent reads from conversation_memory but ChatStorage
-                # writes to a separate Redis namespace.
-                # The post-processed `answer_text` stays authoritative over `response.to_text` (which would dump
-                # a whole DataFrame for an empty answer). The answer is already computed: a failed save does not
-                # fail the request, as before FEAT-886, but it is logged at ERROR (ids only), never hidden at
-                # debug. The persisted text is the one `_guard_answer` already judged (FEAT-893), so the OUTPUT
-                # guardrails do not run a second time on it.
-                _commit = None
-                if compaction_result is not None:
-                    _commit = self.build_compaction_commit(
-                        compaction_result,
-                        self.estimate_prompt_tokens(rendered_history, system_prompt, question),
-                    )
-                try:
-                    _stored_text = await self._stored_turn_text(
-                        response,
-                        str(answer_text) if answer_text else None,
-                    )
-                    await self._persist_finalized_turn(
-                        response,
-                        question=question,
-                        user_id=user_id,
-                        session_id=session_id,
-                        turn_id=response.turn_id or turn_id,
-                        use_history=bool(use_conversation_history and memory),
-                        compaction=_commit,
-                        assistant_text=_stored_text or "",
-                    )
-                    await self._complete_agent_memory(
-                        scope=_memory_scope,
-                        question=question,
-                        response_text=_stored_text,
-                    )
-                except Exception as _save_exc:  # noqa: BLE001 - the answer is returned regardless
-                    self.logger.error(
-                        "persisting turn_id=%s failed (%s); the answer is still returned",
-                        response.turn_id or turn_id,
-                        type(_save_exc).__name__,
-                    )
-
-                # Post-response: episodic / mixin-provided hook
-                _post_q, _post_resp = question, response
-                _post_uid, _post_sid = user_id, session_id
-
-                async def _fire_post_ask() -> None:
-                    try:
-                        await self._on_post_ask(
-                            _post_q,
-                            _post_resp,
-                            user_id=_post_uid,
-                            session_id=_post_sid,
-                        )
-                    except Exception as _post_exc:
-                        self.logger.debug("_on_post_ask hook failed: %s", _post_exc)
-
-                asyncio.create_task(_fire_post_ask())
-
-                return response
+                return await _finalize(response)
 
         except Exception as e:
             self.logger.error(f"Error in PandasAgent.ask(): {e}")
             # Return error response
             raise
         finally:
+            _exit = getattr(self, "_exit_skill_tenant", None)
+            if _exit is not None and _tenant_token is not None:
+                _exit(_tenant_token)
+            exit_active_skill_scope(_skill_scope)
             if _memory_context_exposure_token is not None:
                 # PandasAgent never binds a tool-event capture, so nothing else would release the exposure committed
                 # by _prepare_agent_memory; discard it so the manager registry does not grow per invocation.

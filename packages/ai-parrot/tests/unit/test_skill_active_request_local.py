@@ -13,6 +13,7 @@ from parrot.bots.prompts.layers import PromptLayer, RenderPhase
 from parrot.skills.file_registry import SkillFileRegistry
 from parrot.skills.middleware import create_skill_trigger_middleware
 from parrot.skills.models import SkillDefinition
+from parrot.skills.prompt import build_active_skill_layer
 from parrot.skills.tenancy import current_active_skill, set_active_skill
 
 
@@ -106,6 +107,20 @@ async def test_skills_listing_uses_view(tmp_path: Path) -> None:
     assert "base description" not in listing
 
 
+def test_layer_cacheable_flag() -> None:
+    """Eligibility is opt-in without changing position or request phase."""
+    default = build_active_skill_layer()
+    enabled = build_active_skill_layer(cacheable=True)
+
+    assert default.cacheable is False
+    assert enabled.cacheable is True
+    assert enabled.priority == 90
+    assert enabled.phase is RenderPhase.REQUEST
+    assert enabled.condition is not None
+    assert enabled.condition({"active_skill_body": "body"}) is True
+    assert enabled.condition({"active_skill_body": ""}) is False
+
+
 @pytest.mark.asyncio
 async def test_create_system_prompt_no_builder_mutation() -> None:
     """The permanent active layer is installed once and retained between calls."""
@@ -120,6 +135,64 @@ async def test_create_system_prompt_no_builder_mutation() -> None:
     assert first_names == initial_names + ["skill_active"]
     assert second_names == first_names
     assert second_names.count("skill_active") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cacheable", [False, True])
+async def test_active_skill_layer_uses_agent_cache_opt_in(cacheable: bool) -> None:
+    """The active skill layer follows the agent's opt-in cache setting."""
+    bot = make_prompt_bot()
+    bot._prompt_caching = True
+    bot.skill_trigger_cacheable = cacheable
+    skill = make_skill(Path("/tmp"), "summary", "/summary", "Use concise bullets.")
+    set_active_skill(skill)
+
+    prompt = await bot.create_system_prompt()
+
+    assert isinstance(prompt, list)
+    assert prompt[-1].text == "Use concise bullets."
+    assert prompt[-1].cacheable is cacheable
+    assert bot._prompt_builder.get("skill_active").cacheable is cacheable
+
+
+@pytest.mark.asyncio
+async def test_active_skill_layer_missing_agent_attribute_defaults_to_uncacheable() -> None:
+    """Bots without the mixin's opt-in attribute remain compatible."""
+    bot = make_prompt_bot()
+    bot._prompt_caching = True
+    skill = make_skill(Path("/tmp"), "summary", "/summary", "Use concise bullets.")
+    set_active_skill(skill)
+
+    prompt = await bot.create_system_prompt()
+
+    assert isinstance(prompt, list)
+    assert prompt[-1].cacheable is False
+
+
+@pytest.mark.asyncio
+async def test_active_skill_layer_is_string_when_prompt_caching_disabled() -> None:
+    """The cache opt-in does not change the non-caching prompt return type."""
+    bot = make_prompt_bot()
+    bot.skill_trigger_cacheable = True
+    skill = make_skill(Path("/tmp"), "summary", "/summary", "Use concise bullets.")
+    set_active_skill(skill)
+
+    prompt = await bot.create_system_prompt()
+
+    assert isinstance(prompt, str)
+    assert prompt.endswith("Use concise bullets.")
+
+
+@pytest.mark.asyncio
+async def test_empty_active_skill_body_is_omitted() -> None:
+    """An empty active body does not create a rendered skill segment."""
+    bot = make_prompt_bot()
+    bot._prompt_caching = True
+    bot.skill_trigger_cacheable = True
+
+    prompt = await bot.create_system_prompt(active_skill_body="")
+
+    assert [segment.text for segment in prompt] == ["base"]
 
 
 @pytest.mark.asyncio

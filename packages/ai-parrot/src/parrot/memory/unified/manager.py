@@ -26,17 +26,13 @@ from parrot.memory.episodic.visibility import recall_scopes, visible_to_scope
 from parrot.memory.unified.models import MemoryCandidate
 from parrot.memory.user.extraction import extract_user_knowledge
 from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand, UserMemoryReceipt
-from parrot.memory.user.store import UserMemoryStore
+from parrot.memory.user.store import _MAX_QUERY_CHARS, UserMemoryStore
 
 from .context import ContextAssembler
 from .models import MemoryConfig, MemoryContext
 from .routing import CrossDomainRouter
 
 logger = logging.getLogger(__name__)
-
-# Source of an episode that a request may see but that was recorded under another namespace. It is
-# delivered as context and never enters the review manifest, whose identity is the exact namespace.
-_CONTEXT_ONLY_EPISODIC_SOURCE = "episodic_context"
 
 
 @runtime_checkable
@@ -246,11 +242,12 @@ class UnifiedMemoryManager:
         """
         if self.episodic is None or context.packed_digest is None:
             return context
-        refs = tuple(
-            memory_ref
+        refs_by_key = {
+            memory_ref.canonical_key: memory_ref
             for delivered_ref in context.delivered_refs
-            if (memory_ref := self._delivered_memory_ref(delivered_ref, scope)) is not None
-        )
+            if (memory_ref := self._delivered_memory_ref(delivered_ref, scope, context.memory_refs)) is not None
+        }
+        refs = tuple(refs_by_key.values())
         if not refs:
             return context
 
@@ -374,7 +371,7 @@ class UnifiedMemoryManager:
             receipts = await self.episodic.review(
                 [ref.memory_id for ref in citation.refs],
                 signal,
-                namespace=citation.refs[0].namespace,
+                namespace=self._namespace_for_scope(event.scope),
                 exposure_id=exposure_id,
             )
         except ValueError:
@@ -403,8 +400,10 @@ class UnifiedMemoryManager:
         )
 
     @staticmethod
-    def _delivered_memory_ref(delivered_ref: str, scope: MemoryRequestScope) -> MemoryRef | None:
-        """Parse one assembler reference into a scoped episodic version."""
+    def _delivered_memory_ref(
+        delivered_ref: str, scope: MemoryRequestScope, memory_refs: tuple[MemoryRef, ...]
+    ) -> MemoryRef | None:
+        """Look up the original visible episode ref for a final delivered token."""
         try:
             source, identity_and_version = delivered_ref.split(":", 1)
             memory_id, content_version = identity_and_version.rsplit(":", 1)
@@ -412,21 +411,14 @@ class UnifiedMemoryManager:
             return None
         if source != "episodic" or not memory_id or not content_version:
             return None
-        namespace = MemoryNamespace(
-            tenant_id=scope.tenant_id,
-            agent_id=scope.agent_id,
-            user_id=scope.user_id,
-            session_id=scope.session_id,
-            room_id=scope.room_id,
-            crew_id=scope.crew_id,
-            model_id=scope.model_id,
-        )
-        return MemoryRef(
-            namespace=namespace,
-            kind="episode",
-            memory_id=memory_id,
-            content_version=content_version,
-        )
+        matches = [
+            ref
+            for ref in memory_refs
+            if ref.kind == "episode" and ref.memory_id == memory_id and ref.content_version == content_version
+        ]
+        if len(matches) != 1 or not visible_to_scope(matches[0].namespace, scope):
+            return None
+        return matches[0]
 
     async def record_interaction(
         self,
@@ -610,19 +602,18 @@ class UnifiedMemoryManager:
         :meth:`_recall_scopes`). Each scope is filtered by the backend before its own top-k, and every
         returned episode is checked again here, so a backend that ignores a filter cannot widen it.
 
-        Review identity stays the exact request namespace: only an episode recorded under it is
-        tagged ``episodic`` and can enter the review manifest. Any other visible episode is delivered
-        as context only.
+        Every visible episode retains its recorded namespace in a typed reference. Only references
+        whose complete candidate content is ultimately delivered can enter the review manifest.
         """
         if not self.config.enable_episodic or self.episodic is None:
             return []
-        top_k = self.config.episodic_max_warnings
-        groups = await asyncio.gather(
+        warning_top_k = self.config.episodic_max_warnings
+        warning_groups = await asyncio.gather(
             *(
                 self.episodic.recall_similar(
                     query=query,
                     namespace=namespace,
-                    top_k=top_k,
+                    top_k=warning_top_k,
                     include_failures_only=True,
                     null_dimensions=null_dimensions,
                 )
@@ -630,8 +621,8 @@ class UnifiedMemoryManager:
             ),
             return_exceptions=True,
         )
-        visible: dict[str, Any] = {}
-        for group in groups:
+        visible_warnings: dict[str, Any] = {}
+        for group in warning_groups:
             if isinstance(group, BaseException):
                 if not isinstance(group, Exception):
                     raise group
@@ -639,16 +630,17 @@ class UnifiedMemoryManager:
                 continue
             for episode in group:
                 if self._visible_to_scope(episode, scope):
-                    visible.setdefault(episode.episode_id, episode)
+                    visible_warnings.setdefault(episode.episode_id, episode)
 
         def _score(episode: Any) -> float:
             return episode.ranking_score if episode.ranking_score is not None else episode.score
 
-        episodes = sorted(visible.values(), key=lambda episode: (-_score(episode), episode.episode_id))[:top_k]
-        exact_namespace = self._namespace_for_scope(scope)
+        warning_episodes = sorted(
+            visible_warnings.values(), key=lambda episode: (-_score(episode), episode.episode_id)
+        )[:warning_top_k]
 
         candidates: list[MemoryCandidate] = []
-        for episode in episodes:
+        for episode in warning_episodes:
             text = episode.searchable_text()
             if not text:
                 continue
@@ -658,8 +650,14 @@ class UnifiedMemoryManager:
                     scope=scope,
                     memory_id=episode.episode_id,
                     content_version="v1",
-                    source=(
-                        "episodic" if self._recorded_under(episode, exact_namespace) else _CONTEXT_ONLY_EPISODIC_SOURCE
+                    source="episodic",
+                    memory_ref=MemoryRef(
+                        namespace=MemoryNamespace(
+                            **{field: getattr(episode, field) for field in MemoryNamespace.model_fields}
+                        ),
+                        kind="episode",
+                        memory_id=episode.episode_id,
+                        content_version="v1",
                     ),
                     text=text,
                     relevance=min(max(score, 0.0), 1.0),
@@ -667,6 +665,73 @@ class UnifiedMemoryManager:
                     ranking_score=score,
                     candidate_type="episodic",
                     importance=episode.importance,
+                )
+            )
+
+        recall_top_k = self.config.episodic_max_recall
+        if recall_top_k == 0:
+            return candidates
+
+        recall_groups = await asyncio.gather(
+            *(
+                self.episodic.recall_interactions(
+                    query=query,
+                    namespace=namespace,
+                    top_k=recall_top_k,
+                    exclude_session_id=scope.session_id,
+                    null_dimensions=null_dimensions,
+                )
+                for namespace, null_dimensions in self._recall_scopes(scope)
+            ),
+            return_exceptions=True,
+        )
+        warning_ids = {episode.episode_id for episode in warning_episodes}
+        visible_recall: dict[str, Any] = {}
+        for group in recall_groups:
+            if isinstance(group, BaseException):
+                if not isinstance(group, Exception):
+                    raise group
+                self.logger.warning("Episodic interaction recall failed: %s", type(group).__name__)
+                continue
+            for episode in group:
+                if (
+                    episode.is_failure
+                    or (scope.session_id is not None and episode.session_id == scope.session_id)
+                    or episode.episode_id in warning_ids
+                    or not self._visible_to_scope(episode, scope)
+                ):
+                    continue
+                visible_recall.setdefault(episode.episode_id, episode)
+
+        recall_episodes = sorted(visible_recall.values(), key=lambda episode: (-_score(episode), episode.episode_id))[
+            :recall_top_k
+        ]
+        for episode in recall_episodes:
+            text = episode.searchable_text()
+            if not text:
+                continue
+            score = _score(episode)
+            candidates.append(
+                MemoryCandidate(
+                    scope=scope,
+                    memory_id=episode.episode_id,
+                    content_version="v1",
+                    source="episodic",
+                    memory_ref=MemoryRef(
+                        namespace=MemoryNamespace(
+                            **{field: getattr(episode, field) for field in MemoryNamespace.model_fields}
+                        ),
+                        kind="episode",
+                        memory_id=episode.episode_id,
+                        content_version="v1",
+                    ),
+                    text=text,
+                    relevance=min(max(score, 0.0), 1.0),
+                    similarity=min(max(episode.score, 0.0), 1.0),
+                    ranking_score=score,
+                    candidate_type="episodic",
+                    importance=episode.importance,
+                    lane="recall",
                 )
             )
         return candidates
@@ -695,11 +760,18 @@ class UnifiedMemoryManager:
         if not self.config.enable_user_memory or self.user_memory_store is None or scope.user_id is None:
             return []
         try:
-            knowledge = await self.user_memory_store.recall(query, scope=scope)
+            knowledge = await self.user_memory_store.profile(
+                scope=scope,
+                query=query[:_MAX_QUERY_CHARS],
+                limit=self.config.user_max_records,
+            )
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("User knowledge retrieval failed: %s", type(exc).__name__)
             return []
-        return [self._user_candidate(item, scope) for item in knowledge]
+        return [
+            self._user_candidate(item, scope, relevance=1.0 - index / len(knowledge))
+            for index, item in enumerate(knowledge)
+        ]
 
     async def _get_brain_candidates(self, query: str, scope: MemoryRequestScope) -> list[MemoryCandidate]:
         """Retrieve tenant-bound plain-text brain context without a page reference."""
@@ -865,8 +937,8 @@ class UnifiedMemoryManager:
         return "ignored"
 
     @staticmethod
-    def _user_candidate(knowledge: UserKnowledge, scope: MemoryRequestScope) -> MemoryCandidate:
-        """Translate a durable user fact into a contextual candidate."""
+    def _user_candidate(knowledge: UserKnowledge, scope: MemoryRequestScope, relevance: float) -> MemoryCandidate:
+        """Translate one ranked profile record without experiential dynamics."""
         value = json.dumps(knowledge.value, ensure_ascii=False, sort_keys=True)
         return MemoryCandidate(
             scope=scope,
@@ -874,7 +946,7 @@ class UnifiedMemoryManager:
             content_version=str(knowledge.revision),
             source="user_memory",
             text=f"{knowledge.kind}: {value}",
-            relevance=1.0,
+            relevance=relevance,
             candidate_type="user",
         )
 

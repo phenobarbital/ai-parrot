@@ -15,6 +15,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
+from parrot.memory.lexical import query_terms
 from parrot.memory.dynamics.grade import select_grade
 from parrot.memory.dynamics.models import (
     MemoryCitation,
@@ -39,6 +40,7 @@ from .models import (
 from .recall import HybridBM25Strategy, RecallStrategy, episode_state_ref, rank_episodes
 from .reflection import ReflectionEngine
 from .scoring import ImportanceScorer
+from .visibility import recall_scopes, visible_to_scope
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +335,19 @@ class EpisodicMemoryStore:
         if isinstance(self._recall_strategy, HybridBM25Strategy):
             self._recall_strategy.invalidate(namespace.build_filter())
 
+    @property
+    def backend(self) -> AbstractEpisodeBackend:
+        """The storage backend this store coordinates (read-only)."""
+        return self._backend
+
+    async def invalidate_scope_cache(self, namespace: MemoryNamespace) -> None:
+        """Invalidate derived recall state (hybrid index, cache) for ``namespace`` after a committed mutation.
+
+        Args:
+            namespace: The scope whose derived recall state changed.
+        """
+        await self._invalidate_scope_cache(namespace)
+
     async def _invalidate_scope_cache(self, namespace: MemoryNamespace) -> None:
         """Invalidate derived recall state after a committed review mutation."""
         self._invalidate_recall_index(namespace)
@@ -362,9 +377,11 @@ class EpisodicMemoryStore:
         score_threshold: float,
         include_failures_only: bool,
         null_dimensions: tuple[str, ...] = (),
+        interaction_mode: bool = False,
+        exclude_session_id: str | None = None,
     ) -> list[EpisodeSearchResult]:
-        """Provide bounded local recall when no embedding provider is configured."""
-        terms = tuple(term for term in query.casefold().split() if term)
+        """Page lexical matches with interaction-only exclusions applied before the result limit."""
+        terms = query_terms(query)
         if not terms or top_k == 0:
             return []
         namespace_filter = namespace.build_filter(null_dimensions=null_dimensions)
@@ -372,8 +389,18 @@ class EpisodicMemoryStore:
         if not callable(get_recent_matching):
             count = await self._backend.count(namespace_filter)
             episodes = await self._backend.get_recent(namespace_filter, limit=count)
+            if interaction_mode:
+                episodes = [
+                    episode
+                    for episode in _exclude_retracted(episodes)
+                    if not episode.is_failure
+                    and (exclude_session_id is None or episode.session_id != exclude_session_id)
+                ]
             return self._lexical_matches(
-                episodes, terms, score_threshold=score_threshold, include_failures_only=include_failures_only
+                episodes,
+                terms,
+                score_threshold=score_threshold,
+                include_failures_only=include_failures_only and not interaction_mode,
             )[:top_k]
 
         # Matches are returned newest first, so paging can stop as soon as top_k are found.
@@ -383,12 +410,23 @@ class EpisodicMemoryStore:
             page = await get_recent_matching(
                 namespace_filter,
                 limit=_LEXICAL_PAGE_SIZE,
-                failures_only=include_failures_only,
+                failures_only=include_failures_only and not interaction_mode,
                 before_id=before_id,
             )
+            eligible_page = page
+            if interaction_mode:
+                eligible_page = [
+                    episode
+                    for episode in _exclude_retracted(page)
+                    if not episode.is_failure
+                    and (exclude_session_id is None or episode.session_id != exclude_session_id)
+                ]
             matches.extend(
                 self._lexical_matches(
-                    page, terms, score_threshold=score_threshold, include_failures_only=include_failures_only
+                    eligible_page,
+                    terms,
+                    score_threshold=score_threshold,
+                    include_failures_only=include_failures_only and not interaction_mode,
                 )
             )
             if len(page) < _LEXICAL_PAGE_SIZE:
@@ -462,7 +500,7 @@ class EpisodicMemoryStore:
         namespace: MemoryNamespace,
         exposure_id: str,
     ) -> MemoryCitation:
-        """Bind in-scope episode versions to one delivered runtime exposure.
+        """Bind visible episode versions, under their recording identities, to a runtime exposure.
 
         Citation is intentionally bookkeeping-only: it does not call the
         review backend and therefore cannot change earned dynamics state.
@@ -485,7 +523,7 @@ class EpisodicMemoryStore:
             raise ValueError("citation must contain between 1 and 64 memory references")
 
         episodes = await self._resolve_episodes(unique_ids, namespace=namespace)
-        refs = tuple(self._episode_ref(episodes[memory_id], namespace=namespace) for memory_id in unique_ids)
+        refs = tuple(self._episode_ref(episodes[memory_id]) for memory_id in unique_ids)
         citation = MemoryCitation(exposure_id=exposure_id, refs=refs)
 
         merge_citation = getattr(self._backend, "merge_citation", None)
@@ -581,7 +619,7 @@ class EpisodicMemoryStore:
         Args:
             memory_ids: Episode identifiers attributed to the verified outcome.
             signal: Trusted runtime or coder outcome evidence.
-            namespace: Trusted runtime namespace for the reviewed episodes.
+            namespace: Trusted requesting namespace, checked against the signal.
             exposure_id: Final-delivery exposure previously bound by :meth:`cite`.
 
         Returns:
@@ -600,13 +638,19 @@ class EpisodicMemoryStore:
         citation = await self.get_citation(exposure_id)
         if citation is None or citation.exposure_id != exposure_id:
             raise ValueError("review scope or delivered exposure is unavailable")
-        cited_refs = {ref.memory_id: ref for ref in citation.refs if ref.namespace == namespace}
+        cited_refs = {
+            ref.memory_id: ref
+            for ref in citation.refs
+            if ref.kind == "episode" and visible_to_scope(ref.namespace, namespace)
+        }
         if any(memory_id not in cited_refs for memory_id in unique_ids):
             raise ValueError("review scope or delivered exposure is unavailable")
         if not signal.can_review:
             return []
 
         episodes = await self._resolve_episodes(unique_ids, namespace=namespace)
+        if any(self._episode_ref(episodes[memory_id]) != cited_refs[memory_id] for memory_id in unique_ids):
+            raise ValueError("review scope or delivered exposure is unavailable")
         apply_review = getattr(self._backend, "apply_review", None)
         if not callable(apply_review):
             return [
@@ -616,6 +660,7 @@ class EpisodicMemoryStore:
 
         receipts: list[ReviewReceipt] = []
         state_changed = False
+        changed_namespaces: list[MemoryNamespace] = []
         for memory_id in unique_ids:
             ref = cited_refs[memory_id]
             episode = episodes[memory_id]
@@ -675,9 +720,14 @@ class EpisodicMemoryStore:
                 )
             if receipt.status == "applied":
                 state_changed = True
+                if ref.namespace not in changed_namespaces:
+                    changed_namespaces.append(ref.namespace)
             receipts.append(receipt)
         if state_changed:
-            await self._invalidate_scope_cache(namespace)
+            if namespace not in changed_namespaces:
+                changed_namespaces.append(namespace)
+            for changed_namespace in changed_namespaces:
+                await self._invalidate_scope_cache(changed_namespace)
         return receipts
 
     async def list_reviews(self, namespace: MemoryNamespace, *, limit: int | None = None) -> list[dict[str, Any]]:
@@ -750,26 +800,27 @@ class EpisodicMemoryStore:
         *,
         namespace: MemoryNamespace,
     ) -> dict[str, EpisodicMemory]:
-        """Resolve exact-scope episodes without distinguishing missing from cross-scope IDs."""
-        namespace_filter = namespace.build_filter()
+        """Resolve visible episodes without distinguishing missing from inaccessible IDs."""
         get_by_ids = getattr(self._backend, "get_by_ids", None)
-        if callable(get_by_ids):
-            episodes = await get_by_ids(memory_ids, namespace_filter)
-        else:
-            count = await self._backend.count(namespace_filter)
-            episodes = await self._backend.get_recent(namespace_filter=namespace_filter, limit=max(1, count))
-        resolved = {
-            episode.episode_id: episode
-            for episode in episodes
-            if episode.episode_id in memory_ids and self._episode_matches_namespace(episode, namespace)
-        }
+        resolved: dict[str, EpisodicMemory] = {}
+        for recall_namespace, null_dimensions in recall_scopes(namespace):
+            namespace_filter = recall_namespace.build_filter(null_dimensions=null_dimensions)
+            if callable(get_by_ids):
+                episodes = await get_by_ids(memory_ids, namespace_filter)
+            else:
+                count = await self._backend.count(namespace_filter)
+                episodes = await self._backend.get_recent(namespace_filter=namespace_filter, limit=max(1, count))
+            for episode in episodes:
+                if episode.episode_id in memory_ids and visible_to_scope(episode, namespace):
+                    resolved[episode.episode_id] = episode
         if any(memory_id not in resolved for memory_id in memory_ids):
             raise ValueError("one or more memory references are unavailable")
         return resolved
 
     @staticmethod
-    def _episode_ref(episode: EpisodicMemory, *, namespace: MemoryNamespace) -> MemoryRef:
+    def _episode_ref(episode: EpisodicMemory) -> MemoryRef:
         """Create the immutable write-once version reference for one episode."""
+        namespace = MemoryNamespace(**{field: getattr(episode, field) for field in MemoryNamespace.model_fields})
         return MemoryRef(namespace=namespace, kind="episode", memory_id=episode.episode_id, content_version="v1")
 
     @staticmethod
@@ -957,6 +1008,52 @@ class EpisodicMemoryStore:
         return episodes
 
     # ── Recall API ──
+
+    async def recall_interactions(
+        self,
+        query: str,
+        namespace: MemoryNamespace,
+        *,
+        top_k: int = 3,
+        score_threshold: float = 0.3,
+        exclude_session_id: str | None = None,
+        null_dimensions: tuple[str, ...] = (),
+    ) -> list[EpisodeSearchResult]:
+        """Recall nonfailure interactions lexically, independent of vector/index candidate limits.
+
+        Args:
+            query: Natural language query to search for.
+            namespace: Scoping dimensions for filtering.
+            top_k: Maximum results after interaction eligibility is applied.
+            score_threshold: Minimum lexical term-overlap score from zero to one.
+            exclude_session_id: Exact non-null session to reject, or ``None`` to reject no session.
+            null_dimensions: Unset namespace dimensions that must match only unset values.
+
+        Returns:
+            Eligible episodes ranked by the shared episodic dynamics policy.
+
+        Raises:
+            ValueError: If ``top_k`` is negative or ``score_threshold`` is outside zero to one.
+        """
+        if top_k < 0:
+            raise ValueError("top_k must be non-negative")
+        if not 0.0 <= score_threshold <= 1.0:
+            raise ValueError("score_threshold must be between 0 and 1")
+        if top_k == 0:
+            return []
+
+        results = await self._fallback_lexical_search(
+            query,
+            namespace,
+            top_k=top_k,
+            score_threshold=score_threshold,
+            include_failures_only=False,
+            null_dimensions=null_dimensions,
+            interaction_mode=True,
+            exclude_session_id=exclude_session_id,
+        )
+        ranked = rank_episodes(results, namespace=namespace, states=await self._resolve_dynamics_states(results))
+        return [result for result in ranked if isinstance(result, EpisodeSearchResult)][:top_k]
 
     async def recall_similar(
         self,

@@ -12,7 +12,7 @@ from typing import Any
 from parrot.memory.episodic.backends.sqlite import SQLiteEpisodeBackend
 from parrot.memory.episodic.models import MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
-from parrot.memory.unified.manager import UnifiedMemoryManager
+from parrot.memory.unified.manager import SkillRegistry, UnifiedMemoryManager
 from parrot.memory.unified.models import MemoryConfig
 from parrot.memory.user.store import EvidenceTenantResolver, UserMemoryStore
 
@@ -74,7 +74,7 @@ def _warn_unsupported_knobs(config: AgentMemoryConfig) -> None:
     defaults = AgentMemoryConfig()
     unsupported = [
         name
-        for name in ("enable_reflection", "suppress_trivial_tools", "flush_on_startup", "user_memory_priority")
+        for name in ("enable_reflection", "suppress_trivial_tools", "flush_on_startup")
         if getattr(config, name) != getattr(defaults, name)
     ]
     if unsupported:
@@ -100,6 +100,10 @@ def _manager_config(config: AgentMemoryConfig) -> MemoryConfig:
         enable_brain=config.enable_brain,
         max_context_tokens=config.max_context_tokens,
         episodic_max_warnings=config.max_episodic_warnings,
+        episodic_max_recall=config.max_episodic_recall,
+        user_max_records=config.max_user_records,
+        user_context_tokens=config.user_context_tokens,
+        user_priority=config.user_memory_priority,
     )
     # Per-source token knobs become relative weights; the assembler normalizes them across enabled sections.
     # They are assigned after construction because MemoryConfig's legacy sum-to-one check predates them.
@@ -110,9 +114,8 @@ def _manager_config(config: AgentMemoryConfig) -> MemoryConfig:
         "user_weight": config.user_context_tokens,
     }
     total = sum(shares.values())
-    if total > 0:
-        for name, tokens in shares.items():
-            setattr(manager_config, name, tokens / total)
+    for name, tokens in shares.items():
+        setattr(manager_config, name, tokens / total if total else 0.0)
     return manager_config
 
 
@@ -146,6 +149,7 @@ async def create_memory_manager(
     *,
     namespace: MemoryNamespace,
     evidence_tenant_resolver: EvidenceTenantResolver | None = None,
+    skill_registry: SkillRegistry | None = None,
 ) -> UnifiedMemoryManager:
     """Build enabled resources and unwind any partial acquisition before propagating failure.
 
@@ -153,6 +157,8 @@ async def create_memory_manager(
         config: Explicit memory capability and persistent-storage configuration.
         namespace: Stable agent namespace used by episodic storage.
         evidence_tenant_resolver: Trusted metadata lookup for live ChatStorage evidence; missing lookup fails closed.
+        skill_registry: Optional registry used when relevant skills are enabled. Its
+            configure/cleanup hooks follow the returned manager's lifecycle.
 
     Returns:
         A manager containing only the configured memory capabilities.
@@ -164,7 +170,11 @@ async def create_memory_manager(
     """
     _warn_unsupported_knobs(config)
     if not config.effective_episodic_memory and not config.enable_user_memory:
-        return UnifiedMemoryManager(namespace=namespace, config=_manager_config(config))
+        return UnifiedMemoryManager(
+            namespace=namespace,
+            skill_registry=skill_registry if config.include_relevant_skills else None,
+            config=_manager_config(config),
+        )
 
     path = _configured_path(config)
     resources: list[_ManagedResource] = []
@@ -193,5 +203,6 @@ async def create_memory_manager(
         namespace=namespace,
         episodic_store=episodic_store,
         user_memory_store=user_memory_store,
+        skill_registry=skill_registry if config.include_relevant_skills else None,
         config=_manager_config(config),
     )

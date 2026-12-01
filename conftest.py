@@ -17,6 +17,7 @@ by FEAT-124 and depend on navigator.utils.file symbols that aren't present in
 the currently-installed navigator version.  We stub those out here so ALL
 test suites can collect without requiring the newer navigator.
 """
+
 import sys
 import os
 import re
@@ -29,6 +30,34 @@ import pytest
 
 # Worktree root — the directory that contains THIS file.
 _WORKTREE_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_tests_helper(repo_root: str, filename: str, module_name: str):
+    """Import ``tests/<filename>`` by absolute path under a fixed ``sys.modules`` key.
+
+    See ``_load_fspath_guard`` for why helpers under ``tests/`` are never
+    imported by module name. The fixed key means every caller shares ONE
+    module instance.
+
+    Args:
+        repo_root: Absolute path of the repository/worktree root.
+        filename: File name of the helper inside ``<repo_root>/tests``.
+        module_name: The ``sys.modules`` key to register the helper under.
+
+    Returns:
+        The loaded helper module.
+    """
+    cached = sys.modules.get(module_name)
+    if cached is not None:
+        return cached
+    path = os.path.join(repo_root, "tests", filename)
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError(f"cannot load the test helper {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _load_fspath_guard(repo_root: str):
@@ -48,19 +77,7 @@ def _load_fspath_guard(repo_root: str):
     Returns:
         The loaded guard module.
     """
-    name = "parrot_mock_fspath_guard"
-    cached = sys.modules.get(name)
-    if cached is not None:
-        return cached
-    path = os.path.join(repo_root, "tests", "mock_fspath_guard.py")
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:  # pragma: no cover - defensive
-        raise ImportError(f"cannot load the MagicMock/ guard from {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
+    return _load_tests_helper(repo_root, "mock_fspath_guard.py", "parrot_mock_fspath_guard")
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +93,13 @@ if _WORKTREE_ROOT not in sys.path:
 _guard = _load_fspath_guard(_WORKTREE_ROOT)
 _cleanup_mock_fspath_artifacts = _guard._cleanup_mock_fspath_artifacts  # noqa: F401 - registers the fixture
 pytest_sessionfinish = _guard.pytest_sessionfinish  # noqa: F401 - registers the session hook
+
+# `import parrot` (navconfig.conf) moves the cwd to the main checkout while the conftests load, and
+# pytest-xdist starts its workers from the cwd: restore the invocation directory before it does, or the
+# workers of a worktree run collect the main checkout's test files (FEAT-912, tests/xdist_invocation_dir.py).
+pytest_sessionstart = _load_tests_helper(  # noqa: F401 - registers the session hook
+    _WORKTREE_ROOT, "xdist_invocation_dir.py", "parrot_xdist_invocation_dir"
+).pytest_sessionstart
 
 # Prepend the worktree package src directories so they shadow the main-repo
 # editable-install .pth entries.
@@ -117,11 +141,10 @@ for _p in reversed(_EXTRA_PATHS):
 # so that worktree-specific modules shadow the main-repo copies.
 try:
     import parrot as _parrot_pkg
+
     _wt_parrot_src = os.path.join(_WORKTREE_ROOT, "packages", "ai-parrot", "src", "parrot")
     _wt_server_src = os.path.join(_WORKTREE_ROOT, "packages", "ai-parrot-server", "src", "parrot")
-    _wt_integrations_src = os.path.join(
-        _WORKTREE_ROOT, "packages", "ai-parrot-integrations", "src", "parrot"
-    )
+    _wt_integrations_src = os.path.join(_WORKTREE_ROOT, "packages", "ai-parrot-integrations", "src", "parrot")
     for _wt_dir in [_wt_integrations_src, _wt_server_src, _wt_parrot_src]:
         if _wt_dir not in _parrot_pkg.__path__:
             _parrot_pkg.__path__.insert(0, _wt_dir)
@@ -133,13 +156,13 @@ except Exception:
 # parrot_tools was already cached from the main-repo editable install.
 try:
     import parrot_tools as _parrot_tools_pkg
-    _wt_parrot_tools_src = os.path.join(
-        _WORKTREE_ROOT, "packages", "ai-parrot-tools", "src", "parrot_tools"
-    )
+
+    _wt_parrot_tools_src = os.path.join(_WORKTREE_ROOT, "packages", "ai-parrot-tools", "src", "parrot_tools")
     if _wt_parrot_tools_src not in _parrot_tools_pkg.__path__:
         _parrot_tools_pkg.__path__.insert(0, _wt_parrot_tools_src)
     # Also extend the security sub-package path
     import parrot_tools.security as _pt_security
+
     _wt_security_src = os.path.join(_wt_parrot_tools_src, "security")
     if _wt_security_src not in _pt_security.__path__:
         _pt_security.__path__.insert(0, _wt_security_src)
@@ -206,6 +229,7 @@ try:
     # back-fill above is what makes the real import succeed, so probe AFTER it.
     try:
         import parrot.interfaces.file as _real_parrot_interfaces_file  # noqa: F401
+
         _parrot_interfaces_file_is_real = True
     except Exception:  # noqa: BLE001
         _parrot_interfaces_file_is_real = False
@@ -217,12 +241,8 @@ try:
         _parrot_interfaces_file.FileMetadata = _FileMetadata
         _parrot_interfaces_file.LocalFileManager = _LocalFileManager
         _parrot_interfaces_file.TempFileManager = _TempFileManager
-        _parrot_interfaces_file.S3FileManager = type(
-            "S3FileManager", (_FileManagerInterface,), {}
-        )
-        _parrot_interfaces_file.GCSFileManager = type(
-            "GCSFileManager", (_FileManagerInterface,), {}
-        )
+        _parrot_interfaces_file.S3FileManager = type("S3FileManager", (_FileManagerInterface,), {})
+        _parrot_interfaces_file.GCSFileManager = type("GCSFileManager", (_FileManagerInterface,), {})
         sys.modules.setdefault("parrot.interfaces.file", _parrot_interfaces_file)
 
         # parrot.interfaces.file.abstract sub-module stub (required by overflow.py)
@@ -288,6 +308,7 @@ if "parrot.utils.parsers.toml" not in sys.modules:
 
         def parse(self, content: str) -> dict:
             import tomllib as _tomllib  # type: ignore[import]
+
             return _tomllib.loads(content)
 
     _parsers_toml_mod.TOMLParser = _TOMLParser
@@ -329,34 +350,38 @@ for _mod_name in (
 # every real finder has failed: reaching it means the module is genuinely not
 # installed. Anything not on this list still fails loudly.
 # ---------------------------------------------------------------------------
-OPTIONAL_DEPENDENCIES: frozenset[str] = frozenset({
-    # --- third-party, provided by an extra ---
-    "aiogram",              # ai-parrot[telegram]
-    "aioquic",              # MCP QUIC transport (NOT declared by any extra — see note)
-    "anthropic",            # ai-parrot[anthropic]
-    "claude_agent_sdk",     # ai-parrot[claude-agent]
-    "docx",                 # ai-parrot-loaders[pdf] (python-docx)
-    "fitz",                 # PyMuPDF
-    "markdownify",
-    "markitdown",
-    "microsoft_agents",     # ai-parrot[integrations]
-    "msgraph",              # office365 toolkit
-    "pptx",                 # python-pptx
-    "selenium",             # ai-parrot[agents]
-    "seleniumwire",
-    "sentence_transformers",
-    "rustworkx",
-    "xai_sdk",              # ai-parrot[xai]
-    # --- sibling workspace packages a single-package sync does not install ---
-    "parrot_formdesigner",
-})
+OPTIONAL_DEPENDENCIES: frozenset[str] = frozenset(
+    {
+        # --- third-party, provided by an extra ---
+        "aiogram",  # ai-parrot[telegram]
+        "aioquic",  # MCP QUIC transport (NOT declared by any extra — see note)
+        "anthropic",  # ai-parrot[anthropic]
+        "claude_agent_sdk",  # ai-parrot[claude-agent]
+        "docx",  # ai-parrot-loaders[pdf] (python-docx)
+        "fitz",  # PyMuPDF
+        "markdownify",
+        "markitdown",
+        "microsoft_agents",  # ai-parrot[integrations]
+        "msgraph",  # office365 toolkit
+        "pptx",  # python-pptx
+        "selenium",  # ai-parrot[agents]
+        "seleniumwire",
+        "sentence_transformers",
+        "rustworkx",
+        "xai_sdk",  # ai-parrot[xai]
+        # --- sibling workspace packages a single-package sync does not install ---
+        "parrot_formdesigner",
+    }
+)
 
 #: Dotted submodules whose PARENT is installed but whose own extra is not.
-OPTIONAL_SUBMODULES: frozenset[str] = frozenset({
-    "google.genai",
-    "mcp.client",
-    "parrot.integrations.oauth2",
-})
+OPTIONAL_SUBMODULES: frozenset[str] = frozenset(
+    {
+        "google.genai",
+        "mcp.client",
+        "parrot.integrations.oauth2",
+    }
+)
 
 _SKIPPED_OPTIONAL: dict[str, int] = {}
 
@@ -475,19 +500,19 @@ def pytest_runtest_call(item):
     without the dependency is a skip, not a failure. Same allowlist.
     """
     outcome = yield
-    try:
-        outcome.get_result()
-    except Exception as exc:  # noqa: BLE001 — re-raised unless allowlisted
-        missing = _missing_optional(exc)
-        if missing is None:
-            return
-        _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
-        outcome.force_exception(
-            pytest.skip.Exception(
-                f"optional dependency {missing!r} is not installed",
-                _use_item_location=True,
-            )
+    excinfo = outcome.excinfo
+    if excinfo is None or not isinstance(excinfo[1], Exception):
+        return
+    missing = _missing_optional(excinfo[1])
+    if missing is None:
+        return
+    _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
+    outcome.force_exception(
+        pytest.skip.Exception(
+            f"optional dependency {missing!r} is not installed",
+            _use_item_location=True,
         )
+    )
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -502,19 +527,19 @@ def pytest_runtest_setup(item):
     is re-raised untouched.
     """
     outcome = yield
-    try:
-        outcome.get_result()
-    except Exception as exc:  # noqa: BLE001 — re-raised unless allowlisted
-        missing = _missing_optional(exc)
-        if missing is None:
-            return
-        _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
-        outcome.force_exception(
-            pytest.skip.Exception(
-                f"optional dependency {missing!r} is not installed",
-                _use_item_location=True,
-            )
+    excinfo = outcome.excinfo
+    if excinfo is None or not isinstance(excinfo[1], Exception):
+        return
+    missing = _missing_optional(excinfo[1])
+    if missing is None:
+        return
+    _SKIPPED_OPTIONAL[missing] = _SKIPPED_OPTIONAL.get(missing, 0) + 1
+    outcome.force_exception(
+        pytest.skip.Exception(
+            f"optional dependency {missing!r} is not installed",
+            _use_item_location=True,
         )
+    )
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):

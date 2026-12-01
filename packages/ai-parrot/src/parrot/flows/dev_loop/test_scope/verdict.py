@@ -27,6 +27,27 @@ def _cached_count(report: RunReport, cached: Sequence[str]) -> int:
     return sum(target.startswith(prefix) for target in cached)
 
 
+def _unmapped_note(report: RunReport) -> str:
+    """Explain why a report's unmapped junit testcases fail the gate even when they passed.
+
+    Args:
+        report: A report with at least one unmapped testcase.
+
+    Returns:
+        The verdict note for that report.
+    """
+    note = (
+        f"{report.suite}: {report.unmapped} junit testcase(s) could not be mapped to a pytest node id; "
+        "their outcome cannot be attributed, so the gate fails closed"
+    )
+    if report.unmapped_outside_rootdir:
+        note += (
+            f"; {report.unmapped_outside_rootdir} of them were collected outside the pytest rootdir "
+            "(another checkout's test files, e.g. xdist workers started from a different directory)"
+        )
+    return note
+
+
 def build_verdict(
     *,
     tier: str,
@@ -93,6 +114,8 @@ def build_verdict(
         reported_failures = report.failed + report.errors
         if report.unmapped or reported_failures > len(failed_nodes):
             has_unclassified_failure = True
+        if report.unmapped:
+            verdict_notes.append(_unmapped_note(report))
         if report.status in {"unavailable", "no_report"} and report.exit_code != 0:
             has_unclassified_failure = True
         if report.status == "failed" and not failed_nodes:

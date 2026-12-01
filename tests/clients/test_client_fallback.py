@@ -20,7 +20,7 @@ from parrot.clients.base import AbstractClient
 
 CLIENT_SPECS = [
     ("parrot.clients.google.client", "GoogleGenAIClient", "gemini-3.1-flash-lite"),
-    ("parrot.clients.anthropic.client", "AnthropicClient", "claude-sonnet-4.5"),
+    ("parrot.clients.anthropic.client", "AnthropicClient", "claude-sonnet-4-5"),
     ("parrot.clients.openai.client", "OpenAIClient", "gpt-5-nano"),
 ]
 
@@ -72,14 +72,14 @@ class TestFallbackDecisionLogic:
         """Every client has _is_capacity_error method."""
         cls = _load_client_class(module_path, class_name)
         assert hasattr(cls, "_is_capacity_error")
-        assert callable(getattr(cls, "_is_capacity_error"))
+        assert callable(cls._is_capacity_error)
 
     @pytest.mark.parametrize("module_path,class_name,fallback_model", CLIENT_SPECS)
     def test_each_client_has_should_use_fallback(self, module_path, class_name, fallback_model):
         """Every client has _should_use_fallback method."""
         cls = _load_client_class(module_path, class_name)
         assert hasattr(cls, "_should_use_fallback")
-        assert callable(getattr(cls, "_should_use_fallback"))
+        assert callable(cls._should_use_fallback)
 
 
 # ---------------------------------------------------------------------------

@@ -150,13 +150,13 @@ def global_layer_condition(
     return lambda _ctx: current() not in known_tenants
 
 
-def build_active_skill_layer(priority: int = 90) -> PromptLayer:
-    """Build the permanent conditional layer for the active skill body."""
+def build_active_skill_layer(priority: int = 90, *, cacheable: bool = False) -> PromptLayer:
+    """Build the trailing conditional skill-body layer with explicit cache eligibility."""
     return PromptLayer(
         name="skill_active",
         priority=priority,
         template="$active_skill_body",
         phase=RenderPhase.REQUEST,
         condition=lambda ctx: bool(ctx.get("active_skill_body")),
-        cacheable=False,
+        cacheable=cacheable,
     )

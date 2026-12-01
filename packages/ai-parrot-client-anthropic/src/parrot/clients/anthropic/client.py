@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from typing import AsyncIterator, Dict, List, Literal, Optional, Sequence, Union, Any, TYPE_CHECKING
+from typing import AsyncIterator, Dict, List, Literal, Optional, Sequence, Tuple, Union, Any, TYPE_CHECKING
 from typing import List as TypingList
 import base64
 import io
@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 from navconfig import config
 
 # from datamodel.exceptions import ParserError  # pylint: disable=E0611 # noqa
-from datamodel.parsers.json import json_decoder  # pylint: disable=E0611 # noqa
 from ..base import AbstractClient, BatchRequest, StreamingRetryConfig
 from ...memory.render import HistoryMessage
 
@@ -58,7 +57,7 @@ from ...models import (
     ObjectDetectionResult,
 )
 from ...models.responses import InvokeResult
-from ...exceptions import InvokeError
+from ...exceptions import InvokeError, ResponseRefusedError
 from .models import ClaudeModel
 from ...models.outputs import SentimentAnalysis, ProductReview
 from ...utils.http_logging import quiet_http_loggers
@@ -71,6 +70,8 @@ quiet_http_loggers()
 
 # FEAT-232: backend selector type alias.
 AnthropicBackend = Literal["direct", "bedrock", "aws"]
+BETA_PAYLOAD_KEYS: tuple = ("betas", "fallbacks")
+REFUSAL_STOP_REASON: str = "refusal"
 
 
 class _NormalizedObjectBox(BaseModel):
@@ -96,7 +97,7 @@ class AnthropicClient(AbstractClient):
     client_type: str = "anthropic"
     client_name: str = "claude"
     # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
-    credential_env = ('ANTHROPIC_API_KEY',)
+    credential_env = ("ANTHROPIC_API_KEY",)
 
     # FEAT-523 folder-convention attributes (read by LLMFactory). Includes
     # the PROVIDER_BACKEND keys (bedrock/anthropic-aws) so future entry-point
@@ -105,7 +106,7 @@ class AnthropicClient(AbstractClient):
     models: type[Enum] = ClaudeModel
     use_session: bool = False
     _default_model: str = "claude-sonnet-4-5"
-    _fallback_model: str = "claude-sonnet-4.5"
+    _fallback_model: str = "claude-sonnet-4-5"
     _lightweight_model: str = "claude-haiku-4-5-20251001"
     # FEAT-181: Anthropic caches system prefixes ≥ 1024 tokens.
     _min_cache_tokens: int = 1024
@@ -129,6 +130,14 @@ class AnthropicClient(AbstractClient):
     # its own, much larger values. Lifting this one means teaching ``invoke()``
     # to stream for large budgets — a separate change.
     _default_max_tokens: int = 21333
+    REFUSAL_FALLBACK_BETA: str = "server-side-fallback-2026-07-01"
+    _refusal_fallbacks: Union[str, List[str], None] = None
+    REFUSAL_FALLBACK_MODEL_PREFIXES: tuple = (
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-5",
+        "claude-sonnet-5-5",
+    )
 
     def __init__(
         self,
@@ -142,6 +151,8 @@ class AnthropicClient(AbstractClient):
         workspace_id: Optional[str] = None,
         aws_profile: Optional[str] = None,
         region_prefix: Optional[str] = None,
+        *,
+        refusal_fallbacks: Union[None, Literal["default"], Sequence[Union[str, ClaudeModel]]] = None,
         **kwargs,
     ):
         """Initialise an Anthropic client.
@@ -173,6 +184,9 @@ class AnthropicClient(AbstractClient):
                 ``bedrock`` backend (e.g. ``"us"``, ``"eu"``, ``"apac"``).
                 When provided, model IDs are translated to
                 ``"<prefix>.anthropic.<id>-vN:0"`` form.  ``None`` → no prefix.
+            refusal_fallbacks: Opt-in direct-provider fallback mode. ``"default"``
+                delegates fallback selection to Anthropic; a sequence specifies
+                fallback model IDs. Unsupported backends ignore this option.
             **kwargs: Forwarded to :class:`~parrot.clients.base.AbstractClient`.
         """
         self.api_key = api_key or config.get("ANTHROPIC_API_KEY")
@@ -235,6 +249,19 @@ class AnthropicClient(AbstractClient):
         if self._backend_name == "direct" and self.api_key:
             self.base_headers["x-api-key"] = self.api_key
         super().__init__(**kwargs)
+
+        if refusal_fallbacks is None or refusal_fallbacks == "default":
+            self._refusal_fallbacks = refusal_fallbacks
+        elif isinstance(refusal_fallbacks, str):
+            raise ValueError(f'refusal_fallbacks must be "default" or a sequence of models, got {refusal_fallbacks!r}')
+        else:
+            self._refusal_fallbacks = [self._model_str(model) for model in refusal_fallbacks] or None
+
+        if self._refusal_fallbacks is not None and self._backend_name != "direct":
+            self.logger.warning(
+                "AnthropicClient: refusal_fallbacks is only supported on the direct backend; ignoring it for %s.",
+                self._backend_name,
+            )
 
     # FEAT-232 observability: map the active backend to the ``client_name`` carried
     # on lifecycle events, which ``resolve_gen_ai_system`` turns into the OTel
@@ -329,20 +356,26 @@ class AnthropicClient(AbstractClient):
         """Request params ``model`` rejects (the Studio ``/catalog/model-params`` reports exactly these)."""
         return list(cls.SAMPLING_PARAMS) if cls._rejects_sampling_params(model) else []
 
-    _REJECTS_THINKING_DISABLED_PATTERN = re.compile(
-        r"^claude-(?:fable-|opus-5-5|sonnet-5-5)"
+    _REJECTS_THINKING_DISABLED_PATTERN = re.compile(r"(?:^|\.)claude-(?:fable-|mythos-|opus-5-5|sonnet-5-5)")
+    _REJECTS_THINKING_BUDGET_PATTERN = re.compile(
+        r"(?:^|\.)claude-(?:fable-|mythos-|opus-5|opus-4-[78]|sonnet-5|haiku-5)"
     )
 
     @classmethod
     def _rejects_explicit_thinking_disabled(cls, model) -> bool:
         """Whether an explicit ``thinking={"type": "disabled"}`` returns a 400.
 
-        Fable 5/5.1, Opus 5.5, and Sonnet 5.5 always reject it.
+        Fable 5/5.1/5.2, Opus 5.5, and Sonnet 5.5 always reject it.
         Opus 5 and Haiku 5.5 reject it only at effort xhigh/max (not
         guarded here — let the API error surface for that case).
         Opus 4.7/4.8 still accept ``disabled``.
         """
-        return bool(cls._REJECTS_THINKING_DISABLED_PATTERN.match(cls._model_str(model)))
+        return bool(cls._REJECTS_THINKING_DISABLED_PATTERN.search(cls._model_str(model)))
+
+    @classmethod
+    def _rejects_thinking_budget(cls, model: Any) -> bool:
+        """Whether the model rejects enabled thinking with a fixed token budget."""
+        return bool(cls._REJECTS_THINKING_BUDGET_PATTERN.search(cls._model_str(model)))
 
     def _sanitize_payload_for_model(self, payload: dict) -> dict:
         """Drop params the API version / model rejects.
@@ -352,8 +385,10 @@ class AnthropicClient(AbstractClient):
           SDK 2.x ``messages.create()`` signature no longer has them. They are
           never relayed through ``extra_body`` (that would still 400). Calls
           sample with the defaults (``temperature`` 1.0).
-        - Fable 5/5.1, Opus 5.5, Sonnet 5.5: drop an explicit
+        - Fable 5/5.1/5.2, Opus 5.5, Sonnet 5.5: drop an explicit
           ``thinking={"type": "disabled"}`` (must be omitted, not sent).
+        - Budget-rejecting models rewrite enabled thinking with a fixed token
+          budget to adaptive thinking, preserving ``display`` when provided.
 
         Applied just before every ``messages.create`` / ``messages.stream``
         call and to every Message Batch request's ``params``, so all
@@ -364,8 +399,7 @@ class AnthropicClient(AbstractClient):
         for param in self.SAMPLING_PARAMS:
             if payload.pop(param, None) is not None:
                 self.logger.debug(
-                    "AnthropicClient: dropped '%s' for %s — API version %s "
-                    "does not accept sampling params.",
+                    "AnthropicClient: dropped '%s' for %s — API version %s " "does not accept sampling params.",
                     param,
                     model,
                     self.version,
@@ -378,28 +412,194 @@ class AnthropicClient(AbstractClient):
         ):
             payload.pop("thinking", None)
             self.logger.debug(
-                "AnthropicClient: dropped thinking={type:disabled} — %s "
-                "requires the 'thinking' param omitted.",
+                "AnthropicClient: dropped thinking={type:disabled} — %s " "requires the 'thinking' param omitted.",
+                model,
+            )
+        elif isinstance(thinking, dict) and thinking.get("type") == "enabled" and self._rejects_thinking_budget(model):
+            adaptive_thinking = {"type": "adaptive"}
+            if "display" in thinking:
+                adaptive_thinking["display"] = thinking["display"]
+            payload["thinking"] = adaptive_thinking
+            self.logger.debug(
+                "AnthropicClient: rewrote enabled thinking with a fixed budget to adaptive thinking for %s.",
                 model,
             )
         return payload
 
-    async def _sdk_create(self, payload: dict):
-        """Sanitize then dispatch a non-streaming ``messages.create`` call."""
-        return await self.client.messages.create(**self._sanitize_payload_for_model(payload))
+    def _messages_resource(self, payload: dict) -> Any:
+        """Select a Messages resource and remove unsupported beta-only keys."""
+        beta_keys = [key for key in BETA_PAYLOAD_KEYS if payload.get(key)]
+        beta = getattr(self.client, "beta", None)
+        if beta_keys and beta is not None:
+            return beta.messages
 
-    def _sdk_stream(self, payload: dict):
-        """Sanitize then return a streaming ``messages.stream`` context manager."""
-        return self.client.messages.stream(**self._sanitize_payload_for_model(payload))
+        dropped_keys = [key for key in BETA_PAYLOAD_KEYS if key in payload]
+        for key in dropped_keys:
+            payload.pop(key)
+        if dropped_keys:
+            self.logger.warning(
+                "AnthropicClient: dropped beta-only payload keys without a beta SDK namespace: %s",
+                ", ".join(dropped_keys),
+            )
+        return self.client.messages
+
+    def _apply_refusal_fallbacks(self, payload: dict) -> dict:
+        """Decorate eligible direct requests in place while preserving explicit fallbacks."""
+        if (
+            self._refusal_fallbacks is None
+            or self._backend_name != "direct"
+            or "fallbacks" in payload
+            or not self._model_str(payload.get("model")).startswith(self.REFUSAL_FALLBACK_MODEL_PREFIXES)
+        ):
+            return payload
+
+        if self._refusal_fallbacks == "default":
+            payload["fallbacks"] = "default"
+        else:
+            payload["fallbacks"] = [{"model": model} for model in self._refusal_fallbacks]
+
+        betas = payload.get("betas", [])
+        if self.REFUSAL_FALLBACK_BETA not in betas:
+            payload["betas"] = [*betas, self.REFUSAL_FALLBACK_BETA]
+        return payload
+
+    async def _sdk_create(self, payload: dict) -> Any:
+        """Sanitize and dispatch a non-streaming Messages request."""
+        if self._refusal_fallbacks is not None:
+            payload = dict(payload)
+        payload = self._apply_refusal_fallbacks(payload)
+        payload = self._sanitize_payload_for_model(payload)
+        return await self._messages_resource(payload).create(**payload)
+
+    def _sdk_stream(self, payload: dict) -> Any:
+        """Sanitize and return the selected SDK streaming context manager."""
+        if self._refusal_fallbacks is not None:
+            payload = dict(payload)
+        payload = self._apply_refusal_fallbacks(payload)
+        payload = self._sanitize_payload_for_model(payload)
+        return self._messages_resource(payload).stream(**payload)
+
+    @staticmethod
+    def _replayable_content(content: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Restore the wire key ``from`` on dumped fallback blocks before they are replayed."""
+        return [
+            (
+                {("from" if key == "from_" else key): value for key, value in block.items()}
+                if block.get("type") == "fallback"
+                else block
+            )
+            for block in content
+        ]
+
+    @staticmethod
+    def _fallback_details(response: Any, requested_model: Optional[str] = None) -> Optional[Dict[str, str]]:
+        """Describe a server-side fallback as ``{"from": <model id>, "to": <model id>}``.
+
+        The last ``fallback`` content block wins. A turn where the requested model never ran
+        carries no block; there the only signal is a ``fallback_message`` entry in
+        ``usage.iterations``, reported with ``requested_model`` as ``from``. The SDK nests each
+        block hop as ``BetaFallbackInfo`` and dumps ``from`` as ``from_``; both SDK objects and
+        dumped dicts are accepted.
+        """
+
+        def read(source: Any, key: str) -> Any:
+            return source.get(key) if isinstance(source, dict) else getattr(source, key, None)
+
+        content = read(response, "content")
+        for block in reversed(content if isinstance(content, list) else []):
+            if read(block, "type") != "fallback":
+                continue
+            if isinstance(block, dict):
+                source = block.get("from", block.get("from_"))
+            else:
+                source = getattr(block, "from_", getattr(block, "from", None))
+            source, target = (
+                hop.get("model") if isinstance(hop, dict) else getattr(hop, "model", hop)
+                for hop in (source, read(block, "to"))
+            )
+            if source and target:
+                return {"from": str(source), "to": str(target)}
+            break
+
+        iterations = read(read(response, "usage"), "iterations")
+        for entry in reversed(iterations if isinstance(iterations, list) else []):
+            if requested_model and read(entry, "type") == "fallback_message" and read(entry, "model"):
+                return {"from": str(requested_model), "to": str(read(entry, "model"))}
+        return None
+
+    def _annotate_response(
+        self, ai_message: AIMessage, response: Any, *, requested_model: Optional[str] = None
+    ) -> AIMessage:
+        """Record a served fallback and a provider refusal on ``ai_message``."""
+        fallback = self._fallback_details(response, requested_model)
+        if fallback is not None:
+            ai_message.metadata["refusal_fallback"] = fallback
+            ai_message.model = fallback["to"]
+        refusal = self._refusal_details(response)
+        if refusal is not None:
+            ai_message.metadata["refusal"] = refusal
+            self.logger.warning(
+                "AnthropicClient: response refused by model %s (category=%s)",
+                ai_message.model,
+                refusal["category"],
+            )
+        return ai_message
+
+    @staticmethod
+    def _refusal_details(response: Any) -> Optional[Dict[str, Optional[str]]]:
+        """Return refusal details for an SDK response object or response dictionary."""
+        if isinstance(response, dict):
+            stop_reason = response.get("stop_reason")
+            stop_details = response.get("stop_details")
+        else:
+            stop_reason = getattr(response, "stop_reason", None)
+            stop_details = getattr(response, "stop_details", None)
+
+        if stop_reason != REFUSAL_STOP_REASON:
+            return None
+
+        if isinstance(stop_details, dict):
+            category = stop_details.get("category")
+            explanation = stop_details.get("explanation")
+        else:
+            category = getattr(stop_details, "category", None)
+            explanation = getattr(stop_details, "explanation", None)
+
+        return {"category": category, "explanation": explanation}
+
+    def _raise_if_refused(self, response: Any, *, model: Optional[str] = None) -> None:
+        """Raise a typed error before a refused response reaches a structured parser."""
+        details = self._refusal_details(response)
+        if details is None:
+            return
+
+        if model is None:
+            if isinstance(response, dict):
+                model = response.get("model")
+            else:
+                model = getattr(response, "model", None)
+
+        model_part = f" from model {model!r}" if model else ""
+        raise ResponseRefusedError(
+            f"Response{model_part} was refused by the provider.",
+            category=details["category"],
+            explanation=details["explanation"],
+            model=model,
+        )
 
     # ── FEAT-181: Prompt Caching ───────────────────────────────────────────
 
     def _segments_to_anthropic_blocks(self, segments: list) -> list:
-        """Convert CacheableSegments to Anthropic system content blocks.
+        """Merge eligible runs and mark the last four cacheable system blocks.
 
         Anthropic requires the ``system`` field to be a list of content blocks
-        when using ``cache_control``. This method translates segments into
-        that format, respecting the 4-block hard limit.
+        when using ``cache_control``, and accepts at most four markers.
+        Consecutive cacheable segments are merged into one block (texts joined
+        with a blank line); each non-cacheable segment stays its own block.
+        The last cacheable segment of the whole list is always kept as a
+        separate block, so it gets its own cache boundary. Joining the block
+        texts with a blank line yields the same text as joining the segment
+        texts.
 
         Args:
             segments: List of
@@ -407,23 +607,31 @@ class AnthropicClient(AbstractClient):
 
         Returns:
             List of ``{"type": "text", "text": ...}`` dicts, with
-            ``"cache_control": {"type": "ephemeral"}`` on cacheable blocks
-            up to the 4-block limit.
+            ``"cache_control": {"type": "ephemeral"}`` on the last four
+            cacheable blocks.
         """
         MAX_CACHE_BLOCKS = 4
-        blocks = []
-        cacheable_count = 0
-        for seg in segments:
-            block: dict = {"type": "text", "text": seg.text}
-            if seg.cacheable and cacheable_count < MAX_CACHE_BLOCKS:
-                block["cache_control"] = {"type": "ephemeral"}
-                cacheable_count += 1
-            elif seg.cacheable and cacheable_count >= MAX_CACHE_BLOCKS:
-                self.logger.debug(
-                    "AnthropicClient: max 4 cache_control blocks reached; " "segment dropped from cache: %.40s...",
-                    seg.text,
-                )
-            blocks.append(block)
+        last_cacheable = max((i for i, seg in enumerate(segments) if seg.cacheable), default=None)
+        # Each group is (cacheable, texts); one group becomes one block.
+        groups: List[Tuple[bool, List[str]]] = []
+        for index, seg in enumerate(segments):
+            extends_run = seg.cacheable and index != last_cacheable and bool(groups) and groups[-1][0]
+            # The final cacheable segment never joins the preceding run.
+            if extends_run:
+                groups[-1][1].append(seg.text)
+            else:
+                groups.append((seg.cacheable, [seg.text]))
+
+        blocks: List[dict] = [{"type": "text", "text": "\n\n".join(texts)} for _, texts in groups]
+        eligible = [block for block, (cacheable, _) in zip(blocks, groups, strict=True) if cacheable]
+        for block in eligible[-MAX_CACHE_BLOCKS:]:
+            block["cache_control"] = {"type": "ephemeral"}
+        if len(eligible) > MAX_CACHE_BLOCKS:
+            self.logger.debug(
+                "AnthropicClient: max %d cache_control blocks; %d leading cacheable block(s) sent unmarked",
+                MAX_CACHE_BLOCKS,
+                len(eligible) - MAX_CACHE_BLOCKS,
+            )
         return blocks
 
     def _apply_cache_hints(
@@ -604,6 +812,7 @@ class AnthropicClient(AbstractClient):
         # Track tool calls for the response
         all_tool_calls = []
         used_fallback = False
+        served_fallback = None
 
         # FEAT-397: per-round token usage accumulation across the tool loop
         _lc_round_number = 0
@@ -648,6 +857,9 @@ class AnthropicClient(AbstractClient):
                     raise
             # Convert Message object to dict for compatibility
             result = response.model_dump()
+            result["content"] = self._replayable_content(result.get("content", []))
+            round_fallback = self._fallback_details(result, payload["model"])
+            served_fallback = round_fallback or served_fallback
             _lc_round_number += 1
             _lc_round_duration_ms = (_lc_time.perf_counter() - _lc_round_t0) * 1000
 
@@ -725,7 +937,7 @@ class AnthropicClient(AbstractClient):
                 self._emit_round_event(
                     _lc_tc,
                     client_name=self._telemetry_client_name,
-                    model=model,
+                    model=round_fallback["to"] if round_fallback else model,
                     round_number=_lc_round_number,
                     usage=_lc_round_usage,
                     raw_usage=_lc_round_raw_usage,
@@ -751,6 +963,7 @@ class AnthropicClient(AbstractClient):
             )
             try:
                 # Known-truncated output must not reach a custom parser either.
+                self._raise_if_refused(result, model=payload["model"])
                 self._raise_if_truncated(result.get("stop_reason"))
                 if output_config.custom_parser:
                     final_output = await output_config.custom_parser(text_content)
@@ -779,6 +992,10 @@ class AnthropicClient(AbstractClient):
             tool_calls=all_tool_calls,
         )
 
+        self._annotate_response(ai_message, result, requested_model=payload["model"])
+        if served_fallback is not None:
+            ai_message.metadata["refusal_fallback"] = served_fallback
+
         # FEAT-397: replace the last-round-only usage with the accumulated
         # multi-round total. For single-round calls (no tool use), the
         # accumulated total equals the last (only) round's usage, so this
@@ -798,11 +1015,14 @@ class AnthropicClient(AbstractClient):
 
         # FEAT-176: lifecycle event — AfterClientCallEvent
         _lc_usage = getattr(ai_message, "usage", None)
+        _lc_duration_ms = (_lc_time.perf_counter() - _lc_t0) * 1000
+        if ai_message.response_time is None:
+            ai_message.response_time = _lc_duration_ms / 1000
         await self._emit_after_call(
             _lc_tc,
             client_name=self._telemetry_client_name,
-            model=model,
-            duration_ms=(_lc_time.perf_counter() - _lc_t0) * 1000,
+            model=ai_message.model if round_fallback else model,
+            duration_ms=_lc_duration_ms,
             input_tokens=getattr(_lc_usage, "input_tokens", None) if _lc_usage else None,
             output_tokens=getattr(_lc_usage, "output_tokens", None) if _lc_usage else None,
             finish_reason=getattr(ai_message, "stop_reason", None),
@@ -849,6 +1069,7 @@ class AnthropicClient(AbstractClient):
         while True:
             response = await self._sdk_create(payload)
             result = response.model_dump()
+            result["content"] = self._replayable_content(result.get("content", []))
 
             if result.get("stop_reason") == "tool_use":
                 tool_results = []
@@ -894,7 +1115,7 @@ class AnthropicClient(AbstractClient):
                 messages.append({"role": "assistant", "content": result["content"]})
                 break
 
-        return AIMessageFactory.from_claude(
+        ai_message = AIMessageFactory.from_claude(
             response=result,
             input_text="[Resumed Conversation]",
             model=model,
@@ -903,6 +1124,7 @@ class AnthropicClient(AbstractClient):
             turn_id=turn_id,
             tool_calls=all_tool_calls,
         )
+        return self._annotate_response(ai_message, result, requested_model=model)
 
     async def ask_stream(
         self,
@@ -993,6 +1215,8 @@ class AnthropicClient(AbstractClient):
         retry_count = 0
         assistant_content = ""
         final_message = None
+        served_fallback = None
+        round_fallback = None
         all_tool_calls: List[ToolCall] = []
         _max_tool_rounds = 25  # safety cap, same depth as ask()
 
@@ -1053,10 +1277,12 @@ class AnthropicClient(AbstractClient):
                             # Get the final message to check stop reason
                             final_message = await stream.get_final_message()
                             stop_reason = final_message.stop_reason
+                            round_fallback = self._fallback_details(final_message, payload["model"])
+                            served_fallback = round_fallback or served_fallback
 
                         if stop_reason == "tool_use" and use_tools:
                             # Extract tool-use blocks from the final message
-                            result_content = final_message.model_dump().get("content", [])
+                            result_content = self._replayable_content(final_message.model_dump().get("content", []))
                             tool_results = []
 
                             for content_block in result_content:
@@ -1191,6 +1417,9 @@ class AnthropicClient(AbstractClient):
                 turn_id=turn_id,
                 tool_calls=all_tool_calls,
             )
+            self._annotate_response(ai_message, final_message, requested_model=payload["model"])
+            if served_fallback is not None:
+                ai_message.metadata["refusal_fallback"] = served_fallback
         else:
             ai_message = AIMessage(
                 input=original_prompt,
@@ -1217,7 +1446,7 @@ class AnthropicClient(AbstractClient):
         await self._emit_after_call(
             _lc_tc_s,
             client_name=self._telemetry_client_name,
-            model=_lc_model_s or "",
+            model=ai_message.model if round_fallback else (_lc_model_s or ""),
             duration_ms=(_lc_time_s.perf_counter() - _lc_t0_s) * 1000,
             input_tokens=getattr(_lc_stream_usage, "input_tokens", None) if _lc_stream_usage else None,
             output_tokens=getattr(_lc_stream_usage, "output_tokens", None) if _lc_stream_usage else None,
@@ -1227,8 +1456,26 @@ class AnthropicClient(AbstractClient):
         yield ai_message
 
     async def batch_ask(self, requests: List[BatchRequest], context_1m: bool = False) -> List[AIMessage]:
-        """Process multiple requests in batch."""
+        """Process multiple requests through the Message Batches API.
+
+        Args:
+            requests: Batch requests, each with a ``custom_id`` and Messages params.
+            context_1m: Create the batch with the 1M-context beta flag.
+
+        Returns:
+            One item per result line, in the order the API returns them (not
+            necessarily request order). A succeeded request becomes an
+            ``AIMessage`` whose ``metadata["custom_id"]`` names its request; an
+            errored, canceled or expired request is returned as the dumped
+            ``MessageBatchIndividualResponse`` dict.
+        """
         await self._ensure_client()
+
+        dropped_keys = sorted({key for req in requests for key in req.params if key in BETA_PAYLOAD_KEYS})
+        if dropped_keys:
+            self.logger.warning(
+                "AnthropicClient: batch_ask dropped beta-only request params: %s", ", ".join(dropped_keys)
+            )
 
         # Prepare batch payload in correct format
         batch_payload = {
@@ -1236,15 +1483,26 @@ class AnthropicClient(AbstractClient):
                 {
                     "custom_id": req.custom_id,
                     "params": self._sanitize_payload_for_model(
-                        {**req.params, **({"betas": ["context-1m-2025-08-07"]} if context_1m else {})}
+                        {key: value for key, value in req.params.items() if key not in BETA_PAYLOAD_KEYS}
                     ),
                 }
                 for req in requests
             ]
         }
 
-        # Create batch using SDK
-        batch = await self.client.messages.batches.create(**batch_payload)
+        # Create batch using the beta envelope for the 1M context feature.
+        beta = getattr(self.client, "beta", None)
+        if context_1m and beta is not None:
+            batch = await beta.messages.batches.create(
+                betas=["context-1m-2025-08-07"],
+                **batch_payload,
+            )
+        else:
+            if context_1m:
+                self.logger.warning(
+                    "AnthropicClient: context_1m requires a beta SDK namespace; using stable batches without beta flags."
+                )
+            batch = await self.client.messages.batches.create(**batch_payload)
         batch_id = batch.id
 
         # Poll for completion
@@ -1258,46 +1516,33 @@ class AnthropicClient(AbstractClient):
 
             await asyncio.sleep(5)  # Wait 5 seconds before polling again
 
-        # Retrieve results
-        results_url = batch_status.results_url
-        if results_url:
-            # Note: SDK may not have direct results download, so we use session for this
-            if not self.session:
-                import aiohttp
-
-                async with aiohttp.ClientSession() as temp_session:
-                    async with temp_session.get(results_url) as response:
-                        response.raise_for_status()
-                        results_text = await response.text()
-            else:
-                async with self.session.get(results_url) as response:
-                    response.raise_for_status()
-                    results_text = await response.text()
-
-            # Parse JSONL format and convert to AIMessage
-            results = []
-            for line in results_text.strip().split("\n"):
-                if line:
-                    batch_result = json_decoder(line)
-                    # Extract the response from batch format
-                    if "response" in batch_result and "body" in batch_result["response"]:
-                        claude_response = batch_result["response"]["body"]
-
-                        # Create AIMessage from batch result
-                        ai_message = AIMessageFactory.from_claude(
-                            response=claude_response,
-                            input_text="Batch request",
-                            model=claude_response.get("model", "unknown"),
-                            turn_id=str(uuid.uuid4()),
-                        )
-                        results.append(ai_message)
-                    else:
-                        # Fallback for unexpected format
-                        results.append(batch_result)
-
-            return results
-        else:
+        if not batch_status.results_url:
             raise RuntimeError("No results URL provided in batch status")
+
+        # The SDK downloads the results file with the client's own credentials and
+        # decodes each JSONL line as a MessageBatchIndividualResponse
+        # ({"custom_id": ..., "result": {"type": "succeeded", "message": {...}}}).
+        results = []
+        async for entry in await self.client.messages.batches.results(batch_id):
+            result = entry.result
+            if result.type == "succeeded":
+                claude_response = result.message.model_dump()
+                ai_message = AIMessageFactory.from_claude(
+                    response=claude_response,
+                    input_text="Batch request",
+                    model=claude_response.get("model") or "unknown",
+                    turn_id=str(uuid.uuid4()),
+                )
+                ai_message.metadata["custom_id"] = entry.custom_id
+                results.append(self._annotate_response(ai_message, claude_response))
+            else:
+                # Errored, canceled and expired requests carry no Message.
+                self.logger.warning(
+                    "AnthropicClient: batch request %s did not succeed (%s)", entry.custom_id, result.type
+                )
+                results.append(entry.model_dump())
+
+        return results
 
     def _encode_image_for_claude(self, image: Union[Path, bytes, "Image.Image"]) -> Dict[str, Any]:
         """Encode image for Claude's vision API."""
@@ -1495,6 +1740,8 @@ class AnthropicClient(AbstractClient):
                 text_content += content_block.get("text", "")
 
         if structured_output:
+            # A refusal must not degrade into an empty parsed answer.
+            self._raise_if_refused(result, model=payload["model"])
             try:
                 final_output = await self._parse_structured_output(
                     text_content,
@@ -1530,7 +1777,7 @@ class AnthropicClient(AbstractClient):
         if not structured_output:
             ai_message.response = final_output
 
-        return ai_message
+        return self._annotate_response(ai_message, result, requested_model=payload["model"])
 
     async def detect_objects(
         self,
@@ -1680,7 +1927,7 @@ class AnthropicClient(AbstractClient):
             tool_calls=[],
         )
 
-        return ai_message
+        return self._annotate_response(ai_message, result, requested_model=payload["model"])
 
     async def translate_text(
         self,
@@ -1761,7 +2008,7 @@ Requirements:
             tool_calls=[],
         )
 
-        return ai_message
+        return self._annotate_response(ai_message, result, requested_model=payload["model"])
 
     # Additional helper methods you might want to add
 
@@ -1814,7 +2061,7 @@ Requirements:
         response = await self._sdk_create(payload)
         result = response.model_dump()
 
-        return AIMessageFactory.from_claude(
+        ai_message = AIMessageFactory.from_claude(
             response=result,
             input_text=text,
             model=model,
@@ -1824,6 +2071,7 @@ Requirements:
             structured_output=None,
             tool_calls=[],
         )
+        return self._annotate_response(ai_message, result, requested_model=payload["model"])
 
     async def analyze_sentiment(
         self,
@@ -1883,9 +2131,12 @@ Format your response clearly with these sections.
             payload["betas"] = ["context-1m-2025-08-07"]
 
         response = await self._sdk_create(payload)
+        result = response.model_dump()
+        if use_structured:
+            self._raise_if_refused(result, model=payload["model"])
         structured_output = SentimentAnalysis if use_structured else None
-        return AIMessageFactory.from_claude(
-            response=response,
+        ai_message = AIMessageFactory.from_claude(
+            response=result,
             input_text=f"Review: {text[:100]}...",  # Changed from 'text' to f"Review: {text[:100]}..."
             model=model,
             user_id=user_id,  # Kept user_id
@@ -1894,6 +2145,7 @@ Format your response clearly with these sections.
             structured_output=structured_output,  # Kept structured_output
             tool_calls=[],
         )
+        return self._annotate_response(ai_message, result, requested_model=payload["model"])
 
     def _get_deep_research_system_prompt(self) -> str:
         """Generate a specialized system prompt for deep research mode.
@@ -1989,8 +2241,9 @@ Provide your final answer with:
 
         response = await self._sdk_create(payload)
         result = response.model_dump()
+        self._raise_if_refused(result, model=payload["model"])
 
-        return AIMessageFactory.from_claude(
+        ai_message = AIMessageFactory.from_claude(
             response=result,
             input_text=review_text,
             model=model,
@@ -2000,6 +2253,7 @@ Provide your final answer with:
             structured_output=ProductReview,
             tool_calls=[],
         )
+        return self._annotate_response(ai_message, result, requested_model=payload["model"])
 
     async def invoke(
         self,
@@ -2070,6 +2324,9 @@ Provide your final answer with:
                 raise RuntimeError("AnthropicClient not initialised. Use async context manager.")
 
             response = await self._sdk_create(kwargs)
+            fallback = self._fallback_details(response, resolved_model)
+            served_model = fallback["to"] if fallback else resolved_model
+            self._raise_if_refused(response, model=served_model)
 
             # Extract text from response content blocks
             raw_text = ""
@@ -2097,7 +2354,7 @@ Provide your final answer with:
                 usage_dict = response.usage.__dict__
             usage = CompletionUsage.from_claude(usage_dict)
 
-            return self._build_invoke_result(output, output_type, resolved_model, usage, response)
+            return self._build_invoke_result(output, output_type, served_model, usage, response)
         except InvokeError:
             raise
         except Exception as exc:

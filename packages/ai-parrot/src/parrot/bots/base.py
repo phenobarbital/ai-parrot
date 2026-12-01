@@ -5,7 +5,7 @@ This module provides BaseBot, a concrete implementation of the AbstractBot
 abstract base class. It implements all required abstract methods.
 """
 
-from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple
+from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Tuple
 from collections.abc import Callable
 from contextvars import Token
 from datetime import UTC, datetime
@@ -24,6 +24,7 @@ from ..models.outputs import OutputMode
 from ..outputs.a2ui.emission import _wrap_create_surface, finalize_a2ui_response  # FEAT-273 (TASK-1738), FEAT-611 M5
 from ..utils.helpers import RequestContext, _current_ctx
 from .prompts import OUTPUT_SYSTEM_PROMPT
+from .prompts.segments import CacheableSegment
 from .abstract import AbstractBot
 from ..models.status import AgentStatus
 from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope
@@ -38,6 +39,28 @@ from parrot.memory.agent_memory.runtime import (
     bind_memory_scope,
     reset_memory_exposure,
     reset_memory_scope,
+)
+# FEAT-176: Lifecycle Events
+# FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
+# via the parrot.core.events.lifecycle re-export facade.
+from parrot.core.events.lifecycle import TraceContext
+from parrot.core.events.lifecycle.events import (
+    BeforeInvokeEvent,
+    AfterInvokeEvent,
+    InvokeFailedEvent,
+)
+
+# FEAT-228: Per-agent cost & usage metrics — bind agent identity around each invocation
+# user_id/session_id ContextVars: per-user usage attribution in OTEL span attributes
+# current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
+from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
+from parrot.observability.cost import last_call_cost as _last_call_cost
+from parrot.observability.context import (
+    current_agent_name,
+    current_memory_key_id,
+    current_session_id,
+    current_tenant,
+    current_user_id,
 )
 
 
@@ -108,29 +131,6 @@ def with_call_identity(method: Callable[..., Any]) -> Callable[..., Any]:
 
     return wrapper
 
-
-# FEAT-176: Lifecycle Events
-# FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
-# via the parrot.core.events.lifecycle re-export facade.
-from parrot.core.events.lifecycle import TraceContext
-from parrot.core.events.lifecycle.events import (
-    BeforeInvokeEvent,
-    AfterInvokeEvent,
-    InvokeFailedEvent,
-)
-
-# FEAT-228: Per-agent cost & usage metrics — bind agent identity around each invocation
-# user_id/session_id ContextVars: per-user usage attribution in OTEL span attributes
-# current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
-from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
-from parrot.observability.cost import last_call_cost as _last_call_cost
-from parrot.observability.context import (
-    current_agent_name,
-    current_memory_key_id,
-    current_session_id,
-    current_tenant,
-    current_user_id,
-)
 
 # FEAT-252 (TASK-1612): the module-level egress scrubber singleton that used
 # to live here was removed in FEAT-396 (TASK-2029) — the unified OUTPUT
@@ -213,7 +213,45 @@ class BaseBot(AbstractBot):
         question: str,
         response_text: Optional[str],
     ) -> None:
-        """Record the one completed response event owned by an invocation boundary."""
+        """Record the one completed response event owned by an invocation boundary.
+
+        Runs as a unit shielded from cancellation (issue:f36630fccd91 finding i): callers await it right after the
+        shielded turn save, so a cancel there must not leave a persisted turn without its episode. A failure inside
+        the detached unit is logged (type name only) and re-raised to a still-awaiting caller.
+
+        Args:
+            scope: The agent-memory request scope of this invocation.
+            question: The user question of this turn.
+            response_text: The persisted assistant text, or ``None``.
+        """
+        unit = asyncio.ensure_future(
+            self._complete_agent_memory_unit(scope=scope, question=question, response_text=response_text)
+        )
+
+        def _log_failure(task: "asyncio.Future[Any]") -> None:
+            if task.cancelled():
+                return
+            exc = task.exception()  # retrieving it also silences "exception was never retrieved"
+            if exc is not None:
+                self.logger.error("agent-memory completion failed: %s", type(exc).__name__)
+
+        unit.add_done_callback(_log_failure)
+        await asyncio.shield(unit)
+
+    async def _complete_agent_memory_unit(
+        self,
+        *,
+        scope: MemoryRequestScope,
+        question: str,
+        response_text: Optional[str],
+    ) -> None:
+        """Flush buffered tool events and record the completed response event (see :meth:`_complete_agent_memory`).
+
+        Args:
+            scope: The agent-memory request scope of this invocation.
+            question: The user question of this turn.
+            response_text: The persisted assistant text, or ``None``.
+        """
         await flush_tool_events()
         complete_memory = getattr(self, "complete_memory", None)
         if not callable(complete_memory):
@@ -285,14 +323,6 @@ class BaseBot(AbstractBot):
         """
         if not self.logger.isEnabledFor(logging.DEBUG):
             return
-
-        layer_names: list[str] = []
-        if self._prompt_builder is not None:
-            layer_names = self._prompt_builder.layer_names
-
-        vec_meta = (vector_metadata or {}).get("vector", {}) or {}
-        search_results = vec_meta.get("search_results_count", 0)
-        sources = vec_meta.get("sources", [])
 
         # self.logger.debug(
         #     "[%s] %s() prompt builder layers: %s",
@@ -604,7 +634,8 @@ class BaseBot(AbstractBot):
                 session_id=session_id,
                 tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -939,7 +970,7 @@ class BaseBot(AbstractBot):
             # Create system prompt (no vector context)
             system_prompt = await self.create_system_prompt(user_id=user_id, session_id=session_id, **kwargs)
             if memory_context:
-                system_prompt = f"{system_prompt}\n\n{memory_context}"
+                system_prompt = self._with_prompt_addition(system_prompt, f"\n\n{memory_context}")
             self._capture_rendered_prompt(system_prompt)
 
             # Configure LLM if needed
@@ -1071,6 +1102,27 @@ class BaseBot(AbstractBot):
             or empty string.
         """
         return ""
+
+    @staticmethod
+    def _with_prompt_addition(system_prompt: Any, addition: Optional[str]) -> Any:
+        """Append caller text to a string prompt or to a list of cache segments."""
+        if not addition:
+            return system_prompt
+        if isinstance(system_prompt, list):
+            return [*system_prompt, CacheableSegment(text=addition, cacheable=False)]
+        return system_prompt + addition
+
+    async def _skill_turn_for(self, question: str) -> Tuple[str, str]:
+        """Return model-facing text and routing tail, failing open without a resolver."""
+        resolver = getattr(self, "_resolve_skill_turn", None)
+        if resolver is None:
+            return question, ""
+        try:
+            turn = await resolver(question)
+            return turn.question, turn.routed_context
+        except Exception as exc:
+            self.logger.debug("Skill resolution failed: %s", exc)
+            return question, ""
 
     async def _on_post_ask(
         self,
@@ -1345,6 +1397,8 @@ class BaseBot(AbstractBot):
                     # Agent-level default (constructor output_mode=...) applies
                     # when neither the caller nor the router picked a mode.
                     output_mode = self._apply_default_output_mode(output_mode)
+            # After output-mode routing: its internal LLM call must not take the /trigger skill.
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             # Retain transport identity before the history-only anonymous fallback.
             _memory_user_id = user_id
             # Generate session ID if not provided
@@ -1380,7 +1434,7 @@ class BaseBot(AbstractBot):
             # keep ``question`` clean so events, conversation memory, vector
             # retrieval and downstream agents see the canonical input.
             _input_outcome = await self._run_input_pipeline(
-                question=question,
+                question=_skill_question,
                 user_id=user_id,
                 session_id=session_id,
                 method="ask",
@@ -1550,6 +1604,10 @@ class BaseBot(AbstractBot):
 
             if episodic_context:
                 memory_context = f"{memory_context}\n\n{episodic_context}" if memory_context else episodic_context
+            if _routed_skill_context:
+                memory_context = (
+                    f"{memory_context}\n\n{_routed_skill_context}" if memory_context else _routed_skill_context
+                )
             self.logger.debug(
                 "[%s] ask timing: pre_ask_hook_ms=%.1f episodic_chars=%d",
                 self.name,
@@ -1584,7 +1642,8 @@ class BaseBot(AbstractBot):
                 session_id=session_id,
                 tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
             self.logger.debug(
                 "[%s] ask timing: create_system_prompt_ms=%.1f system_prompt_chars=%d",
                 self.name,
@@ -2134,6 +2193,7 @@ class BaseBot(AbstractBot):
             _enter = getattr(self, "_enter_skill_tenant", None)
             if _enter is not None:
                 _tenant_token = _enter(tenant, ctx)
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
             # Agent-level default output mode (constructor output_mode=...)
             # applies when the caller did not specify one. ask_stream has no
             # router pass, so the agent default is the only fallback here.
@@ -2190,7 +2250,7 @@ class BaseBot(AbstractBot):
             # transforms). The wrap/transform is for the LLM call ONLY;
             # keep ``question`` clean.
             _input_outcome = await self._run_input_pipeline(
-                question=question,
+                question=_skill_question,
                 user_id=user_id,
                 session_id=session_id,
                 method="ask_stream",
@@ -2287,9 +2347,11 @@ class BaseBot(AbstractBot):
                 vector_context=vector_context,
                 metadata=vector_metadata,
                 user_context=user_context,
+                memory_context=_routed_skill_context or None,
                 tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -2299,6 +2361,7 @@ class BaseBot(AbstractBot):
                 vector_context=vector_context,
                 kb_context=kb_context,
                 user_context=user_context,
+                memory_context=_routed_skill_context,
                 vector_metadata=vector_metadata,
             )
 

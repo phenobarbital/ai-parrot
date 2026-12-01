@@ -1,0 +1,72 @@
+{
+  "feature": "ledger-service-fixes-2",
+  "feature_id": "FEAT-919",
+  "spec": "sdd/specs/ledger-service-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T02:10:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_cursor_consistency.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_append_cancellation.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_sqlite_ledger_documentation.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_service_reads.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:7d798bf81ac64e8c0ec269a82377186b3b803caaa235e910b9f166cb62f54ffa"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5799",
+      "slug": "ledger-audit-invalid-cursor",
+      "title": "LedgerService.audit() reports an invalid cursor instead of raising",
+      "priority": "high",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "shares service.py with TASK-5800; run first",
+      "discovered_from": "issue:9e0be4e742b2",
+      "file": "sdd/tasks/active/TASK-5799-ledger-audit-invalid-cursor.md",
+      "feature_id": "FEAT-919",
+      "feature": "ledger-service-fixes-2",
+      "spec": "sdd/specs/ledger-service-fixes-2.spec.md",
+      "status": "pending",
+      "effort": "S",
+      "assigned_to": "claude-code:sdd-fix"
+    },
+    {
+      "id": "TASK-5800",
+      "slug": "ledger-durable-appends",
+      "title": "Route every async ledger append through one durable-append helper",
+      "priority": "medium",
+      "depends_on": [
+        "TASK-5799"
+      ],
+      "parallel": false,
+      "parallelism_notes": "shares service.py and the wiki page with TASK-5799",
+      "discovered_from": "issue:088575c249c4",
+      "file": "sdd/tasks/active/TASK-5800-ledger-durable-appends.md",
+      "feature_id": "FEAT-919",
+      "feature": "ledger-service-fixes-2",
+      "spec": "sdd/specs/ledger-service-fixes-2.spec.md",
+      "status": "pending",
+      "effort": "S",
+      "assigned_to": "claude-code:sdd-fix"
+    }
+  ]
+}

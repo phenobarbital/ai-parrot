@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -71,7 +72,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="SECONDS",
         help=(
-            "Per-test timeout (pytest-timeout) applied to every planned invocation. "
+            "Per-test timeout (pytest-timeout) applied to every planned pytest invocation; "
+            "other runners (parrot e2e, vitest, ...) do not take the flag and run without it. "
             "FEAT-617: bounds a hung test so the sweep names it instead of stalling. "
             "Opt-in -- deliberately NOT a shared pytest config default, so slow suites "
             "do not flake for developers."
@@ -198,6 +200,45 @@ def _report_suffix(report_format: str) -> str:
     }.get(report_format, ".report")
 
 
+def _worktree_env(worktree: Path) -> dict[str, str]:
+    """Build the child environment so tests import the worktree's code, not the main checkout's.
+
+    The shared venv is editable-installed against the main checkout, so a runner launched in a
+    worktree would otherwise import the wrong tree (false reds, or worse, false greens). Every
+    ``<worktree>/packages/*/src`` directory is prepended to ``PYTHONPATH``; a repo without that
+    layout gets the inherited environment unchanged.
+
+    Args:
+        worktree: Root of the tree the tests run in.
+
+    Returns:
+        A copy of ``os.environ`` with ``PYTHONPATH`` extended.
+    """
+    env = dict(os.environ)
+    sources = sorted(str(src) for src in (worktree / "packages").glob("*/src") if src.is_dir())
+    if sources:
+        inherited = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = os.pathsep.join([*sources, inherited] if inherited else sources)
+    return env
+
+
+def _run_in_worktree(
+    argv: Sequence[str], worktree: Path, *, cwd: Path | None = None, **kwargs: object
+) -> subprocess.CompletedProcess:
+    """Run a test-runner child so it imports the worktree's code (see ``_worktree_env``).
+
+    Args:
+        argv: Command line to execute.
+        worktree: Root of the tree the tests run in; sources the child's ``PYTHONPATH``.
+        cwd: Working directory (default: ``worktree``).
+        **kwargs: Forwarded to ``subprocess.run``.
+
+    Returns:
+        The completed process.
+    """
+    return subprocess.run(list(argv), cwd=cwd or worktree, env=_worktree_env(worktree), **kwargs)  # type: ignore[arg-type]
+
+
 def _safe_report_name(value: str) -> str:
     """Make a runner or suite label safe for a report filename."""
     return "".join(character if character.isalnum() or character in {"-", "_"} else "-" for character in value)
@@ -285,8 +326,9 @@ def _run_verdict_mode(
         started = time.monotonic()
         timed_out = False
         try:
-            result = subprocess.run(
+            result = _run_in_worktree(
                 argv,
+                worktree,
                 cwd=run_cwd,
                 capture_output=True,
                 text=True,
@@ -504,9 +546,11 @@ def main(argv: list[str] | None = None) -> int:
     for ordinal, invocation in enumerate(plan.invocations):
         # FEAT-617: bound each test so a hang fails loudly, named, instead of stalling
         # the whole merge gate. Build a local argv -- invocation.argv is read elsewhere
-        # (the printed plan) and must stay unmodified.
+        # (the printed plan) and must stay unmodified. `--timeout` is a pytest-timeout flag:
+        # other runners reject it (`parrot e2e run` exits "No such option --timeout"
+        # before starting), so only pytest invocations receive it (issue:ff5038630b3b).
         argv = list(invocation.argv)
-        if args.timeout is not None:
+        if args.timeout is not None and invocation.runner == "pytest":
             argv.append(f"--timeout={args.timeout}")
         junit = None
         if recording and report_mod is not None:
@@ -529,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
                 junit = None
         started = time.monotonic()
         try:
-            result = subprocess.run(argv, cwd=worktree)
+            result = _run_in_worktree(argv, worktree)
         except OSError as exc:
             # A repo without the planned runner (no pytest in a foreign repo's environment) must
             # stop with one line per runner, never a traceback (FEAT-633 rev 0.5 D2 / C21).

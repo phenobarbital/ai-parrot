@@ -7,7 +7,7 @@ name = "ai-parrot-embeddings"
 dynamic = ["version"]
 description = "Concrete embedding, vector-store, and reranker backends for AI-Parrot"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.4,<3.14"
 license = "MIT"
 authors = [
     {name = "Jesus Lara", email = "jesuslara@phenobarbital.info"}
@@ -52,7 +52,7 @@ google = [
     # google-cloud-storage<=3.1.0 (e.g. navigator-api[google]). Keep this extra
     # to google-genai only; add a dedicated `vertex` extra if Vertex SDK use is
     # ever introduced.
-    "google-genai>=2.34.0",
+    "google-genai>=3.6.1",
 ]
 openai = [
     "openai==3.31.0",

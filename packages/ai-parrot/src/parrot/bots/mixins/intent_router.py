@@ -354,7 +354,10 @@ class IntentRouterMixin:
             else 30.0
         )
         try:
-            raw = await asyncio.wait_for(invoke(prompt), timeout=timeout)
+            from parrot.skills.tenancy import isolated_skill_scope
+
+            with isolated_skill_scope():
+                raw = await asyncio.wait_for(invoke(prompt), timeout=timeout)
         except asyncio.TimeoutError:
             logger.warning("Output-mode LLM tie-breaker timed out; abstaining.")
             return None
@@ -624,10 +627,13 @@ class IntentRouterMixin:
         )
 
         try:
-            raw_response = await asyncio.wait_for(
-                invoke(routing_prompt),
-                timeout=self._router_config.strategy_timeout_s,
-            )
+            from parrot.skills.tenancy import isolated_skill_scope
+
+            with isolated_skill_scope():
+                raw_response = await asyncio.wait_for(
+                    invoke(routing_prompt),
+                    timeout=self._router_config.strategy_timeout_s,
+                )
             # Parse the LLM response into a RoutingDecision
             return self._parse_invoke_response(raw_response, strategies)
         except asyncio.TimeoutError:

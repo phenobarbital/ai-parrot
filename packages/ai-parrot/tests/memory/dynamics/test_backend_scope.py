@@ -112,15 +112,20 @@ class _SearchRedis:
 
 
 class _MemoryRedis:
-    """In-memory Redis HASH subset with HSETNX reservation semantics."""
+    """In-memory Redis HASH subset emulating the backend's write-once store script (FEAT-921)."""
 
     def __init__(self) -> None:
         self.hashes: dict[str, dict[str, Any]] = {}
+        self.scripts: list[str] = []
 
-    async def hsetnx(self, key: str, field: str, value: Any) -> int:
-        if key in self.hashes:
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
+        """Run ``_STORE_ONCE_LUA``: skip a hash that has ``created_at``, otherwise HSET every pair."""
+        self.scripts.append(script)
+        assert numkeys == 1
+        key, args = keys_and_args[0], keys_and_args[1:]
+        if "created_at" in self.hashes.get(key, {}):
             return 0
-        self.hashes[key] = {field: value}
+        self.hashes.setdefault(key, {}).update(dict(zip(args[0::2], args[1::2], strict=True)))
         return 1
 
     async def hset(self, key: str, mapping: dict[str, Any]) -> int:
@@ -401,6 +406,38 @@ def test_pgvector_live_migration_and_write_once_disclosed() -> None:
     """Disclose unavailable external PostgreSQL persistence coverage."""
 
 
-@pytest.mark.skip(reason="Requires an isolated Redis Stack service; HASH contract is covered above")
-def test_redis_live_index_migration_and_write_once_disclosed() -> None:
-    """Disclose unavailable external Redis persistence coverage."""
+
+@pytest.mark.asyncio
+async def test_redis_stub_hash_is_completed_by_store() -> None:
+    """A stub left by an interrupted pre-FEAT-921 write (episode_id only) is completed, in one atomic call."""
+    episode = _episode()
+    memory_redis = _MemoryRedis()
+    memory_redis.hashes[f"ep:{episode.episode_id}"] = {"episode_id": episode.episode_id}
+    redis_backend = RedisVectorBackend(embedding_dim=2)
+    redis_backend._redis = memory_redis
+    await redis_backend.store(episode)
+    stored = _hash_to_episode(await memory_redis.hgetall(f"ep:{episode.episode_id}"))
+    assert stored.situation == episode.situation
+    assert len(memory_redis.scripts) == 1
+
+
+@pytest.mark.asyncio
+async def test_redis_indexempty_index_matches_unset_dimensions() -> None:
+    """With an INDEXEMPTY index, a None value becomes an empty-TAG clause applied before KNN/LIMIT."""
+    namespace_filter = {"tenant_id": "tenant-a", "agent_id": "agent-a", "user_id": None, "session_id": None}
+    search_redis = _SearchRedis()
+    redis_backend = RedisVectorBackend(embedding_dim=2)
+    redis_backend._redis = search_redis
+    redis_backend._indexes_empty = True
+    await redis_backend.search_similar([1.0, 0.0], namespace_filter, top_k=1, score_threshold=0.0)
+    await redis_backend.get_recent(namespace_filter, limit=1)
+    await redis_backend.count(namespace_filter)
+    assert len(search_redis.commands) == 3
+    for command in search_redis.commands:
+        query = str(command[2])
+        assert '@user_id:{""}' in query
+        assert '@session_id:{""}' in query
+        assert "@agent_id:{agent\\-a}" in query
+    # A required dimension can never be unset: still fail closed.
+    assert await redis_backend.count({"tenant_id": None, "agent_id": "agent-a"}) == 0
+    assert len(search_redis.commands) == 3

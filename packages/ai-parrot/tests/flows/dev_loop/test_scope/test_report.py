@@ -140,6 +140,42 @@ def test_parse_junit_unmapped_testcase(tmp_path):
     assert result.unmapped == 1
 
 
+def test_nodeid_outside_rootdir_is_never_mapped():
+    """issue:14262fe241fd: a ``../`` file is another checkout's test; never credit it to this tree."""
+    outside = "../../../packages/x/tests/test_a.py"
+    assert report.nodeid_from_testcase(outside, "", "test_one") is None
+    assert report.nodeid_from_testcase(outside, ".TestA", "test_two") is None
+    assert report.nodeid_from_testcase(outside, "........packages.x.tests.test_a", "test_three") is None
+    assert (
+        report.nodeid_from_testcase("packages/x/tests/test_a.py", "packages.x.tests.test_a.TestA", "test_two")
+        == "packages/x/tests/test_a.py::TestA::test_two"
+    )
+
+
+def test_parse_junit_report_counts_outside_rootdir(tmp_path, caplog):
+    """The xunit1 shape xdist workers wrote from the main checkout (FEAT-911 TASK-5751 evidence)."""
+    path = tmp_path / "result.xml"
+    path.write_text(
+        '<testsuites><testsuite tests="3" failures="0" errors="0" skipped="0">'
+        '<testcase classname=".TestClaudeMultiroundUsage" name="test_after_call_totals" '
+        'file="../../../packages/ai-parrot-client-anthropic/tests/unit/test_claude_multiround_usage.py" />'
+        '<testcase classname="" name="test_ask_to_image_no_memory_skips_history" '
+        'file="../../../packages/ai-parrot-client-anthropic/tests/unit/test_vision_parity.py" />'
+        '<testcase classname="test_x" name="test_unknown" />'
+        "</testsuite></testsuites>"
+    )
+    with caplog.at_level("WARNING", logger=report.logger.name):
+        result = report.parse_junit_report(
+            path, runner="pytest", suite="ai-parrot-client-anthropic[contract]", exit_code=0, duration_s=1.0
+        )
+
+    assert (result.status, result.tests, result.nodes) == ("ok", 3, ())
+    assert (result.unmapped, result.unmapped_outside_rootdir) == (3, 2)
+    warnings = [record for record in caplog.records if "outside the pytest rootdir" in record.getMessage()]
+    assert len(warnings) == 1
+    assert "ai-parrot-client-anthropic[contract]: 2 junit testcase(s)" in warnings[0].getMessage()
+
+
 def test_parse_junit_counts(tmp_path):
     path = tmp_path / "result.xml"
     path.write_text('<testsuites><testsuite tests="4" failures="1" errors="1" skipped="1" /></testsuites>')

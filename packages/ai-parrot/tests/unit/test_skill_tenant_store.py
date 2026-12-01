@@ -92,6 +92,7 @@ async def test_search_skills_merge_before_limit(host: tuple[SkillRegistryMixin, 
 async def test_get_skill_context_tenant_then_global(host: tuple[SkillRegistryMixin, list[FakeRegistry]]) -> None:
     """Tenant context is preferred and falls back only when empty."""
     instance, registries = host
+    instance.skill_registry_inject_context = True  # opt-in since FEAT-910
     await instance._configure_skill_registry()
     registries[1].get_relevant_skills.return_value = "tenant"
     assert await instance.get_skill_context("q", tenant="acme") == "tenant"

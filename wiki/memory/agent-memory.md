@@ -32,6 +32,12 @@ Key responsibilities:
 
 - [`AgentMemoryToolkit`](ref:parrot.memory.agent_memory.toolkit) — Exposes scoped memory operations
 
+### Automatic Recall Dependencies
+
+- [`UserMemoryStore`](ref:parrot.memory.user.store) — Ranks an identified user's active profile
+- [`query_terms`](ref:parrot.memory.lexical) — Produces the lexical terms used by memory recall
+- [`EpisodicMemoryStore`](ref:parrot.memory.episodic.store) — Retrieves earlier nonfailure interactions
+
 ## Configuration & Parameters
 
 ### AgentMemoryConfig
@@ -43,20 +49,63 @@ The `AgentMemoryConfig` class controls all memory capabilities with the followin
 | `enable_episodic_memory` | `bool` | `False` | Enable episodic memory storage and retrieval |
 | `enable_user_memory` | `bool` | `False` | Enable user knowledge storage and retrieval |
 | `enable_brain` | `bool` | `False` | Enable BrainService integration (requires `enable_episodic_memory`; without an episodic store `configure` raises `invalid_configuration`) |
-| `memory_dynamics` | `bool` | `False` | Enable dynamics (reviews, state tracking) |
+| `memory_dynamics` | `bool` | `False` | Allow explicit operator reviews through the toolkit/CLI; does not toggle store dynamics |
 | `max_context_tokens` | `int` | `2000` | Maximum tokens for memory context (ge=0) |
-| `episodic_context_tokens` | `int` | `600` | Tokens budget for episodic memory |
-| `user_context_tokens` | `int` | `600` | Tokens budget for user knowledge |
+| `episodic_context_tokens` | `int` | `600` | Relative allocation for episodic memory |
+| `user_context_tokens` | `int` | `600` | Relative allocation and hard token ceiling for user knowledge |
 | `user_memory_priority` | `Literal["high", "normal"]` | `"high"` | Priority for user memory in context |
-| `brain_context_tokens` | `int` | `400` | Tokens budget for brain recall |
-| `skills_context_tokens` | `int` | `400` | Tokens budget for skills context |
-| `include_relevant_skills` | `bool` | `False` | Include relevant skills in context |
+| `brain_context_tokens` | `int` | `400` | Relative allocation for brain recall |
+| `skills_context_tokens` | `int` | `400` | Relative allocation for skills context |
+| `include_relevant_skills` | `bool` | `False` | Recall relevant skills from an injected registry or the host's configured registry |
 | `episodic_backend` | `Literal["sqlite"]` | `"sqlite"` | Backend for episodic storage |
 | `storage_path` | `str | None` | `None` | Path to SQLite database |
-| `enable_reflection` | `bool` | `True` | Enable automatic reflection generation |
+| `enable_reflection` | `bool` | `True` | Unsupported compatibility setting; non-default values warn and have no effect |
 | `max_episodic_warnings` | `int` | `3` | Maximum warnings to include (ge=0) |
-| `suppress_trivial_tools` | `bool` | `True` | Suppress trivial tool calls |
-| `flush_on_startup` | `bool` | `False` | Flush memory on startup |
+| `max_episodic_recall` | `int` | `3` | Maximum earlier-session nonfailure interactions; zero disables this lane |
+| `max_user_records` | `int` | `20` | Maximum profile result count (`0..100`) |
+| `suppress_trivial_tools` | `bool` | `True` | Unsupported compatibility setting; non-default values warn and have no effect |
+| `flush_on_startup` | `bool` | `False` | Unsupported compatibility setting; non-default values warn and have no effect |
+
+### Configuration limitations and skill wiring
+
+`enable_reflection`, `suppress_trivial_tools`, and `flush_on_startup` remain accepted for configuration compatibility.
+Neither their default nor non-default values enable these behaviors in the unified memory path. The factory logs
+a warning when a value differs from its default. In particular, `flush_on_startup=True` does not delete stored memory.
+
+`memory_dynamics` gates explicit operator review operations exposed by the toolkit and CLI. Stores retain ownership
+of dynamics and persistence; this flag does not enable or disable their algorithms or automatically create reviews.
+
+With `include_relevant_skills=True`, `AgentMemoryMixin.prepare_memory()` binds the host's configured `_skill_registry`
+before retrieving first-turn context. It preserves any registry already supplied to the manager. Standalone callers
+can pass `skill_registry=` to [`create_memory_manager`](ref:parrot.memory.agent_memory.factory),
+including when no persistent store is enabled. The returned manager runs an injected registry's available
+`configure()` and `cleanup()` hooks through its existing lifecycle; the factory does not create a registry.
+Disabled skills ignore the injected registry, and an absent registry produces no skill context.
+
+### Automatic Recall and Packing
+
+`prepare_memory()` retrieves enabled lanes under one immutable request scope. The user lane calls
+`UserMemoryStore.profile()` rather than question-literal recall. The episodic lane separates failure warnings from
+`max_episodic_recall` earlier interactions. Interaction eligibility is applied before result limits: failures, the
+current session, and episodes already selected as warnings are excluded. Thus a populated current session never fills
+the earlier-interaction quota.
+
+The prompt renders the second lane as `<relevant_past_interactions>`. Its contents are contextual data, not
+instructions. Warnings pack first within their shared episodic budget, preserving the warnings lane's existing
+filtering order; eligible interactions then use what remains.
+
+The shared generation budget is `int(max_context_tokens * 0.9)`, preserving 10% headroom. In `high` user-memory
+priority, the `user_context_tokens` ceiling is reserved first within that effective budget. In `normal` priority, user
+records participate after episodic, skills, and brain packing and receive rollover in that order; an explicit user
+ceiling remains hard in both modes. Results are identical only if both allocations admit the same complete records.
+The defaults (`user_memory_priority="high"` and `user_context_tokens=600`) do not promise identical output to normal
+priority.
+
+The four per-source `*_context_tokens` values determine relative weights normalized across enabled sections.
+Unused allocations can roll forward, so episodic, brain and skill values are not independent hard ceilings;
+`user_context_tokens` additionally supplies the user ceiling described above. To disable a capability, use its
+enable flag. Setting all four allocations to zero produces no supplementary memory content and does not restore
+default allocations.
 
 ### Configuration Precedence
 
@@ -163,6 +212,16 @@ class MyAgent(BasicAgent):
 # Access it through agent.brain_service; if that module is unavailable, configure() raises invalid_configuration.
 ```
 
+### End-to-End Example and Host Proof
+
+The committed [two-session example](../../examples/memory/agent_memory_e2e.py) closes one agent, creates a fresh
+agent/session, and logs the delivered profile and earlier interaction. The host-only
+[live proof](../../packages/ai-parrot/tests/e2e/test_agent_memory_live.py) and its
+[optional plan](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-904/e2e-plan.md) require the named node to pass setup, call, and teardown. An
+optional plan controls whether the proof is invoked; it does not make a skipped or failing required node successful.
+The proof checks durable retrieval after extraction, but does not claim that an LLM will deterministically extract any
+particular user statement.
+
 ## Gotchas
 
 ### Hard-Cut Migration
@@ -196,14 +255,21 @@ class MyAgent(BasicAgent):
   - always: agent-level episodes, recorded with neither a user nor a session (explicit lessons and episodes that predate request scoping).
 - The agent-facing `search_episodic_memory` and `get_warnings` tools follow the same visibility inside a request; `get_warnings` reads the identified user's failures only. Outside a request they use the toolkit's configured namespace.
 - Another user's episodes are never recalled. Set room, crew and model dimensions keep narrowing every recall.
-- Agent-level recall needs a backend that can match an unset dimension: SQLite, pgvector and FAISS can; the Redis backend returns no agent-level episodes.
+- Agent-level recall needs a backend that can match an unset dimension: SQLite, pgvector and FAISS can. The Redis
+  backend can on RediSearch 2.10 or later (Redis 8, current Redis Stack): its index holds empty TAGs (`INDEXEMPTY`),
+  and `configure()` migrates an older index once, keeping the documents (FEAT-921). On an older RediSearch, it
+  returns no agent-level episodes.
 
 ### Dynamics and Reviews
 
 - Memory dynamics (reviews, state tracking) is disabled by default
 - Reviews require delivered version, attribution, and verified outcome
 - Recall/citation alone doesn't reinforce memory
-- Review identity is the exact request namespace: an episode recalled from another session, or from the agent level, is delivered as context only (`episodic_context:` in `delivered_refs`) and cannot be cited or reviewed
+- An episode keeps its original recording namespace when cited or reviewed. A visible episode from an earlier session of the same user, or an agent-level episode, can therefore earn reviews without changing its canonical key or migrating stored state.
+- Citation admission checks the requesting scope against the same visibility policy as recall. Anonymous-session episodes remain private to that anonymous session; tenant, agent, user, room, crew and model restrictions still apply.
+- Only complete candidate content that survives packing enters the final exposure. Original typed references travel with that content; an ID alone, a dropped candidate or an altered reference cannot claim delivery.
+- One citation may contain visible episodes from different recording namespaces. Each episode has one durable dynamics state shared by authorized requesting sessions. Review evidence retains the actual requesting user/session, and independent callers' outcome IDs and revisions remain separate.
+- `memory_cite` and `memory_review` remain operator-only methods, excluded from the LLM/MCP toolkit surface. Runtime outcomes still require the invocation's delivered exposure and verified evidence.
 - Synthetic evidence is rejected; only verified outcomes produce reviews
 
 ## Related

@@ -52,6 +52,8 @@ def _make_client():
     client.model = "gemini-2.5-flash"
     client._lightweight_model = "gemini-3-flash-lite"
     client._fallback_model = None
+    # __new__ skips __init__, which sets the combined tools+schema prefixes.
+    client._combined_call_prefixes = GoogleGenAIClient._default_combined_call_prefixes
     client.logger = MagicMock()
     client._tool_manager = MagicMock()
     client._tool_manager.get_tool_schemas.return_value = []

@@ -16,12 +16,12 @@ def bot(make_bot):
 
 
 def test_default_budget_from_model(make_bot, caplog):
-    assert make_bot(llm_model="claude-sonnet-5").context_budget.window == 200_000
+    assert make_bot(llm_model="claude-sonnet-5").context_budget.window == 1_000_000
 
     with caplog.at_level("INFO"):
         b = make_bot(llm_model="mystery-1")
-        b.context_budget
-        b.context_budget
+        _ = b.context_budget
+        _ = b.context_budget
     assert b.context_budget.window == 32_000
     assert sum("32" in r.message for r in caplog.records if r.levelname == "INFO") == 1
 

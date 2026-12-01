@@ -43,6 +43,9 @@ from .models import (
     SearchSkillArgs,
     ReadSkillArgs,
     ExtractedSkill,
+    SkillLoadReport,
+    SkillLoadReject,
+    SkillTokenLimitError,
 )
 
 from .parsers import parse_skill_file, parse_skill_directory
@@ -76,6 +79,8 @@ from .mixin import (
     SkillRegistryMixin,
     SkillRegistryHooks,
 )
+from .resolver import SkillTurn, SkillTurnResolver, detect_trigger
+from .routing import RoutedSkill, SkillRouter, SkillRoutingIndex
 
 __all__ = [
     # Models
@@ -92,6 +97,9 @@ __all__ = [
     "SearchSkillArgs",
     "ReadSkillArgs",
     "ExtractedSkill",
+    "SkillLoadReport",
+    "SkillLoadReject",
+    "SkillTokenLimitError",
     # Parsers
     "parse_skill_file",
     "parse_skill_directory",
@@ -115,6 +123,13 @@ __all__ = [
     # Mixin
     "SkillRegistryMixin",
     "SkillRegistryHooks",
+    # Routing
+    "SkillTurn",
+    "SkillTurnResolver",
+    "detect_trigger",
+    "RoutedSkill",
+    "SkillRouter",
+    "SkillRoutingIndex",
     # Tenancy (FEAT-707)
     "SkillView",
     "TenantTreeReport",

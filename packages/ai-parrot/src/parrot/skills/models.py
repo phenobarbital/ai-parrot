@@ -16,10 +16,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field, field_validator
-
+from pydantic import BaseModel, Field
 
 class SkillStatus(str, Enum):
     """Lifecycle status of a skill."""
@@ -99,15 +98,36 @@ class SkillDefinition(BaseModel):
         description="Optional graph fields (FEAT-891); validated into a ProcedureSpec by the producer.",
     )
 
-    MAX_TOKENS: ClassVar[int] = 1000
+    MAX_TOKENS: ClassVar[int] = 1500
 
-    @field_validator("token_count")
-    @classmethod
-    def validate_token_count(cls, v: int) -> int:
-        """Reject skills whose body exceeds the token limit."""
-        if v > cls.MAX_TOKENS:
-            raise ValueError(f"Skill body exceeds {cls.MAX_TOKENS} token limit ({v} tokens)")
-        return v
+
+class SkillTokenLimitError(ValueError):
+    """A parsed skill body exceeds the effective limit."""
+
+    def __init__(self, name: str, token_count: int, max_tokens: int) -> None:
+        self.name = name
+        self.token_count = token_count
+        self.max_tokens = max_tokens
+        super().__init__(f"Skill body exceeds {max_tokens} token limit ({token_count} tokens)")
+
+
+class SkillLoadReject(BaseModel):
+    """One rejected file with an inspectable reason."""
+
+    path: Path
+    name: str | None = None
+    reason: Literal["token_limit", "invalid"]
+    detail: str
+    token_count: int | None = None
+    max_tokens: int | None = None
+
+
+class SkillLoadReport(BaseModel):
+    """Agent/view discovery result at the effective body limit."""
+
+    max_tokens: int
+    loaded: list[str]
+    rejected: list[SkillLoadReject]
 
 
 @dataclass

@@ -598,21 +598,25 @@ worsened by $42.0K" when both figures are individually derivable. This is
 the residual risk the fence does not close; review of the narrating skill's
 phrasing rules is what keeps it in check, not the guard.
 
-### Skill discovery and the 1000-token cap
+### Skill discovery and the parser-enforced token cap
 
 Narrative skills live as data in `.agent/skills/<name>/` (composite:
 `SKILL.md` + asset files), discovered by
 `parrot.skills.loader.SkillsDirectoryLoader`. `SkillDefinition.MAX_TOKENS`
-caps the `SKILL.md` **body** at 1000 `cl100k_base` tokens
-(frontmatter excluded from the count) — a composite skill moves the facts
-contract and reference phrasing into assets to stay under it.
+sets the default `SKILL.md` **body** cap to 1500 `cl100k_base` tokens
+(frontmatter excluded). A deployment can set `SKILL_MAX_TOKENS`, and an agent
+can override it with `skill_max_tokens`; the parser applies the resolved cap
+to both single-file and composite skills. A composite skill can still place
+the facts contract and reference phrasing in assets to keep its body focused.
 
-**Gotcha**: the cap is enforced at **discovery**, not at authoring time. An
-over-cap or otherwise unparseable `SKILL.md` is logged as a warning and
-**silently skipped** — the skill registry simply does not contain it, which
-looks exactly like "the narrative stopped working" with no error anywhere
-obvious. Keep the `SKILL.md` body lean and measure its token count before
-committing a change to it.
+**Gotcha**: the parser, rather than Pydantic validation, enforces the cap. An
+over-cap or otherwise unparseable `SKILL.md` produces a warning and a
+structured reject instead of aborting discovery. It is not silently lost:
+inspect `SkillRegistryMixin.skill_load_report()` for the effective cap and
+each rejected path, reason, and token count. Keep the body lean and measure
+its tokens before committing it; see [the skills routing and caching guide]
+(../skills/skill-routing-and-caching.md) for the report and configuration
+details.
 
 ### The `snapshot_col` gotcha
 

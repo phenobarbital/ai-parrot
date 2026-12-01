@@ -32,6 +32,23 @@ _DEFAULT_INDEX = "idx:episodes"
 
 _TAG_SPECIAL_CHARACTERS = re.compile(r"([\\,.<>{}\[\]\"':;!@#$%^&*()\-+=~|/ ])")
 
+# Namespace dimensions an episode may leave unset (stored as an empty TAG). They are indexed with INDEXEMPTY so a
+# ``None`` filter value can match "unset" before KNN/LIMIT (issue:ccf7419d7d6c).
+_OPTIONAL_DIMENSIONS = ("model_id", "user_id", "session_id", "room_id", "crew_id")
+
+# RediSearch 2.10.0 (MODULE LIST "ver" 21000) introduced INDEXEMPTY. An older server keeps the legacy schema.
+_INDEXEMPTY_MIN_SEARCH_VERSION = 21000
+
+# Write-once, atomic episode write (issue:f36630fccd91 finding d). A hash that already carries ``created_at`` is a
+# stored episode and is left alone; a stub without it (an interrupted pre-FEAT-921 HSETNX + HSET) is completed.
+_STORE_ONCE_LUA = """
+if redis.call('HEXISTS', KEYS[1], 'created_at') == 1 then
+  return 0
+end
+redis.call('HSET', KEYS[1], unpack(ARGV))
+return 1
+"""
+
 
 def _embedding_to_bytes(embedding: list[float]) -> bytes:
     """Convert a float list embedding to bytes (IEEE 754 float32).
@@ -64,11 +81,12 @@ def _escape_tag_value(value: Any) -> str:
 
 
 def _matches_unset_dimension(namespace_filter: dict[str, Any]) -> bool:
-    """Report a filter this backend cannot apply: one that matches only unset dimensions.
+    """Report a filter a legacy index cannot apply: one that matches only unset dimensions.
 
-    An unset dimension is stored as an empty TAG value, which the index does not hold, so the
-    filter cannot be applied before the limit. Callers return no rows instead of ignoring it,
-    because ignoring it would widen the scope to every value of that dimension.
+    An unset dimension is stored as an empty TAG value. An index without ``INDEXEMPTY`` (created before
+    FEAT-921, or on RediSearch < 2.10) does not hold it, so the filter cannot be applied before the limit.
+    Callers return no rows instead of ignoring it, because ignoring it would widen the scope to every value of
+    that dimension. An ``INDEXEMPTY`` index matches it instead (see ``RedisVectorBackend._namespace_clauses``).
 
     Args:
         namespace_filter: Dict of field_name -> value; ``None`` asks for unset values only.
@@ -80,6 +98,30 @@ def _matches_unset_dimension(namespace_filter: dict[str, Any]) -> bool:
         logger.debug("RedisVectorBackend cannot match unset namespace dimensions; returning no rows")
         return True
     return False
+
+
+def _already_exists(error: Exception) -> bool:
+    """True when a RediSearch error says the index (or field) already exists."""
+    return "already exists" in str(error).lower()
+
+
+def _text(value: Any) -> str:
+    """Decode a RESP value to ``str``."""
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def _info_field(info: Any, name: str) -> Any:
+    """Read one field of an ``FT.INFO`` reply (RESP2 flat list or RESP3 map)."""
+    if isinstance(info, dict):
+        for key, value in info.items():
+            if _text(key) == name:
+                return value
+        return None
+    items = list(info or [])
+    for index in range(0, len(items) - 1, 2):
+        if _text(items[index]) == name:
+            return items[index + 1]
+    return None
 
 
 def _episode_to_hash(episode: EpisodicMemory) -> dict[str, Any]:
@@ -209,11 +251,18 @@ class RedisVectorBackend:
         self._hnsw_m = hnsw_m
         self._hnsw_ef_construction = hnsw_ef_construction
         self._redis: Any = None
+        # True once configure() knows the index holds empty TAGs (INDEXEMPTY); until then unset-dimension
+        # filters fail closed.
+        self._indexes_empty = False
 
     async def configure(self) -> None:
-        """Connect to Redis and create the RediSearch index.
+        """Connect to Redis and create (or migrate) the RediSearch index.
 
-        Creates the index if it does not exist. Raises a RuntimeError if
+        Creates the index with ``INDEXEMPTY`` on the optional namespace dimensions when it does not exist. An
+        existing index without it is migrated once, when the server's RediSearch is >= 2.10: ``FT.DROPINDEX``
+        (documents kept) and ``FT.CREATE`` again; RediSearch re-indexes the existing ``ep:`` hashes in the
+        background, so queries may return partial results until that finishes. Older servers keep the legacy
+        schema, and a ``None`` filter value then returns no rows, as before. Raises a RuntimeError if
         Redis Stack / RediSearch is not available.
 
         Raises:
@@ -245,41 +294,30 @@ class RedisVectorBackend:
         except Exception as e:
             logger.warning("Could not verify RediSearch module: %s", e)
 
-        # Create index (ignore if already exists)
-        try:
-            await self._redis.execute_command(
-                "FT.CREATE",
-                self._index_name,
-                "ON",
-                "HASH",
-                "PREFIX",
-                "1",
-                _KEY_PREFIX,
-                "SCHEMA",
-                "embedding",
-                "VECTOR",
-                "HNSW",
-                "6",
-                "TYPE",
-                "FLOAT32",
-                "DIM",
-                str(self._embedding_dim),
-                "DISTANCE_METRIC",
-                "COSINE",
-                "tenant_id",
-                "TAG",
-                "agent_id",
-                "TAG",
-                "model_id",
-                "TAG",
-                "user_id",
-                "TAG",
-                "session_id",
-                "TAG",
-                "room_id",
-                "TAG",
-                "crew_id",
-                "TAG",
+        await self._create_or_migrate_index()
+
+    def _index_schema(self, index_empty: bool) -> list[str]:
+        """The ``FT.CREATE`` SCHEMA arguments; ``index_empty`` adds ``INDEXEMPTY`` to the optional dimensions."""
+        schema = [
+            "embedding",
+            "VECTOR",
+            "HNSW",
+            "6",
+            "TYPE",
+            "FLOAT32",
+            "DIM",
+            str(self._embedding_dim),
+            "DISTANCE_METRIC",
+            "COSINE",
+            "tenant_id",
+            "TAG",
+            "agent_id",
+            "TAG",
+        ]
+        for dimension in _OPTIONAL_DIMENSIONS:
+            schema.extend([dimension, "TAG", "INDEXEMPTY"] if index_empty else [dimension, "TAG"])
+        schema.extend(
+            [
                 "is_failure",
                 "TAG",
                 "category",
@@ -299,15 +337,159 @@ class RedisVectorBackend:
                 "TEXT",
                 "lesson_learned",
                 "TEXT",
-            )
-            logger.info("RediSearch index created: %s", self._index_name)
+            ]
+        )
+        return schema
+
+    async def _create_index(self, index_empty: bool) -> None:
+        """Run ``FT.CREATE`` for this backend's index and key prefix."""
+        await self._redis.execute_command(
+            "FT.CREATE",
+            self._index_name,
+            "ON",
+            "HASH",
+            "PREFIX",
+            "1",
+            _KEY_PREFIX,
+            "SCHEMA",
+            *self._index_schema(index_empty),
+        )
+
+    async def _create_legacy_index(self) -> None:
+        """Create the index without ``INDEXEMPTY`` (a server that rejects it); unset filters fail closed."""
+        self._indexes_empty = False
+        try:
+            await self._create_index(index_empty=False)
+            logger.info("RediSearch index created without INDEXEMPTY: %s", self._index_name)
         except Exception as e:
-            error_msg = str(e).lower()
-            if "index already exists" in error_msg or "already exists" in error_msg:
+            if _already_exists(e):
                 logger.debug("RediSearch index already exists: %s", self._index_name)
-                await self._ensure_model_index_field()
             else:
                 logger.warning("Failed to create RediSearch index: %s", e)
+
+    async def _create_or_migrate_index(self) -> None:
+        """Create the ``INDEXEMPTY`` index, or migrate an existing legacy one (see :meth:`configure`)."""
+        try:
+            await self._create_index(index_empty=True)
+            self._indexes_empty = True
+            logger.info("RediSearch index created: %s", self._index_name)
+            return
+        except Exception as e:
+            if not _already_exists(e):
+                logger.warning("RediSearch rejected the INDEXEMPTY schema (%s); using the legacy schema", e)
+                await self._create_legacy_index()
+                return
+        logger.debug("RediSearch index already exists: %s", self._index_name)
+        missing = await self._dimensions_without_indexempty()
+        if missing is None:
+            self._indexes_empty = False
+            return
+        if not missing:
+            self._indexes_empty = True
+            return
+        version = await self._search_module_version()
+        if version is None or version < _INDEXEMPTY_MIN_SEARCH_VERSION:
+            logger.warning(
+                "RediSearch index %s lacks INDEXEMPTY and the server cannot add it (search module %s); "
+                "filters on unset namespace dimensions return no rows",
+                self._index_name,
+                version,
+            )
+            self._indexes_empty = False
+            await self._ensure_model_index_field()
+            return
+        await self._migrate_index(missing)
+
+    async def _dimensions_without_indexempty(self) -> list[str] | None:
+        """Optional dimensions the existing index does not hold empty values for; ``None`` when unreadable."""
+        try:
+            info = await self._redis.execute_command("FT.INFO", self._index_name)
+        except Exception as e:
+            logger.warning("Could not read RediSearch index info for %s: %s", self._index_name, e)
+            return None
+        flagged: set[str] = set()
+        for row in _info_field(info, "attributes") or []:
+            # RESP2 rows are flat lists (``identifier, x, attribute, x, type, TAG, ..., INDEXEMPTY``); RESP3 rows maps.
+            pairs = row.items() if isinstance(row, dict) else [(token, None) for token in row]
+            tokens = [_text(token) for pair in pairs for token in pair if token is not None]
+            if "INDEXEMPTY" not in tokens:
+                continue
+            if "attribute" in tokens and tokens.index("attribute") + 1 < len(tokens):
+                flagged.add(tokens[tokens.index("attribute") + 1])
+            elif "identifier" in tokens and tokens.index("identifier") + 1 < len(tokens):
+                flagged.add(tokens[tokens.index("identifier") + 1])
+        return [dimension for dimension in _OPTIONAL_DIMENSIONS if dimension not in flagged]
+
+    async def _search_module_version(self) -> int | None:
+        """The RediSearch module version from ``MODULE LIST`` (e.g. 21000 for 2.10.0), or ``None``."""
+        try:
+            modules = await self._redis.execute_command("MODULE LIST")
+        except Exception as e:
+            logger.debug("MODULE LIST failed: %s", e)
+            return None
+        for module in modules or []:
+            if isinstance(module, dict):
+                fields = {_text(key).lower(): value for key, value in module.items()}
+            else:
+                items = list(module or [])
+                fields = {_text(items[i]).lower(): items[i + 1] for i in range(0, len(items) - 1, 2)}
+            if _text(fields.get("name", "")).lower() in ("search", "ft"):
+                try:
+                    return int(_text(fields.get("ver")))
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    async def _migrate_index(self, missing: list[str]) -> None:
+        """Re-create a legacy index with ``INDEXEMPTY``; the hashes stay and are re-indexed by RediSearch."""
+        logger.info(
+            "Migrating RediSearch index %s: INDEXEMPTY on %s (documents are kept and re-indexed)",
+            self._index_name,
+            ", ".join(missing),
+        )
+        try:
+            await self._redis.execute_command("FT.DROPINDEX", self._index_name)
+        except Exception as e:
+            if "unknown index" not in str(e).lower():
+                logger.warning("Could not drop legacy RediSearch index %s: %s", self._index_name, e)
+                self._indexes_empty = False
+                return
+        try:
+            await self._create_index(index_empty=True)
+        except Exception as e:
+            if _already_exists(e):
+                # Another process re-created it first: trust what it built.
+                self._indexes_empty = (await self._dimensions_without_indexempty()) == []
+                return
+            logger.warning("Re-creating %s with INDEXEMPTY failed (%s); restoring the legacy schema", self._index_name, e)
+            await self._create_legacy_index()
+            return
+        self._indexes_empty = True
+        logger.info("RediSearch index migrated: %s", self._index_name)
+
+    def _namespace_clauses(self, namespace_filter: dict[str, Any]) -> list[str] | None:
+        """TAG pre-filter clauses for ``namespace_filter``; ``None`` when the index cannot apply it (fail closed).
+
+        A ``None`` value asks for an unset optional dimension: ``@field:{""}`` on an ``INDEXEMPTY`` index.
+
+        Args:
+            namespace_filter: Dict of field_name -> value; ``None`` matches unset values only.
+
+        Returns:
+            The clauses, or ``None`` when the filter names an unset dimension the index does not hold.
+        """
+        if not self._indexes_empty and _matches_unset_dimension(namespace_filter):
+            return None
+        clauses: list[str] = []
+        for field, value in namespace_filter.items():
+            if value is None:
+                if field not in _OPTIONAL_DIMENSIONS:
+                    logger.debug("Namespace dimension %s cannot be unset; returning no rows", field)
+                    return None
+                clauses.append(f'@{field}:{{""}}')
+            else:
+                clauses.append(f"@{field}:{{{_escape_tag_value(value)}}}")
+        return clauses
 
     async def _ensure_model_index_field(self) -> None:
         """Add the optional model TAG field to an existing index."""
@@ -341,7 +523,7 @@ class RedisVectorBackend:
                 self._redis = None
 
     async def store(self, episode: EpisodicMemory) -> str:
-        """Store an episode as a Redis HASH.
+        """Store an episode as a Redis HASH, atomically and write-once.
 
         Args:
             episode: The episode to store.
@@ -355,15 +537,13 @@ class RedisVectorBackend:
 
         try:
             key = f"{_KEY_PREFIX}{episode.episode_id}"
-            hash_data = _episode_to_hash(episode)
-            reserved = await self._redis.hsetnx(key, "episode_id", episode.episode_id)
-            if not reserved:
-                return episode.episode_id
-            await self._redis.hset(
-                key,
-                mapping={field: value for field, value in hash_data.items() if field != "episode_id"},
-            )
-            logger.debug("Stored episode %s", episode.episode_id)
+            arguments: list[Any] = []
+            for field, value in _episode_to_hash(episode).items():
+                arguments.extend((field, value))
+            # One atomic, write-once EVAL: an existing episode is never overwritten, a stub is completed.
+            written = await self._redis.eval(_STORE_ONCE_LUA, 1, key, *arguments)
+            if written:
+                logger.debug("Stored episode %s", episode.episode_id)
             return episode.episode_id
         except Exception as e:
             logger.warning("RedisVectorBackend.store() failed: %s", e)
@@ -395,16 +575,13 @@ class RedisVectorBackend:
         if self._redis is None:
             logger.warning("RedisVectorBackend not configured; search_similar() returns []")
             return []
-        if _matches_unset_dimension(namespace_filter):
+        clauses = self._namespace_clauses(namespace_filter)
+        if clauses is None:
             return []
 
         try:
-            # Build pre-filter string for TAG fields
-            filter_parts = []
-            for field, value in namespace_filter.items():
-                if value is not None:
-                    safe_val = _escape_tag_value(value)
-                    filter_parts.append(f"@{field}:{{{safe_val}}}")
+            # Pre-filter string for TAG fields (applied before KNN)
+            filter_parts = list(clauses)
 
             if include_failures_only:
                 filter_parts.append("@is_failure:{1}")
@@ -507,15 +684,12 @@ class RedisVectorBackend:
         if self._redis is None:
             logger.warning("RedisVectorBackend not configured; get_recent() returns []")
             return []
-        if _matches_unset_dimension(namespace_filter):
+        clauses = self._namespace_clauses(namespace_filter)
+        if clauses is None:
             return []
 
         try:
-            filter_parts = []
-            for field, value in namespace_filter.items():
-                if value is not None:
-                    safe_val = _escape_tag_value(value)
-                    filter_parts.append(f"@{field}:{{{safe_val}}}")
+            filter_parts = list(clauses)
 
             if since is not None:
                 filter_parts.append(f"@created_at:[{since.timestamp()} +inf]")
@@ -700,16 +874,12 @@ class RedisVectorBackend:
         if self._redis is None:
             logger.warning("RedisVectorBackend not configured; count() returns 0")
             return 0
-        if _matches_unset_dimension(namespace_filter):
+        clauses = self._namespace_clauses(namespace_filter)
+        if clauses is None:
             return 0
 
         try:
-            filter_parts = []
-            for field, value in namespace_filter.items():
-                if value is not None:
-                    safe_val = _escape_tag_value(value)
-                    filter_parts.append(f"@{field}:{{{safe_val}}}")
-
+            filter_parts = list(clauses)
             query_filter = " ".join(filter_parts) if filter_parts else "*"
 
             raw = await self._redis.execute_command(

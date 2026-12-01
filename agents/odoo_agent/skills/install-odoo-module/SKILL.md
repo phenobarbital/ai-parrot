@@ -1,7 +1,8 @@
 ---
 name: install-odoo-module
 description: How to install a new Odoo module on the running instance. Use this skill when the user asks to install, enable, or activate an Odoo add-on or module. Covers both shell-based installation via odoo-bin and UI-based installation via the Apps menu.
-trigger: /install-odoo-module
+triggers:
+  - /install-odoo-module
 license: Proprietary. See repository LICENSE
 compatibility: Odoo 16 (XML-RPC), Odoo 18 and 19 (JSON-RPC / REST / JSON-2). Shell tools require ODOO_BIN to be set.
 metadata:
