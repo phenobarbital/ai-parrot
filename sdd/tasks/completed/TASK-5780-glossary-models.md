@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5781
@@ -290,10 +290,8 @@ def test_page_to_term_rejects_other_categories():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (orchestrator), coder gpt-5.6-luna
+**Date**: 2026-12-01
+**Notes**: Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 2 (gpt-5.6-terra delivered nothing, citing a round-trip contradiction) · Duration: 442s · Tokens: n/a. Merge-tier run: 103 passed, 1 known unrelated failure (issue:1a14d2dda7dc).
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none; a body identical to the definition round-trips as an empty body

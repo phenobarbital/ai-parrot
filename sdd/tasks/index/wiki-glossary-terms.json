@@ -89,7 +89,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -99,8 +99,9 @@
       "parallelism_notes": "Imports normalize_text from TASK-5781 (glossary/matcher.py) for term_id_for.",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5780-glossary-models.md"
+      "completed_at": "2026-12-01T03:08:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5780-glossary-models.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5781",
@@ -128,7 +129,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -138,8 +139,9 @@
       "parallelism_notes": "bank.merge_banks imports normalize_text from TASK-5781 (glossary/matcher.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T02:28:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5782-glossary-locations-bank.md"
+      "completed_at": "2026-12-01T03:08:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5782-glossary-locations-bank.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5783",
