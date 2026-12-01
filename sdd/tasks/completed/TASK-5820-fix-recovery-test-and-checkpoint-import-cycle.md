@@ -3,7 +3,7 @@
 **Feature**: FEAT-926 — Execution Plan Recovery Test & Checkpoint Import Cycle Fix
 **Spec**: `sdd/specs/execution-plan-test-integration-recovery-fixes-2.spec.md`
 **Discovered-from**: `issue:ca325f05ae53`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -201,10 +201,8 @@ def test_execution_plan_imports_cleanly_in_fresh_process() -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:78110295
+**Date**: 2026-12-01
+**Notes**: Pre-imported `parrot.bots.flows.flow.definition` in `parrot/bots/flows/core/checkpoint/__init__.py` before `.checkpointer` to break the cold-start circular import, replaced the `asyncio.sleep(0)` spin-loop in `_run_until_b_checkpointed` with a deadline-bounded `asyncio.sleep(0.01)` loop with early task-termination detection, and added `test_execution_plan_imports_cleanly_in_fresh_process` using `asyncio.create_subprocess_exec`. Verified 309 passed / 10 skipped across `tests/tools/execution_plan/` and `tests/flows/checkpoint/`, plus clean `ruff check` and `black --check`.
 
-**Completed by**: pending
-**Date**: YYYY-MM-DD
-**Notes**: pending
-
-**Deviations from spec**: none
+**Deviations from spec**: Used `async def` + `asyncio.create_subprocess_exec` for `test_execution_plan_imports_cleanly_in_fresh_process` instead of sync `subprocess.run` to match module-level `pytestmark = pytest.mark.asyncio` and AI-Parrot async-first conventions.
