@@ -556,7 +556,7 @@
       "feature_id": "FEAT-917",
       "feature": "wiki-glossary-terms",
       "spec": "sdd/specs/wiki-glossary-terms.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -572,15 +572,16 @@
       "parallelism_notes": "Review follow-up (issue:2c84cdc1fd63, issue:93cc373810a4, issue:59cf4e2e9cc5, issue:828ab6a0be83, issue:bf0e13458cea); edits files of TASK-5783/5785/5786/5791/5793/5828/5829.",
       "assigned_to": null,
       "started_at": "2026-12-01T15:00:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5830-glossary-service-fixes.md",
+      "completed_at": "2026-12-01T15:00:12+00:00",
+      "file": "sdd/tasks/completed/TASK-5830-glossary-service-fixes.md",
       "discovered_from": [
         "issue:2c84cdc1fd63",
         "issue:93cc373810a4",
         "issue:59cf4e2e9cc5",
         "issue:828ab6a0be83",
         "issue:bf0e13458cea"
-      ]
+      ],
+      "verification": "verified"
     }
   ]
 }

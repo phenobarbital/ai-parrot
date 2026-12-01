@@ -3,7 +3,7 @@
 **Feature**: FEAT-917 — Glossary of Terms Integrated into WikiToolkit
 **Spec**: `sdd/specs/wiki-glossary-terms.spec.md`
 **Discovered-from**: `issue:2c84cdc1fd63`, `issue:93cc373810a4`, `issue:59cf4e2e9cc5`, `issue:828ab6a0be83`, `issue:bf0e13458cea`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5783, TASK-5785, TASK-5786, TASK-5791, TASK-5793, TASK-5828, TASK-5829
@@ -148,4 +148,21 @@ writes never wait on their own lock. Acquisition polls `LOCK_NB` with backoff (t
 
 ## Completion Note
 
-*(filled on close)*
+**Completed by**: claude (/sdd-fix, `agent:sdd-fix:d72d5a60`)
+**Date**: 2026-12-01
+**Notes**: Implemented in 617a9f4a5f on top of 0973a7e577 (written against 0b7421f32b, rebased past TASK-5829
+and TASK-5828). The rebase kept TASK-5828's accent-sensitive `_spelling_key`, its missing-directory and duplicate-id
+sync, and its build condition (`source dir or plane exists`), and added the worktree skip on top of that condition.
+Each of the nine new tests failed against the pre-change source and passes after it. The concurrency test needs its
+stalled first compile: with a uniform delay it also passed unserialized. The whole feature test contract plus
+`test_cli_ledger_outbox.py` pass: 387 tests, with `PYTHONPATH` = the tree's `ai-parrot` and `ai-parrot-tools`
+sources. ruff and black (120) are clean on the changed files. `test_cli_ledger_outbox.py` already had black drift
+in an existing test, which was left alone. Measured (200 term files, `from_dir` plane): initial sync 2.9 s with
+DEBUG logging (348 s in the issue) and 1.9 s without it, no-op resync 0.11 s, one further add 0.03–0.05 s (3.3 s
+before).
+
+**Deviations from spec**: none from the issues' suggested fixes. The owner decision for `issue:828ab6a0be83`
+(main checkout only) was given in a parallel `/sdd-fix` session that lost the claim race. The guard sits in the
+service as well as in the CLI, so MCP `glossary_add` from a worktree returns the refusal as an error result.
+`rebuild-bank`, `gaps dismiss` and `gaps purge` are refused there too, because the CLI refuses every
+repository-plane write verb.
