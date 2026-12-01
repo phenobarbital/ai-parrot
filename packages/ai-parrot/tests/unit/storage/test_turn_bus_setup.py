@@ -21,10 +21,12 @@ from parrot.storage.errors import StorageUnavailableError
 from parrot.storage.turn_bus import (
     SqliteDeadLetterStore,
     TurnPersistence,
+    TurnPersistenceNotConfigured,
     _make_dlq_callback,
     replay_dead_letters,
     setup_turn_persistence,
     shutdown_turn_persistence,
+    turn_persistence_configured,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -102,6 +104,46 @@ def test_setup_requires_redis_url(monkeypatch, tmp_path):
     monkeypatch.setattr(conf, "PARROT_TURN_BUS_OUTBOX_DIR", str(tmp_path), raising=False)
     with pytest.raises(RuntimeError, match="PARROT_TURN_BUS_REDIS_URL"):
         turn_bus._build_bus({})
+
+
+def test_unconfigured_bus_raises_not_configured(monkeypatch):
+    from parrot.storage import turn_bus
+
+    monkeypatch.setattr(conf, "PARROT_TURN_BUS_REDIS_URL", None, raising=False)
+    monkeypatch.setattr(conf, "PARROT_TURN_BUS_OUTBOX_DIR", None, raising=False)
+
+    assert turn_persistence_configured() is False
+    with pytest.raises(TurnPersistenceNotConfigured) as exc_info:
+        turn_bus._build_bus({})
+    assert isinstance(exc_info.value, RuntimeError)
+
+
+@pytest.mark.parametrize("redis_configured,outbox_configured", [(True, False), (False, True)])
+def test_partial_config_is_not_reported_as_unconfigured(monkeypatch, tmp_path, redis_configured, outbox_configured):
+    from parrot.storage import turn_bus
+
+    monkeypatch.setattr(
+        conf,
+        "PARROT_TURN_BUS_REDIS_URL",
+        "redis://localhost:6399/0" if redis_configured else None,
+        raising=False,
+    )
+    monkeypatch.setattr(conf, "PARROT_TURN_BUS_OUTBOX_DIR", str(tmp_path) if outbox_configured else None, raising=False)
+
+    assert turn_persistence_configured() is True
+    expected_message = "PARROT_TURN_BUS_OUTBOX_DIR" if redis_configured else "PARROT_TURN_BUS_REDIS_URL"
+    with pytest.raises(RuntimeError, match=expected_message) as exc_info:
+        turn_bus._build_bus({})
+    assert not isinstance(exc_info.value, TurnPersistenceNotConfigured)
+
+
+async def test_setup_unconfigured_attaches_nothing(monkeypatch, chat_storage):
+    monkeypatch.setattr(conf, "PARROT_TURN_BUS_REDIS_URL", None, raising=False)
+    monkeypatch.setattr(conf, "PARROT_TURN_BUS_OUTBOX_DIR", None, raising=False)
+
+    with pytest.raises(TurnPersistenceNotConfigured):
+        await setup_turn_persistence(chat_storage)
+    assert chat_storage._deletion_publisher is None
 
 
 async def test_bus_uses_isolated_stream_prefix(monkeypatch, tmp_path):

@@ -66,7 +66,7 @@ from ..storage import (
     build_conversation_backend,
     build_overflow_store,
 )
-from ..storage.turn_bus import TurnPersistence, setup_turn_persistence, shutdown_turn_persistence
+from ..storage.turn_bus import TurnPersistence, TurnPersistenceNotConfigured, setup_turn_persistence, shutdown_turn_persistence
 from ..storage.hydration import ChatStorageHydrationSource
 from ..memory.hydration import LocalSequenceAllocator, RedisSequenceAllocator
 from ..handlers import ChatbotHandler
@@ -3224,10 +3224,22 @@ Available documentation UIs:
             sequence_allocator=RedisSequenceAllocator(hot_client) if hot_client is not None else LocalSequenceAllocator(),
         )
 
-    async def _start_turn_persistence(self, app: web.Application, chat_storage: ChatStorage) -> None:
-        """Start the turn bus; on failure log ERROR and leave the server running (Q16)."""
+    async def _start_turn_persistence(
+        self, app: web.Application, chat_storage: ChatStorage, *, required: bool = False
+    ) -> None:
+        """Start the turn bus; unconfigured logs WARNING (ERROR when required), other failures log ERROR (Q16).
+
+        Args:
+            required: Whether the host explicitly opted in to turn persistence.
+        """
         try:
             handle = await setup_turn_persistence(chat_storage)
+        except TurnPersistenceNotConfigured as exc:
+            if required:
+                self.logger.error("Turn persistence not started, agents run without ChatStorage: %s", exc, exc_info=True)
+            else:
+                self.logger.warning("Turn persistence disabled, agents run without ChatStorage: %s", exc)
+            return
         except Exception as exc:  # noqa: BLE001 - startup must never be blocked by the audit bus
             self.logger.error("Turn persistence not started, agents run without ChatStorage: %s", exc, exc_info=True)
             return
@@ -3329,7 +3341,7 @@ Available documentation UIs:
             return
         app["chat_storage"] = chat_storage
         self._registry_only_chat_storage = chat_storage
-        await self._start_turn_persistence(app, chat_storage)
+        await self._start_turn_persistence(app, chat_storage, required=True)
 
     async def _registry_only_startup(self, app: web.Application) -> None:
         """registry.setup(app) (+ opt-in imports), then start the legacy expiry loop."""

@@ -47,10 +47,19 @@ class TurnPersistence:
     dlq: Optional[Any] = None
 
 
+class TurnPersistenceNotConfigured(RuntimeError):
+    """Neither ``PARROT_TURN_BUS_REDIS_URL`` nor ``PARROT_TURN_BUS_OUTBOX_DIR`` is set: turn persistence is disabled."""
+
+
 def _setting(name: str) -> Optional[str]:
     """Read a ``parrot.conf`` setting at call time (tests monkeypatch the module attribute)."""
     value = getattr(conf, name, None)
     return str(value) if value not in (None, "") else None
+
+
+def turn_persistence_configured() -> bool:
+    """Return whether either turn-persistence setting is configured."""
+    return bool(_setting("PARROT_TURN_BUS_REDIS_URL") or _setting("PARROT_TURN_BUS_OUTBOX_DIR"))
 
 
 def _resolve_outbox_dir() -> Path:
@@ -156,6 +165,10 @@ def _make_dlq_callback(holder: Dict[str, Any]) -> Callable[..., Any]:
 
 def _build_bus(holder: Dict[str, Any]) -> EventBus:
     """Build the consuming Streams bus with its durable outbox (explicit backend: ``channel_prefix`` is ignored)."""
+    if not turn_persistence_configured():
+        raise TurnPersistenceNotConfigured(
+            "turn persistence is not configured (PARROT_TURN_BUS_REDIS_URL and PARROT_TURN_BUS_OUTBOX_DIR are unset)"
+        )
     redis_url = _setting("PARROT_TURN_BUS_REDIS_URL")
     if not redis_url:
         raise RuntimeError("PARROT_TURN_BUS_REDIS_URL is required when turn persistence is enabled")
@@ -305,6 +318,7 @@ async def setup_turn_persistence(chat_storage: ChatStorage, *, bus: Any = None) 
         A :class:`TurnPersistence` handle.
 
     Raises:
+        TurnPersistenceNotConfigured: Neither turn-persistence setting is configured.
         RuntimeError: Redis URL or outbox directory is unset / unusable (bus not built).
     """
     holder: Dict[str, Any] = {}
