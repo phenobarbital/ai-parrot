@@ -35,6 +35,10 @@ CLAUDE_MD_END = "<!-- parrot:wiki:end -->"
 HOOK_BIN_NAME = "wikitoolkit"
 HOOK_SUBCOMMAND = "claude-hook"
 
+#: Prompt-time glossary hook command and Claude Code event.
+GLOSSARY_HOOK_SUBCOMMAND = "glossary-hook"
+GLOSSARY_HOOK_EVENT = "UserPromptSubmit"
+
 #: Hook command written into .claude/settings.json. When the installer can
 #: resolve an absolute path to the binary, the full path replaces the bare
 #: name (worktrees don't inherit the venv's ``$PATH``, so the bare name
@@ -139,6 +143,21 @@ def hook_command(root: Path, *, portable: bool = False) -> str:
     if portable:
         return HOOK_COMMAND
     return f"{resolve_wikitoolkit_bin(root)} claude-hook"
+
+
+def glossary_hook_command(root: Path, host: str = "claude", *, portable: bool = False) -> str:
+    """Build the prompt-time glossary hook command for ``host``.
+
+    Args:
+        root: Project root used to resolve the ``wikitoolkit`` binary.
+        host: Coding host passed as ``--host``.
+        portable: Emit the bare ``wikitoolkit glossary-hook --host <host>`` instead of the resolved absolute path.
+
+    Returns:
+        The command line to store in the host's hook configuration.
+    """
+    binary = HOOK_BIN_NAME if portable else resolve_wikitoolkit_bin(root)
+    return f"{binary} {GLOSSARY_HOOK_SUBCOMMAND} --host {host}"
 
 
 def mcp_json_entry(root: Path, *, portable: bool = False) -> dict:

@@ -340,6 +340,130 @@ def _install_settings_hook(root: Path, *, portable: bool = False) -> str:
     return ".claude/settings.json — PreToolUse wiki nudge hook added"
 
 
+def _is_our_glossary_command(command: Any) -> bool:
+    """Whether a hook command invokes our ``wikitoolkit glossary-hook``."""
+    text = str(command or "")
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return f"{assets.HOOK_BIN_NAME} {assets.GLOSSARY_HOOK_SUBCOMMAND}" in text
+    if assets.GLOSSARY_HOOK_SUBCOMMAND not in tokens:
+        return False
+    return any(_script_basename(token) == assets.HOOK_BIN_NAME for token in [*tokens, *text.split()])
+
+
+def _install_prompt_hook(root: Path, *, portable: bool = False) -> str:
+    """Merge the UserPromptSubmit glossary entry into .claude/settings.json; idempotent."""
+    path = root / ".claude" / "settings.json"
+    settings = _load_settings(path) or {}
+
+    hooks = settings.get("hooks")
+    if hooks is None:
+        hooks = settings["hooks"] = {}
+    if not isinstance(hooks, dict):
+        raise RuntimeError(f"{path}: 'hooks' is not a JSON object")
+    prompt_hooks = hooks.get(assets.GLOSSARY_HOOK_EVENT)
+    if prompt_hooks is None:
+        prompt_hooks = hooks[assets.GLOSSARY_HOOK_EVENT] = []
+    if not isinstance(prompt_hooks, list):
+        raise RuntimeError(f"{path}: 'hooks.{assets.GLOSSARY_HOOK_EVENT}' is not a list")
+
+    resolved_cmd = assets.glossary_hook_command(root, "claude", portable=portable)
+    ours = [
+        entry
+        for entry in prompt_hooks
+        if isinstance(entry, dict)
+        and any(
+            isinstance(hook, dict) and _is_our_glossary_command(hook.get("command"))
+            for hook in entry.get("hooks", [])
+        )
+    ]
+    if ours:
+        existing, *duplicates = ours
+        dirty = False
+        for hook in existing.get("hooks", []):
+            if isinstance(hook, dict) and _is_our_glossary_command(hook.get("command")):
+                if hook.get("command") != resolved_cmd:
+                    hook["command"] = resolved_cmd
+                    dirty = True
+
+        dropped: list[int] = []
+        for duplicate in duplicates:
+            foreign = [
+                hook
+                for hook in duplicate.get("hooks", [])
+                if not (isinstance(hook, dict) and _is_our_glossary_command(hook.get("command")))
+            ]
+            if foreign:
+                duplicate["hooks"] = foreign
+            else:
+                dropped.append(id(duplicate))
+            dirty = True
+        if dropped:
+            prompt_hooks[:] = [entry for entry in prompt_hooks if id(entry) not in dropped]
+
+        if dirty:
+            _write_settings(path, settings)
+            return ".claude/settings.json — glossary prompt hook updated"
+        return ".claude/settings.json — glossary prompt hook already installed"
+
+    prompt_hooks.append(
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": resolved_cmd,
+                    "timeout": 5,
+                }
+            ]
+        }
+    )
+    _write_settings(path, settings)
+    return ".claude/settings.json — glossary prompt hook installed"
+
+
+def _uninstall_prompt_hook(root: Path) -> str | None:
+    """Remove only our glossary handlers and drop emptied hook containers."""
+    path = root / ".claude" / "settings.json"
+    settings = _load_settings(path)
+    if not isinstance(settings, dict):
+        return None
+    hooks = settings.get("hooks")
+    prompt_hooks = hooks.get(assets.GLOSSARY_HOOK_EVENT) if isinstance(hooks, dict) else None
+    if not isinstance(prompt_hooks, list):
+        return None
+
+    kept_entries: list[Any] = []
+    removed = False
+    for entry in prompt_hooks:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            kept_entries.append(entry)
+            continue
+        foreign = [
+            hook
+            for hook in entry["hooks"]
+            if not (isinstance(hook, dict) and _is_our_glossary_command(hook.get("command")))
+        ]
+        if len(foreign) != len(entry["hooks"]):
+            removed = True
+            if foreign:
+                entry["hooks"] = foreign
+                kept_entries.append(entry)
+        else:
+            kept_entries.append(entry)
+
+    if not removed:
+        return None
+    if kept_entries:
+        hooks[assets.GLOSSARY_HOOK_EVENT] = kept_entries
+    else:
+        hooks.pop(assets.GLOSSARY_HOOK_EVENT)
+        if not hooks:
+            settings.pop("hooks")
+    _write_settings(path, settings)
+    return ".claude/settings.json — glossary prompt hook removed"
+
+
 def _install_permissions(root: Path, *, portable: bool = False) -> list[str]:
     """Allowlist wikitoolkit commands in settings.local.json.
 
@@ -1293,6 +1417,7 @@ def install_claude_integration(
 
     actions.append(_install_claude_md(root))
     actions.append(_install_settings_hook(root, portable=portable))
+    actions.append(_install_prompt_hook(root, portable=portable))
     actions.extend(_install_permissions(root, portable=portable))
     actions.append(_install_mcp_json(root, remote=remote, portable=portable))
 
@@ -1452,6 +1577,10 @@ def uninstall_claude_integration(root: Path) -> list[str]:
                 actions.append("git post-commit hook — wiki block removed")
 
     actions.extend(_uninstall_ledger_hooks(root))
+
+    removed = _uninstall_prompt_hook(root)
+    if removed:
+        actions.append(removed)
 
     if not actions:
         actions.append("nothing to remove — integration not installed")
