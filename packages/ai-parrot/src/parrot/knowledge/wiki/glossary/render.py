@@ -162,11 +162,7 @@ def render_glossary_block(
         raw_senses = match.get("senses", ())
         if not isinstance(raw_senses, (list, tuple)):
             continue
-        senses = [
-            sense
-            for sense in raw_senses
-            if isinstance(sense, Mapping) and _sense_id(sense) not in seen_senses
-        ]
+        senses = [sense for sense in raw_senses if isinstance(sense, Mapping) and _sense_id(sense) not in seen_senses]
         if not senses:
             continue
         seen_senses.update(_sense_id(sense) for sense in senses)
@@ -208,11 +204,7 @@ def render_glossary_block(
     if not selected and not tail_names:
         return ""
 
-    entry_by_id = {
-        entry["term_id"]: entry
-        for entry in bank_entries
-        if isinstance(entry.get("term_id"), str)
-    }
+    entry_by_id = {entry["term_id"]: entry for entry in bank_entries if isinstance(entry.get("term_id"), str)}
     included_ids = {_sense_id(sense) for _, senses, _, _ in selected for sense in senses}
     expansion_lines: list[str] = []
     expanded_ids: set[str] = set()
