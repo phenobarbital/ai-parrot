@@ -284,4 +284,13 @@ async def test_legacy_context_warnings_respect_a_user_bound_namespace(store) -> 
 
 ## Completion Note
 
-<!-- Filled in by the implementer. -->
+Implemented as specified: `_legacy_warnings_namespace` scopes the local and cross-domain warning lookups to
+the requesting user, with docstrings and two real-store regression tests. No review fixes. The cross-domain
+`user_id` filter has no dedicated assertion; it was checked by reading the diff.
+
+Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 244s · Tokens: n/a
+
+Verification: the brief's five test files, 138 passed; `ruff check` clean on `manager.py`.
+
+The engine's merge-tier validation was **not green**: its only failure is
+`test_user_knowledge_reaches_new_session`, which predates this brief (`issue:23138187a8dc`).
