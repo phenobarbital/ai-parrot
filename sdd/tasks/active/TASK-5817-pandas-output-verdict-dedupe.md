@@ -16,9 +16,9 @@ transformed plain-output wrappers, causing both reported dedupe tests to fail. I
 
 ## Scope
 
-Seed the local verdict cache from every response text already evaluated by the shared pipeline;
-cache transformed results of additional explanation slots. Add focused regressions without altering
-existing failing assertions. No AbstractBot changes, dependencies, persistence changes or unrelated lint repairs.
+Use one local verdict cache while evaluating all answer slots directly through the OUTPUT pipeline;
+cache transformed results and persist the already-judged answer without another scan. Add focused regressions without altering
+existing failing assertions. No AbstractBot changes, dependencies, persistence storage changes or unrelated lint repairs.
 
 ## Files to Create / Modify
 
@@ -67,44 +67,48 @@ Does NOT Exist: no public helper enumerating all already-judged answer slots. Ke
 
 ## Implementation Blueprint
 
-1. Reproduce the two reported failures with existing tests.
-2. Seed response.response independently of plain output transformation: the shared pipeline now judges it on PASS and structured paths too.
-3. Cache the result of an additional slot so a later copy of that judged result is reused.
-4. Add direct regressions and run the validation commands plus lint.
+1. Replace the initial shared-pipeline call and cache seeding with one slot loop: plain output first,
+   then response.response, structured explanations and metadata explanation. This retains actual
+   BLOCK/FLAG outcomes rather than inferring them from rewritten strings.
+2. Reuse the existing GuardrailContext, `_block` and `_merge_guardrail_reports` logic. Cache both
+   original and resulting text; do not cache across calls.
+3. In `_finalize_answered_turn`, persist `str(answer_text) if answer_text else None` directly:
+   `_guard_answer` has already judged it, while `_stored_turn_text` would scan a wrapper again.
+4. Exercise direct helper cases and both existing modules. Supply required AIMessage fields
+   `input`, `model`, `provider`, `usage` in new tests, as the existing clients do.
 
 ### data.py (MODIFY)
 
-Anchor `        judged: Dict[str, str] = {}` occurs once, verified at line 1447.
-Replace its seeding block with plain-output original/result entries followed by independently guarded
-non-empty original response.response/result entries. Preserve existing BLOCK return before this block.
+Verified anchors, one occurrence each: `        before_output = response.output if isinstance(response.output, str) else None`
+at 1409, `        slots: List[Tuple[Any, str]] = [(response, "response")]` at 1414,
+`        judged: Dict[str, str] = {}` at 1447, and `            _stored_text = await self._stored_turn_text(`
+in `_finalize_answered_turn` at 1541. Remove pre-scan and inferred cache seeding; prepend the output slot
+only when it is a string. Keep existing no-guardrail and metadata BLOCK handling.
 
 ```python
 # Existing exact anchor, occurrences: 1
         judged: Dict[str, str] = {}
-# FILL IN: seed original/result texts for output and independently for response.response (AC1–AC3).
+# FILL IN: keep the existing loop and cache original/result texts after each non-blocked outcome.
 ```
-
-After `judged[text] = outcome.content if outcome.content is not None else text` (one occurrence),
-record its result as judged too. This avoids applying a non-idempotent transform twice to later slots.
 
 ### test_pandasagent_output_guardrails.py (MODIFY)
 
 Insert direct helper tests before `async def test_no_guardrails_leaves_the_answer_untouched():`
-(one occurrence, verified at line 273). Reuse current fake client and recording guardrails.
+(one occurrence, originally line 273). Reuse current fake client and recording guardrails.
 
 ```python
 async def test_pass_wrapper_is_judged_once() -> None:
-    """A distinct PASS wrapper reuses the verdict reached by the shared pipeline."""
-    # FILL IN: construct response with distinct plain output/wrapper, call guard, assert exact seen list.
+    """A distinct PASS wrapper receives one verdict across all answer slots."""
+    # FILL IN: construct response with required AIMessage fields and assert exact seen list.
 ```
 
 Add structured TRANSFORM alias coverage, additional distinct explanations, transformed-result reuse,
-and repeat-call coverage. Every test must assert the actual observed texts and caller-visible result.
+repeat-call coverage and wrapper BLOCK/FLAG coverage. Assert actual observed texts and caller-visible result.
 
 ### FILL IN checklist
 
-- [ ] Seed current-call response and output verdicts without skipping additional text.
-- [ ] Cache transformed slot results.
+- [ ] Evaluate each answer text once and retain BLOCK/FLAG outcomes.
+- [ ] Reuse transformed slot results and persist the already-judged text.
 - [ ] Exercise PASS/TRANSFORM, extra slots and independent calls.
 
 ## Acceptance Criteria
@@ -124,3 +128,11 @@ and repeat-call coverage. Every test must assert the actual observed texts and c
 
 Implement only in the feature worktree. Record the base commit, run validation with worktree PYTHONPATH,
 commit implementation, finalize using real TaskCompletionEvidence, and retain independent review evidence.
+
+## Verified Implementation Research
+
+`_finalize_answered_turn` calls `_stored_turn_text` at data.py:1541; the latter caches only the primary
+output verdict, not distinct wrappers. The task therefore removes this redundant rescan within data.py.
+`AIMessage` requires input/model/provider/usage (models/responses.py:98,141-144).
+`GuardrailPipeline.run(content, ctx)` and `_merge_guardrail_reports(response, reports)` already appear
+in the existing `_guard_answer` loop and remain its only guardrail execution/report interfaces.

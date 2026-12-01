@@ -24,16 +24,17 @@ The shared output pipeline now evaluates response.response beside structured out
 PASS verdicts to distinct wrappers, but PandasAgent's cache still assumes only transformed plain output
 can have judged a wrapper. Reuse those verdicts within the call without dropping any answer coverage.
 
-Non-goals: changing AbstractBot, provider APIs, guardrail policy, persistence, or unrelated lint debt.
+Non-goals: changing AbstractBot, provider APIs, guardrail policy, persistence storage semantics, or unrelated lint debt.
 
 ## 2. Architectural Design
 
-Keep the local `judged: Dict[str, str]` in `_guard_answer`. Seed the original and final plain output
-when present. Independently seed non-empty original response.response and its final value: the shared
-pipeline has judged or propagated the verdict to that text for both plain and structured output.
-When evaluating an additional slot, cache both the original and the transformed text so subsequent
-slots containing that result reuse the verdict. The cache remains local to one invocation.
-All existing BLOCK handling and FLAG merging stay in place. Empty/non-string fields stay unjudged.
+Use one local `judged: Dict[str, str]` loop over plain output, response.response, structured
+explanations and metadata explanation. Run the existing OUTPUT GuardrailPipeline directly with the
+existing context and report handling. Do not call `_run_output_pipeline` first: it does not expose
+all wrapper outcomes, so inferring cache entries from rewritten strings loses BLOCK/FLAG information.
+Cache each original/result text pair, preserve the current global block helper, and leave non-text
+payloads intact. `_finalize_answered_turn` must persist the already-judged answer directly instead
+of calling `_stored_turn_text`, which otherwise re-evaluates wrappers. No cache survives the call.
 
 No new public interfaces, dependencies or models.
 
@@ -90,7 +91,7 @@ Verified on dev, 2026-12-01:
   `_CountingGuardrail`, `_RecordingRedactor`, `_TextSecretClient`, `_usage`, and `SECRET_TEXT`.
 - `from typing import Any, List` and the existing model/guardrail imports suffice for tests.
 
-Does NOT Exist: no public API returning all judged output-slot verdicts. Do not invent one.
+Does NOT Exist: no public API returning all judged output-slot verdicts. Use the existing pipeline directly.
 
 ### Edit Sites
 
@@ -102,7 +103,7 @@ Does NOT Exist: no public API returning all judged output-slot verdicts. Do not 
 ## 7. Implementation Notes & Constraints
 
 Only the two declared files change in the implementation. Preserve the shared guardrail behavior,
-including wrapper BLOCK propagation. Use existing fixtures, no live model calls. Format added code with
+including global BLOCK propagation across answer slots. Use existing fixtures, no live model calls. Format added code with
 Black, lint both files, and compare any pre-existing residuals against base.
 
 ## 8. Open Questions
@@ -122,3 +123,10 @@ Policy: none. Existing private helper contract already promises one verdict per 
 
 Provision `feat-923-bots-data-fixes-3` from origin/dev through `parrot sdd worktree ensure`.
 Run tests with `PYTHONPATH=packages/ai-parrot/src` and the shared venv, without syncing dependencies.
+
+## Implementation Research Update
+
+Worktree validation found `_finalize_answered_turn` calls `_stored_turn_text` after `_guard_answer`,
+causing another wrapper scan. The shared wrapper helper discards BLOCK/FLAG outcomes; a cache inferred
+from its resulting strings cannot safely preserve all existing PandasAgent behavior. The revised local
+loop addresses both duplicate paths within the original two-file scope.
