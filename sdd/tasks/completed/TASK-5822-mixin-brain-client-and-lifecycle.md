@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-889 — Agent's Brain
 **Spec**: `sdd/specs/agent-brain.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5809, TASK-5811, TASK-5813, TASK-5816, TASK-5821
@@ -91,16 +91,16 @@ from parrot.memory.dream.service import BrainService
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: A mixin-built brain with no independent client logs a warning, and a cycle over a lesson-bearing
+- [x] **AC-1**: A mixin-built brain with no independent client logs a warning, and a cycle over a lesson-bearing
   episode writes no page and is not aborted.
-- [ ] **AC-2**: With `memory_extraction_client_factory`, the mixin-built brain uses that client and its model,
+- [x] **AC-2**: With `memory_extraction_client_factory`, the mixin-built brain uses that client and its model,
   writes a page through the LLM path, and the client is closed on `cleanup()`.
-- [ ] **AC-3**: A factory that returns the live response client is not used, and that client is not closed.
-- [ ] **AC-4**: After `cleanup()`, `configure()` builds a new brain bound to the new manager's episodic store; an
+- [x] **AC-3**: A factory that returns the live response client is not used, and that client is not closed.
+- [x] **AC-4**: After `cleanup()`, `configure()` builds a new brain bound to the new manager's episodic store; an
   injected `brain_service` survives `cleanup()`.
-- [ ] **AC-5**: A runner with `heuristic_distill=False` and no client consolidates nothing and keeps the episode
+- [x] **AC-5**: A runner with `heuristic_distill=False` and no client consolidates nothing and keeps the episode
   collectable; with a client it still distills.
-- [ ] **AC-6**: `wiki/memory/agent-brain.md` describes the new mixin behaviour.
+- [x] **AC-6**: `wiki/memory/agent-brain.md` describes the new mixin behaviour.
 
 ## Validation Commands
 
@@ -122,4 +122,39 @@ onto TASK-5821 (`f11063819b`), then fast-forwarded onto the live feature branch.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-5822
+- Feature: agent-brain
+- Implementation SHA: 0e533b57f7
+- Closed at (UTC): 2026-12-01T11:59:05+00:00
+- Fix commits: none
+- Resolves: `issue:fa7aed1ab8fa`, `issue:d4a429333878` (claimed by `/sdd-fix`)
+
+Implemented as specified. `_independent_client_factory()` is the extraction rule moved out of
+`_bind_extraction_client` without behaviour change; `_build_brain_client()` takes one client from it and
+refuses `None` or the live response client. The mixin-built brain gets that client, distills with the
+client's `model` when it is a non-empty string, and always runs with `heuristic_distill=False`. Without a
+client the mixin logs "brain consolidation disabled: …" and every cycle returns an empty, non-aborted report
+before collecting, so the watermark stays put and lessons are consolidated once a client exists.
+`_discard_owned_brain()` runs after the stop in both `_release_memory_resources` and `cleanup()`: a stopped
+(or never-started) mixin-built brain is dropped and its client closed, so the next `configure()` rebuilds it
+on the new manager's episodic store. An injected `brain_service` is never dropped or closed.
+
+Interaction with TASK-5821: its `test_record_lesson_follows_the_request_tenant_through_the_mixin` relied on
+the heuristic copying the lesson through a client-less mixin brain. It now sets
+`memory_extraction_client_factory = _DistillClient` (a stub that distills the prompt's lessons), so its
+tenant assertions still hold through the LLM path.
+
+Validation:
+- `pytest packages/ai-parrot/tests/memory/dream/test_service.py packages/ai-parrot/tests/memory/dream/test_runner_privacy.py -q`: 27 passed.
+- FEAT-889 Validation Contract (all 13 targets): 119 passed.
+- `packages/ai-parrot/tests/memory/agent_memory/`: 90 passed; `memory/episodic/`: 81 passed, 2 skipped.
+- `memory/unified/`: 129 passed, 1 failed — `test_cross_session_recall.py::test_user_knowledge_reaches_new_session`
+  also fails against the unmodified `f11063819b` code (user-memory extraction prompt), unrelated to this task.
+- Mutation check: disabling the runner guard, the discard, the client argument or `heuristic_distill=False`
+  each fails at least one new test.
+- `ruff check` / `black --check -l 120`: clean on the changed lines (pre-existing B905 and formatting drift in
+  `runner.py` / `models.py` left untouched); `check_task_graph`: clean (wave 7, exclusive with TASK-5821).
+
+The default `DreamConfig.distill_model` is a Gemini model, so before this change a non-Gemini client injected
+without a matching `distill_model` would fail every distill. The mixin now passes the client's own model.
+Not reviewed by an independent reviewer. Not exercised against a live LLM provider.

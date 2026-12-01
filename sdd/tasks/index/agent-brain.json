@@ -265,7 +265,7 @@
       "feature_id": "FEAT-889",
       "feature": "agent-brain",
       "spec": "sdd/specs/agent-brain.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -278,9 +278,11 @@
       "parallel": false,
       "parallelism_notes": "Edits runner.py (TASK-5811), models.py (TASK-5809), test_service.py (TASK-5813, TASK-5816, TASK-5821), test_runner_privacy.py (TASK-5811) and wiki/memory/agent-brain.md (TASK-5816, TASK-5821). Ledger follow-ups issue:fa7aed1ab8fa and issue:d4a429333878 from the FEAT-889 feature review.",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-5822-mixin-brain-client-and-lifecycle.md",
+      "file": "sdd/tasks/completed/TASK-5822-mixin-brain-client-and-lifecycle.md",
       "discovered_from": "issue:fa7aed1ab8fa, issue:d4a429333878",
-      "started_at": "2026-12-01T11:58:38+00:00"
+      "started_at": "2026-12-01T11:58:38+00:00",
+      "completed_at": "2026-12-01T11:59:05+00:00",
+      "verification": "verified"
     }
   ]
 }
