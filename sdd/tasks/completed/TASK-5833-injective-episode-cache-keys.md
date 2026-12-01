@@ -3,7 +3,7 @@
 **Feature**: FEAT-930 — Episodic Cache and Redacted-Review Fixes
 **Spec**: `sdd/specs/episodic-cache-fixes.spec.md`
 **Discovered-from**: `issue:8daa67f90657`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -214,10 +214,13 @@ See the blueprint tests above; spec §4 rows `test_cache_keys_are_injective_acro
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:5d2639dd (/sdd-fix fixgroup:abd2108c03f3)
+**Date**: 2026-12-01
+**Notes**: Implementation commit `5a97647bdb`. `_scope_prefix` now emits `v2` plus one `<tag>=<quote(value, safe="")>`
+segment per set dimension (t, a, m, u, r, s, c); `_episode_key` percent-encodes the episode id. Two tests appended to
+`test_recall.py`: key injectivity (user/session split, room/user split, episode-id imitating a scope segment) and a forged
+namespace reading `None` from `get_failures` / `get_recent`. Both fail on the pre-fix `cache.py` (checked by reverting only
+that file) and pass after it. `test_recall.py` + `test_episodic_memory.py`: 72 passed; ruff and black clean.
+Resolves `issue:8daa67f90657`.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

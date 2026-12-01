@@ -40,15 +40,17 @@
       "feature_id": "FEAT-930",
       "feature": "episodic-cache-fixes",
       "spec": "sdd/specs/episodic-cache-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies; touches only episodic/cache.py and tests/memory/dynamics/test_recall.py, which no other task declares.",
       "assigned_to": "agent:sdd-fix:5d2639dd",
-      "file": "sdd/tasks/active/TASK-5833-injective-episode-cache-keys.md",
-      "started_at": "2026-12-01T17:23:49+00:00"
+      "file": "sdd/tasks/completed/TASK-5833-injective-episode-cache-keys.md",
+      "started_at": "2026-12-01T17:23:49+00:00",
+      "completed_at": "2026-12-01T17:24:38+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5834",
