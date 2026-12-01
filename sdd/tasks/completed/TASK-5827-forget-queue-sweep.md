@@ -120,3 +120,11 @@ Validation (baseline tree at `a8ba53ad90`, `PYTHONPATH=<tree>/packages/ai-parrot
 - `packages/ai-parrot/tests/memory/` plus `test_brain_admin_mount.py`: 587 passed, 7 skipped, 1 failed. The
   same pre-existing `test_cross_session_recall` failure as TASK-5826.
 - `ruff check` and `black --check -l 120` on the changed files: clean.
+
+Review fixes (codex, on `06e66f86cc..c267f06787`), `3f659b21bc`:
+- Finding 4 (CONFIRM): `AgentMemoryToolkit._open()` builds its manager with `create_memory_manager` and never
+  runs `configure()`, so a toolkit reopen did not recover. `_open()` now calls `process_pending_forgets()`
+  (`packages/ai-parrot/src/parrot/memory/agent_memory/toolkit.py`, a file outside this task's original list).
+  The recovery points are now the principal's next forget, every `configure()`, every toolkit open, and a
+  direct call. There is still no periodic sweep while a process runs.
+- Test: `test_the_memory_toolkit_hands_over_queued_forgets_when_it_opens`. Removing the call fails it.

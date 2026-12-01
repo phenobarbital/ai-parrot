@@ -148,3 +148,30 @@ Validation (baseline tree at `06e66f86cc`, `PYTHONPATH=<tree>/packages/ai-parrot
   failure is `test_cross_session_recall.py::test_user_knowledge_reaches_new_session`, which also fails at
   `f9a030dced` without this change (fixed on `dev`).
 - `ruff check` and `black --check -l 120` on the changed files: clean.
+
+Review fixes (codex, on `06e66f86cc..c267f06787`), `3f659b21bc`. This supersedes the two decisions above:
+- Finding 1 (CONFIRM): attributing a schema-2 entry to the one principal that recorded an applied forget
+  under its event id is not proof. If A's citing forget event is erased later (for example, A re-creates the
+  same knowledge id and forgets it again), the entry passes to B, whose startup sweep marks B's episode.
+  The migration now moves an entry to every principal whose forget suppression holds the hash of the
+  episode's `episode:` or `episode/v1/` reference. A forget writes into its own principal's suppression
+  exactly the evidence it queues, so that hash is proof of citation, whatever event id was used.
+- Finding 2 (CONFIRM): the event-id rule dropped legitimate entries whose event id two users shared. With
+  proof-based attribution, each user who actually cited the episode keeps an entry. Unproven entries are
+  still dropped with a WARNING: their suppression was replaced since, or they were queued from `event:`
+  evidence. Only the unreleased pre-fix FEAT-889 code queued from `event:` evidence.
+- Finding 3 (CONFIRM): an entry whose episode was not found was dropped like another user's, so a response
+  episode written after the forget was lost for good. Only an episode that exists and belongs to another
+  user is dropped now. The lookup in any scope runs before the scoped one, so an episode written between the
+  two reads is never mistaken for another user's. A missing episode stays queued. Entries are paged in id
+  order (`derivative_forgets(..., after=)`), so waiting entries never block the rest. On a backend without
+  `get_by_ids`, entries now stay queued instead of being dropped.
+- Tests: `test_schema2_queue_keeps_only_entries_with_a_provable_principal` was rewritten (proof by
+  suppression, `episode/v1/` command evidence, a sole same-event principal that never cited the episode).
+  Added `test_an_episode_not_found_yet_stays_queued_until_a_later_sweep`, with one entry per page. The store
+  tests use `async with`, so a failing assertion no longer leaves an aiosqlite thread hanging pytest.
+- Mutation check: dropping the `episode/v1/` proof, restoring event-id attribution, dropping missing entries,
+  or removing the page cursor each fails one test.
+- Validation at `3f659b21bc`: forget and brain-service tests 35 passed. `packages/ai-parrot/tests/memory/`
+  plus `test_brain_admin_mount.py`: 589 passed, 7 skipped, 1 failed (the same pre-existing
+  `test_cross_session_recall`). `ruff` and `black` are clean.
