@@ -79,7 +79,7 @@ class GroqClient(OpenAIBaseClient):
     client_type: str = "groq"
     client_name: str = "groq"
     # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
-    credential_env = ('GROQ_API_KEY',)
+    credential_env = ("GROQ_API_KEY",)
 
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("groq",)
@@ -479,8 +479,11 @@ class GroqClient(OpenAIBaseClient):
         except Exception as _lc_init_exc:
             # FEAT-548 Finding #1: emit ClientCallFailedEvent
             await self._emit_failed_call_safe(
-                _lc_tc_groq, client_name="groq", model=model,
-                t0=_lc_t0_groq, exc=_lc_init_exc,
+                _lc_tc_groq,
+                client_name="groq",
+                model=model,
+                t0=_lc_t0_groq,
+                exc=_lc_init_exc,
             )
             raise
         result = response.choices[0].message
@@ -608,8 +611,11 @@ class GroqClient(OpenAIBaseClient):
                 except Exception as _lc_cont_exc:
                     # FEAT-548 Finding #1: emit ClientCallFailedEvent
                     await self._emit_failed_call_safe(
-                        _lc_tc_groq, client_name="groq", model=model,
-                        t0=_lc_t0_groq, exc=_lc_cont_exc,
+                        _lc_tc_groq,
+                        client_name="groq",
+                        model=model,
+                        t0=_lc_t0_groq,
+                        exc=_lc_cont_exc,
                     )
                     raise
                 result = response.choices[0].message
@@ -661,8 +667,11 @@ class GroqClient(OpenAIBaseClient):
             except Exception as _lc_struct_exc:
                 # FEAT-548 Finding #1: emit ClientCallFailedEvent
                 await self._emit_failed_call_safe(
-                    _lc_tc_groq, client_name="groq", model=model,
-                    t0=_lc_t0_groq, exc=_lc_struct_exc,
+                    _lc_tc_groq,
+                    client_name="groq",
+                    model=model,
+                    t0=_lc_t0_groq,
+                    exc=_lc_struct_exc,
                 )
                 raise
             result = (
