@@ -83,7 +83,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -93,8 +93,9 @@
       "parallelism_notes": "Calls bind_request_tools/reset_request_tools/_current_request_tools that TASK-5841 adds to AbstractClient (clients/base.py).",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5842-google-request-tool-contextvar.md"
+      "completed_at": "2026-12-01T22:14:17+00:00",
+      "file": "sdd/tasks/completed/TASK-5842-google-request-tool-contextvar.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5843",
