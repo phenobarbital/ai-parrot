@@ -3,7 +3,7 @@
 **Feature**: FEAT-930 — Episodic Cache and Redacted-Review Fixes
 **Spec**: `sdd/specs/episodic-cache-fixes.spec.md`
 **Discovered-from**: `issue:48cced521c2d`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -195,10 +195,13 @@ Spec §4 rows `test_user_level_warnings_include_session_failures_with_cache` and
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:5d2639dd (/sdd-fix fixgroup:abd2108c03f3)
+**Date**: 2026-12-01
+**Notes**: Implementation commit `9325ca01c9`. `get_failure_warnings` consults `EpisodeRedisCache.get_failures` only when
+`namespace.session_id is not None`; a session-unset namespace falls through to `_read_matching` / the full-scope backend
+read. Two `TestStoreIntegration` tests: the user-level read with a cache returns the session-scoped and the sessionless
+failure (fails on the pre-fix `store.py`, checked by reverting only that file), and a session-bound read is still served
+from the cache with `get_recent`/`count` patched to raise (passes before and after, as a guard). `test_episodic_memory.py`
++ `test_manager_real_store.py` + `test_recall.py`: 95 passed; ruff and black clean. Resolves `issue:48cced521c2d`.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
