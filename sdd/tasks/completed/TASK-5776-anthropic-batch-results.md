@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-911 — Anthropic SDK upgrade and Claude Fable 5.2 in AnthropicClient
 **Spec**: `sdd/specs/anthropic-upgrade.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5753, TASK-5754
@@ -77,13 +77,13 @@ from parrot.models.responses import AIMessage  # responses.py
 
 ## Acceptance Criteria
 
-- [ ] **AC-1**: A `succeeded` line becomes an `AIMessage` with the message text, the served model and
+- [x] **AC-1**: A `succeeded` line becomes an `AIMessage` with the message text, the served model and
   `metadata["custom_id"]`.
-- [ ] **AC-2**: A refused `succeeded` line carries `metadata["refusal"]`, the same as `ask()`.
-- [ ] **AC-3**: `errored` and `expired` lines are returned as the dumped line dict, each with one warning.
-- [ ] **AC-4**: An ended batch without `results_url` still raises `RuntimeError` and never calls `results()`.
-- [ ] **AC-5**: Results come from `messages.batches.results(batch_id)`; no unauthenticated aiohttp download remains.
-- [ ] **AC-6**: The tests build their fixtures with `MessageBatchIndividualResponse.model_validate` and use no network.
+- [x] **AC-2**: A refused `succeeded` line carries `metadata["refusal"]`, the same as `ask()`.
+- [x] **AC-3**: `errored` and `expired` lines are returned as the dumped line dict, each with one warning.
+- [x] **AC-4**: An ended batch without `results_url` still raises `RuntimeError` and never calls `results()`.
+- [x] **AC-5**: Results come from `messages.batches.results(batch_id)`; no unauthenticated aiohttp download remains.
+- [x] **AC-6**: The tests build their fixtures with `MessageBatchIndividualResponse.model_validate` and use no network.
 
 ## Validation Commands
 
@@ -102,3 +102,23 @@ onto the live feature branch. Close with `scripts/sdd/close_task.sh TASK-5776 an
 
 ## Completion Note
 
+- Task: TASK-5776
+- Feature: anthropic-upgrade
+- Implementation SHA: cb0f852f3d
+- Closed at (UTC): 2026-12-01T01:01:57+00:00
+- Fix commits: none
+- Resolves: `issue:840f39f93116` (claimed by `/sdd-fix`)
+
+Implemented as specified. `batch_ask` now iterates `await self.client.messages.batches.results(batch_id)`.
+Succeeded lines go through `from_claude` + `_annotate_response` and carry `metadata["custom_id"]`. Other
+result types stay dumped dicts, each with a warning. The `json_decoder` import is gone.
+
+Validation:
+- `pytest packages/ai-parrot-client-anthropic/tests/unit/test_sdk_dispatch.py -q`: 14 passed.
+- `pytest packages/ai-parrot-client-anthropic/tests/unit/ tests/clients/test_anthropic*.py
+  tests/clients/test_client_fallback.py -q`: 138 passed, 1 skipped.
+- Mutation check: with the pre-fix `client.py`, `test_batch_ask_reads_sdk_batch_results` and
+  `test_batch_ask_annotates_refused_batch_results` fail (the old code tried an unauthenticated download).
+- `ruff check` and `black --check -l 120` are clean on the changed Python files.
+
+Not verified against the live Message Batches API.
