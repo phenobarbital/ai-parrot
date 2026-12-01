@@ -62,7 +62,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -72,8 +72,9 @@
       "parallelism_notes": "Needs ToolManager.execute_tool(request_tools=) from TASK-5840 (tools/manager.py) and appends to tests/tools/test_request_tool_enforcement.py, which TASK-5840 creates.",
       "assigned_to": null,
       "started_at": "2026-12-01T21:32:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5841-client-request-tool-scope.md"
+      "completed_at": "2026-12-01T21:56:06+00:00",
+      "file": "sdd/tasks/completed/TASK-5841-client-request-tool-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5842",
