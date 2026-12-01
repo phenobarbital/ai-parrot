@@ -56,7 +56,7 @@ Agents need durable, correctable knowledge about the user across sessions, indep
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:be4ac03c1eb0f022a8f76878fe1f11f7ad4b2ae0bff03791dece78cb7a458417 evaluation_digest=sha256:182676faade4eebd82f4c19bbadb4e0985475164a42cfb0d382606b145e2d761 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:04a491e407aa6730de9b958767984a5b1f5db89d8800684bc7fdf1a6cdcfb765 evaluation_digest=sha256:ec6c2aa231049a1dadb5a7a52c71fdf4ce037033832f028a40b8c99aca3a2196 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -124,6 +124,19 @@ Preserve episodic backend/DSN/schema/path, reflection control, warning limits, t
 The mixin exposes `self.brain_service: BrainService | None`, constructs at most one service per agent with the effective episodic store, and calls idempotent `start()` after configuration and `stop()` before resource shutdown. The manager receives this service and calls `search(query, tenant_id, max_tokens)` with the server-resolved request tenant; it holds no `BrainStore`. Both ask and streaming use the same tenant for recall and episode recording. User forgetting routes affected episodes through `forget_derived(tenant_id, episodes)` and retains retry state until derivative invalidation succeeds. The service owns consolidation eligibility; unverified conversational PARTIAL episodes are not brain evidence.
 
 Never register `BrainAdminToolkit` on the agent's ToolManager. FEAT-889 M6 mounts it only on the HTTP handler's per-request ToolManager after its PBAC check; `self.brain_service` is the public access point. No HTTP handler or administrative toolkit implementation is owned here. The integration calls only `start`, `stop`, `search` and `forget_derived`; it never builds a store, runner or scheduler directly.
+
+**Ownership amendment, 2026-12-01:** the merged implementation queues `user_derivative_forgets`
+but has no consumer or production `forget_derived` invocation. R7 is therefore not complete merely
+because FEAT-892 merged. FEAT-889 Phase 1 **M10** now owns that remaining bridge: tenant/agent-scoped
+queue migration/APIs, generation-safe acknowledgment, retained source suppression, real user-forget
+attachment, startup/read/cycle retries, and fail-closed brain reads while cleanup remains pending.
+Its bounded integration edits are `memory/user/{models,store}.py`,
+`memory/agent_memory/{mixin,toolkit}.py` and `memory/unified/manager.py`, plus its own dream files.
+M10 also owns the optional independent `brain_client_factory` attachment and lifecycle; without a
+privacy-capable distillation client, the sibling brain is read-only and publishes no heuristic
+lessons. These are explicit exceptions to the original file split, not a transfer of general user
+memory ownership. See [FEAT-889 M10](agent-brain.spec.md#module-10-phase-1-derivative-forgetting-bridge-and-integration-attachment)
+for contracts and acceptance tests. Phase 2 versioned lineage and re-distillation remain gated.
 
 FEAT-892 lands on dev before FEAT-889 is decomposed or launched. To avoid a circular implementation dependency, brain construction is lazy and its contract tests inject a fake matching the sibling's proposed service interface. Until FEAT-889 supplies the concrete service, disabled brain imports no missing module; enabling an unavailable concrete service reports `invalid_configuration`, never silently uses the old store/runner path. Full brain operation and M4 acceptance belong to the later sibling release. This staging behavior is explicit, not a claim that the new BrainService already exists.
 
@@ -803,6 +816,10 @@ Dependency edges represent contracts: A1/U1 import A0 scope/config; M2 imports M
 
 Shared files requiring exclusive ownership or task sequencing: unified models/manager/context (A1/M3), BaseBot and PandasAgent (A1/M3 and FEAT-886), episodic store/tools (M2/M3 wiring), and engine/delivery models/prompts (M5 versus FEAT-887). FEAT-892 owns mixin/manager brain wiring and BasicAgent; FEAT-889 exclusively owns `memory/dream/*`, admin toolkit and HTTP/PBAC. Do not infer a total dependency chain from sharing only one integration file: isolate the attachment task where possible.
 
+The December R7 amendment above assigns the unfinished forgetting bridge and client attachment
+to FEAT-889 M10, including only the named integration files. Its acceptance requires real queue
+consumption and derivative deletion; the earlier fake-service boundary tests are insufficient.
+
 Exclusive resources: any accepted lockfile/dependency update, shared DB migration or gate workload outside an isolated fixture; ordinary tests use their own stores. FEAT-571 is the evidence predecessor, not a separately executing M1–M6 branch. FEAT-887 requires shared-file coordination, not an automatic merge prerequisite; refresh its landed state before overlapping tasks. FEAT-886 (PR #2121) was a merge prerequisite for TASK-5672/5673/5674 (rev 0.3). It is satisfied: merged into `dev` as `bfdbe3fd84` on 2026-11-13, with C1/C1b/C2/C9/C18 re-verified there (rev 0.5). FEAT-889 has an explicit launch/decomposition prerequisite: FEAT-892 must land on dev first. Sibling phase-2 interface planning may proceed as design coordination only. No feature is assumed merged merely from its spec status.
 
 ## Decisions
@@ -855,7 +872,7 @@ These entries encode the agreed direction for review, not gate approval. The gov
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:be4ac03c1eb0f022a8f76878fe1f11f7ad4b2ae0bff03791dece78cb7a458417 evaluation_digest=sha256:182676faade4eebd82f4c19bbadb4e0985475164a42cfb0d382606b145e2d761 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:04a491e407aa6730de9b958767984a5b1f5db89d8800684bc7fdf1a6cdcfb765 evaluation_digest=sha256:ec6c2aa231049a1dadb5a7a52c71fdf4ce037033832f028a40b8c99aca3a2196 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -901,10 +918,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:182676faade4eebd82f4c19bbadb4e0985475164a42cfb0d382606b145e2d761",
+  "evaluation_digest": "sha256:ec6c2aa231049a1dadb5a7a52c71fdf4ce037033832f028a40b8c99aca3a2196",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:be4ac03c1eb0f022a8f76878fe1f11f7ad4b2ae0bff03791dece78cb7a458417",
+  "input_digest": "sha256:04a491e407aa6730de9b958767984a5b1f5db89d8800684bc7fdf1a6cdcfb765",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -920,7 +937,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:2c0544ffb2156e4c324ed1774dd0b283bcadbb737d51ea056030539ecf3891a3",
+    "structural_revision": "sha256:8d3d0c15afbdaf77637c9da583e3a7c9e5e48df723f0aad36d96db26b3994485",
     "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
   },
   "status": "pass"
@@ -994,3 +1011,4 @@ Summary: **0 confirmed · 0 rejected · 0 escalated** from an independent review
 | 0.7 | 2026-11-15 | Jesus Lara / Claude | `dev` (`a8f4df5cf3`, with FEAT-886 as `bfdbe3fd84`) merged into the feature branch. Rows 0.4–0.5 were written on `dev` while the gate amendments for TASK-5655 and TASK-5656 were accepted on the feature branch under the same numbers: the section headings "(rev 0.4)" and "(rev 0.5)" of those two gate amendments are feature-branch numbering and are independent of rows 0.4–0.5 above. No content of either side was dropped |
 | 0.8 | 2026-11-16 | Jesus Lara / Claude | G3 gate amendment accepted for TASK-5674 (E1–E13): `tool_runtime` adapter fed by `ToolManager._observed`; a normal return is `incomplete` and only a raised or explicitly reported failure can review (AGAIN); no success grade from the chat runtime; verified checks are `passed_check_ids` from the coder engine only; exposure minted at final packing; `cited` is the only implemented attribution mode; signatures compared on their first 200 characters. U3 numeric target and the real-trace re-run stay open |
 | 0.9 | 2026-11-16 | Jesus Lara / Claude | Feature-review escalations accepted by the owner (`issue:a296823bbc4a`, `issue:c0ed6dfab09e`): score ties break by creation time, newest first, before the stable ID (TASK-5701); episodic retrieval reads earned state through an optional backend state-read capability so reviews affect ranking, and reports retrievability, stability and review count per result (TASK-5702). The `rank_candidates` signature in §2 now shows the `states`, `anti_pattern_ids` and `recency` arguments |
+| 0.10 | 2026-12-01 | Codex, at the owner's request | Align with FEAT-889 review fixes: explicitly transfer the unfinished R7 consumer and bounded bridge/client attachment changes to FEAT-889 Phase 1 M10; do not treat queued invalidation as completed derivative forgetting. |
