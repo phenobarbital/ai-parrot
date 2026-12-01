@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-921 — bots-base-fixes
 **Spec**: `sdd/specs/bots-base-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -183,4 +183,31 @@ against a throwaway `redis:8` container. Commit only the listed files, close wit
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-01 · **Commit**: `80b3d5fbac` · **Verification**: verified
+
+- `configure()` → `_create_or_migrate_index()`: `FT.CREATE` with `INDEXEMPTY` on `model_id`, `user_id`, `session_id`,
+  `room_id`, `crew_id`. On "already exists" it reads `FT.INFO`; when an optional dimension lacks `INDEXEMPTY` and
+  `MODULE LIST` reports search ≥ 21000 it runs `FT.DROPINDEX` (no `DD`) + `FT.CREATE`; a lost race ("already exists" on
+  the re-create) re-reads `FT.INFO`. A server that rejects `INDEXEMPTY` gets the legacy schema; an old server keeps an
+  existing legacy index (and `_ensure_model_index_field` as before). `_indexes_empty` records the outcome (default
+  False) (`issue:ccf7419d7d6c`).
+- `_namespace_clauses()` builds the TAG pre-filter for `search_similar`/`get_recent`/`count`: `None` on an optional
+  dimension → `@field:{""}` when `_indexes_empty`; otherwise (or for a required dimension) the method fails closed as
+  before via `_matches_unset_dimension`.
+- `store()` is one `EVAL` of `_STORE_ONCE_LUA` (skip a hash with `created_at`, else `HSET` every pair), atomic and
+  write-once; a stub left by the old `HSETNX` + `HSET` is completed (`issue:f36630fccd91` finding d).
+- `MODULE LIST` rows are read as dicts (Redis 8) or flat lists (Redis Stack 7).
+- `wiki/memory/agent-memory.md`: the Redis agent-level recall sentence corrected.
+- Tests: `test_redis_vector.py` (one atomic EVAL; create / migrate-once / old-module keep / reject → legacy; clause
+  building), `test_backend_scope.py` (`_MemoryRedis.eval`, stub repair, empty-TAG clauses on all three query methods;
+  the skipped `test_redis_live_index_migration_and_write_once_disclosed` placeholder replaced by the live file),
+  `test_redis_vector_live.py` (new). Two pre-existing B905 `zip()` findings in `test_redis_vector.py` fixed with
+  `strict=True` (the file failed `ruff check` on dev).
+- Live evidence: `docker run --rm --name sddfix-redis-g1 -p 6392:6379 redis:8` (Redis 8.12.0, search 8.12.01),
+  `PARROT_TEST_REDIS_STACK_URL=redis://localhost:6392/0 pytest test_redis_vector_live.py` → 2 passed (legacy index
+  migrated in place, agent-level recall returns only the unset-user/session episode through get_recent and
+  search_similar, `FT.INFO` flags the five dimensions, a second configure does not drop again; write-once + stub repair).
+  Without the env var the file skips.
+- Mutation check: against the dev `redis_vector.py`, both live tests and all 6 new unit tests fail.
+- Validation (PYTHONPATH=packages/ai-parrot/src): `test_redis_vector.py` + `test_backend_scope.py` → 36 passed,
+  1 skipped (the pgvector live placeholder); live file → 2 passed.

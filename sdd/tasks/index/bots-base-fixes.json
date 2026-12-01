@@ -67,14 +67,16 @@
       "parallel": false,
       "parallelism_notes": "redis_vector.py only; exclusive feature semantics",
       "discovered_from": "issue:ccf7419d7d6c, issue:f36630fccd91",
-      "file": "sdd/tasks/active/TASK-5804-redis-unset-dimensions.md",
+      "file": "sdd/tasks/completed/TASK-5804-redis-unset-dimensions.md",
       "feature_id": "FEAT-921",
       "feature": "bots-base-fixes",
       "spec": "sdd/specs/bots-base-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "effort": "M",
       "assigned_to": "claude-code:sdd-fix",
-      "started_at": "2026-12-01T02:08:03+00:00"
+      "started_at": "2026-12-01T02:08:03+00:00",
+      "completed_at": "2026-12-01T02:12:20+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5805",
