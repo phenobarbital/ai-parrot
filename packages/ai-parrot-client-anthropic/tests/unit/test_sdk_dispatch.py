@@ -287,4 +287,5 @@ async def test_batch_ask_without_beta_uses_stable_batches(client: AnthropicClien
     stable_batches.create.assert_awaited_once_with(
         requests=[{"custom_id": "request-1", "params": {"model": "claude-sonnet-4-5", "messages": []}}]
     )
-    client.logger.warning.assert_called_once()
+    # One warning for the dropped request params, one for the unavailable context_1m beta.
+    assert client.logger.warning.call_count == 2

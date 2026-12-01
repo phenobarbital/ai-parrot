@@ -140,6 +140,12 @@ async def request_text() -> None:
 `ResponseRefusedError` instead of sending a refusal into a parser. The error exposes the optional
 `category`, `explanation`, and `model` attributes.
 
+The helper methods follow the same rule. `ask_to_image(..., structured_output=...)`,
+`analyze_sentiment(..., use_structured=True)` and `analyze_product_review` raise; plain
+`ask_to_image`, `summarize_text`, `translate_text`, `extract_key_points`, `analyze_sentiment`,
+`resume` and `batch_ask` results carry `metadata["refusal"]`. `detect_objects` logs the failure and
+returns an empty list.
+
 ```python
 from pydantic import BaseModel
 
@@ -189,7 +195,10 @@ async def request_stream() -> None:
 
 Use `"default"` to let Anthropic select a fallback, or provide a list to control the order. When
 Anthropic serves a fallback, the returned `AIMessage.model` is the serving model and
-`metadata["refusal_fallback"]` records the last transition.
+`metadata["refusal_fallback"]` records the last transition. When the requested model never ran, the
+response has no fallback block; the client then reads the `fallback_message` entry in
+`usage.iterations` and reports the requested model as `from`. `invoke()` returns no metadata, but its
+result's `model` is the serving model.
 
 ```python
 from parrot.clients.anthropic import AnthropicClient, ClaudeModel
