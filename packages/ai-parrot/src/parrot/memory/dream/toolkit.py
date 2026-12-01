@@ -4,6 +4,7 @@ Never registered on the agent's own ToolManager. The agent HTTP handler mounts i
 session-scoped ToolManager only when PBAC allows the user (``tool:brain_admin_*`` is denied to
 everyone outside ``superuser`` by ``policies/tools.yaml``).
 """
+
 from __future__ import annotations
 
 from typing import Any, ClassVar
