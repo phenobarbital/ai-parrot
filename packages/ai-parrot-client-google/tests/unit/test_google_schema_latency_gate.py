@@ -1,4 +1,5 @@
 """Schema-strategy gate for Gemini 3.7/3.8 Flash (FEAT-931). Provider calls are mocked."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace

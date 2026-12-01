@@ -4962,11 +4962,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 )
                 if schema_config:
                     self._apply_structured_output_schema(generation_config_args, schema_config, model=model)
-                    if (
-                        not _use_tools
-                        and self._uses_prompt_json_schema(
-                            model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
-                        )
+                    if not _use_tools and self._uses_prompt_json_schema(
+                        model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
                     ):
                         instruction = self._build_prompt_schema_instruction(schema_config)
                         if instruction and instruction not in (system_prompt or ""):
