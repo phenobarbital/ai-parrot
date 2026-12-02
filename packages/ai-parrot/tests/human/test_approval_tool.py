@@ -64,9 +64,7 @@ def fake_manager() -> MagicMock:
     """Return a manager double with a connected Teams channel."""
     manager = MagicMock()
     manager.channels = {"teams": object()}
-    manager.request_human_input = AsyncMock(
-        return_value=_result(InteractionStatus.COMPLETED, value=True)
-    )
+    manager.request_human_input = AsyncMock(return_value=_result(InteractionStatus.COMPLETED, value=True))
     manager.request_human_input_async = AsyncMock(return_value="iid")
     return manager
 
@@ -290,9 +288,7 @@ def test_format_result_variants() -> None:
     assert HumanApprovalTool.format_result(_result(InteractionStatus.COMPLETED, value=True)).startswith("[approved]")
     assert HumanApprovalTool.format_result(_result(InteractionStatus.COMPLETED, value=False)).startswith("[denied]")
 
-    conflict = HumanApprovalTool.format_result(
-        _result(InteractionStatus.COMPLETED, value={"conflict": True})
-    )
+    conflict = HumanApprovalTool.format_result(_result(InteractionStatus.COMPLETED, value={"conflict": True}))
     assert conflict == "[no-response] No se alcanzó un consenso."
     assert not conflict.startswith("[approved]")
 
@@ -306,14 +302,10 @@ async def test_bound_manager_is_stable(
     """Default replacement cannot reroute a binding, while explicit rebind replaces it."""
     first_manager = MagicMock()
     first_manager.channels = {"teams": object()}
-    first_manager.request_human_input = AsyncMock(
-        return_value=_result(InteractionStatus.COMPLETED, value=True)
-    )
+    first_manager.request_human_input = AsyncMock(return_value=_result(InteractionStatus.COMPLETED, value=True))
     second_manager = MagicMock()
     second_manager.channels = {"teams": object()}
-    second_manager.request_human_input = AsyncMock(
-        return_value=_result(InteractionStatus.COMPLETED, value=False)
-    )
+    second_manager.request_human_input = AsyncMock(return_value=_result(InteractionStatus.COMPLETED, value=False))
 
     set_default_human_manager(first_manager)
     tool = make_tool()
