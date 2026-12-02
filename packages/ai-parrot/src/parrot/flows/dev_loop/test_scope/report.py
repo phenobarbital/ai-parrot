@@ -12,7 +12,7 @@ import os
 import re
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -511,6 +511,20 @@ def _baseline_counts(results: Sequence[SuiteResult]) -> tuple[int | None, int | 
     return counts["new_red"], counts["baseline_red"], counts["unknown"]
 
 
+def _ran_nothing(results: Sequence[SuiteResult], cached: Collection[str]) -> bool:
+    """Return whether gate evidence collected no test and proved no target green from the cache.
+
+    Args:
+        results: The suites the gate reads (final-HEAD re-run, else every per-task suite).
+        cached: The targets the green cache skipped for that same evidence.
+
+    Returns:
+        True when nothing was cached and the suites collected zero tests in total, so the gate
+        must not read as green (issue:dee91130fa06).
+    """
+    return not cached and sum(result.tests for result in results) == 0
+
+
 def render_markdown(
     records: dict[str, TaskTestRecord],
     task_ids: list[str],
@@ -582,6 +596,9 @@ def render_markdown(
         rerun.suites if rerun is not None else tuple(result for record in records.values() for result in record.suites)
     )
     gate_new_red, _, gate_unknown = _baseline_counts(gate_results)
+    gate_cached = (
+        rerun.cached if rerun is not None else tuple(target for record in records.values() for target in record.cached)
+    )
     if rerun is not None and rerun.head_sha != final_head:
         rows.append("Gate: ⚠️ final HEAD re-run is stale")
     elif any(_is_failure(result) and ":" in result.suite for result in gate_results):
@@ -590,6 +607,8 @@ def render_markdown(
         rows.append("Gate: ⚠️ failures not classified")
     elif gate_new_red or gate_unknown:
         rows.append(f"Gate: ❌ {gate_new_red} new red, {gate_unknown} unknown")
+    elif _ran_nothing(gate_results, gate_cached):
+        rows.append("Gate: ⚠️ not run — no tests selected")
     else:
         rows.append("Gate: ✅ no new reds")
     if rerun_skip_reason:
