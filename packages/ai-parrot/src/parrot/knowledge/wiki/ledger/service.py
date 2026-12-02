@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +30,7 @@ from parrot.knowledge.wiki.ledger.events import (
     compute_issue_id,
 )
 from parrot.knowledge.wiki.ledger.index import LedgerIndex, _decode_issue_body
+from parrot.knowledge.wiki.ledger.listing import enrich_issue_listing
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid, LedgerStore
 from parrot.knowledge.wiki.project import (
@@ -39,6 +41,11 @@ from parrot.knowledge.wiki.project import (
 from parrot.knowledge.wiki.store import SQLitePragmaPolicy, WikiStoreBusy, estimate_tokens
 
 logger = logging.getLogger(__name__)
+
+_TASK_ID_RE = re.compile(r"^TASK-\d+$")
+_FEATURE_ID_RE = re.compile(r"^FEAT-\d+$")
+_TASK_SOURCE_RE = re.compile(r"^(?:task|review):(TASK-\d+)$")
+_WARNING_SAMPLE_SIZE = 5
 
 if TYPE_CHECKING:
     from parrot.knowledge.wiki.ledger.shared_log import (
@@ -310,6 +317,59 @@ class LedgerService:
             _issue_dict(issue_id, state) for issue_id, state in issues if state.get("status") in ("open", "claimed")
         ]
 
+    def _task_feature_ids_sync(self, task_ids: Collection[str]) -> dict[str, str]:
+        """Resolve requested task IDs to unambiguous shared-root feature owners.
+
+        Args:
+            task_ids: Task IDs referenced by display-eligible ledger rows.
+
+        Returns:
+            A mapping only for task IDs owned by exactly one valid feature index.
+        """
+        requested = {task_id for task_id in task_ids if isinstance(task_id, str) and _TASK_ID_RE.fullmatch(task_id)}
+        if not requested:
+            return {}
+
+        index_dir = self.shared_root / "sdd" / "tasks" / "index"
+        try:
+            index_paths = sorted(index_dir.glob("*.json"))
+        except OSError:
+            logger.warning("Task index scan failed while resolving %d task source(s).", len(requested))
+            return {}
+
+        owners: dict[str, set[str]] = {}
+        skipped = 0
+        for index_path in index_paths:
+            try:
+                data = json.loads(index_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                skipped += 1
+                continue
+            if not isinstance(data, dict):
+                skipped += 1
+                continue
+
+            feature_id = data.get("feature_id")
+            tasks = data.get("tasks")
+            if not isinstance(feature_id, str) or not _FEATURE_ID_RE.fullmatch(feature_id) or not isinstance(tasks, list):
+                skipped += 1
+                continue
+            for task in tasks:
+                if not isinstance(task, dict):
+                    continue
+                task_id = task.get("id")
+                if isinstance(task_id, str) and task_id in requested and _TASK_ID_RE.fullmatch(task_id):
+                    owners.setdefault(task_id, set()).add(feature_id)
+
+        if skipped:
+            logger.warning("Skipped %d malformed or unreadable task index file(s) while resolving feature ownership.", skipped)
+
+        ambiguous = sorted(task_id for task_id, feature_ids in owners.items() if len(feature_ids) > 1)
+        if ambiguous:
+            sample = ", ".join(ambiguous[:_WARNING_SAMPLE_SIZE])
+            logger.warning("Omitted %d ambiguously owned task ID(s): %s", len(ambiguous), sample)
+        return {task_id: next(iter(feature_ids)) for task_id, feature_ids in owners.items() if len(feature_ids) == 1}
+
     async def list_issues(
         self,
         statuses: Sequence[str] = ("open", "claimed"),
@@ -318,7 +378,7 @@ class LedgerService:
         severity: IssueSeverity | None = None,
         about_prefix: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List issues by status, optional kind and about-path prefix, severity first.
+        """Return filtered issue rows with group and source feature identifiers.
 
         Args:
             statuses: Issue statuses to include (default open and claimed).
@@ -327,22 +387,30 @@ class LedgerService:
             about_prefix: Keep issues having any ``about`` entry starting with this prefix.
 
         Returns:
-            Public issue dicts (including ``claimed_by``) sorted by ``(SEVERITY_ORDER, issue_id)``.
+            Public issue dicts with listing-only metadata, sorted by ``(SEVERITY_ORDER, issue_id)``.
         """
         await self._sync_best_effort()
         wanted = set(statuses)
-        rows = []
-        for issue_id, state in await self._all_issues():
-            if state.get("status") not in wanted:
+        snapshot = [_issue_dict(issue_id, state) for issue_id, state in await self._all_issues()]
+        visible_rows = []
+        task_ids: set[str] = set()
+        for row in snapshot:
+            if row["status"] not in wanted:
                 continue
-            if kind is not None and state.get("kind") != kind:
+            if kind is not None and row["kind"] != kind:
                 continue
-            if severity is not None and state.get("severity") != severity:
+            if severity is not None and row["severity"] != severity:
                 continue
-            row = _issue_dict(issue_id, state)
             if about_prefix is not None and not any(str(a).startswith(about_prefix) for a in row["about"]):
                 continue
-            rows.append(row)
+            visible_rows.append(row)
+            discovered_from = row["discovered_from"]
+            if isinstance(discovered_from, str) and (match := _TASK_SOURCE_RE.fullmatch(discovered_from)):
+                task_ids.add(match.group(1))
+
+        task_features = await asyncio.to_thread(self._task_feature_ids_sync, task_ids) if task_ids else {}
+        visible_ids = {row["issue_id"] for row in visible_rows}
+        rows = [row for row in enrich_issue_listing(snapshot, task_features=task_features) if row["issue_id"] in visible_ids]
         rows.sort(key=lambda row: (SEVERITY_ORDER.get(row["severity"], len(SEVERITY_ORDER)), row["issue_id"]))
         return rows
 
