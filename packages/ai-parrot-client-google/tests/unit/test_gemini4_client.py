@@ -378,6 +378,7 @@ async def test_gemini_client_suspension_state_resumes_the_same_call() -> None:
 @pytest.mark.asyncio
 async def test_gemini_client_ask_stream_multihop_and_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     """Continue streamed hops, assemble tool arguments, and emit one terminal message."""
+
     async def events(*values: SimpleNamespace):
         for value in values:
             yield value

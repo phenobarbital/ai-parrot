@@ -679,7 +679,9 @@ class GeminiClient(GoogleGenAIClient):
                             "partial_text": "".join(all_text),
                             "usage": all_usage.model_dump(mode="json"),
                         }
-                        self.logger.warning("Gemini streaming continuation interrupted; resume with interaction metadata.")
+                        self.logger.warning(
+                            "Gemini streaming continuation interrupted; resume with interaction metadata."
+                        )
                         raise
 
                     terminal_status: Optional[str] = None
