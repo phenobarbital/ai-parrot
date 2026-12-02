@@ -470,7 +470,7 @@ class PythonREPLTool(AbstractTool):
 
     def _get_default_setup_code(self) -> str:
         """Get the default setup code."""
-        return f"""
+        return """
 # Python REPL Environment Setup
 import warnings
 warnings.filterwarnings('ignore')
@@ -487,12 +487,12 @@ try:
     # )
     pass
 except ImportError as e:
-    print(f"Note: Some parrot tools not available: {{e}}")
+    print(f"Note: Some parrot tools not available: {e}")
 
 print(f"🐍 Python REPL Environment Ready!")
-print(f"📊 Pandas version: {{pd.__version__}}")
-print(f"🔢 NumPy version: {{np.__version__}}")
-print(f"📁 Report directory: {{report_directory}}")
+print(f"📊 Pandas version: {pd.__version__}")
+print(f"🔢 NumPy version: {np.__version__}")
+print(f"📁 Report directory: {report_directory}")
 print("Use 'execution_results' dict to store intermediate results.")
 """
 
@@ -718,7 +718,7 @@ print("Use 'execution_results' dict to store intermediate results.")
                 module_end_str = ast.unparse(module_end)
 
                 # Check if it's an expression that can be evaluated
-                if is_expression := isinstance(last_statement, ast.Expr):
+                if isinstance(last_statement, ast.Expr):
                     with contextlib.suppress(Exception):
                         # Try to evaluate as expression first
                         ret = eval(module_end_str, ns, ns)
@@ -1346,10 +1346,10 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         def safe_excepthook(exc_type, exc_value, exc_traceback):
             """Custom exception hook that prevents crashes from matplotlib issues."""
-            if exc_type == RuntimeError and "main thread is not in main loop" in str(exc_value):
+            if exc_type is RuntimeError and "main thread is not in main loop" in str(exc_value):
                 self.logger.warning("Caught matplotlib threading issue, continuing...")
                 return
-            elif exc_type == RuntimeError and "Calling Tcl from different apartment" in str(exc_value):
+            elif exc_type is RuntimeError and "Calling Tcl from different apartment" in str(exc_value):
                 self.logger.warning("Caught matplotlib Tcl issue, continuing...")
                 return
             else:
