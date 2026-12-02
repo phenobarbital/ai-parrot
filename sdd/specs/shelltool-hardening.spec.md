@@ -8,7 +8,7 @@ base_branch: dev
 
 # Feature Specification: ShellTool Hardening — rtk Integration with Anti-Bypass Guard
 
-**Feature ID**: FEAT-380
+**Feature ID**: FEAT-935
 **Date**: 2026-07-27
 **Author**: Jesus Lara (with Claude)
 **Status**: approved (rev 0.3, 2026-12-02)
@@ -232,7 +232,7 @@ Key resolved behaviors (see §8 for the decision trail):
 **Breaking changes**: none in the Python API of `ShellTool`. One
 deliberate operational one: **`ShellTool.__init__` fails without rtk
 installed** (G1, no escape hatch). Announce in `CHANGELOG.md` and
-`wiki/migration/feat-380-rtk.md` before merging.
+`wiki/migration/feat-935-rtk.md` before merging.
 
 ### Data Models
 
@@ -341,7 +341,7 @@ def _wrap_with_rtk(self, raw: str) -> tuple[str, bool]: ...  # (possibly-prefixe
   `resolve_rtk()` + `rtk --version` parse; missing → `RuntimeError`
   whose message names `parrot self add rtk` (managed hosts) and "rtk
   ≥ `RTK_MIN_VERSION` on PATH" for servers/Docker/CI, pointing at
-  `wiki/migration/feat-380-rtk.md`; `< RTK_MIN_VERSION` → `RuntimeError`;
+  `wiki/migration/feat-935-rtk.md`; `< RTK_MIN_VERSION` → `RuntimeError`;
   `≥ RTK_MAX_VERSION` → warning via `self.logger`. The resolved absolute
   path and version are cached on the instance. Imports the version
   constants from `parrot.self_.rtk` (rev 0.2: no longer defined here).
@@ -376,7 +376,7 @@ def _wrap_with_rtk(self, raw: str) -> tuple[str, bool]: ...  # (possibly-prefixe
   `packages/ai-parrot/src/parrot/self_/components.py`,
   `packages/ai-parrot/src/parrot/self_/doctor.py`,
   `scripts/install/install-parrot.sh`, `scripts/install/install-parrot.ps1`,
-  `scripts/install/SHA256SUMS`, `wiki/migration/feat-380-rtk.md`,
+  `scripts/install/SHA256SUMS`, `wiki/migration/feat-935-rtk.md`,
   `CHANGELOG.md`.
 - **Responsibility**:
   - `self_/rtk.py` mirrors `self_/uv.py`: pins and range (`RTK_MIN_VERSION`
@@ -400,7 +400,7 @@ def _wrap_with_rtk(self, raw: str) -> tuple[str, bool]: ...  # (possibly-prefixe
   - `parrot self doctor`: `_check_rtk()` reports source, path, version and
     whether it is in range; missing or out of range → `fix="parrot self
     add rtk"`.
-  - Docs: `wiki/migration/feat-380-rtk.md` declares the operational
+  - Docs: `wiki/migration/feat-935-rtk.md` declares the operational
     breaking change, with Dockerfile/CI guidance (hosts without
     `~/.parrot` put the pinned rtk on PATH); `CHANGELOG.md` entry.
 - **Depends on**: nothing. Its resolver lands first: Module 2 imports it.
@@ -523,7 +523,7 @@ def mock_rtk_probe(monkeypatch):
 - [ ] With `security_policy=None` the G6 guard does not apply (documented
       pre-existing "everything allowed" mode) but the tool-side prefix
       still applies — covered by a test and a docs note.
-- [ ] Migration doc (`wiki/migration/feat-380-rtk.md`) + `CHANGELOG.md` entry
+- [ ] Migration doc (`wiki/migration/feat-935-rtk.md`) + `CHANGELOG.md` entry
       declare the operational breaking change with Dockerfile/CI guidance.
 - [ ] All new and existing shell_tool, sanitizer, `self_` and bootstrap tests pass:
       `pytest packages/ai-parrot-tools/tests/shell_tool/ packages/ai-parrot/tests/self_/ packages/ai-parrot/tests/docs/test_install_posix.py packages/ai-parrot/tests/docs/test_install_powershell.py -v`
@@ -713,7 +713,7 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
   `parrot/self_/rtk.py` (`PINNED_RTK_VERSION`, `RTK_MIN_VERSION`,
   `RTK_MAX_VERSION`, `RtkResolution`, `resolve_rtk`,
   `install_managed_rtk`), `_check_rtk`, the bootstrap rtk step,
-  `wiki/migration/feat-380-rtk.md`~~ — all created by this feature.
+  `wiki/migration/feat-935-rtk.md`~~ — all created by this feature.
 - ~~`scripts/install-rtk.sh`~~ — dropped in rev 0.2: since the parrot
   installer (FEAT-633) nothing is copied into `scripts/`.
 - ~~`docs/migration/`~~ — gone; documentation lives under `wiki/`
@@ -920,3 +920,4 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
 | 0.1 | 2026-07-27 | Jesus Lara (with Claude) | Initial draft from shelltool-hardening brainstorm (Option B) + spec-session resolutions (tee behavior, version pin policy, command map, v1 scope) |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | rtk provisioning moved into the parrot environment (owner decision): `--global` bootstrap with the uv policy + `parrot self add rtk` + doctor check, shared `resolve_rtk()`; prefix uses the resolved absolute path; `scripts/install-rtk.sh` dropped; migration doc moved to `wiki/migration/`; Codebase Contract re-verified; SDD-consumer wiring left as a non-blocking open question |
 | 0.3 | 2026-12-02 | Jesus Lara (with Claude) | §8 closed against rtk 0.48.0: forced `RTK_TEE_DIR` under `sandbox_dir`; rtk spawn failure → 127 + `rtk_error`; lost-output notice + `rtk_output_lost` + pin gate (escalate if no release passes); SDD consumers keep the rtk on PATH (owner); 0.48.0 command surface folded into the map; sanitizer `~` bypass filed as `issue:cb0be93c74eb` (re-filed as critical `issue:6f200c0c9ee8`) |
+| 0.3.1 | 2026-12-02 | Jesus Lara (with Claude) | Feature ID reassigned FEAT-380 → FEAT-935 (ledger reservation `e614453f92`): FEAT-380 is already carried by `sandbox-hardening` and `tool-result-compression` (PR #1062, branch `feat-FEAT-380-tool-result-compression`), so this spec could not own its own index, branch or worktree. Migration doc path renamed to `wiki/migration/feat-935-rtk.md`. No tasks, index, branch or worktree existed under the old number. |
