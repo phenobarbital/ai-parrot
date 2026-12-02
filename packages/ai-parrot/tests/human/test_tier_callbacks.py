@@ -5,11 +5,31 @@ Later FEAT-940 tasks append their tests to this module.
 
 from __future__ import annotations
 
+import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
 from pydantic import ValidationError
 
-from parrot.human.events import HitlTierEvent
-
+from parrot.human.actions.notify import NotifyConfig
+from parrot.human.events import (
+    HitlChainExhaustedEvent,
+    HitlTierActionExecutedEvent,
+    HitlTierActionFailedEvent,
+    HitlTierAdvancedEvent,
+    HitlTierEnteredEvent,
+    HitlTierEvent,
+)
+from parrot.human.manager import HumanInteractionManager
+from parrot.human.models import (
+    EscalationActionType,
+    EscalationPolicy,
+    EscalationTier,
+    HumanInteraction,
+    HumanResponse,
+    InteractionStatus,
+    InteractionType,
+)
 
 def test_tier_event_defaults() -> None:
     """Only kind + interaction_id are required; an unknown kind is rejected."""
@@ -30,3 +50,351 @@ def test_tier_event_defaults() -> None:
 
     with pytest.raises(ValidationError):
         HitlTierEvent(kind="decided", interaction_id="i-1")
+
+
+async def _drain() -> None:
+    """Let detached callback tasks run."""
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+def _policy(
+    policy_id: str,
+    *,
+    callback=None,
+    tier_callback=None,
+    action_type: EscalationActionType = EscalationActionType.INTERACT,
+) -> EscalationPolicy:
+    """Build a two-tier policy suitable for callback tests."""
+    return EscalationPolicy(
+        policy_id=policy_id,
+        name=policy_id,
+        on_event=callback,
+        tiers=[
+            EscalationTier(level=1, name="first", target_humans=["alice"]),
+            EscalationTier(
+                level=2,
+                name="second",
+                target_humans=["alice"] if action_type == EscalationActionType.INTERACT else [],
+                action_type=action_type,
+                on_event=tier_callback,
+            ),
+        ],
+    )
+
+
+def _interaction(policy: EscalationPolicy, *, level: int = 1) -> HumanInteraction:
+    """Build a policy-bound interaction for callback tests."""
+    return HumanInteraction(
+        interaction_id=f"interaction-{policy.policy_id}-{level}",
+        question="Should this proceed?",
+        target_humans=["alice"],
+        policy_id=policy.policy_id,
+        policy=policy,
+        current_tier_level=level,
+        originator="originator@example.test",
+        source_agent="agent-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_callback_resolution_order(hitl_manager, tier_events) -> None:
+    """A tier callback overrides the policy callback, with a policy fallback."""
+    policy_events: list[HitlTierEvent] = []
+
+    async def policy_callback(event: HitlTierEvent) -> None:
+        policy_events.append(event)
+
+    policy = _policy("resolution", callback=policy_callback, tier_callback=tier_events)
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy)
+
+    await hitl_manager._emit(
+        "hitl.tier.entered",
+        HitlTierEnteredEvent(
+            interaction_id=interaction.interaction_id,
+            policy_id=policy.policy_id,
+            tier_level=2,
+            cause="timeout",
+        ),
+        interaction=interaction,
+    )
+    await _drain()
+    assert [event.kind for event in tier_events.events] == ["entered"]
+    assert policy_events == []
+
+    await hitl_manager._emit(
+        "hitl.tier.entered",
+        HitlTierEnteredEvent(
+            interaction_id=interaction.interaction_id,
+            policy_id=policy.policy_id,
+            tier_level=3,
+            cause="timeout",
+        ),
+        interaction=interaction,
+    )
+    await _drain()
+    assert [event.kind for event in policy_events] == ["entered"]
+
+    no_callback_policy = _policy("no-callback")
+    hitl_manager.register_policy(no_callback_policy)
+    await hitl_manager._emit(
+        "hitl.tier.entered",
+        HitlTierEnteredEvent(
+            interaction_id="none",
+            policy_id=no_callback_policy.policy_id,
+            tier_level=1,
+            cause="start",
+        ),
+        interaction=_interaction(no_callback_policy),
+    )
+    assert hitl_manager._callback_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_callback_fires_entered_on_start(hitl_manager, tier_events) -> None:
+    """Policy resolution emits an entered callback for the starting tier."""
+    policy = _policy("start", callback=tier_events)
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy, level=0)
+
+    await hitl_manager.request_human_input_async(
+        interaction, channel="fake", schedule_timeout=False
+    )
+    await _drain()
+
+    assert len(tier_events.events) == 1
+    event = tier_events.events[0]
+    assert (event.kind, event.tier_level, event.cause) == ("entered", 1, "start")
+
+
+@pytest.mark.parametrize(
+    ("event_name", "payload", "expected"),
+    [
+        (
+            "hitl.tier.entered",
+            lambda: HitlTierEnteredEvent(
+                interaction_id="i", policy_id="mapping", tier_level=1, cause="start"
+            ),
+            ("entered", 1, "start", {}),
+        ),
+        (
+            "hitl.tier.advanced",
+            lambda: HitlTierAdvancedEvent(
+                interaction_id="i", policy_id="mapping", from_level=1, to_level=2, cause="reject"
+            ),
+            ("escalated", 1, "reject", {}),
+        ),
+        (
+            "hitl.tier.advanced",
+            lambda: HitlTierAdvancedEvent(
+                interaction_id="i", policy_id="mapping", from_level=1, to_level=2, cause="timeout"
+            ),
+            ("timeout", 1, "timeout", {}),
+        ),
+        (
+            "hitl.tier.advanced",
+            lambda: HitlTierAdvancedEvent(
+                interaction_id="i", policy_id="mapping", from_level=1, to_level=2, cause="action_failed"
+            ),
+            ("advanced", 1, "action_failed", {}),
+        ),
+        (
+            "hitl.tier.action_executed",
+            lambda: HitlTierActionExecutedEvent(
+                interaction_id="i",
+                policy_id="mapping",
+                tier_level=2,
+                kind="notify",
+                action_metadata={"message_id": "m1"},
+            ),
+            ("action_executed", 2, None, {"message_id": "m1"}),
+        ),
+        (
+            "hitl.tier.action_failed",
+            lambda: HitlTierActionFailedEvent(
+                interaction_id="i", policy_id="mapping", tier_level=2, kind="notify", reason="offline"
+            ),
+            ("action_failed", 2, None, {"reason": "offline"}),
+        ),
+        (
+            "hitl.chain.exhausted",
+            lambda: HitlChainExhaustedEvent(interaction_id="i", policy_id="mapping"),
+            ("exhausted", 2, None, {}),
+        ),
+    ],
+)
+def test_to_tier_event_mapping(event_name, payload, expected) -> None:
+    """Every legacy lifecycle emission maps to its specified callback event."""
+    manager = HumanInteractionManager()
+    policy = _policy("mapping")
+    interaction = _interaction(policy, level=2)
+
+    event = manager._to_tier_event(event_name, payload(), interaction)
+
+    assert event is not None
+    kind, tier_level, cause, action_metadata = expected
+    assert (event.kind, event.tier_level, event.cause, event.action_metadata) == (
+        kind,
+        tier_level,
+        cause,
+        action_metadata,
+    )
+    assert event.tier_name == ("first" if tier_level == 1 else "second")
+    assert (event.originator, event.source_agent, event.question) == (
+        interaction.originator,
+        interaction.source_agent,
+        interaction.question,
+    )
+
+    direct = HitlTierEvent(kind="approved", interaction_id="i", tier_level=2)
+    assert manager._to_tier_event("hitl.tier.decided", direct, interaction) is direct
+
+
+@pytest.mark.asyncio
+async def test_callback_exception_is_swallowed(hitl_manager, caplog) -> None:
+    """A failing callback logs its context but does not stop result resolution."""
+    async def failing_callback(event: HitlTierEvent) -> None:
+        raise RuntimeError("callback failure")
+
+    policy = _policy("failing", callback=failing_callback)
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy, level=0)
+    request = asyncio.create_task(hitl_manager.request_human_input(interaction, "fake"))
+    await _drain()
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=interaction.interaction_id,
+            respondent="alice",
+            value="approved",
+            response_type=InteractionType.FREE_TEXT,
+        )
+    )
+
+    result = await request
+    assert result.status == InteractionStatus.COMPLETED
+    assert interaction.interaction_id in caplog.text
+    assert "kind=entered" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_slow_callback_does_not_block_result(hitl_manager) -> None:
+    """A hanging callback remains detached while a NOTIFY hand-off resolves."""
+    callback_started = asyncio.Event()
+    callback_release = asyncio.Event()
+
+    async def slow_callback(event: HitlTierEvent) -> None:
+        callback_started.set()
+        await callback_release.wait()
+
+    policy = _policy(
+        "slow", callback=slow_callback, action_type=EscalationActionType.NOTIFY
+    )
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy)
+    future = asyncio.get_running_loop().create_future()
+    hitl_manager._pending_futures[interaction.interaction_id] = future
+    hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(
+        return_value={"kind": "notify"}
+    )
+
+    await hitl_manager._escalate_to_next_tier(interaction, "fake")
+    await callback_started.wait()
+
+    assert future.done()
+    assert any(not task.done() for task in hitl_manager._callback_tasks)
+    callback_release.set()
+    await _drain()
+
+
+@pytest.mark.asyncio
+async def test_on_event_still_receives_legacy_events() -> None:
+    """The manager-wide subscriber receives the original event name and payload."""
+    received: list[tuple[str, object]] = []
+
+    async def on_event(event_name: str, payload: object) -> None:
+        received.append((event_name, payload))
+
+    manager = HumanInteractionManager(on_event=on_event)
+    policy = _policy("legacy")
+    interaction = _interaction(policy)
+    payload = HitlTierEnteredEvent(
+        interaction_id=interaction.interaction_id,
+        policy_id=policy.policy_id,
+        tier_level=1,
+        cause="start",
+    )
+
+    await manager._emit("hitl.tier.entered", payload, interaction=interaction)
+
+    assert received == [("hitl.tier.entered", payload)]
+
+
+@pytest.mark.asyncio
+async def test_callback_fires_action_and_exhausted(hitl_manager, tier_events) -> None:
+    """Callbacks receive executed, failed, and exhausted lifecycle events."""
+    policy = _policy(
+        "actions", tier_callback=tier_events, action_type=EscalationActionType.NOTIFY
+    )
+    hitl_manager.register_policy(policy)
+    hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(
+        return_value={"kind": "notify", "message_id": "ok"}
+    )
+    interaction = _interaction(policy)
+
+    await hitl_manager._escalate_to_next_tier(interaction, "fake")
+    await _drain()
+    assert "action_executed" in [event.kind for event in tier_events.events]
+
+    await hitl_manager._escalate_to_next_tier(interaction, "fake")
+    await _drain()
+    assert "exhausted" in [event.kind for event in tier_events.events]
+
+    tier_events.events.clear()
+    failing_interaction = _interaction(policy)
+    hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(
+        side_effect=RuntimeError("backend unavailable")
+    )
+    await hitl_manager._escalate_to_next_tier(failing_interaction, "fake")
+    await _drain()
+    assert "action_failed" in [event.kind for event in tier_events.events]
+
+
+@pytest.mark.asyncio
+async def test_per_policy_notify_action(hitl_manager) -> None:
+    """NOTIFY tiers use their policy action when one was registered."""
+    first = _policy("first-notify", action_type=EscalationActionType.NOTIFY)
+    second = _policy("second-notify", action_type=EscalationActionType.NOTIFY)
+    default = _policy("default-notify", action_type=EscalationActionType.NOTIFY)
+    hitl_manager.register_policy(first, notify=NotifyConfig(default_from="one@test"))
+    hitl_manager.register_policy(second, notify=NotifyConfig(default_from="two@test"))
+    hitl_manager.register_policy(default)
+
+    first_action = hitl_manager._policy_actions[first.policy_id]
+    second_action = hitl_manager._policy_actions[second.policy_id]
+    default_action = hitl_manager._actions[EscalationActionType.NOTIFY]
+    first_action.execute = AsyncMock(return_value={"kind": "notify"})
+    second_action.execute = AsyncMock(return_value={"kind": "notify"})
+    default_action.execute = AsyncMock(return_value={"kind": "notify"})
+
+    await hitl_manager._escalate_to_next_tier(_interaction(first), "fake")
+    await hitl_manager._escalate_to_next_tier(_interaction(second), "fake")
+    await hitl_manager._escalate_to_next_tier(_interaction(default), "fake")
+
+    first_action.execute.assert_awaited_once()
+    second_action.execute.assert_awaited_once()
+    default_action.execute.assert_awaited_once()
+    assert first_action._notify_cfg["default_from"] == "one@test"
+    assert second_action._notify_cfg["default_from"] == "two@test"
+
+
+def test_uuid_policy_id_with_callback_warns(hitl_manager, caplog) -> None:
+    """Random policy identifiers warn when callbacks are registered."""
+    async def callback(event: HitlTierEvent) -> None:
+        return None
+
+    policy = EscalationPolicy(name="uuid callback", on_event=callback)
+
+    hitl_manager.register_policy(policy)
+
+    assert "UUID policy_id" in caplog.text
