@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-940 — HITL Tier Lifecycle Callbacks, Requester Confirmation and Simplified Multi-Tier Definition
 **Spec**: `sdd/specs/hitl-interaction-actions-callbacks.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5925
@@ -276,3 +276,12 @@ See the Tests block and FILL IN checklist above.
 **Notes**:
 
 **Deviations from spec**: none | describe if any
+
+Delivered by the coder seat and merged by the engine; reviewed against the task.
+Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra (2 attempts; one reviewer test fix 2d7b19d716) · Attempts: 1 · Duration: 631s · Tokens: n/a
+Review: coder-review:df6d07021bc06c887bcec103
+
+**Verification is partial.** The merge-tier gate returned `failed` (fail-closed), not green: 159 passed, 0 failed, 1 skipped;
+the skip is the module-level skip in `tests/agents/test_expense_approval.py`
+(`agents/expense_approval.py` is absent until TASK-5931), whose junit testcase cannot be mapped to a node id
+(issue:b4c8d0c4c57b). The engine's task-tier gate ran before merge.

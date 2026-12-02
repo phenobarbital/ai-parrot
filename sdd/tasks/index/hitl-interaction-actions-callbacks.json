@@ -170,7 +170,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -180,8 +180,9 @@
       "parallelism_notes": "Modifies manager.py and test_requester_confirmation.py after TASK-5925 (same files); reuses its _reconcile_local_waiter helper.",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5926-hitl-terminal-claim-timeout-escalation.md"
+      "completed_at": "2026-12-02T23:31:23+00:00",
+      "file": "sdd/tasks/completed/TASK-5926-hitl-terminal-claim-timeout-escalation.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5927",
