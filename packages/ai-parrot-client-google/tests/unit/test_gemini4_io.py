@@ -98,10 +98,7 @@ def test_managed_agent_config_validation() -> None:
 def test_validate_gemini4_model_rejects_argon_and_legacy() -> None:
     """Accept only the active Gemini 4 model IDs."""
     assert validate_gemini4_model(None, default="gemini-4-neon") == "gemini-4-neon"
-    assert (
-        validate_gemini4_model(Gemini4Model.GEMINI_4_CARBON, default="gemini-4-neon")
-        == "gemini-4-carbon"
-    )
+    assert validate_gemini4_model(Gemini4Model.GEMINI_4_CARBON, default="gemini-4-neon") == "gemini-4-carbon"
     for model in ("gemini-4-argon", "gemini-3.8-flash", "gemini-2.5-flash"):
         with pytest.raises(ValueError, match="Unsupported Gemini 4 model"):
             validate_gemini4_model(model, default="gemini-4-neon")

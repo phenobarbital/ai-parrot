@@ -170,7 +170,9 @@ def _infer_media_mime_type(path: Path) -> str:
     return mime_type
 
 
-def _media_block(*, data: Optional[bytes], uri: Optional[str], mime_type: str, resolution: Optional[str]) -> Dict[str, Any]:
+def _media_block(
+    *, data: Optional[bytes], uri: Optional[str], mime_type: str, resolution: Optional[str]
+) -> Dict[str, Any]:
     """Create a typed Interactions content block from inline data or a URI."""
     if mime_type in SUPPORTED_DOCUMENT_MIME_TYPES:
         content_type = "document"
@@ -193,7 +195,9 @@ def _media_block(*, data: Optional[bytes], uri: Optional[str], mime_type: str, r
     return block
 
 
-def _local_media_block(path: Path, *, mime_type: Optional[str] = None, resolution: Optional[str] = None) -> Dict[str, Any]:
+def _local_media_block(
+    path: Path, *, mime_type: Optional[str] = None, resolution: Optional[str] = None
+) -> Dict[str, Any]:
     """Read and encode a local media file into an Interactions content block."""
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -221,9 +225,7 @@ def build_interaction_input(
         current_content.append(_local_media_block(Path(file_path)))
     for item in media or ():
         if item.path is not None:
-            current_content.append(
-                _local_media_block(item.path, mime_type=item.mime_type, resolution=item.resolution)
-            )
+            current_content.append(_local_media_block(item.path, mime_type=item.mime_type, resolution=item.resolution))
         elif item.data is not None:
             current_content.append(
                 _media_block(data=item.data, uri=None, mime_type=item.mime_type, resolution=item.resolution)
