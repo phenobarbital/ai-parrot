@@ -19,11 +19,13 @@ Layers (when used via CommandSanitizer.validate):
 
 Note: ``SecureShellMixin`` is kept in ``parrot_tools.shell_tool.security``
 because it is shell-specific.  The generic primitives here are intentionally
-stdlib-only (logging, os, re, shlex, dataclasses, enum, pathlib, typing).
+stdlib-only (logging, os, re, shlex, glob, dataclasses, enum, pathlib, typing).
 """
 
 from __future__ import annotations
 
+import fnmatch
+import glob
 import logging
 import os
 import re
@@ -679,6 +681,404 @@ _DANGEROUS_PATTERNS: List[Tuple[str, str, float]] = [
 
 
 # =============================================================================
+# Shell words for the path sandbox (Layer 5)
+# =============================================================================
+
+_SHELL_BLANKS = frozenset(" \t\r\n")
+# Unquoted, these end a word: control operators and redirections.
+_SHELL_OPERATOR_CHARS = frozenset("|&;<>()")
+_GLOB_CHARS = frozenset("*?[")
+# A glob pattern component holding an active (or escaped "[*]") metacharacter.
+_GLOB_MAGIC = re.compile(r"[*?[]")
+# A "$" followed by one of these starts an expansion: $NAME, $1, $@, ${…}, $(…),
+# and (bash, unquoted only) $'…' / $"…".
+_EXPANSION_START = re.compile(r"[A-Za-z0-9_@*#?$!{(\-'\"]")
+_EXPANSION_START_DQ = re.compile(r"[A-Za-z0-9_@*#?$!{(\-]")
+# Directory entries the globs of one command may examine. Past this the glob is
+# not expanded and the command is refused, so validation stays fast and bounded.
+_GLOB_SCAN_LIMIT = 10_000
+# Harmless outside any sandbox, and the usual target of "2>/dev/null".
+_DEV_NULL = Path(os.devnull)
+
+
+@dataclass(frozen=True)
+class _ShellWord:
+    """One shell word, after quote removal, as Layer 5 sees it.
+
+    Attributes:
+        text: The word with quotes and backslash escapes removed.
+        unquoted: Per character of ``text``: ``True`` when the shell sees it
+            unquoted, so a ``*``, ``?``, ``[``, ``{`` or ``,`` there is active.
+        expands: The word holds a parameter, arithmetic or command expansion
+            (``$NAME``, ``${…}``, ``$(…)``, a backtick) that the shell performs.
+        is_path: The word is known to be a path: a redirection target, or the
+            argument of ``validate_path``.
+        heredoc: The word stands for an unquoted here-document body that runs a
+            command substitution; it is never the command name.
+    """
+
+    text: str
+    unquoted: Tuple[bool, ...]
+    expands: bool = False
+    is_path: bool = False
+    heredoc: bool = False
+
+    @classmethod
+    def literal_path(cls, path: str) -> "_ShellWord":
+        """Wrap a path that never passes through a shell (``validate_path``)."""
+        return cls(path, (False,) * len(path), False, True)
+
+
+def _starts_expansion(command: str, index: int, in_double_quotes: bool) -> bool:
+    """Tell whether the ``$`` at ``command[index]`` starts a shell expansion."""
+    pattern = _EXPANSION_START_DQ if in_double_quotes else _EXPANSION_START
+    return pattern.match(command, index + 1) is not None
+
+
+def _heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool, bool]]) -> Tuple[int, List[_ShellWord]]:
+    """Skip the here-document bodies that start at ``command[start]``.
+
+    A body is stdin text, not arguments: a quoted delimiter (``<<'EOF'``) keeps
+    it literal, and an unquoted one only expands it, which touches no file
+    unless it holds a command substitution (``$(…)`` or a backtick).
+
+    Args:
+        command: The raw command string.
+        start: Offset just after the newline that ends the ``<<`` line.
+        pending: ``(delimiter, strip_tabs, quoted)`` per ``<<`` on that line, in order.
+
+    Returns:
+        The offset after the last body, and one expanding word per unquoted
+        body that holds a command substitution.
+    """
+    words: List[_ShellWord] = []
+    pos, n = start, len(command)
+    for delimiter, strip_tabs, quoted in pending:
+        body: List[str] = []
+        while pos < n:
+            line_end = command.find("\n", pos)
+            line_end = n if line_end < 0 else line_end
+            line = command[pos:line_end]
+            pos = line_end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+            body.append(line)
+        text = "\n".join(body)
+        if not quoted and ("`" in text or "$(" in text):
+            snippet = text.strip()[:80]
+            words.append(_ShellWord(snippet, (False,) * len(snippet), expands=True, heredoc=True))
+    return min(pos, n), words
+
+
+def _shell_words(command: str) -> List[_ShellWord]:
+    """Split a command line into words with ``/bin/sh`` quoting rules.
+
+    Unlike ``shlex.split``, unquoted ``| & ; < > ( )`` end a word, so a
+    redirection target glued to its operator (``>/abs``, ``x>/abs``) is a word
+    of its own and is marked ``is_path``. Each word also records which of its
+    characters were unquoted and whether it holds an expansion. A ``<<``
+    delimiter and its here-document body are not words (``_heredoc_bodies``).
+
+    Args:
+        command: The raw command string (already accepted by ``shlex.split``).
+
+    Returns:
+        The words in order. Operators themselves are not returned.
+    """
+    words: List[_ShellWord] = []
+    chars: List[str] = []
+    unquoted: List[bool] = []
+    expands = False
+    quoted = False
+    open_word = False
+    redirect_target = False
+    # When not None, the next word is a "<<" delimiter; the value is "<<-" (strip tabs).
+    heredoc_delimiter: Optional[bool] = None
+    pending_heredocs: List[Tuple[str, bool, bool]] = []
+    i, n = 0, len(command)
+
+    def close_word() -> None:
+        nonlocal chars, unquoted, expands, quoted, open_word, redirect_target, heredoc_delimiter
+        if open_word:
+            text = "".join(chars)
+            if heredoc_delimiter is not None:
+                pending_heredocs.append((text, heredoc_delimiter, quoted))
+                heredoc_delimiter = None
+            else:
+                words.append(_ShellWord(text, tuple(unquoted), expands, redirect_target))
+                redirect_target = False
+        chars, unquoted, expands, quoted, open_word = [], [], False, False, False
+
+    while i < n:
+        ch = command[i]
+        if ch in _SHELL_BLANKS:
+            close_word()
+            i += 1
+            if ch == "\n":
+                heredoc_delimiter = None
+                if pending_heredocs:
+                    i, body_words = _heredoc_bodies(command, i, pending_heredocs)
+                    words.extend(body_words)
+                    pending_heredocs.clear()
+            continue
+        if ch in _SHELL_OPERATOR_CHARS:
+            close_word()
+            # An operator right after "<<" is a syntax error: drop the pending
+            # delimiter so no later line is skipped as a body.
+            heredoc_delimiter = None
+            end = i
+            while end < n and command[end] in _SHELL_OPERATOR_CHARS:
+                end += 1
+            run = command[i:end]
+            if "<<" in run and "<<<" not in run:
+                # A here-document: the next word is its delimiter, not a file.
+                heredoc_delimiter = end < n and command[end] == "-"
+                if heredoc_delimiter:
+                    end += 1
+            elif "<" in run or ">" in run:
+                # The next word is opened, written or duplicated by the shell.
+                redirect_target = True
+            i = end
+            continue
+        open_word = True
+        if ch in "\\'\"":
+            quoted = True
+        if ch == "\\":
+            if i + 1 < n:
+                if command[i + 1] != "\n":  # backslash-newline joins lines
+                    chars.append(command[i + 1])
+                    unquoted.append(False)
+                i += 2
+            else:
+                chars.append(ch)
+                unquoted.append(False)
+                i += 1
+            continue
+        if ch == "'":
+            end = command.find("'", i + 1)
+            end = n if end < 0 else end
+            segment = command[i + 1 : end]
+            chars.extend(segment)
+            unquoted.extend([False] * len(segment))
+            i = end + 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n and command[i] != '"':
+                inner = command[i]
+                if inner == "\\" and i + 1 < n and command[i + 1] in '$`"\\\n':
+                    if command[i + 1] != "\n":
+                        chars.append(command[i + 1])
+                        unquoted.append(False)
+                    i += 2
+                    continue
+                if inner == "`" or (inner == "$" and _starts_expansion(command, i, True)):
+                    expands = True
+                chars.append(inner)
+                unquoted.append(False)
+                i += 1
+            i += 1  # closing quote
+            continue
+        if ch == "`" or (ch == "$" and _starts_expansion(command, i, False)):
+            expands = True
+        chars.append(ch)
+        unquoted.append(True)
+        i += 1
+    close_word()
+    return words
+
+
+def _sandbox_argument_words(command: str) -> List[_ShellWord]:
+    """Return the words Layer 5 checks: every word but the command name.
+
+    The command name is the first word that is not a redirection target or a
+    here-document body; a leading ``>/abs`` is still checked.
+    """
+    words = _shell_words(command)
+    for index, word in enumerate(words):
+        if not word.is_path and not word.heredoc:
+            return words[:index] + words[index + 1 :]
+    return words
+
+
+def _looks_like_path(text: str) -> bool:
+    """Tell whether an argument (or a value glued into one) names a path."""
+    return "/" in text or text.startswith((".", "~"))
+
+
+def _is_glued_path(value: str) -> bool:
+    """Tell whether a value glued to a flag or after ``=`` must be checked.
+
+    A value made only of ``/`` is a separator (``cut -d/``, ``sort -t/``), not a
+    path, and a URL is skipped unless it starts with ``~``.
+    """
+    if not value.strip("/") or not _looks_like_path(value):
+        return False
+    return "://" not in value or value.startswith("~")
+
+
+def _is_link_name(base: Optional[Path], name: str) -> bool:
+    """Tell whether a bare name is a symlink in ``base``, which may point anywhere.
+
+    A bare name (no ``/``, not ``.``/``..``) under a directory inside the
+    sandbox can only leave the sandbox through a symlink, such as one unpacked
+    by ``git clone`` or ``tar x``; a name that does not exist is not a path.
+    """
+    if base is None or not name or "/" in name or name in (".", ".."):
+        return False
+    return os.path.islink(os.path.join(base, name))
+
+
+def _path_candidates(word: _ShellWord, base: Optional[Path] = None) -> List[int]:
+    """Return the offsets in ``word.text`` where a path to check starts.
+
+    Offset 0 is the word itself. Programs also read paths glued to a short
+    flag (``-o/abs``, ``-rf/abs``: every split after a run of option letters)
+    and after any ``=`` (``--file=/abs``, ``of=/abs``). With ``base``, a bare
+    name at any of those offsets that is a symlink in ``base`` is a candidate too.
+    """
+    text = word.text
+    if word.is_path:
+        return [0]
+    starts: List[int] = []
+    has_glob = any(u and c in _GLOB_CHARS for c, u in zip(text, word.unquoted, strict=True))
+    if (_looks_like_path(text) or has_glob) and ("://" not in text or text.startswith("~")):
+        starts.append(0)
+    elif _is_link_name(base, text):
+        starts.append(0)
+    if text.startswith("-") and not text.startswith("--"):
+        for index in range(2, len(text)):
+            if not text[1:index].isalnum():
+                break
+            if _is_glued_path(text[index:]) or _is_link_name(base, text[index:]):
+                starts.append(index)
+    for index, ch in enumerate(text):
+        if ch == "=" and (_is_glued_path(text[index + 1 :]) or _is_link_name(base, text[index + 1 :])):
+            starts.append(index + 1)
+    return sorted(set(starts))
+
+
+def _has_brace_expansion(word: _ShellWord) -> bool:
+    """Tell whether bash would brace-expand the word (``{a,b}``, ``{a..b}``)."""
+    text, unquoted = word.text, word.unquoted
+    for open_at, ch in enumerate(text):
+        if ch != "{" or not unquoted[open_at]:
+            continue
+        for index in range(open_at + 1, len(text)):
+            if not unquoted[index]:
+                continue
+            if text[index] == "}":
+                break
+            if text[index] == ",":
+                return True
+            if text[index : index + 2] == ".." and unquoted[index + 1]:
+                return True
+    return False
+
+
+def _glob_problem(text: str, unquoted: Tuple[bool, ...]) -> Optional[Tuple[str, float]]:
+    """Reject glob forms whose shell matches cannot be reproduced here.
+
+    ``/bin/sh`` lets a component that starts with ``.`` match ``.`` and ``..``
+    (``.*``, ``.[.]``, ``.?``), and bracket expressions differ between shells
+    and Python (``[^…]``, ``[[:class:]]``).
+
+    Args:
+        text: The candidate path.
+        unquoted: Per character of ``text``, whether the shell sees it unquoted.
+
+    Returns:
+        ``(reason, risk)`` for a rejected form, else ``None``.
+    """
+    position = 0
+    for component in text.split("/"):
+        end = position + len(component)
+        if component.startswith(".") and any(
+            u and c in _GLOB_CHARS for c, u in zip(component, unquoted[position:end], strict=True)
+        ):
+            return (
+                f"glob component '{component}' in '{text}' can match '..' in the shell; "
+                "it cannot be checked against the sandbox",
+                0.8,
+            )
+        position = end + 1
+    if any(u and c == "[" for c, u in zip(text, unquoted, strict=True)):
+        return (f"bracket glob in '{text}' cannot be checked against the sandbox", 0.8)
+    return None
+
+
+def _glob_pattern(text: str, unquoted: Tuple[bool, ...]) -> str:
+    """Build a ``glob`` pattern: active ``*``/``?`` stay, quoted ones are escaped."""
+    return "".join(c if u or c not in _GLOB_CHARS else glob.escape(c) for c, u in zip(text, unquoted, strict=True))
+
+
+class _ScanBudget:
+    """Directory entries the globs of one command may still examine."""
+
+    def __init__(self, limit: int) -> None:
+        """Start with ``limit`` entries.
+
+        Args:
+            limit: Entries all globs of the command may examine together.
+        """
+        self.remaining = limit
+
+    def spend(self) -> bool:
+        """Take one entry; return ``False`` once the budget is used up."""
+        self.remaining -= 1
+        return self.remaining >= 0
+
+
+def _expand_glob(pattern: str, base: Path, budget: _ScanBudget) -> Optional[List[str]]:
+    """Expand a glob as ``/bin/sh`` does, one component at a time, within a budget.
+
+    Unlike ``glob.iglob`` this never recurses, and it stops once ``budget`` is
+    spent, so neither a deep pattern (``*/*/…/*``) nor symlinks that loop back
+    into the sandbox can stall or crash validation.
+
+    Args:
+        pattern: A ``glob`` pattern with quoted metacharacters escaped (``[*]``);
+            a relative one expands under ``base``.
+        base: Directory relative patterns expand against.
+        budget: Directory entries left for the whole command; spent here.
+
+    Returns:
+        The existing paths the pattern matches, or ``None`` when the budget ran
+        out before the expansion finished.
+    """
+    frontier = ["/" if pattern.startswith("/") else str(base)]
+    components = [component for component in pattern.split("/") if component]
+    for position, component in enumerate(components):
+        if not _GLOB_MAGIC.search(component):
+            frontier = [os.path.join(directory, component) for directory in frontier]
+            continue
+        last = position == len(components) - 1
+        matches: List[str] = []
+        for directory in frontier:
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if not budget.spend():
+                            return None
+                        # The shell never matches a leading "." with a glob; a
+                        # component starting with "." was refused by _glob_problem.
+                        if entry.name.startswith(".") or not fnmatch.fnmatchcase(entry.name, component):
+                            continue
+                        try:
+                            keep = last or entry.is_dir()
+                        except OSError:
+                            keep = False
+                        if keep:
+                            matches.append(os.path.join(directory, entry.name))
+            except OSError:
+                continue
+        frontier = matches
+        if not frontier:
+            return []
+    return [path for path in frontier if os.path.lexists(path)]
+
+
+# =============================================================================
 # CommandSanitizer
 # =============================================================================
 
@@ -840,7 +1240,7 @@ class CommandSanitizer:
             if cwd_reasons:
                 reasons.extend(cwd_reasons)
                 risk_score = max(risk_score, 0.8)
-            path_reasons, path_risk = self._check_path_sandbox(tokens, base=base)
+            path_reasons, path_risk = self._check_path_sandbox(_sandbox_argument_words(raw), base=base)
             if path_reasons:
                 reasons.extend(path_reasons)
                 risk_score = max(risk_score, path_risk)
@@ -1077,19 +1477,37 @@ class CommandSanitizer:
             return sandbox, [f"cannot resolve working directory '{cwd}'"]
         return resolved, []
 
-    def _check_path_sandbox(self, tokens: List[str], base: Optional[Path] = None) -> Tuple[List[str], float]:
-        """Layer 5: verify all path-like arguments resolve inside sandbox_dir.
+    def _check_path_sandbox(self, words: List[_ShellWord], base: Optional[Path] = None) -> Tuple[List[str], float]:
+        """Layer 5: check that the paths a command names resolve inside sandbox_dir.
 
-        A token that starts with ``~`` is always treated as a path, even when it
-        has no ``/`` or contains ``://``. The executing shell expands an unquoted
-        leading ``~`` before the command runs but keeps a quoted one literal, and
-        ``shlex`` has already removed the quotes, so both readings are checked:
-        the ``os.path.expanduser`` expansion and the literal token. A ``~`` form
-        that cannot be expanded here (unknown user, ``~+``, ``~-``, ``~N``) is
-        denied.
+        Each word yields path candidates: the word itself when it names a path
+        (contains ``/``, starts with ``.`` or ``~``, is a redirection target,
+        holds an unquoted glob, or is a bare name that is a symlink in ``base``),
+        the value glued to a short flag (``-o/abs``) and every value after an
+        ``=`` (``--file=/abs``, ``of=/abs``), each with the same symlink rule.
+
+        A candidate that starts with ``~`` is checked both as the shell's
+        expansion and literally, since the shell keeps a quoted ``~`` literal; a
+        ``~`` form that cannot be expanded here (unknown user, ``~+``, ``~-``,
+        ``~N``) is denied. Whatever the shell would rewrite into a path this layer
+        cannot see is denied too: ``$``/backtick expansions, brace expansion, a
+        bracket glob, and a glob component starting with ``.`` (``.*``, ``.[.]``
+        match ``..`` in ``/bin/sh``). Other globs are expanded and every match is
+        checked; all globs of one command share a budget of ``_GLOB_SCAN_LIMIT``
+        directory entries, and a glob that needs more is refused. A here-document
+        body is stdin, not a path; an unquoted one that runs a command
+        substitution is refused like any other expansion. ``/dev/null`` is
+        always allowed.
+
+        This is a check of the words the shell passes, not a containment
+        boundary. It does not see paths inside program text (``sed``/``awk``
+        scripts, ``-c`` strings), paths a program takes from its environment, or
+        a directory change inside the command (``cd x && …``, ``env -C x``) that
+        moves where relative words resolve.
 
         Args:
-            tokens: All shell tokens (index 0 is the command; 1+ are arguments).
+            words: The words to check (``_sandbox_argument_words``, or one
+                ``_ShellWord.literal_path``).
             base: Directory relative path arguments are resolved against: the
                 command's working directory. ``None`` means the sandbox root.
 
@@ -1100,51 +1518,148 @@ class CommandSanitizer:
             return [], 0.0
 
         base = base or self._sandbox_resolved
+        budget = _ScanBudget(_GLOB_SCAN_LIMIT)
         reasons: List[str] = []
         risk = 0.0
 
-        for token in tokens[1:]:  # Skip the command itself
-            if token.startswith("~"):
-                # /bin/sh expands an unquoted leading "~" ("~", "~/x", "~user/x");
-                # a quoted one stays literal. Check both readings.
-                expanded = os.path.expanduser(token)
-                if expanded.startswith("~"):
-                    # Unknown user, or a form only some shells expand ("~+", "~-",
-                    # "~N"): the target cannot be known here, so fail closed.
-                    reasons.append(f"cannot expand home-relative path '{token}'")
-                    risk = max(risk, 0.8)
-                    continue
-                readings = [expanded, token]
-            else:
-                if token.startswith("-"):
-                    continue  # Skip flags
-                if "://" in token:
-                    continue  # Skip URLs
-                if token in (".", ".."):
-                    continue  # Relative refs — validated at execution time
-                # Only check tokens that look like filesystem paths
-                if "/" not in token and not token.startswith(".."):
-                    continue
-                readings = [token]
-
-            for path_token in readings:
-                try:
-                    if not Path(path_token).is_absolute():
-                        resolved = (base / path_token).resolve()
-                    else:
-                        resolved = Path(path_token).resolve()
-                    resolved.relative_to(self._sandbox_resolved)
-                except ValueError:
-                    expansion = f" (expands to '{path_token}')" if path_token != token else ""
-                    reasons.append(f"path '{token}'{expansion} resolves outside sandbox " f"'{self._sandbox_resolved}'")
-                    risk = max(risk, 0.8)
-                    break
-                except (OSError, RuntimeError):
-                    reasons.append(f"cannot resolve path '{token}'")
-                    risk = max(risk, 0.5)
-                    break
+        for word in words:
+            problem = self._word_sandbox_problem(word, base, budget)
+            if problem:
+                reasons.append(problem[0])
+                risk = max(risk, problem[1])
 
         return reasons, risk
+
+    def _word_sandbox_problem(self, word: _ShellWord, base: Path, budget: _ScanBudget) -> Optional[Tuple[str, float]]:
+        """Return the first sandbox violation in one word, or ``None``.
+
+        Args:
+            word: The shell word to check.
+            base: Directory relative paths resolve against.
+            budget: Directory entries the command's globs may still examine.
+
+        Returns:
+            ``(reason, risk)`` for the first violation found, else ``None``.
+        """
+        if word.expands:
+            return (
+                f"argument '{word.text}' uses shell expansion ($ or `); "
+                "its path cannot be checked against the sandbox",
+                0.8,
+            )
+        if _has_brace_expansion(word):
+            return (
+                f"argument '{word.text}' uses brace expansion; its paths cannot be checked against the sandbox",
+                0.8,
+            )
+        for start in _path_candidates(word, base):
+            candidate = word.text[start:]
+            # The shell globs whole words only; a glued value reaches the program as typed.
+            unquoted = word.unquoted if start == 0 else (False,) * len(candidate)
+            problem = self._candidate_sandbox_problem(candidate, unquoted, base, budget)
+            if problem:
+                return problem
+        return None
+
+    def _candidate_sandbox_problem(
+        self, candidate: str, unquoted: Tuple[bool, ...], base: Path, budget: _ScanBudget
+    ) -> Optional[Tuple[str, float]]:
+        """Check one path candidate, with its ``~`` and glob readings.
+
+        Args:
+            candidate: The path as the program receives it, before shell expansion.
+            unquoted: Per character of ``candidate``, whether the shell sees it unquoted.
+            base: Directory relative paths resolve against.
+            budget: Directory entries the command's globs may still examine.
+
+        Returns:
+            ``(reason, risk)`` for the first violation found, else ``None``.
+        """
+        has_glob = any(u and c in _GLOB_CHARS for c, u in zip(candidate, unquoted, strict=True))
+        if has_glob:
+            problem = _glob_problem(candidate, unquoted)
+            if problem:
+                return problem
+
+        # (path to resolve, glob pattern to expand or None)
+        readings: List[Tuple[str, Optional[str]]] = []
+        if candidate.startswith("~"):
+            # /bin/sh expands an unquoted leading "~" ("~", "~/x", "~user/x");
+            # a quoted one stays literal. Check both readings.
+            expanded = os.path.expanduser(candidate)
+            if expanded.startswith("~"):
+                # Unknown user, or a form only some shells expand ("~+", "~-",
+                # "~N"): the target cannot be known here, so fail closed.
+                return (f"cannot expand home-relative path '{candidate}'", 0.8)
+            cut = candidate.find("/") if "/" in candidate else len(candidate)
+            home = expanded[: len(expanded) - (len(candidate) - cut)]
+            pattern = glob.escape(home) + _glob_pattern(candidate[cut:], unquoted[cut:]) if has_glob else None
+            readings.append((expanded, pattern))
+        readings.append((candidate, _glob_pattern(candidate, unquoted) if has_glob else None))
+
+        for path_text, pattern in readings:
+            problem = self._path_outside_sandbox(path_text, candidate, base)
+            if problem:
+                return problem
+            if pattern is not None:
+                problem = self._glob_outside_sandbox(pattern, candidate, base, budget)
+                if problem:
+                    return problem
+        return None
+
+    def _glob_outside_sandbox(
+        self, pattern: str, shown: str, base: Path, budget: _ScanBudget
+    ) -> Optional[Tuple[str, float]]:
+        """Expand a glob the way the shell would and check every match.
+
+        Args:
+            pattern: A ``glob`` pattern; relative patterns expand under ``base``.
+            shown: The argument as typed, for the reason text.
+            base: Directory relative patterns expand against.
+            budget: Directory entries the command's globs may still examine.
+
+        Returns:
+            ``(reason, risk)`` for the first match outside the sandbox, or when
+            the expansion needs more directory entries than the budget allows;
+            else ``None``.
+        """
+        matches = _expand_glob(pattern, base, budget)
+        if matches is None:
+            return (
+                f"glob '{shown}' needs more than {_GLOB_SCAN_LIMIT} directory entries to expand; "
+                "not checked against the sandbox",
+                0.5,
+            )
+        for match in matches:
+            problem = self._path_outside_sandbox(match, shown, base)
+            if problem:
+                return problem
+        return None
+
+    def _path_outside_sandbox(self, path_text: str, shown: str, base: Path) -> Optional[Tuple[str, float]]:
+        """Resolve one path and check that it stays inside the sandbox.
+
+        Args:
+            path_text: The path to resolve; a relative one resolves under ``base``.
+            shown: The argument as typed, for the reason text.
+            base: Directory relative paths resolve against.
+
+        Returns:
+            ``(reason, risk)`` when the path leaves the sandbox or cannot be
+            resolved, else ``None``.
+        """
+        try:
+            path = Path(path_text)
+            resolved = (path if path.is_absolute() else base / path).resolve()
+            if resolved == _DEV_NULL:
+                return None
+            resolved.relative_to(self._sandbox_resolved)
+        except ValueError:
+            expansion = f" (expands to '{path_text}')" if path_text != shown else ""
+            return (f"path '{shown}'{expansion} resolves outside sandbox '{self._sandbox_resolved}'", 0.8)
+        except (OSError, RuntimeError):
+            return (f"cannot resolve path '{shown}'", 0.5)
+        return None
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1199,7 +1714,7 @@ class CommandSanitizer:
                 risk = max(risk, pat_risk)
 
         if self._sandbox_resolved:
-            sandbox_reasons, sandbox_risk = self._check_path_sandbox(["__path_check__", path])
+            sandbox_reasons, sandbox_risk = self._check_path_sandbox([_ShellWord.literal_path(path)])
             reasons.extend(sandbox_reasons)
             risk = max(risk, sandbox_risk)
 

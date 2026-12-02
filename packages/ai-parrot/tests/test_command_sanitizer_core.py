@@ -7,6 +7,8 @@ Verifies:
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from parrot.security.command_sanitizer import (
@@ -148,3 +150,293 @@ class TestSecureShellMixin:
         shell.set_security_policy(SecurityPolicy.restrictive(allowed_commands={"ls"}))
         with pytest.raises(CommandSecurityError):
             shell.assert_command_safe("rm -rf /")
+
+
+# ---------------------------------------------------------------------------
+# FEAT-939 / TASK-5880: the sandbox layer checks the paths the shell words name
+# (issue:0cbd4c82688f, issue:5ecad43d6fe7, issue:7f05aaf6b531, issue:303def078376)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(params=["moderate", "permissive"])
+def sandboxed(request, tmp_path, monkeypatch):
+    """Return ``(sanitizer, sandbox)`` with the sandbox at ``$HOME/work``."""
+    home = tmp_path / "home"
+    sandbox = home / "work"
+    sandbox.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    factory = getattr(SecurityPolicy, request.param)
+    return CommandSanitizer(factory(sandbox_dir=str(sandbox))), sandbox
+
+
+def _outside(result: ValidationResult) -> bool:
+    return any("resolves outside sandbox" in r for r in result.reasons)
+
+
+class TestSandboxGluedPaths:
+    """Paths glued to a flag, after ``=``, or a bare ``..`` (issue:0cbd4c82688f)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sort -o/opt/out x.txt",
+            "grep -f/opt/patterns x.txt",
+            "grep --file=/opt/patterns x.txt",
+            "grep -rf/opt/patterns x.txt",
+            "cat x=/opt/y",
+            "sort -o~/.profile x.txt",
+            "cp x.txt of=~/.profile",
+            "sort -o.. x.txt",
+            "ls ..",
+            "grep -r token ..",
+        ],
+    )
+    def test_denied(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sort -o./out.txt x.txt",
+            "grep --file=patterns/list.txt x.txt",
+            "cut -d/ -f2 paths.txt",
+            "sort -t/ -k2 paths.txt",
+            "ls -la",
+            "head -n5 x.txt",
+            "ls .",
+            "grep -r token .",
+            "git log --since=2.weeks",
+            "curl --url=https://example.com/x",
+        ],
+    )
+    def test_inside_allowed(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_parent_dir_inside_sandbox_from_subdir(self, sandboxed):
+        """``..`` from a working directory one level down stays inside."""
+        sanitizer, sandbox = sandboxed
+        (sandbox / "sub").mkdir()
+        assert sanitizer.validate("ls ..", cwd=str(sandbox / "sub")).verdict is CommandVerdict.ALLOWED
+
+    def test_validate_path_parent_dir(self, sandboxed):
+        sanitizer, _ = sandboxed
+        assert sanitizer.validate_path("..").is_denied
+        assert sanitizer.validate_path("sub/file.txt").is_allowed
+
+
+class TestSandboxShellExpansion:
+    """``$``-expansions: the target cannot be known, so deny (issue:0cbd4c82688f)."""
+
+    @pytest.mark.parametrize("command", ["cat $HOME/x", "cat ${HOME}/x", "ls $HOME", 'cp x.txt "$HOME"'])
+    def test_denied(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("shell expansion" in r for r in result.reasons)
+
+    @pytest.mark.parametrize(
+        "command",
+        ["awk '{print $1}' f.txt", "grep 'end$' f.txt", 'grep "end$" f.txt', "grep end\\$ f.txt"],
+    )
+    def test_quoted_dollar_allowed(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        assert sanitizer.validate(command).verdict is CommandVerdict.ALLOWED
+
+
+class TestSandboxGlobs:
+    """Globs the shell expands to ``..`` or through a symlink (issue:5ecad43d6fe7)."""
+
+    @pytest.mark.parametrize(
+        "command", ["cat ./.[.]/x", "cat .?/x", "ls .*", "cat ~/work/.[.]/.bashrc", "cat sub/.*/x"]
+    )
+    def test_dot_component_globs_denied(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("can match '..'" in r for r in result.reasons)
+
+    def test_bracket_glob_denied(self, sandboxed):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate("cat [a]/x")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("bracket glob" in r for r in result.reasons)
+
+    @pytest.mark.parametrize("command", ["cat {.,}./x", "cat {/opt/x,y}", "ls {a..c}"])
+    def test_brace_expansion_denied(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("brace expansion" in r for r in result.reasons)
+
+    def test_glob_through_symlink_denied(self, sandboxed, tmp_path):
+        """Each glob match is resolved, so a symlink leaving the sandbox is caught."""
+        sanitizer, sandbox = sandboxed
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("s")
+        (sandbox / "link").symlink_to(outside, target_is_directory=True)
+        result = sanitizer.validate("cat l*/secret.txt")
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    def test_globs_inside_allowed(self, sandboxed):
+        sanitizer, sandbox = sandboxed
+        (sandbox / "a.txt").write_text("a")
+        (sandbox / "sub").mkdir()
+        (sandbox / "sub" / "b.txt").write_text("b")
+        for command in ["cat *.txt", "cat sub/*.txt", "ls ./*", "find . -name '*.py'"]:
+            assert sanitizer.validate(command).verdict is CommandVerdict.ALLOWED, command
+
+    @pytest.mark.parametrize("command", ["grep '.*err' log.txt", 'grep -E ".*err" log.txt', "grep '[.][.]' x"])
+    def test_quoted_patterns_allowed(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        assert sanitizer.validate(command).verdict is CommandVerdict.ALLOWED
+
+
+class TestSandboxRedirections:
+    """Redirection targets glued to their operator (issue:7f05aaf6b531)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo x >/opt/out",
+            "echo x>/opt/out",
+            "echo x >~/.profile",
+            "echo x >>../log",
+            "cat </opt/x",
+            "cat x.txt|tee>/opt/y",
+            ">/opt/out echo x",
+        ],
+    )
+    def test_denied(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    @pytest.mark.parametrize(
+        "command", ["echo x >out.txt", "ls x 2>/dev/null", "ls x 2> /dev/null", "ls x 2>&1", "echo x >>sub/log"]
+    )
+    def test_allowed(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+class TestSandboxBareSymlinks:
+    """A bare name that is a symlink in the working directory (issue:303def078376)."""
+
+    @pytest.fixture
+    def linked(self, sandboxed, tmp_path):
+        sanitizer, sandbox = sandboxed
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("s")
+        (sandbox / "x.txt").write_text("x")
+        (sandbox / "evil").symlink_to(outside / "secret.txt")
+        (sandbox / "evildir").symlink_to(outside, target_is_directory=True)
+        (sandbox / "inner").symlink_to(sandbox / "x.txt")
+        return sanitizer, sandbox
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat evil",
+            "cat -- evil",
+            "head -n1 evil",
+            "sort -oevil x.txt",
+            "cp x.txt evil",
+            "cp -t evildir x.txt",
+            "ls evildir",
+            "grep --file=evil x.txt",
+        ],
+    )
+    def test_denied(self, linked, command):
+        sanitizer, _ = linked
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    def test_cd_into_link_denied(self, linked):
+        sanitizer, _ = linked
+        assert sanitizer.validate("cd evildir").is_denied
+
+    @pytest.mark.parametrize("command", ["cat inner", "cat x.txt", "echo hello", "grep -c token x.txt"])
+    def test_inside_allowed(self, linked, command):
+        sanitizer, _ = linked
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_link_resolved_in_working_directory(self, sandboxed, tmp_path):
+        """The name is looked up in the command's working directory, not the sandbox root."""
+        sanitizer, sandbox = sandboxed
+        (sandbox / "sub").mkdir()
+        (sandbox / "sub" / "evil").symlink_to(tmp_path)
+        assert sanitizer.validate("ls evil", cwd=str(sandbox / "sub")).is_denied
+        assert sanitizer.validate("ls evil").verdict is CommandVerdict.ALLOWED
+
+
+class TestSandboxGlobBudget:
+    """Glob expansion is bounded and never recurses (review of TASK-5880)."""
+
+    def test_looping_symlinks_bounded(self, sandboxed):
+        sanitizer, sandbox = sandboxed
+        for name in ("a", "b", "c"):
+            (sandbox / name).symlink_to(sandbox, target_is_directory=True)
+        start = time.monotonic()
+        result = sanitizer.validate("ls " + "*/" * 12 + "missing")
+        assert time.monotonic() - start < 5.0
+        assert not result.is_allowed
+        assert any("directory entries" in r for r in result.reasons)
+
+    def test_deep_pattern_returns_a_verdict(self, sandboxed):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate("ls " + "*/" * 1000 + "*")
+        assert isinstance(result, ValidationResult)
+
+
+class TestSandboxHereDocuments:
+    """A here-document body is stdin, not arguments (review of TASK-5880)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        ["cat <<'EOF'\nsee *.txt and /opt/y\nEOF", 'cat <<"EOF"\n/opt/y\nEOF', "cat <<-EOF\n\t/opt/y\n\tEOF"],
+    )
+    def test_body_not_checked(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_quoted_body_keeps_dollar_literal(self, tmp_path):
+        sanitizer = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(tmp_path)))
+        result = sanitizer.validate("cat <<'EOF'\n$HOME\nEOF")
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command", ["cat <<EOF\n$(cat /opt/y)\nEOF", "cat <<EOF\n`cat /opt/y`\nEOF", "<<EOF\n$(cat /opt/y)\nEOF"]
+    )
+    def test_unquoted_command_substitution_denied(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("shell expansion" in r for r in result.reasons)
+
+    @pytest.mark.parametrize("command", ["cat <<'EOF' >/opt/out\nx\nEOF", "cat <<'EOF'\nx\nEOF\ncat /opt/y"])
+    def test_paths_outside_the_body_still_checked(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+
+class TestNoSandboxUnchanged:
+    """Without ``sandbox_dir`` none of the new checks apply."""
+
+    @pytest.mark.parametrize("command", ["sort -o/opt/out x", "ls ..", "cat ./.[.]/x", "echo x >/opt/out"])
+    def test_permissive_without_sandbox_allows(self, command):
+        assert CommandSanitizer(SecurityPolicy.permissive()).validate(command).verdict is CommandVerdict.ALLOWED
