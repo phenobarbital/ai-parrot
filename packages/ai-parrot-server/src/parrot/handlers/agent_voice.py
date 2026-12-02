@@ -36,7 +36,7 @@ import contextlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple
 
 from aiohttp import web
 from navconfig.logging import logging
@@ -45,6 +45,9 @@ from pydantic import BaseModel
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 
 from .agent import AgentTalk
+
+if TYPE_CHECKING:  # annotation only: the voice stack stays a lazy import at runtime
+    from parrot.voice.transcriber.models import VoiceTranscriberConfig
 
 # Audio container extensions the voice transcriber understands (mirrors
 # VoiceTranscriber.SUPPORTED_FORMATS in ai-parrot-integrations).
