@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-941 — Voice Speak & Transcribe Endpoints (HTTP + WebSocket)
 **Spec**: `sdd/specs/voice-speak-transcribe-endpoints.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5914, TASK-5915
@@ -272,9 +272,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-**Deviations from spec**: none | describe if any
+- Task: TASK-5917
+- Feature: voice-speak-transcribe-endpoints
+- Implementation SHA: 4bbb0afa8081c18776eeb5a9eb835ae204d1d004
+- Closed at (UTC): 2026-12-02T23:37:43+00:00
+- Fix commits: 4bbb0afa8081c18776eeb5a9eb835ae204d1d004
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| notes | All three coder attempts failed (task-tier red twice, one APITimeoutError). Classification standard, so the worker implemented it in 4bbb0afa80. Beyond the blueprint: asyncio.sleep(0) after starting a narration so a back-to-back supersede still emits speech_cancelled; catch-all TTS_FAILED for provider errors; language passed to synthesize_segments. Feedback recorded: unverified-attribute and vacuous-test-assertions (glm), ignored-binding-protocol-detail (mistral). Feedback ids: coder-feedback:269345acf162a228dae08c12, coder-feedback:3f0b3bde4ddce115c52fd816, coder-feedback:9775ec9da8d2e012dba72d4d. Merge-tier: 3 passed. |
+| seat_summary | Seat: mistral then glm (rejected), implemented by sdd-worker · Backend: nova · Model: mistral.devstral-2-123b, zai.glm-4.7-flash · Attempts: 3 · Duration: 1716.7s · Tokens: 8.5M in / 51k out |
