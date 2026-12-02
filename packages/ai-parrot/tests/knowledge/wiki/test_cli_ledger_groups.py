@@ -204,6 +204,9 @@ def test_wikitoolkit_ledger_list_end_to_end(tmp_path: Path) -> None:
     (index_dir / "feature.json").write_text(
         json.dumps({"feature_id": "FEAT-935", "tasks": [{"id": "TASK-9350"}]}), encoding="utf-8"
     )
+    (index_dir / "review.json").write_text(
+        json.dumps({"feature_id": "FEAT-936", "tasks": [{"id": "TASK-9360"}]}), encoding="utf-8"
+    )
 
     service = LedgerService.from_root(tmp_path)
 
@@ -214,6 +217,9 @@ def test_wikitoolkit_ledger_list_end_to_end(tmp_path: Path) -> None:
             ),
             "task": await service.open_issue(
                 "E2E task", "body", "tech_debt", "minor", "task:TASK-9350", ["sym:e2e/group.py#task"]
+            ),
+            "single": await service.open_issue(
+                "E2E single", "body", "feature_gap", "low", "review:TASK-9360", ["sym:e2e/single.py#item"]
             ),
             "claimed": await service.open_issue(
                 "E2E claimed", "body", "bug", "minor", "unknown:source", ["sym:e2e/claimed.py#item"]
@@ -255,36 +261,72 @@ def test_wikitoolkit_ledger_list_end_to_end(tmp_path: Path) -> None:
         return result
 
     artifact = Path(__file__).parents[5] / "artifacts" / "logs" / "FEAT-934" / "TASK-5862" / "e2e.json"
-    try:
-        default_result = run_command("list")
-        row_pattern = re.compile(r"^(issue:[0-9a-f]+) .* group=(fixgroup:[0-9a-f]{12}|-) feature=(FEAT-\d+|-)$")
-        parsed_rows = [
-            row_pattern.fullmatch(line) for line in default_result.stdout.splitlines() if line.startswith("issue:")
-        ]
-        assert all(parsed_rows), default_result.stdout
+    hint = "Fix a group: $sdd-fix <fixgroup:id> (all open members; list filters do not limit the fix)."
+    row_pattern = re.compile(
+        r"^(issue:[0-9a-f]+) \[(critical|major|minor|low)\] (open|claimed|closed|superseded) .+ "
+        r"\((bug|tech_debt|feature_gap|vulnerability)\)(?: — claimed by \S+)? "
+        r"group=(fixgroup:[0-9a-f]{12}|-) feature=(FEAT-\d+|-)$"
+    )
+
+    def parse_rows(stdout: str, label: str) -> dict[str, dict[str, str]]:
+        """Parse every line as an issue row or the single trailing hint; reject anything else."""
+        assert "\x1b" not in stdout, f"{label}: ANSI escape in output"
+        lines = stdout.splitlines()
+        rows = [line for line in lines if line != hint]
+        matches = [row_pattern.fullmatch(line) for line in rows]
+        assert rows and all(matches), f"{label}: missing, wrapped or unparseable row in {stdout!r}"
         parsed = {
-            match.group(1): {"group": match.group(2), "feature": match.group(3)} for match in parsed_rows if match
+            match.group(1): {"status": match.group(3), "group": match.group(5), "feature": match.group(6)}
+            for match in matches
+            if match
         }
-        evidence["parser"]["default"] = parsed
-        assert set(parsed) == {ids["spec"], ids["task"], ids["claimed"]}
-        assert parsed[ids["spec"]]["feature"] == "FEAT-934"
-        assert parsed[ids["task"]]["feature"] == "FEAT-935"
-        assert parsed[ids["claimed"]]["group"] == "-"
-        assert "Fix a group: $sdd-fix <fixgroup:id>" in default_result.stdout
+        assert len(parsed) == len(rows), f"{label}: duplicate issue rows in {stdout!r}"
+        shows_group = any(row["group"] != "-" for row in parsed.values())
+        assert lines.count(hint) == (1 if shows_group else 0), f"{label}: hint count in {stdout!r}"
+        if shows_group:
+            assert lines[-1] == hint, f"{label}: hint must follow every issue row"
+        evidence["parser"][label] = parsed
+        return parsed
+
+    try:
+        default = parse_rows(run_command("list").stdout, "default")
+        expected_features = {
+            ids["spec"]: "FEAT-934",
+            ids["task"]: "FEAT-935",
+            ids["single"]: "FEAT-936",
+            ids["claimed"]: "-",
+        }
+        assert {issue_id: row["feature"] for issue_id, row in default.items()} == expected_features
+        connected = default[ids["spec"]]["group"]
+        assert connected != "-" and default[ids["task"]]["group"] == connected
+        assert default[ids["single"]]["group"] not in ("-", connected)
+        assert default[ids["claimed"]]["group"] == "-"
 
         plan = json.loads(run_command("plan-fix", "--json").stdout)
         plan_groups = {issue["issue_id"]: group["group_id"] for group in plan["groups"] for issue in group["issues"]}
-        assert {issue_id: row["group"] for issue_id, row in parsed.items() if row["group"] != "-"} == plan_groups
+        assert {issue_id: row["group"] for issue_id, row in default.items() if row["group"] != "-"} == plan_groups
+        selected = [group for group in plan["groups"] if group["group_id"] == connected]
+        assert len(selected) == 1
+        assert {issue["issue_id"] for issue in selected[0]["issues"]} == {ids["spec"], ids["task"]}
 
-        filtered_result = run_command("list", "--about", "sym:e2e/group.py")
-        assert ids["spec"] in filtered_result.stdout and ids["task"] in filtered_result.stdout
-        assert ids["claimed"] not in filtered_result.stdout
-        all_result = run_command("list", "--status", "all")
-        assert ids["closed"] in all_result.stdout
-        json_result = json.loads(run_command("list", "--json").stdout)
-        json_rows = {row["issue_id"]: row for row in json_result["issues"]}
-        assert json_rows[ids["spec"]]["feature_id"] == "FEAT-934"
-        assert json_rows[ids["task"]]["feature_id"] == "FEAT-935"
+        # --kind bug hides the tech_debt member; the visible member keeps the unfiltered group ID.
+        bug_only = parse_rows(run_command("list", "--kind", "bug").stdout, "kind_bug")
+        assert set(bug_only) == {ids["spec"], ids["claimed"]}
+        assert bug_only[ids["spec"]]["group"] == connected
+        about = parse_rows(run_command("list", "--about", "sym:e2e/group.py").stdout, "about")
+        assert set(about) == {ids["spec"], ids["task"]}
+        assert {row["group"] for row in about.values()} == {connected}
+        all_rows = parse_rows(run_command("list", "--status", "all").stdout, "status_all")
+        assert set(all_rows) == set(default) | {ids["closed"]}
+        assert all_rows[ids["closed"]]["status"] == "closed" and all_rows[ids["closed"]]["group"] == "-"
+
+        json_stdout = run_command("list", "--json").stdout
+        assert hint not in json_stdout
+        json_rows = {row["issue_id"]: row for row in json.loads(json_stdout)["issues"]}
+        assert set(json_rows) == set(default)
+        for issue_id, row in default.items():
+            assert json_rows[issue_id]["fix_group_id"] == (None if row["group"] == "-" else row["group"])
+            assert json_rows[issue_id]["feature_id"] == (None if row["feature"] == "-" else row["feature"])
         empty_result = run_command("list", "--about", "sym:e2e/missing.py")
         assert empty_result.stdout == "No matching issues.\n"
     finally:
