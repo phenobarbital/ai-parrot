@@ -12,6 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from parrot.human.actions.notify import NotifyConfig
+from parrot.human.channels.base import ESCALATE_OPTION_KEY
 from parrot.human.events import (
     HitlChainExhaustedEvent,
     HitlTierActionExecutedEvent,
@@ -23,6 +24,7 @@ from parrot.human.events import (
 from parrot.human.manager import HumanInteractionManager
 from parrot.human.models import (
     ChoiceOption,
+    BusinessHours,
     ConsensusMode,
     EscalationActionType,
     EscalationPolicy,
@@ -31,6 +33,7 @@ from parrot.human.models import (
     HumanResponse,
     InteractionStatus,
     InteractionType,
+    TimeoutAction,
 )
 
 def test_tier_event_defaults() -> None:
@@ -527,6 +530,165 @@ async def test_callback_fires_action_and_exhausted(hitl_manager, tier_events) ->
     await hitl_manager._escalate_to_next_tier(failing_interaction, "fake")
     await _drain()
     assert "action_failed" in [event.kind for event in tier_events.events]
+
+
+async def _cancel_timeout(manager: HumanInteractionManager, interaction_id: str) -> None:
+    """Cancel a timeout task created while advancing a test interaction."""
+    timeout_task = manager._timeout_tasks.pop(interaction_id, None)
+    if timeout_task is not None:
+        timeout_task.cancel()
+        await asyncio.gather(timeout_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_callback_fires_escalated_and_timeout(hitl_manager, tier_events) -> None:
+    """Manual and timeout advances each emit one source-tier callback."""
+    manual_policy = _policy("manual-advance", callback=tier_events)
+    hitl_manager.register_policy(manual_policy)
+    manual = _interaction(manual_policy)
+    manual.channel = "fake"
+    await hitl_manager._persist_interaction(manual)
+
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=manual.interaction_id,
+            respondent="alice",
+            response_type=InteractionType.FREE_TEXT,
+            value=ESCALATE_OPTION_KEY,
+        )
+    )
+    await _drain()
+    manual_events = [event for event in tier_events.events if event.interaction_id == manual.interaction_id]
+    assert [(event.kind, event.tier_level) for event in manual_events] == [
+        ("escalated", 1),
+        ("entered", 2),
+    ]
+    await _cancel_timeout(hitl_manager, manual.interaction_id)
+
+    timeout_policy = _policy("timeout-advance", callback=tier_events)
+    hitl_manager.register_policy(timeout_policy)
+    timeout = _interaction(timeout_policy)
+    timeout.timeout = 0.01
+    timeout.timeout_action = TimeoutAction.ESCALATE
+    await hitl_manager._persist_interaction(timeout)
+
+    await hitl_manager._handle_timeout(timeout, "fake")
+    await _drain()
+    timeout_events = [event for event in tier_events.events if event.interaction_id == timeout.interaction_id]
+    assert [(event.kind, event.tier_level) for event in timeout_events] == [
+        ("timeout", 1),
+        ("entered", 2),
+    ]
+    await _cancel_timeout(hitl_manager, timeout.interaction_id)
+
+
+@pytest.mark.asyncio
+async def test_manual_advance_skip_and_exhaustion(hitl_manager, tier_events) -> None:
+    """A manual source event is not duplicated by an off-hours skip or exhaustion."""
+    off_hours_policy = EscalationPolicy(
+        policy_id="manual-off-hours",
+        name="manual-off-hours",
+        on_event=tier_events,
+        tiers=[
+            EscalationTier(level=1, name="first", target_humans=["alice"]),
+            EscalationTier(
+                level=2,
+                name="off-hours",
+                target_humans=["bob"],
+                business_hours=BusinessHours(tz="UTC", days="mon-sun", hours="00:00-00:00"),
+            ),
+        ],
+    )
+    hitl_manager.register_policy(off_hours_policy)
+    skipped = _interaction(off_hours_policy)
+    skipped.channel = "fake"
+    await hitl_manager._persist_interaction(skipped)
+
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=skipped.interaction_id,
+            respondent="alice",
+            response_type=InteractionType.FREE_TEXT,
+            value=ESCALATE_OPTION_KEY,
+        )
+    )
+    await _drain()
+    skipped_events = [event for event in tier_events.events if event.interaction_id == skipped.interaction_id]
+    assert [(event.kind, event.tier_level) for event in skipped_events] == [
+        ("escalated", 1),
+        ("exhausted", 2),
+    ]
+
+    final_policy = _policy("manual-final", callback=tier_events)
+    hitl_manager.register_policy(final_policy)
+    final = _interaction(final_policy, level=2)
+    final.channel = "fake"
+    await hitl_manager._persist_interaction(final)
+
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=final.interaction_id,
+            respondent="alice",
+            response_type=InteractionType.FREE_TEXT,
+            value=ESCALATE_OPTION_KEY,
+        )
+    )
+    await _drain()
+    final_events = [event for event in tier_events.events if event.interaction_id == final.interaction_id]
+    assert [(event.kind, event.tier_level) for event in final_events] == [
+        ("escalated", 2),
+        ("exhausted", 2),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_source_tier_callback_receives_advance(hitl_manager) -> None:
+    """Source callbacks receive advances while destination callbacks receive entry only."""
+    first_events: list[HitlTierEvent] = []
+    second_events: list[HitlTierEvent] = []
+
+    async def record_first(event: HitlTierEvent) -> None:
+        first_events.append(event)
+
+    async def record_second(event: HitlTierEvent) -> None:
+        second_events.append(event)
+
+    policy = EscalationPolicy(
+        policy_id="source-tier",
+        name="source-tier",
+        tiers=[
+            EscalationTier(level=1, name="first", target_humans=["alice"], on_event=record_first),
+            EscalationTier(level=2, name="second", target_humans=["bob"], on_event=record_second),
+        ],
+    )
+    hitl_manager.register_policy(policy)
+
+    manual = _interaction(policy)
+    manual.interaction_id = "source-tier-manual"
+    manual.channel = "fake"
+    await hitl_manager._persist_interaction(manual)
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=manual.interaction_id,
+            respondent="alice",
+            response_type=InteractionType.FREE_TEXT,
+            value=ESCALATE_OPTION_KEY,
+        )
+    )
+    await _drain()
+    await _cancel_timeout(hitl_manager, manual.interaction_id)
+
+    timeout = _interaction(policy)
+    timeout.interaction_id = "source-tier-timeout"
+    timeout.timeout = 0.01
+    timeout.timeout_action = TimeoutAction.ESCALATE
+    await hitl_manager._persist_interaction(timeout)
+    await hitl_manager._handle_timeout(timeout, "fake")
+    await _drain()
+    await _cancel_timeout(hitl_manager, timeout.interaction_id)
+
+    assert [event.kind for event in first_events] == ["escalated", "timeout"]
+    assert [event.kind for event in second_events] == ["entered", "entered"]
 
 
 @pytest.mark.asyncio
