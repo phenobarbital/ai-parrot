@@ -70,6 +70,8 @@ default), executor routing (`_apply_execution_policy`, `ExecutionPolicy`), the F
 |---|---|
 | `packages/ai-parrot/src/parrot/tools/abstract.py` | MODIFY |
 | `packages/ai-parrot/src/parrot/tools/manager.py` | MODIFY |
+| `packages/ai-parrot/src/parrot/tools/pythonrepl.py` | MODIFY |
+| `packages/ai-parrot/tests/tools/test_request_tool_enforcement.py` | MODIFY |
 | `packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py` | CREATE |
 
 ---
@@ -128,6 +130,9 @@ class ToolManager(MCPToolManagerMixin):
 - [ ] `return_tool_result=True` voice/display guards use the dispatching manager's guards.
 - [ ] Direct `tool.execute()` outside a dispatch is unchanged.
 - [ ] `current_tool_output_guards()` is `None` after every dispatch, including one whose tool raises.
+- [ ] No tool body reads the guard attributes off the instance during a dispatch: `PythonREPLTool`'s own
+      redaction follows the dispatching manager's flag.
+- [ ] FEAT-931's request-tool tests (merged after this task was filed) assert the per-call guards, not a stamp.
 - [ ] The new tests marked "fails on old code" fail against the pre-change `abstract.py` / `manager.py`.
 - [ ] Executor remainder filed as a ledger issue discovered from `spec:FEAT-932`.
 - [ ] `ruff check` reports nothing new on the changed files.
@@ -136,7 +141,7 @@ class ToolManager(MCPToolManagerMixin):
 
 ## Validation Commands
 
-- `pytest packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py`
+- `pytest packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py packages/ai-parrot/tests/tools/test_request_tool_enforcement.py`
 - `pytest packages/ai-parrot/tests/tools/test_toolmanager_full_result.py packages/ai-parrot/tests/integration/test_guardrails_output.py packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py packages/ai-parrot/tests/test_feat252_containment.py::TestLayer2OutputScrubber::test_scrubber_seam_in_execute packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py`
 - `pytest packages/ai-parrot/tests/tools/working_memory/task_memory/test_manager_observer.py packages/ai-parrot/tests/unit/test_tool_credential_seam.py packages/ai-parrot-server/tests/test_agenttalk_toolkit_overrides.py`
 
@@ -157,6 +162,7 @@ Run from the worktree with `PYTHONPATH=<wt>/packages/ai-parrot/src:<wt>/packages
 | `test_full_result_mode_uses_dispatching_managers_guards` | no (guards the finisher change) | `voice_text` guarded by the dispatcher's pipeline, not the registration stamp |
 | `test_direct_execute_uses_instance_defaults` | no (G3 guard) | direct `tool.execute()` applies the registration-stamped pipeline |
 | `test_guards_scope_is_reset_after_dispatch` | n/a (new API) | `current_tool_output_guards()` is `None` after success and after a raising tool |
+| `test_python_repl_redacts_per_dispatching_manager` | yes (old code: the base manager's output comes back redacted; first FEAT-932 commit: the clone's REPL output leaks) | REPL redaction follows the dispatching manager under a custom pipeline without `SecretsGuardrail` |
 
 Import new names (`current_tool_output_guards`) inside the test that needs them, so the other tests
 still collect against the old code for the mutation check.

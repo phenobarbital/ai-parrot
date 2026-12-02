@@ -15,6 +15,7 @@
         "kind": "pytest",
         "targets": [
           "packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py",
+          "packages/ai-parrot/tests/tools/test_request_tool_enforcement.py",
           "packages/ai-parrot/tests/tools/test_toolmanager_full_result.py",
           "packages/ai-parrot/tests/integration/test_guardrails_output.py",
           "packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py",
@@ -35,7 +36,7 @@
         ]
       }
     ],
-    "digest": "sha256:3c5e1c01970b2551a1bb3754db20239c886539509fa5864349c7c66cc8b78311"
+    "digest": "sha256:6bbe2c5cc20da891218b1e7d8479e8722fa0ef0442810b3976077745dc663b47"
   },
   "tasks": [
     {
