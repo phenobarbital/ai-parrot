@@ -16,7 +16,7 @@ from typing import Any, Dict, Optional
 from aiohttp import WSMsgType, web
 from navconfig.logging import logging
 from navigator_session import get_session
-from navigator_session.conf import SESSION_STORAGE
+from navigator_session.conf import SESSION_OBJECT, SESSION_STORAGE
 from pydantic import BaseModel, ConfigDict
 
 from parrot.auth.agent_guard import AgentAccessDenied
@@ -157,6 +157,9 @@ class AuthenticatedVoiceWS:
                 watcher.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await watcher
+            # The socket only reads the session. Left on the request, the (already "changed") object would be saved
+            # by navigator-session's middleware after we return, reviving a logged-out or expired session.
+            request.pop(SESSION_OBJECT, None)
             if not ws.closed:
                 await ws.close()
         return ws

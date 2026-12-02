@@ -37,6 +37,18 @@ async def test_speech_routes_registered(monkeypatch):
     close_shared_synthesizers.assert_awaited_once()
 
 
+def test_speech_routes_warn_when_voice_stack_is_missing(monkeypatch):
+    """Without the voice extra the routes still mount (they answer 'unavailable'), but boot logs a warning."""
+    app = web.Application()
+    manager = _manager()
+    monkeypatch.setitem(sys.modules, "parrot.voice.tts.synthesizer", None)
+
+    assert manager._register_speech_routes(app.router, app) is True
+
+    manager.logger.warning.assert_called_once()
+    assert "ai-parrot-integrations[voice]" in manager.logger.warning.call_args.args[0]
+
+
 def test_speech_routes_import_error_skips(monkeypatch):
     """Skip every speech route when a lazily imported handler is unavailable."""
     app = web.Application()

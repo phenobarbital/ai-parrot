@@ -324,4 +324,5 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
             self.logger.warning("Transcription of utterance %s failed (%s)", utterance_id, type(exc).__name__)
             await self.send_error(ctx.ws, "STT_FAILED", "Transcription failed.", utterance_id=utterance_id)
         finally:
-            path.unlink(missing_ok=True)
+            # Synchronous on purpose: an await here could be cancelled and leave user audio on disk.
+            path.unlink(missing_ok=True)  # noqa: ASYNC240

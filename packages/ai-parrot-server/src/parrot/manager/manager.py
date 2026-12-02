@@ -2056,8 +2056,13 @@ class BotManager:
         app.router.add_get("/ws/speak/{agent_id}", SpeakWSHandler().handle)
         try:
             from parrot.voice.tts.synthesizer import close_shared_synthesizers
-        except ImportError:
-            self.logger.debug("Shared speech synthesizer cleanup is unavailable.")
+        except ImportError as exc:
+            # The handlers import the voice stack lazily, so this is where a missing extra first shows at boot.
+            self.logger.warning(
+                "Voice stack unavailable (%s); speech routes will answer 'unavailable' until "
+                "'ai-parrot-integrations[voice]' is installed.",
+                exc,
+            )
         else:
 
             async def _close_speech_synthesizers(_app: web.Application) -> None:

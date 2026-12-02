@@ -7,7 +7,10 @@ from typing import Any
 
 import pytest
 from aiohttp import WSMsgType, web
-from navigator_session.conf import SESSION_STORAGE
+from navigator_session import get_session as navigator_get_session
+from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_STORAGE
+from navigator_session.middleware import session_middleware
+from navigator_session.storages import redis as redis_storage
 
 from parrot.auth.agent_guard import AgentAccessDenied
 from parrot.core.ws_auth import TokenValidator
@@ -260,6 +263,54 @@ async def test_voice_ws_fail_closed(
         assert manager.calls[0][0] == "guide"
     if case in {"missing_session", "session_error"}:
         assert manager.calls == []
+
+
+@pytest.mark.parametrize("recheck_interval", [0.02, 30.0], ids=["watcher_closes", "client_closes_first"])
+async def test_voice_ws_never_resurrects_a_logged_out_session(
+    aiohttp_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    recheck_interval: float,
+) -> None:
+    """With the real session middleware and storage, a closing socket must not write the session back."""
+    database: dict[str, str] = {}
+    writes: list[str] = []
+
+    class _MemoryRedis:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        async def get(self, key: str) -> str | None:
+            return database.get(key)
+
+        async def set(self, key: str, value: str, expire: int | None = None) -> None:
+            writes.append(key)
+            database[key] = value
+
+        async def delete(self, key: str) -> None:
+            database.pop(key, None)
+
+    monkeypatch.setattr(redis_storage.aioredis, "Redis", _MemoryRedis)
+    monkeypatch.setattr(voice_ws, "get_session", navigator_get_session)  # undo the autouse fake
+    storage = redis_storage.RedisStorage()
+    database["session:S1"] = storage._encoder({SESSION_KEY: "ana", SESSION_ID: "S1"})
+    app = web.Application(middlewares=[session_middleware(web.Application(), storage)])
+    app["bot_manager"] = _FakeManager()
+    validator = TokenValidator(validator_func=lambda token: {"user_id": "u1", SESSION_ID: "S1", SESSION_KEY: "ana"})
+    handler = _PingWS(token_validator=validator, session_recheck_interval=recheck_interval)
+    app.router.add_get("/ws/test/{agent_id}", handler.handle)
+    client = await aiohttp_client(app)
+    ws = await client.ws_connect("/ws/test/guide", protocols=("jwt", "good"))
+    assert (await _receive_json(ws))["type"] == "connected"
+    assert (await _receive_json(ws))["type"] == "auth_success"
+
+    database.pop("session:S1")  # logout
+    if recheck_interval < 1:
+        await _assert_closed(ws, voice_ws.WS_CLOSE_UNAUTHORIZED, "session_expired")
+    await ws.close()
+    await asyncio.sleep(0.1)
+
+    assert "session:S1" not in database
+    assert writes == []
 
 
 async def test_voice_ws_session_recheck_closes_on_logout(aiohttp_client: Any) -> None:
