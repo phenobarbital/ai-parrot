@@ -185,14 +185,20 @@ all only when the policy sets `sandbox_dir`:
   `sort --compress-program`), builtins that run a string or set variables (`trap`, `alias`, `read`,
   `printf -v`), and launchers outside Module 6's table (`taskset`, `chrt`, `prlimit`, `watch`,
   `script`) — filed as `issue:16bd7cc9020d`. `-C` / `--directory` options of programs other than
-  `env`, `git`, `make` and `tar` stay out too.
+  `env`, `git`, `make` and `tar` stay out too. Rev 0.6 folds `issue:16bd7cc9020d` in (Module 15).
+- Rev 0.6: routes into a repository's `.git` that name no `.git` word (`cp -r d/. .`, `tar -x` or
+  `unzip` members, symlinks, bare repositories found from `work_dir`) and ShellTool git hardening —
+  re-filed as `issue:a06075fae131`. `wget --use-askpass` and `-e use_askpass=` — filed as
+  `issue:11d7e1d85efa`. Subcommand-specific git options beyond Module 15's table, launched forms of
+  the pattern-word skip (`timeout 5 sed '/re/d' f` is still path-checked), and `awk -F/`.
 - Rev 0.3 accepts these over-denials under a `sandbox_dir` (fail closed): any unquoted `$NAME`
   (`echo $HOME`), bracket globs (`ls [a-z]*`) and brace expansion (`echo {a,b}`). Without a
   `sandbox_dir` they are unchanged.
 - `env` and `work_dir` without a `sandbox_dir`: unchanged. Without a sandbox the policy does not
   confine file writes, so an env allowlist would break callers without closing anything.
 - Any change to RESTRICTIVE's allowlist or the dangerous-pattern table. Rev 0.5 changes `SecurityPolicy`
-  only in `moderate()` under a `sandbox_dir` (Module 6).
+  only in `moderate()` under a `sandbox_dir` (Module 6). Rev 0.6 changes `restrictive()` only when the
+  caller passes no `command_rules`: it carries the default rules of the allowed commands (Module 11).
 
 ---
 
@@ -322,6 +328,55 @@ track them; deny the risky `sed`/`awk` program parts with checks that work on GN
 6. **Command lists** (Module 9, `sandbox_dir` only). `ShellTool._run_commands` still builds and checks
    every action before any runs, then checks each one again just before it runs, against the
    filesystem an earlier command may have changed; a parallel list runs sequentially under a sandbox.
+
+### Overview — rev 0.6 (programs that run commands or read name lists, `source`, pattern words)
+
+Folded in by `/sdd-fix issue:5182993c8f59` (2026-12-02), which claimed its group: `issue:5182993c8f59`,
+`issue:16bd7cc9020d`, `issue:bdef9404cd5a`, `issue:5a16bd2cd057`, `issue:7cde092900f9`, plus
+`issue:ecec1c099eb7` (sed, same class as awk, filed and claimed by that session). Decisions taken
+with the user: fold into FEAT-939 / PR #2230; for git, close the routes the word checks can see and
+re-file the rest (`issue:a06075fae131`); include the sed `e` command.
+
+The rule rev 0.6 follows: an option or program text that **runs a command** the sanitizer cannot see
+is refused **at every level**, with or without a `sandbox_dir`, because it gets past the allowlist and
+the denylist alike. Reading or writing a **file** the words do not name is refused **only under a
+`sandbox_dir`**, since without one the policy does not confine files.
+
+1. **`source` and `.`** (Module 10) join `_DEFAULT_DENIED_COMMANDS`, so Layer 4b refuses every
+   quoting form (`"source" x.sh`, `'.' x.sh`, `\. x.sh`), which the raw-string Layer 2 pattern misses.
+2. **awk at every level; RESTRICTIVE carries the default rules** (Module 11). The awk reader's
+   command checks (`system`, `getline`, any `|` but `||`, `|&`, `@`, after joining continuations) and
+   its option checks (`-f`, `-e`, `-E`, `-i`, `-l` and their long forms load code) run at every level;
+   the file checks (`>`/`>>` in `print`, `ARGV`, the file-writing `-d`/`-o`/`-p`) stay sandbox-only.
+   `SecurityPolicy.restrictive()` with no `command_rules` now carries the default rule of each command
+   it allows, with `risk_base` 0 so an allowed command keeps its ALLOWED verdict (`find -exec`, `rm -rf`,
+   `curl file://`, `python3 -c 'import os'` are refused once the command is allowlisted).
+3. **sed at every level** (Module 12). The `e` command, the `s///e` flag, `-f`/`--file` and the options
+   on which GNU and BSD sed disagree are refused at every level; `r R w W` and `s///w` stay sandbox-only
+   (their file name runs to the end of the line and is skipped without a sandbox).
+4. **Pattern words skip Layer 5** (Module 13, `sandbox_dir` only). A `sed` script or `awk` program
+   that the reader accepted, and a `grep`/`egrep`/`fgrep` pattern operand, are not path-checked, so
+   `sed '/re/d' f`, `awk '/x/ {print}' f` and `grep -E '/api/' f` run. The skip applies only to a word
+   of a simple command that Layer 4b read with the same words; `grep` skips nothing when an option is
+   unknown or comes after the first operand.
+5. **Name lists** (Module 14, `sandbox_dir` only). Options that take file names from a file or stdin
+   are refused: `sort`/`wc`/`du --files0-from`, `tar -T`/`--files-from` (and `-P`/`--absolute-names`),
+   `zip -@`/`--names-stdin`, `file -f`/`--files-from`, `md5sum`/`sha*sum`/`b2sum`/`cksum -c`/`--check`,
+   `find -files0-from`, `rsync --files-from`, `git --pathspec-from-file` and `--stdin-paths`, and `cpio`.
+   GNU getopt abbreviations of the long forms count.
+6. **Options that run commands, git config, builtins** (Module 15). At every level: `git -c` outside a
+   few safe keys, `--config-env`, `--exec-path=…`, `git config` writes, `rebase -x/--exec`,
+   `bisect run`, `submodule foreach`, `grep -O`, `archive --exec`, `--upload-pack`, `clone -u`,
+   `push --receive-pack/--exec`, `init`/`clone --template`, `clone -c/--config`, and the
+   `filter-branch`, `difftool`, `mergetool`, `send-email`, `instaweb`, `web--browse` subcommands;
+   `tar --to-command`, `-I`/`--use-compress-program`, `--checkpoint-action`, `-F`/`--info-script`,
+   `--new-volume-script`, `--rsh-command`, `--rmt-command`; `zip -TT`/`--unzip-command`;
+   `sort --compress-program`. `_DEFAULT_DENIED_COMMANDS` gains the builtins and launchers that run a
+   string or a command the sanitizer does not read (`trap`, `alias`, `watch`, `script`, `taskset`,
+   `chrt`, `prlimit`, …). Under a `sandbox_dir`: a word that resolves into a `.git` directory, `git
+   --git-dir`, bare or separate repositories (`--bare`, `--mirror`, `--separate-git-dir`), and the
+   variable setters `read`, `mapfile`/`readarray`, `getopts` and `printf -v` in a line with another
+   command are refused.
 
 ### Integration Points
 
@@ -511,6 +566,67 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 - **Responsibility**: under a `sandbox_dir`, re-check each command of a command list right before it
   runs and run a parallel list sequentially. Resolves `issue:679a24dbdb4f`.
 
+### Module 10: `source` and `.` denylisted (rev 0.6, TASK-5903)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: add `source` and `.` to `_DEFAULT_DENIED_COMMANDS`. Resolves `issue:5a16bd2cd057`.
+
+### Module 11: awk at every level; RESTRICTIVE carries the default rules (rev 0.6, TASK-5904)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: run the awk reader's command and code-loading checks at every level, keep its
+  file checks sandbox-only; `restrictive()` carries the default rules of its allowed commands.
+  Resolves `issue:bdef9404cd5a`.
+- **Interface Skeleton**:
+  ```python
+  def _awk_program_problem(program: str, brackets: str = "", files: bool = True) -> Optional[str]: ...
+  def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]: ...
+  ```
+
+### Module 12: sed at every level (rev 0.6, TASK-5905)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: run the sed reader's command checks at every level, keep its file checks
+  sandbox-only. Resolves `issue:ecec1c099eb7`.
+- **Interface Skeleton**:
+  ```python
+  def _sed_script_problem(script: str, brackets: str, files: bool = True) -> Optional[str]: ...
+  def _sed_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]: ...
+  ```
+
+### Module 13: pattern words skip the path check (rev 0.6, TASK-5906)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: Layer 5 leaves out the sed script, awk program and grep pattern words of the
+  simple commands Layer 4b read. Resolves `issue:7cde092900f9`.
+- **Interface Skeleton**:
+  ```python
+  def _pattern_words(name: str, args: List["_ShellWord"]) -> List["_ShellWord"]: ...
+  ```
+
+### Module 14: name lists (rev 0.6, TASK-5907)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, refuse the options that take file names from a file or
+  stdin. Resolves `issue:5182993c8f59`.
+- **Interface Skeleton**:
+  ```python
+  def _name_list_problem(name: str, args: List[str]) -> Optional[str]: ...
+  ```
+
+### Module 15: options that run commands, git config, builtins (rev 0.6, TASK-5908)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: refuse exec-capable options and git config writes at every level, the builtins
+  and launchers that run a string, and under a `sandbox_dir` `.git` words, `--git-dir`, bare
+  repositories and variable setters next to another command. Resolves `issue:16bd7cc9020d`; the
+  routes it cannot see are `issue:a06075fae131`.
+- **Interface Skeleton**:
+  ```python
+  def _exec_option_problem(name: str, args: List[str]) -> Optional[str]: ...
+  def _git_repository_problem(args: List[str]) -> Optional[str]: ...  # sandbox only
+  ```
+
 ---
 
 ## 4. Test Specification
@@ -581,6 +697,18 @@ command-list re-check) go in `test_shell_tool_confinement.py`. Every deny case m
 unquoted), `timeout 5 ls`, `env` listing, `sed -n 's/a/b/p'`, `awk '{print $1}'`, `awk '$1 > 5'`,
 `git log -C`, `tar xf a.tar`, `cd sub` alone, and the interpreters when the caller lists them.
 
+### Rev 0.6 tests
+
+All in `test_command_sanitizer_core.py`. Every repro of the six issues becomes DENIED at the levels
+its module names, at RESTRICTIVE with the program allowlisted where the check applies at every level,
+and each deny case fails on `308da65722` (the FEAT-939 tip before rev 0.6). ALLOWED controls:
+`sed '/re/d' f`, `sed '/start/,/end/{/x/d}' f`, `awk '/x/ {print}' f`, `grep -E '/api/' f`,
+`grep -e /api/ f` under a `sandbox_dir`; `sed '1r x' f`, `awk '{print > "o"}' f` without one;
+`sort f`, `tar -cf out.tar f`, `zip -q out.zip f`, `sha256sum f`, `git -c user.name=x commit -m m`,
+`git config --get user.name`, `git log`, `read x` alone, `printf '%s' x`, `./x.sh` without a sandbox,
+and `python3 x.py` / `rm f` at RESTRICTIVE when allowlisted. Without a `sandbox_dir`, the name-list,
+`.git` and variable-setter checks change nothing.
+
 ### Validation Contract
 
 tests:
@@ -638,6 +766,18 @@ Rev 0.5:
 - [ ] The ALLOWED controls listed in §4 "Rev 0.5 tests" stay ALLOWED.
 - [ ] Under a `sandbox_dir`, `RunCommand` runs `/bin/sh -c` and the subprocess sees `HOME=/nonexistent`;
       without one it still runs `/bin/sh -lc` with the inherited `HOME`.
+- [ ] All seven files of the Validation Contract pass, and so do the other `shell_tool` test files.
+- [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py`.
+
+Rev 0.6:
+
+- [ ] Every repro of `issue:5182993c8f59`, `issue:16bd7cc9020d`, `issue:bdef9404cd5a`,
+      `issue:5a16bd2cd057` and `issue:ecec1c099eb7` is DENIED at the levels each module names, and each
+      deny case fails on `308da65722`.
+- [ ] `sed '/re/d' f`, `awk '/x/ {print}' f` and `grep -E '/api/' f` are ALLOWED under a `sandbox_dir`
+      (`issue:7cde092900f9`), and the §4 "Rev 0.6 tests" controls stay ALLOWED.
+- [ ] `SecurityPolicy.restrictive()` with no `command_rules` and no allowed commands still has
+      `command_rules == {}`; explicit `command_rules` are kept as given.
 - [ ] All seven files of the Validation Contract pass, and so do the other `shell_tool` test files.
 - [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py`.
 
@@ -785,6 +925,31 @@ Does not exist before rev 0.5: `_simple_commands`, `_UnclearCommandLine`, `_Laun
 `_SANDBOX_INTERPRETERS`, `env_assignment_allowed`, `SANDBOX_HOME`, `_sed_script_problem`,
 `_awk_program_problem`.
 
+### Rev 0.6 contract
+
+Verified against `308da65722` (FEAT-939 tip, 2026-12-02). The module imports `dataclass, field` from
+`dataclasses` (`:33`) and `Callable, Dict, FrozenSet, List, Optional, Set, Tuple` (`:36`).
+
+| File | Symbol | Verified at |
+|---|---|---|
+| `command_sanitizer.py` | `_DEFAULT_DENIED_COMMANDS: Set[str] = {` | `:172` |
+| `command_sanitizer.py` | `def _default_command_rules() -> Dict[str, CommandRule]:` | `:354` |
+| `command_sanitizer.py` | `def restrictive(` / `command_rules=command_rules or {},` | `:522` / `:546` |
+| `command_sanitizer.py` | `_GIT_VALUE_OPTIONS = frozenset(` | `:733` |
+| `command_sanitizer.py` | `def _chdir_option_problem(name: str, args: List[str]) -> Optional[str]:` | `:924` |
+| `command_sanitizer.py` | `def _sed_script_problem(script: str, brackets: str) -> Optional[str]:` | `:1169` |
+| `command_sanitizer.py` | `def _sed_problem(args: List["_ShellWord"]) -> Optional[str]:` | `:1263` |
+| `command_sanitizer.py` | `def _awk_program_problem(program: str, brackets: str = "") -> Optional[str]:` | `:1366` |
+| `command_sanitizer.py` | `def _awk_problem(args: List["_ShellWord"]) -> Optional[str]:` | `:1460` |
+| `command_sanitizer.py` | `def _sandbox_argument_words(command: str) -> List[_ShellWord]:` | `:1759` |
+| `command_sanitizer.py` | `def _simple_commands(command: str) -> List[List[_ShellWord]]:` | `:1781` |
+| `command_sanitizer.py` | `def _split_command_words(words: List[_ShellWord]) -> Tuple[List[_ShellWord], List[_ShellWord]]:` | `:1825` |
+| `command_sanitizer.py` | `def _check_simple_command(` | `:2451` |
+| `command_sanitizer.py` | `def _word_sandbox_problem(self, word: _ShellWord, base: Path, budget: _ScanBudget)` | `:2727` |
+
+Does not exist before rev 0.6: `_pattern_words`, `_name_list_problem`, `_exec_option_problem`,
+`_git_repository_problem`, a `files` parameter on the sed/awk readers.
+
 ---
 
 ## 7. Implementation Notes & Constraints
@@ -888,6 +1053,10 @@ folded in at rev 0.3: `issue:cb66794dbfa5`, `issue:679a24dbdb4f`, `issue:d0afd89
 `issue:41eebc05bb80` and `issue:289c322ea84c`. Rev 0.5 folds them in with the policy decisions the user
 took on 2026-12-02 (see "Overview — rev 0.5"), plus `issue:41a3a446883b`. Still open, not folded in:
 `issue:16bd7cc9020d` (exec-capable options of allowed programs, `trap`/`alias`, other launchers).
+Rev 0.6 folds in `issue:16bd7cc9020d`, `issue:5182993c8f59`, `issue:bdef9404cd5a`,
+`issue:ecec1c099eb7`, `issue:5a16bd2cd057` and `issue:7cde092900f9`. Still open after rev 0.6:
+`issue:a06075fae131` (git routes the word checks cannot see) and `issue:11d7e1d85efa` (`wget`
+askpass).
 
 ---
 
@@ -913,3 +1082,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips only unambiguous (quoted, plain) here-document bodies; also `issue:9a24af5f15a8` (NUL bytes); after review, reads a command holding `#` with comments both kept and dropped |
 | 0.4 | 2026-12-02 | Jesus Lara (with Claude) | Review follow-ups on TASK-5879: plan overrides checked before step one (`issue:1c09d2c4b5fc`), overridable `env_value_allowed` (`issue:4324c11dfd99`), sandbox root resolved once (`issue:155c9e1f2fc3`), `~` expanded in per-command/step `work_dir` (`issue:1b9d3ad98e71`), spec and tests brought up to date (`issue:cd2690ea3454`); lint and format pass on the changed files |
 | 0.5 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 4–9 (TASK-5897–5902) resolving `issue:41a3a446883b` (Layers 3/4 on every simple command), `issue:cb66794dbfa5` (assignments), `issue:d0afd898c480` (launchers and interpreters), `issue:289c322ea84c` (directory changes), `issue:41eebc05bb80` (`sed`/`awk`) and `issue:679a24dbdb4f` (command lists); files `issue:16bd7cc9020d` for what stays out |
+| 0.6 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 10–15 (TASK-5903–5908) resolving `issue:5a16bd2cd057` (`source`/`.`), `issue:bdef9404cd5a` (awk at every level, RESTRICTIVE default rules), `issue:ecec1c099eb7` (sed at every level), `issue:7cde092900f9` (pattern words), `issue:5182993c8f59` (name lists) and `issue:16bd7cc9020d` (options that run commands, git config, builtins); re-files `issue:a06075fae131`, files `issue:11d7e1d85efa` |

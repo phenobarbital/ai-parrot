@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T17:30:00+00:00",
-  "completed_at": "2026-12-02T19:50:30+00:00",
+  "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -226,6 +226,121 @@
       "discovered_from": "issue:679a24dbdb4f",
       "completed_at": "2026-12-02T19:50:30+00:00",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-5903",
+      "slug": "sanitizer-deny-source-dot",
+      "title": "Denylist source and . so every quoting form is refused",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "minor",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5901",
+        "TASK-5902"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5901 (same files) and TASK-5902 (last task of rev 0.5).",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/active/TASK-5903-sanitizer-deny-source-dot.md",
+      "discovered_from": "issue:5a16bd2cd057"
+    },
+    {
+      "id": "TASK-5904",
+      "slug": "sanitizer-awk-every-level",
+      "title": "Run the awk command checks at every level; RESTRICTIVE carries the default rules",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5903"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5903: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/active/TASK-5904-sanitizer-awk-every-level.md",
+      "discovered_from": "issue:bdef9404cd5a"
+    },
+    {
+      "id": "TASK-5905",
+      "slug": "sanitizer-sed-every-level",
+      "title": "Run the sed command checks at every level",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5904"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5904: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/active/TASK-5905-sanitizer-sed-every-level.md",
+      "discovered_from": "issue:ecec1c099eb7"
+    },
+    {
+      "id": "TASK-5906",
+      "slug": "sanitizer-pattern-words",
+      "title": "Leave sed scripts, awk programs and grep patterns out of the path check",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "minor",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5905"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5905: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/active/TASK-5906-sanitizer-pattern-words.md",
+      "discovered_from": "issue:7cde092900f9"
+    },
+    {
+      "id": "TASK-5907",
+      "slug": "sanitizer-name-lists",
+      "title": "Refuse the options that read file names from a file or stdin under a sandbox_dir",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5906"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5906: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/active/TASK-5907-sanitizer-name-lists.md",
+      "discovered_from": "issue:5182993c8f59"
+    },
+    {
+      "id": "TASK-5908",
+      "slug": "sanitizer-exec-options-git",
+      "title": "Refuse options that run commands, git config writes, and the builtins that run a string",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5907"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5907: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/active/TASK-5908-sanitizer-exec-options-git.md",
+      "discovered_from": "issue:16bd7cc9020d"
     }
   ]
 }
