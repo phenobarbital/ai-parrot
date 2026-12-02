@@ -61,7 +61,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "critical",
       "effort": "M",
       "depends_on": [
@@ -69,9 +69,10 @@
       ],
       "parallel": true,
       "parallelism_notes": "Runs after TASK-5878: both modify command_sanitizer.py (_check_path_sandbox).",
-      "assigned_to": null,
+      "assigned_to": "agent:sdd-fix:8e3d8be0",
       "file": "sdd/tasks/active/TASK-5879-shelltool-work-dir-env-confinement.md",
-      "discovered_from": "issue:3620bd888c1c"
+      "discovered_from": "issue:3620bd888c1c",
+      "started_at": "2026-12-02T17:42:40+00:00"
     }
   ]
 }
