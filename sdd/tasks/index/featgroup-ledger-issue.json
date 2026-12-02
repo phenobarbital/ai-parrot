@@ -106,7 +106,7 @@
       "feature_id": "FEAT-934",
       "feature": "featgroup-ledger-issue",
       "spec": "sdd/specs/featgroup-ledger-issue.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -115,7 +115,7 @@
       "parallel": true,
       "parallelism_notes": "Tests consume enrich_issue_listing created by TASK-5860 to prove copied IDs select the canonical plan group. Owns three workflow sources, their three packaged counterparts and one test file; it does not consume TASK-5861 service or TASK-5862 transport changes.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-02T21:43:42+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5863-sdd-fix-group-selection.md"
     },
