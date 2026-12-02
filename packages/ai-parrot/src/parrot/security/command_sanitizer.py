@@ -1243,6 +1243,144 @@ def _variable_setter_problem(name: str, args: List[str], total: int, sets_variab
     return f"{what} sets shell variables (PATH, HOME, ...) that the other commands of the line use"
 
 
+# --- Variables that make a program run a command (TASK-5911) -------------------
+# Refused at every level, with or without a sandbox_dir: the command a value
+# carries gets past the allowlist and the denylist (env GIT_PAGER=x git log,
+# TAR_OPTIONS=--to-command=x tar ..., LESSOPEN='|x %s' less f). A plain
+# assignment is enough when the variable is already exported (distros export
+# LESSOPEN): the shell hands the new value to every later command, and so do
+# read, for and printf -v. A name list is never complete; under a sandbox_dir
+# the env allowlist (env_assignment_allowed) still decides first.
+_EXEC_VARIABLES = frozenset(
+    # Pagers, editors, browsers and password prompts.
+    "PAGER MANPAGER MANOPT SYSTEMD_PAGER BROWSER EDITOR VISUAL SUDO_EDITOR FCEDIT SSH_ASKPASS SUDO_ASKPASS".split()
+    # Option variables of archivers and downloaders; remote shells.
+    + "TAR_OPTIONS ZIPOPT ZIP UNZIP UNZIPOPT GZIP WGETRC SYSTEM_WGETRC RSYNC_RSH RSYNC_CONNECT_PROG CVS_RSH".split()
+    # Shell start-up and tracing.
+    + "BASH_ENV ENV PROMPT_COMMAND PS4 SHELLOPTS BASHOPTS SHELL EXINIT VIMINIT".split()
+    # Code that the C library or an interpreter loads.
+    + "GCONV_PATH PERL5OPT PERL5LIB PERLLIB PERL5DB RUBYOPT RUBYLIB NODE_OPTIONS NODE_PATH".split()
+    + "PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE PYTHONWARNINGS PYTHONBREAKPOINT".split()
+)
+_EXEC_VARIABLE_PREFIXES = ("GIT_", "LD_", "DYLD_", "LESS", "BASH_FUNC_")
+# git reads these as an identity, a date or a yes/no flag, never as a program or a path.
+_GIT_SAFE_VARIABLES = frozenset(
+    {
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_DATE",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_DATE",
+        "GIT_TERMINAL_PROMPT",
+    }
+)
+# Builtins whose operands name the variables they set (besides for, select, printf -v).
+_EXEC_SETTER_BUILTINS = frozenset({"read", "mapfile", "readarray", "getopts", "let"})
+# NAME, NAME=value, NAME+=value and NAME[i]=value (bash).
+_VARIABLE_TARGET = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?(?:\+?=|$)")
+# A command name that bash reads as NAME+=value or NAME[i]=value.
+_BASH_ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=")
+
+
+def _is_exec_variable(name: str) -> bool:
+    """Tell whether a variable can make a program run a command (``_EXEC_VARIABLES``, ``_EXEC_VARIABLE_PREFIXES``).
+
+    Args:
+        name: The variable name.
+
+    Returns:
+        ``True`` unless the name is neither listed nor prefixed, or is a git identity name.
+    """
+    if name in _GIT_SAFE_VARIABLES:
+        return False
+    return name in _EXEC_VARIABLES or name.startswith(_EXEC_VARIABLE_PREFIXES)
+
+
+def _exec_assignment_problem(text: str) -> Optional[str]:
+    """Tell why an assignment (a leading ``NAME=value`` or an ``env`` operand) may not stand, at every level.
+
+    The name is what precedes ``=``, without bash's ``+`` or ``[i]``: an ``env``
+    operand may name a variable no shell assignment can (``BASH_FUNC_ls%%``).
+
+    Args:
+        text: The assignment, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    name = text.partition("=")[0].partition("[")[0].rstrip("+")
+    if not _is_exec_variable(name):
+        return None
+    return f"assignment to '{name}' can make a program run a command the sanitizer does not check"
+
+
+def _variable_targets(name: str, args: List[str]) -> List[str]:
+    """Return the variables a declaration command or a variable-setting builtin may set.
+
+    Fail-closed: an operand that only looks like a name counts too (the prompt
+    of ``read -p PAGER x``).
+
+    Args:
+        name: The program's name.
+        args: Its arguments, after quote removal.
+
+    Returns:
+        The variable names, possibly empty.
+    """
+    targets: List[str] = []
+    if name in _DECLARATION_COMMANDS:
+        for arg in args:
+            if arg.startswith(("-", "+")):
+                continue
+            match = _VARIABLE_TARGET.match(arg)
+            if match:
+                targets.append(match.group(1))
+            value = arg.partition("=")[2]
+            if _VARIABLE_NAME.fullmatch(value):
+                targets.append(value)  # the target of declare -n REF=NAME
+    elif name in ("for", "select"):
+        targets.extend(args[:1])
+    elif name == "printf":
+        for index, arg in enumerate(args):
+            if arg == "-v":
+                targets.extend(args[index + 1 : index + 2])
+            elif arg.startswith("-v"):
+                targets.append(arg[2:])
+            elif arg == "--" or not arg.startswith("-"):
+                break
+    elif name in _EXEC_SETTER_BUILTINS:
+        for arg in args:
+            if arg.startswith("-"):
+                if name == "read" and "a" in arg[1:]:
+                    targets.append(arg[arg.index("a", 1) + 1 :])  # read -aNAME
+                continue
+            match = _VARIABLE_TARGET.match(arg)
+            if match:
+                targets.append(match.group(1))
+    return targets
+
+
+def _exec_variable_problem(name: str, args: List[str]) -> Optional[str]:
+    """Tell whether a declaration command or a builtin sets a variable in ``_is_exec_variable``, at every level.
+
+    Covers ``export``/``readonly``/``declare``/``typeset``/``local``, ``read``,
+    ``mapfile``/``readarray``, ``getopts``, ``let``, ``for``, ``select`` and
+    ``printf -v``.
+
+    Args:
+        name: The program's name.
+        args: Its arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    for target in _variable_targets(name, args):
+        if _is_exec_variable(target):
+            return f"'{name}' sets '{target}', which can make a program run a command the sanitizer does not check"
+    return None
+
+
 # --- Options that run commands (TASK-5908) -------------------------------------
 # Refused at every level: the command string such an option carries never
 # reaches the command checks. Routes through files these checks cannot see (a
@@ -3495,6 +3633,12 @@ class CommandSanitizer:
         reasons: List[str] = []
         risk = 0.0
         sandboxed = self._sandbox_resolved is not None
+        # A variable that makes a program run a command: refused at every level.
+        for word in assignments:
+            problem = _exec_assignment_problem(word.text)
+            if problem:
+                reasons.append(problem)
+                risk = max(risk, 0.8)
         if sandboxed:
             # A leading assignment changes the environment of the command it
             # precedes; on its own it sets a shell variable (PATH, HOME, ...)
@@ -3507,6 +3651,11 @@ class CommandSanitizer:
         if not command_words:
             return reasons, risk
         name_word = command_words[0]
+        # dash runs "PAGER+=x" as a command name; bash reads it as an assignment.
+        problem = _exec_assignment_problem(name_word.text) if _BASH_ASSIGNMENT.match(name_word.text) else None
+        if problem:
+            reasons.append(problem)
+            risk = max(risk, 0.8)
         if name_word.expands or any(
             ch in _NAME_PATTERN_CHARS for ch, active in zip(name_word.text, name_word.unquoted, strict=True) if active
         ):
@@ -3552,11 +3701,11 @@ class CommandSanitizer:
                 if problem:
                     reasons.append(problem)
                     risk = max(risk, 0.8)
-        # Options that make a program run a command: refused at every level.
-        problem = _exec_option_problem(name, arg_texts)
-        if problem:
-            reasons.append(problem)
-            risk = max(risk, 0.8)
+        # Options and variables that make a program run a command: refused at every level.
+        for problem in (_exec_option_problem(name, arg_texts), _exec_variable_problem(name, arg_texts)):
+            if problem:
+                reasons.append(problem)
+                risk = max(risk, 0.8)
         # sed and awk: what runs a command is refused at every level, what opens
         # a file only under a sandbox_dir.
         problem = None
@@ -3601,6 +3750,10 @@ class CommandSanitizer:
             return [f"launchers nested more than {_MAX_LAUNCH_DEPTH} deep"], 0.8
         launched = _launched_command(name, launcher, args)
         reasons = list(launched.problems)
+        for word in launched.assignments:
+            problem = _exec_assignment_problem(word.text)
+            if problem:
+                reasons.append(problem)
         risk = 0.8 if reasons else 0.0
         if self._sandbox_resolved is not None:
             if launched.chdir:
