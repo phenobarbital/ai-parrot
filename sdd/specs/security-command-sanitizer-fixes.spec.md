@@ -194,8 +194,8 @@ all only when the policy sets `sandbox_dir`:
 - Rev 0.7 folds in `issue:11d7e1d85efa` (Module 16), `issue:855b5230e161` (Module 17) and, from
   `issue:a06075fae131`, git's environment hardening and the built-in subcommand allowlist under a
   `sandbox_dir` (Module 18). Still out, re-filed when TASK-5912 closes: the repository-config routes the
-  hardening cannot override (`filter`/`diff`/`merge` drivers selected by `.gitattributes` or
-  `info/attributes`, `core.worktree` outside the sandbox). Also out: a config file the agent writes
+  hardening cannot override (`diff.external` on a plain `git diff`, `filter`/`diff`/`merge` drivers and
+  `textconv` selected by `.gitattributes` or `info/attributes`, `core.worktree` outside the sandbox). Also out: a config file the agent writes
   without a `sandbox_dir` (`~/.wgetrc`), `PATH` assignments without a `sandbox_dir`, and OS-level
   containment.
 - Rev 0.3 accepts these over-denials under a `sandbox_dir` (fail closed): any unquoted `$NAME`
@@ -419,7 +419,9 @@ sandbox confines files stays sandbox-only.
    - Sanitizer: the subcommand must be in `_GIT_SANDBOX_SUBCOMMANDS`, git's built-in commands, which a
      repository config cannot shadow with an alias. So `git <alias>`, `help`/`--help` (help viewers come
      from config), `submodule` (`submodule.<name>.update=!cmd`), `maintenance`, `for-each-repo`, `hook`,
-     `merge-index`, transport plumbing and external commands (`git lfs`) are refused. `env -i`/`-`/
+     `merge-index`, `archive` (`tar.<format>.command`), `interpret-trailers` and `commit --trailer`
+     (`trailer.<token>.cmd`), `--ext-diff` (`diff.external`, a `.gitattributes` diff driver), transport
+     plumbing and external commands (`git lfs`) are refused. `env -i`/`-`/
      `--ignore-environment` and `env -u` of `HOME` or a `GIT_*` variable are refused, since they drop the
      hardening below.
    - ShellTool: every command run under a `sandbox_dir` gets `sandbox_git_environment()`:
@@ -427,17 +429,23 @@ sandbox confines files stays sandbox-only.
      `GIT_SEQUENCE_EDITOR` `true`, an empty `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT=0`, `GIT_SSH_COMMAND=ssh`,
      and through `GIT_CONFIG_COUNT` (command-line precedence, above any repository config):
      `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.pager=cat`, `core.editor=true`,
-     `sequence.editor=true`, `core.sshCommand=ssh`, `safe.bareRepository=explicit`, an empty
-     `diff.external`, an empty `credential.helper` (resets the list), `log.showSignature=false`,
+     `sequence.editor=true`, `core.sshCommand=ssh`, `core.alternateRefsCommand=true` (runs on a fetch into a
+     repository with alternates), `safe.bareRepository=explicit`, an empty `credential.helper` (resets the
+     list), `log.showSignature=false`,
      `commit.gpgSign=false`, `tag.gpgSign=false`, `gpg.program=gpg`, `gpg.ssh.program=ssh-keygen`,
      `gpg.x509.program=gpgsm`, `protocol.ext.allow=never`, `protocol.file.allow=never` (a repository's
      `remote.<name>.uploadpack` runs on a local-path fetch) and `protocol.git.allow=never`
      (`core.gitProxy`). Checked with git 2.43 on a scratch repository: a hook, `core.fsmonitor`,
-     `diff.external`, bare-repository discovery and `remote.<name>.uploadpack` run without it and not with
-     it.
-   - Out, re-filed: `filter.<driver>.clean`/`smudge`/`process`, `diff.<driver>.command`/`textconv` and
-     `merge.<driver>.driver` selected by `.gitattributes` or `info/attributes`, and `core.worktree`
-     pointing outside the sandbox. They need OS containment (a read-only `.git`).
+     bare-repository discovery, `remote.<name>.uploadpack`, `core.alternateRefsCommand`, an `archive`
+     format command and a `--trailer` command run without it and not with it (the last two through the
+     sanitizer). Not pinned: `diff.external`. On git 2.43 an empty value makes git run a program named ''
+     on every `git diff` with changes (exit 128); `git diff --no-ext-diff` would close it, but the user
+     decided (2026-12-02) that a plain `git diff` stays allowed under a `sandbox_dir`, so the route is
+     re-filed.
+   - Out, re-filed: `diff.external` on a plain `git diff`, `filter.<driver>.clean`/`smudge`/`process`,
+     `diff.<driver>.command`/`textconv` and `merge.<driver>.driver` selected by `.gitattributes` or
+     `info/attributes`, and `core.worktree` pointing outside the sandbox. They need OS containment (a
+     read-only `.git`).
    - Over-denials accepted under a `sandbox_dir`: `git help`, `--help`, `submodule`, `lfs`, local-path and
      `git://` remotes; `git commit` without `-m` fails instead of opening an editor; `/etc/gitconfig` is
      not read.
@@ -814,7 +822,7 @@ and `python3 x.py` / `rm f` at RESTRICTIVE when allowlisted. Without a `sandbox_
 
 The sanitizer cases go in a new file, `packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py`,
 kept apart from `test_command_sanitizer_core.py`, which TASK-5909 edits in parallel. `TestSandboxGitHardening`
-in `test_shell_tool_confinement.py` plants a hook, `core.fsmonitor`, `diff.external` and a
+in `test_shell_tool_confinement.py` plants a hook, `core.fsmonitor` and a
 `remote.<name>.uploadpack` command in a sandbox repository and asserts that none of them runs through
 ShellTool. Every deny case fails on `6fdf16340d` (the FEAT-939 tip before rev 0.7). ALLOWED controls:
 `wget -q URL`, `wget -e robots=off -r URL`, `wget --no-config URL`, `wget --user=a URL`; without a
@@ -904,7 +912,7 @@ Rev 0.7:
       `6fdf16340d`.
 - [ ] Under a `sandbox_dir`, `git <alias>`, `git help log`, `git log --help`, `git submodule update`,
       `env -i git log` and `env -u GIT_CONFIG_COUNT git log` are DENIED; without one they keep their verdict.
-- [ ] Through ShellTool under a `sandbox_dir`, a planted hook, `core.fsmonitor`, `diff.external` and
+- [ ] Through ShellTool under a `sandbox_dir`, a planted hook, `core.fsmonitor` and
       `remote.<name>.uploadpack` never run; without a `sandbox_dir` the subprocess environment is unchanged.
 - [ ] The §4 "Rev 0.7 tests" controls stay ALLOWED.
 - [ ] All eight files of the Validation Contract pass, and so do the other `shell_tool` test files.
@@ -1103,7 +1111,9 @@ Verified against `6fdf16340d` (FEAT-939 tip with TASK-5909, 2026-12-02). `comman
 
 Does not exist before rev 0.7: `_wget_exec_problem`, `_EXEC_VARIABLES`, `_EXEC_VARIABLE_PREFIXES`,
 `_is_exec_variable`, `_exec_variable_problem`, `_GIT_SANDBOX_SUBCOMMANDS`, `_git_sandbox_subcommand_problem`,
-`sandbox_git_environment`, `_LaunchedCommand.cleared` / `_LaunchedCommand.unset`.
+`sandbox_git_environment`, `_GIT_SANDBOX_OPTIONS`, `_GIT_SANDBOX_ANY_OPTIONS`, `_SANDBOX_GIT_CONFIG`,
+`_SANDBOX_GIT_VARIABLES`, `_Launcher.clear_options` / `_Launcher.unset_options`, `_LaunchedCommand.cleared` /
+`_LaunchedCommand.unset`.
 
 ---
 

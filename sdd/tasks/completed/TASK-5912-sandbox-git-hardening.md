@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.7, Module 18)
 **Discovered-from**: `issue:a06075fae131`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5911
@@ -30,9 +30,10 @@ Sanitizer, under a `sandbox_dir` only (risk 0.8):
 
 - `_git_sandbox_subcommand_problem(args)`: the subcommand must be in `_GIT_SANDBOX_SUBCOMMANDS` (git's
   built-in commands, which an alias cannot shadow, minus `help`, `submodule--helper`, `maintenance`,
-  `for-each-repo`, `hook`, `merge-index`, `difftool`, the transport and credential plumbing and the
-  daemons); `--help` anywhere in git's arguments is refused (help viewers come from config). `git` with no
-  subcommand (`git --version`) is allowed.
+  `for-each-repo`, `hook`, `merge-index`, `difftool`, `archive`, `interpret-trailers`, the transport and
+  credential plumbing and the daemons); `--help` anywhere in git's arguments, `--ext-diff` (down to `--ext`)
+  and `commit --trailer` (down to `--tr`) are refused. `git` with no subcommand (`git --version`) is
+  allowed.
 - `env -i`, `env -`, `env --ignore-environment`, and `env -u`/`--unset` of `HOME` or any `GIT_*` name:
   `_launched_command` records `cleared` and the `unset` names; `_check_launched` refuses them.
 
@@ -54,6 +55,7 @@ Re-file, as one new issue, what stays open: attribute-selected `filter`/`diff`/`
 |---|---|
 | `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY |
 | `packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py` | MODIFY |
+| `packages/ai-parrot/tests/test_command_sanitizer_core.py` | MODIFY (the `env -i ls` sandbox control) |
 | `packages/ai-parrot-tools/src/parrot_tools/shell_tool/models.py` | MODIFY |
 | `packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py` | MODIFY |
 
@@ -93,6 +95,7 @@ SANDBOX_HOME = "/nonexistent"                                            # :171
   "targets": [
     {"path": "packages/ai-parrot/src/parrot/security/command_sanitizer.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/test_command_sanitizer_core.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot-tools/src/parrot_tools/shell_tool/models.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py", "action": "MODIFY"}
   ],
@@ -126,8 +129,9 @@ SANDBOX_HOME = "/nonexistent"                                            # :171
 - [ ] Under a `sandbox_dir`, `git x`, `git help log`, `git log --help`, `git submodule update`, `git lfs pull`,
       `env -i git log`, `env -u GIT_CONFIG_COUNT git log` and `env --unset=HOME git log` are DENIED;
       without a `sandbox_dir` they keep their verdict.
-- [ ] Through ShellTool under a `sandbox_dir`, a planted hook, `core.fsmonitor`, `diff.external` and
+- [ ] Through ShellTool under a `sandbox_dir`, a planted hook, `core.fsmonitor` and
       `remote.<name>.uploadpack` never run; each runs when the environment is removed (mutation check).
+      (`diff.external` is re-filed: user decision 2026-12-02, see the Completion Note.)
 - [ ] `git status`, `git log`, `git diff`, `git commit -m m`, `git --version`, `git log -h`,
       `env -u LC_ALL git log` stay ALLOWED under a `sandbox_dir`.
 - [ ] All Validation Commands pass; `ruff check` clean on the changed files.
@@ -151,4 +155,37 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:8334684d`)
 
 ## Completion Note
 
-_Pending._
+**Completed by**: Claude Opus 5.5 (/sdd-fix session, actor agent:sdd-fix:8334684d)
+**Date**: 2026-12-02
+**Implementing commit**: 5171c1ee54
+**Resolves**: the hardening part of issue:a06075fae131; the rest is re-filed as `issue:27b2917b3493`
+
+- `_GIT_SANDBOX_SUBCOMMANDS` is git 2.43's `--list-cmds=builtins` (140) less `help`, `submodule--helper`,
+  `maintenance`, `for-each-repo`, `hook`, `merge-index`, `difftool`, `archive`, `interpret-trailers`,
+  `checkout--worker`, the credential helpers, `fetch-pack`/`send-pack`/`receive-pack`/`upload-pack`/
+  `upload-archive(--writer)`, `remote-ext`/`remote-fd` and `fsmonitor--daemon`. `submodule` is not a
+  builtin in 2.43, so it is refused too.
+- Probed with git 2.43 beyond the spec list: `tar.<format>.command` runs on `git archive -o out.<fmt>`
+  even with the environment (so `archive` is refused); `trailer.<token>.cmd` runs on
+  `interpret-trailers`/`commit --trailer` naming its token (refused, `--trailer` down to `--tr`);
+  `core.alternateRefsCommand` runs on a fetch into a repository with alternates and the
+  `core.alternateRefsCommand=true` pin stops it (added). Only exact `--help` launches the man viewer
+  (`--hel`, `-h`, `--help-all` do not). `interactive.diffFilter` and `gpg.ssh.defaultKeyCommand` did not
+  fire on 2.43 and are not pinned.
+- **Deviation, user decision (2026-12-02)**: the spec's empty `diff.external` pin makes git 2.43 run a
+  program named '' on every `git diff` with changes (exit 128). It is dropped; plain `git diff` stays
+  allowed and `diff.external` is re-filed with the `.gitattributes` drivers in `issue:27b2917b3493`.
+  `--ext-diff` (down to `--ext`) is refused under a `sandbox_dir`. `test_git_diff_still_works` guards
+  against the pin coming back. The ShellTool test therefore plants a hook, `core.fsmonitor` and
+  `remote.<name>.uploadpack` (no `diff.external`).
+- `env -i` is refused under a `sandbox_dir` for every launched command, as the spec says (a program may run
+  git itself after the environment is emptied). That changed one existing control in
+  `test_command_sanitizer_core.py` (`env -i ls` → `env -u LC_ALL ls`, allowed under a sandbox); the file was
+  added to this task's file list. Without a `sandbox_dir`, `env -i` keeps its verdict
+  (`TestSandboxEnvClear.test_unchanged_without_sandbox`).
+- `_Launcher` gained `clear_options` / `unset_options` (set for `env`), read by `_launched_command`
+  (glued, clustered and next-word values).
+- Old-tip check: all 38 new deny cases were ALLOWED on `6fdf16340d` under a `sandbox_dir` at MODERATE and
+  PERMISSIVE. Mutation check: with `sandbox_git_environment` patched to `dict`, the planted hook,
+  fsmonitor and uploadpack all run through ShellTool.
+- Validation: the eight Validation Contract files, 2351 tests, pass; ruff and black clean.

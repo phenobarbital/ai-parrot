@@ -138,7 +138,7 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:8334684d`)
 
 **Completed by**: Claude Opus 5.5 (/sdd-fix session, actor agent:sdd-fix:8334684d)
 **Date**: 2026-12-02
-**Implementing commit**: 6b55c46e84
+**Implementing commit**: a5197ed679 (rebased onto the TASK-5909 tip; first committed as 6b55c46e84)
 **Resolves**: issue:855b5230e161
 
 - `_EXEC_VARIABLES`, `_EXEC_VARIABLE_PREFIXES`, `_GIT_SAFE_VARIABLES`, `_is_exec_variable`,

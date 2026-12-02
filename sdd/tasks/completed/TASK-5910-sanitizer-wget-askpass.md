@@ -113,7 +113,7 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:8334684d`)
 
 **Completed by**: Claude Opus 5.5 (/sdd-fix session, actor agent:sdd-fix:8334684d)
 **Date**: 2026-12-02
-**Implementing commit**: ebfc57c1a0
+**Implementing commit**: 4dd954e40b (rebased onto the TASK-5909 tip; first committed as ebfc57c1a0)
 **Resolves**: issue:11d7e1d85efa
 
 - `_wget_exec_problem(args)`, called from `_exec_option_problem` for `wget` (every level, launched forms
