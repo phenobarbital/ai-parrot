@@ -428,7 +428,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "critical",
       "effort": "M",
       "depends_on": [
@@ -438,7 +438,8 @@
       "parallelism_notes": "After TASK-5911: same files (command_sanitizer.py, the rev 0.7 test file).",
       "assigned_to": "agent:sdd-fix:8334684d",
       "file": "sdd/tasks/active/TASK-5912-sandbox-git-hardening.md",
-      "discovered_from": "issue:a06075fae131"
+      "discovered_from": "issue:a06075fae131",
+      "started_at": "2026-12-02T22:28:37+00:00"
     }
   ]
 }
