@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-938
 **Date**: 2026-12-02
 **Author**: Jesus Lara + Codex
-**Status**: review
+**Status**: approved
 **Target version**: next release
 **Source**: `sdd/proposals/graph-databasetoolkit.brainstorm.md`, Option A accepted explicitly by the user on 2026-12-02.
 
@@ -48,7 +48,7 @@ La autoridad será el catálogo SQLite existente de SchemaPlaneService/SchemaSto
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:6d9c0dc87ec604205e8e868834a98cb4cbdcdabcda187d03487b4ee7a53b4b6f evaluation_digest=sha256:29a0f8bf6462537c6b50d94305cbcbdd116d75cbe85920cc1d0ce2088cf500e0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d976abbb951ec5e3c209762cea720b41ae9e8dbb9f75ab1cae17f6145e6e5c79 evaluation_digest=sha256:d08192fa421d4e19756c48754aed0e56b6b43323d72ae4e069f335747b53b069 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -160,7 +160,7 @@ No existe precondición atómica entre tablas.get y jobs.insert: el contrato Big
 
 La cancelación BigQuery y jobTimeoutMs son de mejor esfuerzo. El timeout local detiene espera/entrega y solicita jobs.cancel; confirma estado con polling acotado. Si no se conoce el estado final, devolver `cancel_unconfirmed` con job_id saneado y mantener ocupada la capacidad de esa conexión hasta reconciliar el job; no reintentar con otro jobId. Un fallo de transporte después de enviar jobs.insert se recupera consultando el mismo jobId. [BigQuery Job configuration](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/Job), [jobs.cancel](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/cancel).
 
-**Presupuestos:** todo ConnectionSpec ejecutable necesita GraphLimits explícito; no se ejecuta con límites ausentes, cero o negativos. El agente puede pedir menos filas pero no más que el host. El perfil sintético usa 100 tablas, 200 columnas/tabla, 20 candidatos/tabla, contexto de 12 tablas/4 saltos/24 000 caracteres, 100 filas/1 MiB, 30 s, concurrencia 1 y 20 llamadas LLM/2 048 tokens de salida; son valores de prueba, no defaults de producción. BigQuery exige además max_bytes_billed explícito. Saturación devuelve `capacity_exceeded`; no cola ilimitada. Enriquecimiento limita llamadas, caracteres de entrada y tokens de salida; no equipara caracteres con tokens ni promete un presupuesto monetario de LLM no configurado.
+**Presupuestos:** todo ConnectionSpec ejecutable necesita GraphLimits explícito; no se ejecuta con límites ausentes, cero o negativos. El agente puede pedir menos filas pero no más que el host. El perfil sintético usa 100 tablas, 200 columnas/tabla, 20 candidatos/tabla, contexto de 12 tablas/4 saltos/24 000 caracteres, 100 filas/1 MiB, 30 s, concurrencia 1 y 20 llamadas LLM/2 048 tokens de salida; son valores de prueba, no defaults de producción. La demo Navigator los declara como su configuración explícita (§8). BigQuery exige además max_bytes_billed explícito. Saturación devuelve `capacity_exceeded`; no cola ilimitada. Enriquecimiento limita llamadas, caracteres de entrada y tokens de salida; no equipara caracteres con tokens ni promete un presupuesto monetario de LLM no configurado.
 
 **Muestreo:** solo SamplePolicy enabled más columnas explícitas con grant sample y project. Lectura acotada mediante el mismo adaptador de lectura gobernada, con huellas verificadas y budgets; sin validación de FK mediante scans cuando está deshabilitado. Muestras viven solo en la llamada de enriquecimiento; no forman parte del snapshot, caches, logs ni prompt de retry. No existe herramienta de sampling para el agente. Categorías/descripciones derivadas de muestras registran las columnas de soporte y solo son visibles para sujetos con project sobre ese soporte; los textos no deben reproducir valores muestreados. El filtrado de TableNode también alcanza claves, relaciones, evidencia y comentarios que referencian columnas ocultas, no solo su colección columns.
 
@@ -460,7 +460,7 @@ async def main() -> None:
 # main existente conserva firma y migra su configuración al mismo recorrido.
 ```
 
-El migrador conserva anotaciones humanas, reescribe referencias de la porción migrada, marca metadata sin identidad/facetas completas como rebuild_required y no copia muestras antiguas. No crea una generación ejecutable sin build vivo. No modifica la base remota ni migra agentes persistidos externos automáticamente. Si falta mapping o backup ya existe, deniega sin mutación. La demo exige archivo de política/limites y mapeo del fixture live proporcionados por el operador; no usa la pregunta para habilitar permisos. El ejemplo sintético es runnable sin credenciales mediante fixtures y cliente simulado, etiquetado expresamente como sintético.
+El migrador conserva anotaciones humanas, reescribe referencias de la porción migrada, marca metadata sin identidad/facetas completas como rebuild_required y no copia muestras antiguas. No crea una generación ejecutable sin build vivo. No modifica la base remota ni migra agentes persistidos externos automáticamente. Si falta mapping o backup ya existe, deniega sin mutación. La demo exige archivo de política/limites y mapeo del fixture live proporcionados por el operador; no usa la pregunta para habilitar permisos. Se conecta con `schemas=("auth","navigator")` y GraphLimits del perfil sintético (§8), y su prompt de dominio contiene solo las reglas de negocio de §8, sin tablas ni joins. El ejemplo sintético es runnable sin credenciales mediante fixtures y cliente simulado, etiquetado expresamente como sintético.
 
 CI añade al job PostgreSQL existente una ejecución del archivo `test_graph_connector_contracts.py` con `GRAPH_DATABASE_TEST_PG_DSN` apuntando al servicio del job. Las pruebas reales pg crean schema/rol descartables con credenciales de fixture; no usan la cuenta administradora para consultas del agente. En ejecución local sin esa variable los casos pg reales se omiten explícitamente, pero la aceptación exige evidencia CI sin omisiones en esos casos. No se crea otro servicio ni otro workflow.
 
@@ -485,12 +485,12 @@ CI añade al job PostgreSQL existente una ejecución del archivo `test_graph_con
 
 | Test | Description |
 |---|---|
-| `test_graph_navigator.py` | Fixture sintético explícito: modules/modules_groups/groups/memberships/persons, dos grupos conceden acceso a la misma persona, otro grupo no concede; tres personas con expected IDs internos, solo nombres proyectables; variante con FKs y sin FKs |
+| `test_graph_navigator.py` | Fixture sintético con la estructura real de §8: `navigator.modules`/`client_modules`/`modules_groups` y `auth.groups`/`user_groups`/`users`. Dos grupos conceden acceso a la misma persona, que aparece sin duplicados; otro grupo no concede. Tres personas con user_id internos esperados; solo los nombres son proyectables. Cada flag inactivo de la cadena excluye su caso. Un superusuario sin concesión aparece solo en la lista separada. Un slug repetido en dos programas provoca aclaración. Variante con FKs y variante sin FKs |
 | `test_graph_connector_contracts.py` | Camino de producción de adaptadores contra pg de fixture y HTTP BigQuery simulado; no sobrescribir describe_table ni fabricar FKs en el test double |
 | `test_graph_connector_contracts.py` | Interleavings DDL entre preflight/ejecución/postflight, timeout/cancelación, budgets, bloqueo antes de submit y descarte después; mismo jobId en respuesta incierta |
 | Regresión de semantic | Ejecutar tests existentes de lineage/masking/positive guard; wrappers preservan tipos de errores, RLS/masking y firmas |
 
-El fixture sintético de membresías NO afirma que esos nombres existan en Navigator real. La variante sin FK conserva columnas `module_id`, `group_id`, `person_id` y PKs de destino: evidencia suficiente para el score. Otra variante añade destinos indistinguibles y debe pedir aclaración. La prueba live exige que el operador proporcione el mapeo real y resultado esperado antes de declararla exitosa.
+El fixture replica nombres, tipos y claves del volcado del 2024-01-15 (evidencia estática, no live); sus filas son sintéticas. Conserva los tipos mixtos integer/bigint de `group_id` para que la compatibilidad de tipos no se reduzca a igualdad estricta. La variante sin FK conserva las columnas `module_id`, `group_id`, `user_id` y las PKs de destino: evidencia suficiente para el score. `modules_groups` conserva su PK de cuatro columnas y la clave compuesta `(client_id, program_id, module_id)` hacia `client_modules`, que ejercita pares compuestos. Otra variante añade destinos indistinguibles y debe pedir aclaración. Antes de declarar exitosa la prueba live, el operador revalida el esquema actual y aporta el conjunto esperado de personas.
 
 ### Validation Contract
 
@@ -547,7 +547,7 @@ No se declara plan `parrot-e2e`: estos son tests pytest de integración y una ex
 - [ ] AC17: Metadata-only por defecto incluso en error/retry; muestreo explícito aplica política antes de leer y no persiste valores.
 - [ ] AC18: DatabaseAgent modo grafo integra configure/ask/cleanup y rutas invoke/stream sin bypass; modo legacy nunca aparece como fallback en esa sesión.
 - [ ] AC19: Migración única con backup/mapping validado e idempotencia; ejemplo pg actualizado y agente Navigator nuevo; otros consumidores CRUD no se eliminan por nombre.
-- [ ] AC20: Fixture Navigator determinista con/sin FKs responde personas correctas sin duplicados y explica joins; caso ambiguo pide aclaración. Live queda documentado como pendiente hasta proporcionar mapeo real.
+- [ ] AC20: El fixture Navigator determinista, con y sin FKs, responde las personas correctas sin duplicados y explica los joins. Aplica las reglas de §8: todos los flags activos de la cadena y los superusuarios en una lista separada. Un caso ambiguo (de esquema o de slug) pide aclaración. La prueba live queda documentada como pendiente hasta que el operador revalide el esquema actual y aporte el conjunto esperado.
 - [ ] AC21: Documentation de §10 existe; tests declarados y regresiones pasan; ningún símbolo público, archivo o dependencia fuera de §3/§6/§7 sin actualizar spec.
 
 ## 6. Codebase Contract
@@ -612,7 +612,7 @@ Exports y módulos verificados estáticamente, sin afirmar un smoke import de ru
 - El `DatabaseToolkit` histórico de FEAT-062 no es el export actual de `parrot.tools.databasequery`: este se llama `DatabaseQueryToolkit`. Evitar copiar rutas históricas de la wiki.
 - No existe en `SchemaSourceConfig`/`TableRecord` leído la identidad completa acordada. El alias origin no demuestra por sí solo database y driver.
 - La extracción FK existe como hook PostgreSQL, pero no se verificó un llenado efectivo de foreign_keys en el recorrido común leído; no declarar que el grafo ya recibe FKs completas.
-- No se halló un fixture `mso_jobs`/`modules_groups` en `packages/ai-parrot/examples/` o `packages/ai-parrot/tests/`. No se ha inspeccionado la base Navigator live ni su esquema de membresías.
+- No se halló un fixture `mso_jobs`/`modules_groups` en `packages/ai-parrot/examples/` o `packages/ai-parrot/tests/`. No se ha inspeccionado la base Navigator live. Su esquema de membresías sí se verificó estáticamente: `packages/ai-parrot-tools/src/parrot_tools/navigator/toolkit.py:337` documenta la cadena, `:365-369` hace el join `auth.user_groups → auth.groups`, `:374` trata group_id 1 como superusuario y `:414-418` filtra `navigator.modules_groups` por `active`. Las claves y constraints vienen del volcado de producción del 2024-01-15 citado en §8.
 - El `NodeKind` actual leído en `packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py:36` no declara `TABLE`/`COLUMN`; una proyección a GraphIndex requiere adaptador o evolución explícita.
 - La capa semántica sí implementa lineage y derechos de uso; lo ausente es su integración genérica con este recorrido DatabaseToolkit, no esas capacidades en todo el repositorio.
 
@@ -718,7 +718,7 @@ Todas las modificaciones se anclan con línea literal y conteo `grep -F -x -c` =
 | API de SQLGlot cambia | Rango >=30.1,<31 coherente con semantic; contrato de análisis cubierto por regresión |
 | SQLite compartido en NFS | Despliegue de catálogo local, un escritor; sin soporte multi-host SQLite |
 | Catálogo excede límites | Fallo explícito o refresh por targets; nunca truncar y concluir borrado |
-| Grupo activo/admin no definido en Navigator | Fixture sintético etiquetado y mapeo live pendiente; no extrapolar autorización real |
+| Esquema Navigator live distinto del volcado 2024-01-15 en que se basan las reglas de §8 | El fixture replica la estructura estática; la prueba live revalida esquema y conjunto esperado; no extrapolar autorización real |
 
 ### External Dependencies
 
@@ -754,7 +754,7 @@ Los skeletons de M3/M5/M7 deben llevar docstring y comentario `# shortcut:` con 
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:6d9c0dc87ec604205e8e868834a98cb4cbdcdabcda187d03487b4ee7a53b4b6f evaluation_digest=sha256:29a0f8bf6462537c6b50d94305cbcbdd116d75cbe85920cc1d0ce2088cf500e0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d976abbb951ec5e3c209762cea720b41ae9e8dbb9f75ab1cae17f6145e6e5c79 evaluation_digest=sha256:d08192fa421d4e19756c48754aed0e56b6b43323d72ae4e069f335747b53b069 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -809,10 +809,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/graph-databasetoolkit.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:29a0f8bf6462537c6b50d94305cbcbdd116d75cbe85920cc1d0ce2088cf500e0",
+  "evaluation_digest": "sha256:d08192fa421d4e19756c48754aed0e56b6b43323d72ae4e069f335747b53b069",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:6d9c0dc87ec604205e8e868834a98cb4cbdcdabcda187d03487b4ee7a53b4b6f",
+  "input_digest": "sha256:d976abbb951ec5e3c209762cea720b41ae9e8dbb9f75ab1cae17f6145e6e5c79",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -847,13 +847,11 @@ Coverage:
 - [x] Seguridad — *Owner: Jesus Lara*: solo lectura, permisos separados de proyección y uso interno, denegar usos desconocidos y aplicar límites.
 - [x] Compatibilidad — *Owner: Jesus Lara*: hard cut con migración única permitido para los consumidores afectados.
 - [x] Consumidor inicial — *Owner: Jesus Lara*: agente nuevo de pruebas sobre navigator; personas con acceso a mso_jobs mediante modules y modules_groups.
-- [ ] Escala y presupuestos: número esperado de conexiones/tablas, latencia aceptable, filas/bytes/tiempo máximos, coste BigQuery y presupuesto de enriquecimiento — *Owner: Jesus Lara + responsable del spec*.
-- [ ] Fixture Navigator: tablas y claves reales de grupos/membresías/personas, reglas de activo/administrador y conjunto esperado de personas — *Owner: Jesus Lara + responsable de integración*.
-- [ ] Cerrar contratos técnicos del spec: subconjunto SQL inicial, extracción compartida de gobierno sin ciclo de paquetes, cobertura del adaptador BigQuery y garantía ante carrera DDL por motor — *Owner: responsable del spec*. Validar mediante pruebas de contrato; el brainstorm no promete atomicidad distribuida ni soporte universal de SQL.
+- [x] Escala y presupuestos — *Owner: Jesus Lara* (resuelto 2026-12-02): no hay GraphLimits por defecto de producción; cada ConnectionSpec declara límites explícitos host-only (§2 Presupuestos). La demo Navigator adopta el perfil sintético de §2 como configuración explícita: una conexión pg `navigator` restringida a `schemas=("auth","navigator")` (41 tablas, máx. 31 columnas por tabla en el volcado del 2024-01-15; el perfil de 100 tablas/200 columnas deja margen y una base completa de 3 204 tablas/83 schemas produciría `catalog_limit_exceeded`, no un catálogo truncado). Latencia: sin SLO, tope de 30 s por ejecución. Enriquecimiento: `max_llm_calls`/`max_llm_output_tokens` del perfil, sin presupuesto monetario. BigQuery no tiene consumidor en v1: `max_bytes_billed` sigue obligatorio por conexión, sin default. Despliegues de producción fijan sus propios valores.
+- [x] Fixture Navigator — *Owner: Jesus Lara* (resuelto 2026-12-02). **Estructura real** (evidencia estática, sin conexión live: `packages/ai-parrot-tools/src/parrot_tools/navigator/toolkit.py:337-427` y volcado de esquema de producción del 2024-01-15, `navigator-dataintegrator-tasks/docs/logs_schemes/16-Changes 09 to 15 jan-24/bk_schemas_production-15-01-24.sql`): `navigator.modules(module_id PK, module_slug, program_id, active)` con UNIQUE solo en `(module_name, program_id)`; `navigator.client_modules(client_id, program_id, module_id, active)` con PK de esas tres columnas; `navigator.modules_groups(group_id, module_id, program_id, client_id, active)` con PK de cuatro columnas, FK `group_id → auth.groups`, FK `module_id → navigator.modules` y FK compuesta `(client_id, program_id, module_id) → navigator.client_modules`; `auth.groups(group_id PK, group_name, client_id, is_active)`; `auth.user_groups(user_id, group_id)` con PK compuesta y FKs a users/groups; `auth.users(user_id PK, username, first_name, last_name, display_name, is_active, is_superuser)`. No existe tabla `persons`: la persona es `auth.users`. Tipos mixtos: `modules_groups.group_id` es integer y `auth.groups.group_id` bigint. **Regla de activo:** acceso solo si `modules.active`, `client_modules.active`, `modules_groups.active`, `groups.is_active` y `users.is_active` son verdaderos. **Regla de administrador:** superusuario = `auth.users.is_superuser` o pertenencia al grupo superusuario (group_id 1 según `toolkit.py:374`; el operador lo confirma en el mapeo live). Tiene acceso implícito sin fila en `modules_groups`. La respuesta separa dos listas mediante dos consultas gobernadas (UNION sigue prohibido): concesiones explícitas y superusuarios activos etiquetados como acceso implícito. **Ambigüedad de slug:** `module_slug` no es único. Si `mso_jobs` coincide con más de un (programa, cliente), el agente pide aclaración en lugar de mezclar resultados. **Conjunto esperado de personas:** dato de validación live, no decisión de diseño; el operador lo aporta junto con la revalidación del esquema actual antes de declarar exitosa la prueba live (AC20).
+- [x] Contratos técnicos — *Owner: responsable del spec* (cerrado 2026-12-02): §2 y M3/M6/M7 fijan el subconjunto SQL inicial, la extracción de lineage físico a core sin dependencia core→semantic, el transporte BigQuery v2 por GoogleClient y la garantía DDL por motor (pg: sesión READ ONLY + ACCESS SHARE + comparación antes/después; BigQuery: preflight + postflight, sin atomicidad). Ya no son decisiones pendientes: su demostración es criterio de aceptación (AC11–AC15) mediante las pruebas de §4, no una pregunta abierta. El brainstorm no promete atomicidad distribuida ni soporte universal de SQL.
 
-**Resolución propuesta para la tercera pregunta:** §2 y M3/M6/M7 fijan el subconjunto SQL, extracción sin ciclo, transporte BigQuery y garantías DDL. Se conserva `[ ]` del brainstorm hasta demostrar esos contratos con las pruebas de §4; no se requiere otra entrevista para descomponerlos. La aceptación de A no significa que la implementación o la prueba live estén aprobadas/completadas.
-
-Las dos primeras preguntas son configuración/evidencia de despliegue: el host debe fijar límites positivos; el perfil sintético no autoriza valores de producción. La demo live no puede declararse validada hasta recibir el mapeo real y personas esperadas. No bloquean escribir tareas de infraestructura ni pruebas sintéticas. No se ha conectado este trabajo a Navigator.
+Ninguna resolución conecta este trabajo a Navigator ni autoriza valores de producción. La estructura real se verificó estáticamente; el agente debe descubrirla mediante el grafo, no mediante joins codificados. Las reglas de negocio (flags activos, superusuario, aclaración de slug) viven en el prompt de dominio de la demo, sin enumerar tablas ni joins. La aceptación de A no significa que la implementación o la prueba live estén aprobadas o completadas.
 
 
 ## 9. Design Research Cross-Check
@@ -885,3 +883,4 @@ Summary: **8** confirmed · **0** rejected · **0** escalated. Todas las rutas c
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara + Codex | Opción A aceptada; diez decisiones preservadas; contratos y revisión independiente |
+| 0.2 | 2026-12-02 | Jesus Lara + Claude | Preguntas abiertas resueltas: perfil sintético como configuración de la demo, estructura Navigator real (estática), reglas de activo/superusuario/slug y cierre de contratos técnicos; §4, AC20, M9 y riesgos alineados |
