@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T01:37:06+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-02T01:47:14+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -65,10 +65,10 @@
       "feature_id": "FEAT-933",
       "feature": "executors-policy-fixes",
       "spec": "sdd/specs/executors-policy-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-02T01:46:44Z",
-      "completed_at": null,
+      "completed_at": "2026-12-02T01:47:14+00:00",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -77,7 +77,8 @@
       "parallel": true,
       "parallelism_notes": "documents ExecutionPolicy.route_for and clone()/close_executors behavior created by TASK-5857 (executors/policy.py, tools/manager.py); validation re-runs tests/tools/executors/test_execution_policy.py (updated by TASK-5857)",
       "discovered_from": "issue:3c281eae1bbd",
-      "file": "sdd/tasks/active/TASK-5858-docs-executor-policy-routing.md"
+      "file": "sdd/tasks/completed/TASK-5858-docs-executor-policy-routing.md",
+      "verification": "verified"
     }
   ]
 }
