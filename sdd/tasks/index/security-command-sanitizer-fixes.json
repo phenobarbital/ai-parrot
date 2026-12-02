@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T17:30:00+00:00",
-  "completed_at": "2026-12-02T18:58:42+00:00",
+  "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -97,6 +97,121 @@
       "started_at": "2026-12-02T17:58:35+00:00",
       "completed_at": "2026-12-02T18:23:45+00:00",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-5897",
+      "slug": "sanitizer-every-simple-command",
+      "title": "Run Layers 3 and 4 on every simple command of the line",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "in-progress",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5880"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5880: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/active/TASK-5897-sanitizer-every-simple-command.md",
+      "discovered_from": "issue:41a3a446883b",
+      "started_at": "2026-12-02T19:22:11+00:00"
+    },
+    {
+      "id": "TASK-5898",
+      "slug": "sanitizer-assignment-allowlist",
+      "title": "Check NAME=value assignments in the command string against the env allowlist",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5897"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5897: uses _split_command_words; same files.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/active/TASK-5898-sanitizer-assignment-allowlist.md",
+      "discovered_from": "issue:cb66794dbfa5"
+    },
+    {
+      "id": "TASK-5899",
+      "slug": "sanitizer-launchers-interpreters",
+      "title": "Check the command a launcher runs; keep interpreters out of the sandboxed defaults",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5898"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5898: reuses _assignment_problem; same files.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/active/TASK-5899-sanitizer-launchers-interpreters.md",
+      "discovered_from": "issue:d0afd898c480"
+    },
+    {
+      "id": "TASK-5900",
+      "slug": "sanitizer-directory-changes",
+      "title": "Deny directory changes inside a sandboxed command line",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5899"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5899: uses the launcher table's chdir options; same files.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/active/TASK-5900-sanitizer-directory-changes.md",
+      "discovered_from": "issue:289c322ea84c"
+    },
+    {
+      "id": "TASK-5901",
+      "slug": "sanitizer-sed-awk-programs",
+      "title": "Deny the sed and awk program parts that run commands or open files",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5900"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5900: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/active/TASK-5901-sanitizer-sed-awk-programs.md",
+      "discovered_from": "issue:41eebc05bb80"
+    },
+    {
+      "id": "TASK-5902",
+      "slug": "shelltool-command-list-recheck",
+      "title": "Check each command of a sandboxed command list just before it runs",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5899"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5899: both modify shell_tool/tool.py and test_shell_tool_confinement.py.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/active/TASK-5902-shelltool-command-list-recheck.md",
+      "discovered_from": "issue:679a24dbdb4f"
     }
   ]
 }

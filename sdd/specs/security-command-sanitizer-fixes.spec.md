@@ -171,28 +171,28 @@ all only when the policy sets `sandbox_dir`:
 
 - Rev 0.1 and 0.2 left out paths glued to flags, `key=` values, bare `..`, `$HOME` and dot-globs.
   Rev 0.3 folds them in (see above).
-- Rev 0.3: ordering inside a command list, where an earlier step creates the symlink a later step
-  follows. Each command is checked against the filesystem as it is at validation time; filed as
-  `issue:679a24dbdb4f`.
 - Rev 0.3: which flags take an argument. A value glued to a flag is checked as written, so a rare
   separator that looks like a path (`sed -es/a/b/`) can be denied. Write it as a separate argument.
-- The same environment hijack written into the command string (`env PATH=... ls`, and a leading
-  `HOME=. git status` at PERMISSIVE), which the sanitizer allows today — filed as
-  `issue:cb66794dbfa5`. Rev 0.2 closes the ShellTool `env` argument only.
-- Rev 0.3: allowed launchers and interpreters that run code Layer 5 never sees (`env sh -c`,
-  `python3 -c`, `timeout sh -c`, the login shell's `~/.profile`) — `issue:d0afd898c480` — and the
-  same class in `sed`/`awk` program text (`sed 'e …'`, `sed 'w /abs'`, `awk '{print > "/abs"}'`) —
-  `issue:41eebc05bb80`. Both pre-date this feature; no word-level check can close them.
-- Rev 0.3: directory changes inside the command (`cd; cat .ssh/x` at PERMISSIVE, `cd sub && cat
-  link`, `env -C sub`, `git -C sub`), which make the shell or the program resolve relative words
-  somewhere other than the working directory Layer 5 checks against — `issue:289c322ea84c`. The
-  bare-name rule above covers symlinks in the command's own working directory only.
+- Rev 0.3 left out, and rev 0.5 folds in (Modules 4–9): command-list ordering
+  (`issue:679a24dbdb4f`), environment assignments in the command string (`issue:cb66794dbfa5`),
+  launchers and interpreters (`issue:d0afd898c480`), `sed`/`awk` program text (`issue:41eebc05bb80`),
+  directory changes inside the command (`issue:289c322ea84c`), and the first-command-only Layers 3/4
+  they all rely on (`issue:41a3a446883b`).
+- Rev 0.5: OS-level containment (bubblewrap, namespaces). `sandbox_dir` stays an argument check, and
+  Module 6 documents that it is not a containment boundary while an interpreter is allowed.
+- Rev 0.5: programs that run commands through their own options or config (`git -c` aliases and
+  pager, repo-local `.git/config` hooks, `tar --to-command` / `-I`, `zip -TT`,
+  `sort --compress-program`), builtins that run a string or set variables (`trap`, `alias`, `read`,
+  `printf -v`), and launchers outside Module 6's table (`taskset`, `chrt`, `prlimit`, `watch`,
+  `script`) — filed as `issue:16bd7cc9020d`. `-C` / `--directory` options of programs other than
+  `env`, `git`, `make` and `tar` stay out too.
 - Rev 0.3 accepts these over-denials under a `sandbox_dir` (fail closed): any unquoted `$NAME`
   (`echo $HOME`), bracket globs (`ls [a-z]*`) and brace expansion (`echo {a,b}`). Without a
   `sandbox_dir` they are unchanged.
 - `env` and `work_dir` without a `sandbox_dir`: unchanged. Without a sandbox the policy does not
   confine file writes, so an env allowlist would break callers without closing anything.
-- Any change to RESTRICTIVE's allowlist, the dangerous-pattern table, or `SecurityPolicy`.
+- Any change to RESTRICTIVE's allowlist or the dangerous-pattern table. Rev 0.5 changes `SecurityPolicy`
+  only in `moderate()` under a `sandbox_dir` (Module 6).
 
 ---
 
@@ -282,6 +282,47 @@ prefix `LC_`. None of them makes a program load code or read config from a calle
 - Tool-owned variables a later feature injects (FEAT-935 plans `RTK_TEE_DIR`) are set after the
   allowlist check and are not agent input.
 
+### Overview — rev 0.5 (every command, launchers, assignments, `cd`, `sed`/`awk`, command lists)
+
+Decisions taken with the user on 2026-12-02 (`/sdd-fix issue:289c322ea84c`): fold the whole group into
+FEAT-939; fix interpreters in the sanitizer (no OS containment); deny directory changes rather than
+track them; deny the risky `sed`/`awk` program parts with checks that work on GNU and BSD tools.
+
+1. **Every simple command passes Layers 3 and 4** (Module 4). `_shell_words` records the simple command
+   each word belongs to: a control operator (`;`, `&`, `|`, `&&`, `||`, `(`, `)`) or an unquoted newline
+   starts the next one; redirections do not. A new Layer 4b runs the access list and the command rule on
+   each command, after leading reserved words (`!`, `{`, `if`, `then`, `do`, …) and `NAME=value`
+   assignments. A command name that holds an expansion or an unquoted `* ? [ {` is denied. For command
+   splitting, the body of an unquoted plain here-document is skipped like a quoted one; a body this
+   reading cannot delimit (a `((` or a comment on the `<<` line, a delimiter that is not plain) denies
+   the line. Layer 5 is unchanged. Applies at every level, with or without a `sandbox_dir`.
+2. **Assignments** (Module 5, `sandbox_dir` only). A leading `NAME=value`, an `env NAME=value` operand
+   and a `NAME=value` argument of `export`/`readonly`/`declare`/`typeset`/`local` are allowed only when
+   the sanitizer's `env_assignment_allowed(key, value)` hook says so. `SecureShellMixin` sets the hook to
+   its `allowed_env_keys` / `allowed_env_prefixes` / `env_value_allowed`; a bare `CommandSanitizer`
+   denies every assignment. A value that holds an expansion is denied.
+3. **Launchers and interpreters** (Module 6). `env`, `timeout`, `nice`, `nohup`, `stdbuf`, `time`,
+   `setsid`, `ionice`, `flock`, `command` and `builtin` are parsed with a fixed option table and the
+   command they launch is checked like any other (recursively, at every level). An unknown option, a
+   launched command given as a string (`env -S`, `flock -c`) or nesting deeper than 8 is denied.
+   Under a `sandbox_dir`: `SecurityPolicy.moderate()` leaves `python`, `python3`, `pip`, `node` and
+   `npm` out of its defaults unless the caller lists them in `allowed_commands`; a command name that
+   names a file inside the sandbox (`./x`, `sub/x`, an absolute path below the sandbox) is denied;
+   `RunCommand` runs `/bin/sh -c` (not `-lc`) and every action runs with `HOME=/nonexistent`.
+4. **Directory changes** (Module 7, `sandbox_dir` only). `cd`, `pushd` and `popd` are denied in a line
+   with more than one simple command; `env -C`/`--chdir`, `git -C` (before the subcommand),
+   `make -C`/`--directory` and `tar -C`/`--directory` are denied.
+5. **`sed` / `awk` program text** (Module 8, `sandbox_dir` only). The `sed` script (`-e`, `--expression`
+   or the first operand) is parsed; the commands `e r R w W`, the `s///e` and `s///w` flags, an
+   unrecognised command and `-f`/`--file` are denied. The script is read twice, as GNU and as BSD
+   `sed` split an `s` command around `[…]`, and a problem in either reading denies. In an `awk`
+   program, output redirection and pipes in `print`/`printf`, `|&`, `@include`/`@load` and the
+   `-f`/`-E`/`-i`/`-l`/`-e` options are denied (the default rule already denies `system()` and
+   `getline`).
+6. **Command lists** (Module 9, `sandbox_dir` only). `ShellTool._run_commands` still builds and checks
+   every action before any runs, then checks each one again just before it runs, against the
+   filesystem an earlier command may have changed; a parallel list runs sequentially under a sandbox.
+
 ### Integration Points
 
 | Existing Component | Integration Type | Notes |
@@ -317,6 +358,7 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 | M1: `~` expansion in the sandbox check + regression tests | no | — | Single small security fix, implemented directly in the `/sdd-fix` SDD lane |
 | M2: ShellTool `work_dir` / `env` confinement + sanitizer `cwd` + regression tests | no | — | Security fix spanning core and tools; implemented directly in the `/sdd-fix` SDD lane |
 | M3: shell-word sandbox check (glued paths, globs, redirections) + regression tests | no | — | Security fix in one function; implemented directly in the `/sdd-fix` SDD lane |
+| M4–M9: rev 0.5 sanitizer and ShellTool fixes + regression tests | no | — | Security fixes on one shared code path; implemented directly in the `/sdd-fix` SDD lane |
 
 ### Module 1: `~` expansion in `_check_path_sandbox`
 
@@ -396,6 +438,81 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 
 ---
 
+### Module 4: every simple command passes Layers 3 and 4 (rev 0.5, TASK-5897)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: split the line into simple commands and run the access list and the command rule
+  on each; deny command names the sanitizer cannot read; deny lines whose here-documents it cannot
+  delimit. Resolves `issue:41a3a446883b`.
+- **Interface Skeleton**:
+  ```python
+  @dataclass(frozen=True)
+  class _ShellWord:  # + command: int = field(default=0, compare=False)
+  def _shell_words(command: str, skip_comments: bool = False, for_commands: bool = False) -> List[_ShellWord]: ...
+  def _simple_commands(command: str) -> List[List[_ShellWord]]: ...  # raises _UnclearCommandLine
+  def _split_command_words(words: List[_ShellWord]) -> Tuple[List[_ShellWord], List[_ShellWord]]: ...
+  def _check_simple_commands(self, command: str) -> Tuple[List[str], float]: ...  # Layer 4b
+  def _check_simple_command(self, words: List[_ShellWord]) -> Tuple[List[str], float]: ...
+  ```
+
+### Module 5: assignments in the command string (rev 0.5, TASK-5898)
+
+- **Path**: `command_sanitizer.py`, `shell_tool/security.py`, `test_command_sanitizer_core.py`,
+  `test_secure_shell_mixin.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, deny `NAME=value` assignments (leading, `env` operands,
+  `export`-style arguments) whose key or value the `env_assignment_allowed` hook refuses. Resolves
+  `issue:cb66794dbfa5`.
+- **Interface Skeleton**:
+  ```python
+  class CommandSanitizer:
+      def __init__(self, policy: SecurityPolicy, env_assignment_allowed: Optional[Callable[[str, str], bool]] = None): ...
+  class SecureShellMixin:
+      def env_assignment_allowed(self, key: str, value: str) -> bool: ...  # allowlist + env_value_allowed
+  ```
+
+### Module 6: launchers and interpreters (rev 0.5, TASK-5899)
+
+- **Path**: `command_sanitizer.py`, `shell_tool/actions.py`, `shell_tool/models.py`, `shell_tool/tool.py`
+  (docstring), `test_command_sanitizer_core.py`, `test_shell_tool_confinement.py` (MODIFY)
+- **Responsibility**: check the command a launcher runs; drop interpreters from the sandboxed MODERATE
+  defaults; deny programs inside the sandbox; non-login shell and `HOME=/nonexistent` under a sandbox;
+  document that `sandbox_dir` is an argument check. Resolves `issue:d0afd898c480`.
+- **Interface Skeleton**:
+  ```python
+  @dataclass(frozen=True)
+  class _Launcher: ...  # flags, value_options, operands, code_options, chdir_options, lookup_options, assignments
+  _LAUNCHERS: Dict[str, _Launcher]
+  _SANDBOX_INTERPRETERS: FrozenSet[str]  # python, python3, pip, node, npm
+  def _launched_command(name: str, launcher: _Launcher, args: List[_ShellWord]) -> _LaunchedCommand: ...
+  SANDBOX_HOME = "/nonexistent"  # parrot_tools.shell_tool.models
+  ```
+
+### Module 7: directory changes (rev 0.5, TASK-5900)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, deny `cd`/`pushd`/`popd` when the line holds another
+  command, and the `-C`/`--chdir`/`--directory` forms of `env`, `git`, `make` and `tar`. Resolves
+  `issue:289c322ea84c`.
+
+### Module 8: `sed` / `awk` program text (rev 0.5, TASK-5901)
+
+- **Path**: `command_sanitizer.py`, `test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, parse `sed` scripts and `awk` programs and deny the parts
+  that run commands or open files. Resolves `issue:41eebc05bb80`.
+- **Interface Skeleton**:
+  ```python
+  def _sed_script_problem(script: str, brackets: bool) -> Optional[str]: ...
+  def _awk_program_problem(program: str) -> Optional[str]: ...
+  ```
+
+### Module 9: command lists checked just before each command runs (rev 0.5, TASK-5902)
+
+- **Path**: `shell_tool/tool.py`, `test_shell_tool_confinement.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, re-check each command of a command list right before it
+  runs and run a parallel list sequentially. Resolves `issue:679a24dbdb4f`.
+
+---
+
 ## 4. Test Specification
 
 ### Unit Tests
@@ -455,6 +572,15 @@ contract), parametrized over MODERATE and PERMISSIVE with the sandbox at `<tmp h
 | `TestSandboxLineContinuation` | `cat f \<newline>#it's`, `echo \<newline>#it's` and `cat <<\<newline>-'E'` (body ending at `\tE`) leave the next line's `/opt/y` checked → DENIED at MODERATE and PERMISSIVE; at PERMISSIVE `cat f; \<newline>#x "` and `(\<newline>(x<<"E"))` → DENIED; `cat $\<newline>HOME/x` → DENIED (shell expansion); `cat f \<newline>  g` → ALLOWED |
 | `TestNoSandboxUnchanged` | without `sandbox_dir` the same commands stay ALLOWED (PERMISSIVE) |
 
+### Rev 0.5 tests
+
+Each issue's repro becomes DENIED at MODERATE and PERMISSIVE (with a `sandbox_dir` where the module
+says so) in `test_command_sanitizer_core.py`; the ShellTool cases (non-login shell and `HOME`,
+command-list re-check) go in `test_shell_tool_confinement.py`. Every deny case must fail on
+`305dfe0c67`. ALLOWED controls: pipes, `2>/dev/null`, multi-line scripts, here-documents (quoted and
+unquoted), `timeout 5 ls`, `env` listing, `sed -n 's/a/b/p'`, `awk '{print $1}'`, `awk '$1 > 5'`,
+`git log -C`, `tar xf a.tar`, `cd sub` alone, and the interpreters when the caller lists them.
+
 ### Validation Contract
 
 tests:
@@ -503,6 +629,17 @@ Rev 0.3:
       the sandbox stay ALLOWED. Without `sandbox_dir` nothing changes.
 - [ ] All seven files of the Validation Contract pass.
 - [ ] `ruff check` clean on both changed files; `black --check` clean on `command_sanitizer.py`.
+
+Rev 0.5:
+
+- [ ] Every repro of `issue:41a3a446883b`, `issue:cb66794dbfa5`, `issue:d0afd898c480`,
+      `issue:289c322ea84c`, `issue:41eebc05bb80` and `issue:679a24dbdb4f` is DENIED (at the levels and
+      with the `sandbox_dir` setting each module names), and each deny case fails on `305dfe0c67`.
+- [ ] The ALLOWED controls listed in §4 "Rev 0.5 tests" stay ALLOWED.
+- [ ] Under a `sandbox_dir`, `RunCommand` runs `/bin/sh -c` and the subprocess sees `HOME=/nonexistent`;
+      without one it still runs `/bin/sh -lc` with the inherited `HOME`.
+- [ ] All seven files of the Validation Contract pass, and so do the other `shell_tool` test files.
+- [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py`.
 
 ---
 
@@ -626,6 +763,30 @@ import, and any `/dev/null` exemption in the sandbox check.
 
 ---
 
+### Rev 0.5 contract
+
+Verified against `305dfe0c67` (FEAT-939 tip after `/sdd-done`, 2026-12-02). Each task file carries
+its own anchors. The module imports `field` (`:33`), `Dict` (`:36`) and `re` (`:31`) already; rev 0.5
+adds `Callable` and `FrozenSet` to the `typing` import.
+
+| File | Symbol | Verified at |
+|---|---|---|
+| `command_sanitizer.py` | `class _ShellWord` | `:710` |
+| `command_sanitizer.py` | `def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:` | `:774` |
+| `command_sanitizer.py` | `class CommandSanitizer` / `def __init__(self, policy: SecurityPolicy) -> None:` | `:1137` / `:1166` |
+| `command_sanitizer.py` | `def _check_command_rule(` | `:1471` |
+| `command_sanitizer.py` | `def moderate(` | `:554` |
+| `shell_tool/security.py` | `def set_security_policy(self, policy: SecurityPolicy) -> None:` | `:141` |
+| `shell_tool/actions.py` | `argv = ["/bin/sh", "-lc", self.cmd]` | `:14` |
+| `shell_tool/models.py` | `env = os.environ.copy()` | `:226` |
+| `shell_tool/tool.py` | `async def _run_commands(` | `:142` |
+
+Does not exist before rev 0.5: `_simple_commands`, `_UnclearCommandLine`, `_Launcher`, `_LAUNCHERS`,
+`_SANDBOX_INTERPRETERS`, `env_assignment_allowed`, `SANDBOX_HOME`, `_sed_script_problem`,
+`_awk_program_problem`.
+
+---
+
 ## 7. Implementation Notes & Constraints
 
 - Work only inside the worktree from
@@ -723,10 +884,10 @@ Coverage:
 None. Rev 0.3 folds in `issue:0cbd4c82688f` (flag-attached / `key=` paths, bare `..`, PERMISSIVE
 `$HOME`), `issue:5ecad43d6fe7` (globs that expand to `..`), `issue:7f05aaf6b531` (redirection
 targets) and `issue:303def078376` (bare-name symlinks in the working directory). Still filed, not
-folded in: `issue:cb66794dbfa5` (env assignments in the command string), `issue:679a24dbdb4f` (a
-symlink created by an earlier step of a command list), `issue:d0afd898c480` (launchers and
-interpreters), `issue:41eebc05bb80` (`sed`/`awk` program text) and `issue:289c322ea84c` (directory
-changes inside the command). Each needs a policy decision rather than a word-level check.
+folded in at rev 0.3: `issue:cb66794dbfa5`, `issue:679a24dbdb4f`, `issue:d0afd898c480`,
+`issue:41eebc05bb80` and `issue:289c322ea84c`. Rev 0.5 folds them in with the policy decisions the user
+took on 2026-12-02 (see "Overview — rev 0.5"), plus `issue:41a3a446883b`. Still open, not folded in:
+`issue:16bd7cc9020d` (exec-capable options of allowed programs, `trap`/`alias`, other launchers).
 
 ---
 
@@ -751,3 +912,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 2 (TASK-5879) resolving `issue:3620bd888c1c`: ShellTool `work_dir` / `env` confinement and `CommandSanitizer.validate(cwd=...)`; PR #2230 still open |
 | 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips only unambiguous (quoted, plain) here-document bodies; also `issue:9a24af5f15a8` (NUL bytes); after review, reads a command holding `#` with comments both kept and dropped |
 | 0.4 | 2026-12-02 | Jesus Lara (with Claude) | Review follow-ups on TASK-5879: plan overrides checked before step one (`issue:1c09d2c4b5fc`), overridable `env_value_allowed` (`issue:4324c11dfd99`), sandbox root resolved once (`issue:155c9e1f2fc3`), `~` expanded in per-command/step `work_dir` (`issue:1b9d3ad98e71`), spec and tests brought up to date (`issue:cd2690ea3454`); lint and format pass on the changed files |
+| 0.5 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 4–9 (TASK-5897–5902) resolving `issue:41a3a446883b` (Layers 3/4 on every simple command), `issue:cb66794dbfa5` (assignments), `issue:d0afd898c480` (launchers and interpreters), `issue:289c322ea84c` (directory changes), `issue:41eebc05bb80` (`sed`/`awk`) and `issue:679a24dbdb4f` (command lists); files `issue:16bd7cc9020d` for what stays out |
