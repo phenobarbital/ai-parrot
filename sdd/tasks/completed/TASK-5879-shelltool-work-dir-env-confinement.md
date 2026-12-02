@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — `~` in CommandSanitizer, `work_dir` and `env` in ShellTool
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.2, Module 2)
 **Discovered-from**: `issue:3620bd888c1c`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5878
@@ -266,4 +266,61 @@ only learns the working directory, and ShellTool calls both at the single point 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:8e3d8be0 (Claude Opus 5.5, `/sdd-fix issue:3620bd888c1c`)
+**Date**: 2026-12-02
+**Notes**: Under a `sandbox_dir` policy ShellTool now confines every `work_dir` (tool level, per
+command, plan step, plan file step) with `SecureShellMixin.confine_work_dir` (the sandbox root by
+default, relative paths taken relative to the sandbox, `CommandSecurityError` outside it), refuses
+`env` keys outside `allowed_env_keys` / `allowed_env_prefixes` and allowlisted values that could name a
+path (`assert_env_safe`), and validates each command with `CommandSanitizer.validate(command, cwd=...)`
+so relative arguments resolve against the directory the command really runs in. Without a
+`sandbox_dir` nothing changes. Commits `fb7ae348fe` (fix + 81 tests) and `d7ddf07056` (review
+follow-ups + 30 tests). Evidence:
+- Validation Commands: 206 passed (confinement 111, shell_tool_security 25, secure_shell_mixin 25,
+  sandbox 15, command_sanitizer_tilde 30), worktree `PYTHONPATH`.
+- The first 81 tests on a baseline of the pre-task code (`2ab58668e8`): 76 failed, 5 passed (the 5 are
+  the controls: allowlisted keys reach the command, behaviour without a sandbox is unchanged). The 30
+  review tests on `fb7ae348fe`: 20 failed, 10 passed (the passes are the 8 `TZ` zone-name controls, 4
+  values x 2 levels, and the 2 `no-policy` variants of the `work_dir` test, which have no path check
+  to trip; its `moderate-no-sandbox` variants catch the regression).
+- Adversarial review (codex, neutral brief: requirement + acceptance criteria + question; the first
+  `codex exec review --commit` call never ran because that form refuses a prompt, re-run as
+  `codex exec --sandbox read-only`). Every finding reproduced by hand with scratch files:
+  - F1 REJECT for this task: `env PATH=/outside ls`, `PATH=... ls`, `env HOME=<sb> sh -lc` and
+    `env LD_PRELOAD=./x.so ls` in the command text are pre-existing (also on `origin/dev`); already
+    filed as `issue:cb66794dbfa5`, and the outside-path forms are the `key=/abs` case of
+    `issue:0cbd4c82688f` (TASK-5880).
+  - F2 CONFIRM: allowlisted `TZ=:/path` makes libc read that file (`TZ=:/usr/share/zoneinfo/Etc/GMT+7
+    date +%z` printed `-0700`). Fixed in `d7ddf07056` (`_env_value_names_path`).
+  - F3 CONFIRM for the `env` channel: PERMISSIVE `cat "$CI"` with `env={"CI": "<outside>/secret.txt"}`
+    printed the secret. Fixed by the same value rule; general `$VAR` expansion stays with
+    `issue:0cbd4c82688f`.
+  - F4 REJECT for this task: a bare filename that is an outward symlink is read at both levels; it
+    needs no `work_dir` (a symlink at the sandbox root does the same on `origin/dev`). Filed as
+    `issue:303def078376`.
+  - F5 REJECT for this task: PERMISSIVE `cd ..; cat ./x`; MODERATE denies chaining, `cd ..` is the bare
+    `..` of `issue:0cbd4c82688f`, `cd <symlinked dir>` is `issue:303def078376`.
+  - F6 REJECT for this task: `RunCommand` runs `/bin/sh -lc`, which sources the inherited
+    `$HOME/.profile`; pre-existing, in `actions.py`. Filed in `issue:d0afd898c480`.
+  - F7 CONFIRM, a regression of `fb7ae348fe`: without a sandbox, `execute(work_dir="a/../b")` failed
+    with `path traversal ../` because `ShellToolArgs` no longer resolves `work_dir`. Fixed in
+    `d7ddf07056`: `confine_work_dir` resolves the tool-level directory when there is no sandbox.
+  - F8 CONFIRM: `env` on file-only plans was never checked (no escape, file actions ignore it). Now
+    checked at `_execute` entry and for every plan step.
+- Found by hand while triaging, filed (all pre-existing on `origin/dev`): `issue:d0afd898c480`
+  (critical): allowed launchers and interpreters run code the sanitizer never inspects:
+  `env sh -c "cat <outside>"` and `python3 -c "print(open('<outside>').read())"` print the outside
+  secret at MODERATE and PERMISSIVE, `timeout 5 sh -c` at PERMISSIVE. `issue:679a24dbdb4f` (critical):
+  command-list mode validates every step before any step runs, so a symlink unpacked by an earlier
+  step (`tar xf`) escapes in a later step's `work_dir` or path argument; plan mode catches it.
+
+**Deviations from spec**: (1) `ShellToolArgs._abs_or_none` only expands `~` now (no `resolve()`), so
+under a sandbox a relative `work_dir` is relative to the sandbox; without one `confine_work_dir`
+resolves the tool-level directory as before (review F7). (2) Stricter than the spec after review F2/F3:
+allowlisted `env` values may not name a path (`TZ` below the zoneinfo directory only). (3) Stricter
+after review F8: `env` is refused for file steps too. (4) The lint criterion is met only for the lines
+this task adds: `ruff` still reports 3 findings in `tool.py` (PIE810, 2x B010) and 2 in `models.py`
+(PIE794, two identical duplicate field definitions), and `black --check` would reformat `security.py`,
+`tool.py` and `models.py`; all of these were already present at `2ab58668e8` and were left unchanged
+to keep the diff reviewable. TASK-5880 (`agent:sdd-fix:52487f4f`) builds on `fb7ae348fe` in
+`command_sanitizer.py` and depends on this task.
