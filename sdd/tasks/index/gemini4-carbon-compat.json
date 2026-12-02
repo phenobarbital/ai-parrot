@@ -206,7 +206,7 @@
       "feature_id": "FEAT-937",
       "feature": "gemini4-carbon-compat",
       "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -216,8 +216,9 @@
       "parallelism_notes": "TASK-5872 is the preceding writer of gemini4.py/test_gemini4_client.py; managed methods consume the established ask_stream lifecycle and IO models from TASK-5868.",
       "assigned_to": null,
       "started_at": "2026-12-02T16:31:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5873-gemini4-managed-agents.md"
+      "completed_at": "2026-12-02T18:17:49+00:00",
+      "file": "sdd/tasks/completed/TASK-5873-gemini4-managed-agents.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5874",
