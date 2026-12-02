@@ -351,7 +351,11 @@ class LedgerService:
 
             feature_id = data.get("feature_id")
             tasks = data.get("tasks")
-            if not isinstance(feature_id, str) or not _FEATURE_ID_RE.fullmatch(feature_id) or not isinstance(tasks, list):
+            if (
+                not isinstance(feature_id, str)
+                or not _FEATURE_ID_RE.fullmatch(feature_id)
+                or not isinstance(tasks, list)
+            ):
                 skipped += 1
                 continue
             for task in tasks:
@@ -362,7 +366,9 @@ class LedgerService:
                     owners.setdefault(task_id, set()).add(feature_id)
 
         if skipped:
-            logger.warning("Skipped %d malformed or unreadable task index file(s) while resolving feature ownership.", skipped)
+            logger.warning(
+                "Skipped %d malformed or unreadable task index file(s) while resolving feature ownership.", skipped
+            )
 
         ambiguous = sorted(task_id for task_id, feature_ids in owners.items() if len(feature_ids) > 1)
         if ambiguous:
@@ -410,7 +416,9 @@ class LedgerService:
 
         task_features = await asyncio.to_thread(self._task_feature_ids_sync, task_ids) if task_ids else {}
         visible_ids = {row["issue_id"] for row in visible_rows}
-        rows = [row for row in enrich_issue_listing(snapshot, task_features=task_features) if row["issue_id"] in visible_ids]
+        rows = [
+            row for row in enrich_issue_listing(snapshot, task_features=task_features) if row["issue_id"] in visible_ids
+        ]
         rows.sort(key=lambda row: (SEVERITY_ORDER.get(row["severity"], len(SEVERITY_ORDER)), row["issue_id"]))
         return rows
 
