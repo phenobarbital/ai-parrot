@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import mimetypes
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Union
 
@@ -77,6 +78,52 @@ class GeminiClient(GoogleGenAIClient):
         if isinstance(values, dict):
             return {key: item for key, item in values.items() if not key.startswith("_")}
         return {"value": str(value)}
+
+    @classmethod
+    def _plain_response_value(cls, value: Any) -> Any:
+        """Convert an SDK response object and its nested values to plain containers."""
+        if isinstance(value, dict):
+            return {key: cls._plain_response_value(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._plain_response_value(item) for item in value]
+        model_dump = getattr(value, "model_dump", None)
+        if callable(model_dump):
+            return cls._plain_response_value(model_dump(mode="json", exclude_none=True))
+        values = getattr(value, "__dict__", None)
+        if isinstance(values, dict):
+            return {key: cls._plain_response_value(item) for key, item in values.items() if not key.startswith("_")}
+        return value
+
+    @staticmethod
+    def _validate_environment_id(environment_id: str) -> str:
+        """Validate and return a non-empty remote environment identifier."""
+        if not isinstance(environment_id, str) or not environment_id.strip():
+            raise ValueError("environment_id must not be empty")
+        return environment_id
+
+    @staticmethod
+    def _validate_remote_path(remote_path: str) -> str:
+        """Validate a remote path before crossing the sandbox filesystem boundary."""
+        if not isinstance(remote_path, str) or not remote_path.strip():
+            raise ValueError("remote_path must not be empty")
+        normalized = remote_path.replace("\\", "/")
+        if "\x00" in normalized:
+            raise ValueError("remote_path must not contain a NUL byte")
+        if ".." in normalized.split("/"):
+            raise ValueError("remote_path must not contain parent-traversal components")
+        return remote_path
+
+    @classmethod
+    def _plain_file_list(cls, value: Any) -> List[Dict[str, Any]]:
+        """Normalize an SDK file-list response into a list of dictionaries."""
+        plain_value = cls._plain_response_value(value)
+        if isinstance(plain_value, dict):
+            plain_files = plain_value.get("files") or []
+        elif isinstance(plain_value, list):
+            plain_files = plain_value
+        else:
+            plain_files = []
+        return [item if isinstance(item, dict) else {"value": item} for item in plain_files]
 
     async def _reserve_interaction_budget(
         self,
@@ -1528,3 +1575,64 @@ class GeminiClient(GoogleGenAIClient):
                 producer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await producer
+
+    async def create_environment(self, config: EnvironmentConfig) -> Dict[str, Any]:
+        """Provision a remote sandbox environment via ``client.aio.environments.create``."""
+        if config.environment_id is not None:
+            self._validate_environment_id(config.environment_id)
+        client = await self.get_client()
+        environment = await client.aio.environments.create(**config.to_wire_dict())
+        plain_environment = self._plain_response_value(environment)
+        return plain_environment if isinstance(plain_environment, dict) else {"value": plain_environment}
+
+    async def upload_environment_file(
+        self,
+        environment_id: str,
+        remote_path: str,
+        file: Union[str, Path, bytes],
+        *,
+        mime_type: Optional[str] = None,
+        overwrite: bool = True,
+    ) -> Dict[str, Any]:
+        """Upload a file into a remote sandbox via ``client.aio.environments.files.upload``."""
+        self._validate_environment_id(environment_id)
+        self._validate_remote_path(remote_path)
+        upload_file: Union[bytes, Path]
+        if isinstance(file, bytes):
+            upload_file = file
+        else:
+            local_path = Path(file)
+            upload_file = await asyncio.to_thread(local_path.read_bytes)
+            if mime_type is None:
+                mime_type, _ = mimetypes.guess_type(local_path.name)
+
+        client = await self.get_client()
+        uploaded = await client.aio.environments.files.upload(
+            path=remote_path,
+            file=upload_file,
+            environment_id=environment_id,
+            mime_type=mime_type,
+            overwrite=overwrite,
+        )
+        plain_upload = self._plain_response_value(uploaded)
+        return plain_upload if isinstance(plain_upload, dict) else {"value": plain_upload}
+
+    async def download_environment_file(self, environment_id: str, remote_path: str) -> bytes:
+        """Download a file from a remote sandbox via ``client.aio.environments.files.download``."""
+        self._validate_environment_id(environment_id)
+        self._validate_remote_path(remote_path)
+        client = await self.get_client()
+        return await client.aio.environments.files.download(path=remote_path, environment_id=environment_id)
+
+    async def list_environment_files(self, environment_id: str) -> List[Dict[str, Any]]:
+        """List files in a remote sandbox via ``client.aio.environments.files.list``."""
+        self._validate_environment_id(environment_id)
+        client = await self.get_client()
+        files = await client.aio.environments.files.list(environment=environment_id, path="")
+        return self._plain_file_list(files)
+
+    async def delete_environment(self, environment_id: str) -> None:
+        """Delete a remote sandbox via ``client.aio.environments.delete``."""
+        self._validate_environment_id(environment_id)
+        client = await self.get_client()
+        await client.aio.environments.delete(environment_id)
