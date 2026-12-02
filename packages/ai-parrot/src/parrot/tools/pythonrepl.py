@@ -553,9 +553,12 @@ print("Use 'execution_results' dict to store intermediate results.")
         """Redact secret-like values before tool output reaches logs or LLMs.
 
         Redaction is opt-in per agent (``enable_redaction`` flag) — unflagged
-        agents get their REPL output verbatim.
+        agents get their REPL output verbatim. The flag is read from the
+        guards of the current call (FEAT-932): inside a ``ToolManager``
+        dispatch that is the dispatching manager's flag, not whatever this
+        shared instance was stamped with at registration.
         """
-        if not self.enable_redaction:
+        if not self._output_guards().enable_redaction:
             return output
         return redact_text(output)
 

@@ -252,3 +252,46 @@ async def test_guards_scope_is_reset_after_dispatch() -> None:
         pass
     assert failing_tool.seen == [ToolOutputGuards(True, manager._tool_output_pipeline)]
     assert current_tool_output_guards() is None
+
+
+@pytest.mark.asyncio
+async def test_python_repl_redacts_per_dispatching_manager(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The REPL's own redaction follows the dispatching manager, not the registration stamp.
+
+    A custom TOOL_OUTPUT pipeline without ``SecretsGuardrail`` replaces the
+    fallback scrubbing in ``execute()``, so the REPL's ``_redact_execution_output``
+    is the only redaction on this path.
+    """
+    import contextlib
+    import importlib
+
+    from parrot.tools.pythonrepl import PythonREPLTool
+
+    abstract_module = importlib.import_module("parrot.tools.abstract")
+    monkeypatch.setattr(abstract_module, "STATIC_DIR", tmp_path)
+    monkeypatch.setenv("STATIC_DIR", str(tmp_path))
+    tool = PythonREPLTool(report_dir=str(tmp_path))
+
+    class _FakeHandle:
+        async def execute(self, query: str, debug: bool = False) -> str:
+            return SECRET
+
+    @contextlib.asynccontextmanager
+    async def _fake_session():
+        yield _FakeHandle()
+
+    monkeypatch.setattr(tool, "_worker_session", _fake_session)
+
+    base = _tool_manager()
+    base.add_tool(tool)  # base does not redact: the instance keeps enable_redaction=False
+    redacting = base.clone()
+    redacting.enable_redaction = True
+    redacting._tool_output_pipeline = _pipeline("custom")
+
+    redacted = await redacting.execute_tool(tool.name, {"code": "x = 1"})
+    plain = await base.execute_tool(tool.name, {"code": "x = 1"})
+
+    assert SECRET_VALUE not in str(redacted)
+    assert str(redacted).endswith("|custom")
+    assert plain == SECRET
+    assert tool.enable_redaction is False
