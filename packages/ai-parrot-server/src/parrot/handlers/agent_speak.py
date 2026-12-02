@@ -12,7 +12,7 @@ import io
 import json
 import re
 import wave
-from typing import Any, AsyncIterator, List, Literal, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, AsyncIterator, List, Literal, Optional, Sequence, Tuple
 
 from aiohttp import web
 from navconfig.logging import logging
@@ -25,6 +25,9 @@ from parrot.bots.agent import _SPEECH_TO_TTS_BACKEND
 from parrot.outputs.formats.text import markdown_to_plain
 
 from .agent_voice import _LANGUAGE_TAG_RE, VoiceBackendUnavailable, VoiceOptionError, _json_error
+
+if TYPE_CHECKING:  # annotation only: the voice stack stays a lazy import at runtime
+    from parrot.voice.tts.models import TTSConfig
 
 MAX_SPEAK_CHARS: int = 5000
 MAX_SEGMENT_CHARS: int = 400
