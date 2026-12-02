@@ -51,9 +51,10 @@
       "feature_id": "FEAT-932",
       "feature": "tools-abstract-tech-debt",
       "spec": "sdd/specs/tools-abstract-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "effort": "M",
-      "assigned_to": "claude-code:sdd-fix"
+      "assigned_to": "claude-code:sdd-fix",
+      "started_at": "2026-12-02T00:55:14+00:00"
     }
   ]
 }
