@@ -19,13 +19,15 @@ Event name strings use dot-namespaced convention:
 - ``"hitl.tier.action_executed"`` — ``HitlTierActionExecutedEvent``
 - ``"hitl.tier.action_failed"``   — ``HitlTierActionFailedEvent``
 - ``"hitl.chain.exhausted"`` — ``HitlChainExhaustedEvent``
+- ``"hitl.tier.decided"`` — ``HitlTierEvent`` (``kind`` ``approved`` / ``rejected``)
+- ``"hitl.interaction.cancelled"`` — ``HitlTierEvent`` (``kind`` ``cancelled``)
 
 FEAT-194 — TASK-1280
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Awaitable, Callable, Dict, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -137,10 +139,48 @@ class HitlChainExhaustedEvent(BaseModel):
     timestamp: datetime = Field(default_factory=_utcnow)
 
 
+TierEventKind = Literal[
+    "entered", "approved", "rejected", "escalated", "timeout", "advanced",
+    "action_executed", "action_failed", "exhausted", "cancelled",
+]
+
+
+class HitlTierEvent(BaseModel):
+    """One tier transition, as delivered to a tier/policy ``on_event`` callback.
+
+    ``tier_level`` is the level the transition happened on (0 when no tier applies).
+    ``respondent`` and ``value`` are set for ``approved`` / ``rejected`` only.
+    ``cause`` carries the manager's cause string for ``entered`` / ``advanced`` /
+    ``escalated`` / ``timeout``; ``action_metadata`` is set for ``action_executed``
+    and carries ``{"reason": ...}`` for ``action_failed`` and ``cancelled``.
+    """
+
+    kind: TierEventKind
+    interaction_id: str
+    policy_id: Optional[str] = None
+    tier_level: int = 0
+    tier_name: Optional[str] = None
+    cause: Optional[str] = None
+    respondent: Optional[str] = None
+    value: Any = None
+    originator: Optional[str] = None
+    source_agent: Optional[str] = None
+    question: Optional[str] = None
+    action_metadata: Dict[str, Any] = Field(default_factory=dict)
+    timestamp: datetime = Field(default_factory=_utcnow)
+
+
+TierCallback = Callable[[HitlTierEvent], Awaitable[None]]
+"""Async callable attached to a tier or policy; receives one :class:`HitlTierEvent`."""
+
+
 __all__ = [
     "HitlTierEnteredEvent",
     "HitlTierAdvancedEvent",
     "HitlTierActionExecutedEvent",
     "HitlTierActionFailedEvent",
     "HitlChainExhaustedEvent",
+    "HitlTierEvent",
+    "TierCallback",
+    "TierEventKind",
 ]
