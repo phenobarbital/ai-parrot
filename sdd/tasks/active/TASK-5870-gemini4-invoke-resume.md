@@ -118,6 +118,10 @@ prospective contracts from the named prerequisite tasks; they are not existing b
 - `genai_errors.ContinuationInterruptedError(message, *, partial_interaction=None, continuation_token=None, interaction_id=None, continuation_ids=None)` preserves partial state.
 - Pass public wire dictionaries; never import private `_gaos` or the SDK's internal HTTP implementation.
 
+### Client contract (added at orchestration)
+
+- `GeminiClient` (gemini4.py, TASK-5869 + review fix d8e6834bbf): resolve function tools with `self._resolve_function_sources(tools)` gated by `use_tools if use_tools is not None else bool(tools) or self.enable_tools`; send every `function_result.result` through `self._wire_tool_result(...)`; the structured `response_format` is `self._build_response_format(...)` (SDK `TextResponseFormat` shape). `InvokeError` is already imported from `parrot.exceptions`. Validate new wire dictionaries against the SDK types in tests.
+
 ### Does NOT Exist
 
 - No persisted interaction is guaranteed when store=False; the legacy GoogleGenAIClient.resume chat-state format is not the GeminiClient format.

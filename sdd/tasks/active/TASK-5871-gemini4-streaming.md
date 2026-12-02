@@ -120,6 +120,10 @@ prospective contracts from the named prerequisite tasks; they are not existing b
 
 - `parse_sse_event` (gemini4_io.py, TASK-5868 + review fix 190a4744fb): a function call streams as a `step.start` entry `{call_id, name, arguments, index}` in `ParsedSSEEvent.function_calls`, followed by `step.delta` entries `{index, arguments_delta}`. Concatenate the fragments per `index` and JSON-decode them as that call's arguments (keep the initial `arguments` when no fragment arrives) before executing the tool.
 
+### Client contract (added at orchestration)
+
+- `GeminiClient` (gemini4.py, TASK-5869 + review fix d8e6834bbf): resolve function tools with `self._resolve_function_sources(tools)` gated by `use_tools if use_tools is not None else bool(tools) or self.enable_tools`; send every `function_result.result` through `self._wire_tool_result(...)`; the structured `response_format` is `self._build_response_format(...)` (SDK `TextResponseFormat` shape). `InvokeError` is already imported from `parrot.exceptions`. Validate new wire dictionaries against the SDK types in tests.
+
 ### Does NOT Exist
 
 - Legacy content.delta and interaction.complete events must not be used; GoogleGenAIClient.ask_stream is a reference for queue lifetime only, not the Interactions transport.
