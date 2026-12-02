@@ -11,6 +11,7 @@ from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.exceptions import InvokeError
 from parrot.memory.render import HistoryMessage
 from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolCall
+from parrot.models.responses import InvokeResult
 
 from . import gemini4_io
 from .client import GoogleGenAIClient
@@ -203,6 +204,76 @@ class GeminiClient(GoogleGenAIClient):
             raw_response=self._interaction_dict(interaction),
             metadata={"interaction_id": interaction_id, "status": status},
         )
+
+    @staticmethod
+    def _replay_input(interaction_input: Union[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        """Normalize an initial interaction input into stateless replay steps."""
+        if isinstance(interaction_input, list):
+            return list(interaction_input)
+        return [{"type": "user_input", "content": [{"type": "text", "text": interaction_input}]}]
+
+    def _interaction_steps_for_replay(self, interaction: Any) -> List[Dict[str, Any]]:
+        """Return provider output steps suitable for a later stateless request."""
+        steps = getattr(interaction, "steps", None)
+        if isinstance(interaction, dict):
+            steps = interaction.get("steps", steps)
+        return [self._interaction_dict(step) for step in steps or ()]
+
+    async def _execute_interaction_tool_calls(
+        self,
+        function_calls: Sequence[Dict[str, Any]],
+        *,
+        interaction_id: Optional[str],
+        tool_context: Optional[Dict[str, Any]] = None,
+    ) -> tuple[List[ToolCall], List[Dict[str, Any]]]:
+        """Execute native function calls and serialize their redacted results."""
+        tool_calls: List[ToolCall] = []
+        function_results: List[Dict[str, Any]] = []
+        for function_call in function_calls:
+            call_id = str(function_call.get("call_id", ""))
+            tool_name = str(function_call.get("name", ""))
+            parameters = function_call.get("arguments", {})
+            if isinstance(parameters, str):
+                parameters = json.loads(parameters)
+            if not isinstance(parameters, dict):
+                raise InvokeError(f"Gemini function call {tool_name!r} has non-object arguments")
+            tool_call = ToolCall(id=call_id, name=tool_name, arguments=parameters)
+            try:
+                result = await self._execute_tool(tool_name, parameters, tool_context=tool_context)
+            except HumanInteractionInterrupt as exc:
+                exc.state = {
+                    **(getattr(exc, "state", None) or {}),
+                    "interaction_id": interaction_id,
+                    "provider_interaction_id": interaction_id,
+                    "tool_call_id": call_id,
+                }
+                exc.tool_call_id = call_id
+                raise
+            except Exception as exc:
+                error = self._scrubber.scrub(str(exc), tool_name=tool_name)
+                tool_call.error = str(error)
+                function_results.append(
+                    {
+                        "type": "function_result",
+                        "call_id": call_id,
+                        "name": tool_name,
+                        "result": self._wire_tool_result(error),
+                        "is_error": True,
+                    }
+                )
+            else:
+                tool_call.result = self._scrubber.scrub(result, tool_name=tool_name)
+                function_results.append(
+                    {
+                        "type": "function_result",
+                        "call_id": call_id,
+                        "name": tool_name,
+                        "result": self._wire_tool_result(tool_call.result),
+                        "is_error": False,
+                    }
+                )
+            tool_calls.append(tool_call)
+        return tool_calls, function_results
 
     async def ask(
         self,
@@ -470,5 +541,224 @@ class GeminiClient(GoogleGenAIClient):
                     current_payload["environment"] = environment_value
                 tools_enabled = tools_enabled and not stop_requested
             raise InvokeError(f"Gemini tool loop exceeded {max_iterations} iterations")
+        finally:
+            self.reset_request_tools(request_tools_token)
+
+    async def invoke(
+        self,
+        prompt: str,
+        *,
+        output_type: Optional[type] = None,
+        structured_output: Optional[StructuredOutputConfig] = None,
+        model: Optional[Union[str, Gemini4Model]] = None,
+        system_prompt: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        media: Optional[Sequence[gemini4_io.MediaInput]] = None,
+        use_tools: bool = False,
+        tools: Optional[list] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        timeout: Optional[float] = None,
+    ) -> InvokeResult:
+        """Stateless Gemini 4 invocation via ``client.aio.interactions.create(store=False)``."""
+        del temperature
+        request_tools_token = self.bind_request_tools(tools if use_tools else None)
+        try:
+            requested_model = model.value if isinstance(model, Gemini4Model) else model
+            resolved_model = gemini4_io.validate_gemini4_model(
+                self._resolve_invoke_model(requested_model),
+                default=self._default_model,
+            )
+            resolved_max_tokens = self._resolve_invoke_max_tokens(max_tokens=max_tokens, model=resolved_model)
+            output_config = self._build_invoke_structured_config(output_type, structured_output)
+            effective_thinking_level = thinking_level if thinking_level is not None else self.thinking_level
+            if output_config is not None and effective_thinking_level is None:
+                effective_thinking_level = "low"
+            generation_config = gemini4_io.build_generation_config(
+                model=resolved_model,
+                thinking_level=effective_thinking_level,
+                thinking_summaries=self.thinking_summaries,
+                max_tokens=resolved_max_tokens,
+            )
+            response_format = self._build_response_format(output_config)
+            interaction_input = await self._build_interaction_input(
+                prompt,
+                history=None,
+                files=files,
+                media=media,
+            )
+            active_tools = self._build_tools(
+                self._resolve_function_sources(tools) if use_tools else (),
+                google_search=False,
+                code_execution=False,
+                url_context=False,
+                file_search_store_names=None,
+                mcp_servers=None,
+            )
+            base_payload: Dict[str, Any] = {
+                "model": resolved_model,
+                "input": interaction_input,
+                "store": False,
+                "automatic_continuation": self.automatic_continuation,
+                "background": False,
+            }
+            if active_tools:
+                base_payload["tools"] = active_tools
+            if generation_config is not None:
+                base_payload["generation_config"] = generation_config
+            if response_format is not None:
+                base_payload["response_format"] = response_format
+            if system_prompt is not None:
+                base_payload["system_instruction"] = system_prompt
+
+            client = await self.get_client(model=resolved_model)
+            usage = CompletionUsage()
+            replay_input = self._replay_input(interaction_input)
+            current_payload = dict(base_payload)
+            for tool_round in range(self._invoke_max_tool_rounds + 1):
+                await self._reserve_interaction_budget(current_payload, max_tokens=resolved_max_tokens)
+                interaction = await client.aio.interactions.create(timeout=timeout, **current_payload)
+                text, _, function_calls, _, round_usage = gemini4_io.extract_interaction_outputs(interaction)
+                usage += round_usage
+                usage.extra_usage["rounds"] = tool_round + 1
+                if not function_calls or not active_tools:
+                    scrubbed_text = self._scrubber.scrub(text)
+                    output: Any = scrubbed_text
+                    if output_config is not None:
+                        output = await self._parse_structured_output(
+                            scrubbed_text,
+                            output_config,
+                            finish_reason=getattr(interaction, "status", None),
+                            model=resolved_model,
+                        )
+                    return self._build_invoke_result(
+                        output=output,
+                        output_type=output_config.output_type if output_config is not None else None,
+                        model=resolved_model,
+                        usage=usage,
+                        raw_response=interaction,
+                    )
+                if tool_round >= self._invoke_max_tool_rounds:
+                    raise InvokeError(
+                        f"Gemini invoke tool loop exceeded {self._invoke_max_tool_rounds} iterations"
+                    )
+
+                interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
+                tool_calls, function_results = await self._execute_interaction_tool_calls(
+                    function_calls,
+                    interaction_id=interaction_id,
+                )
+                replay_input.extend(self._interaction_steps_for_replay(interaction))
+                replay_input.extend(function_results)
+                current_payload = dict(base_payload)
+                current_payload["input"] = replay_input
+                current_payload["tools"] = active_tools
+                usage.extra_usage["tool_calls"] = [tool_call.model_dump() for tool_call in tool_calls]
+            raise InvokeError(f"Gemini invoke tool loop exceeded {self._invoke_max_tool_rounds} iterations")
+        except (HumanInteractionInterrupt, InvokeError, ValueError):
+            raise
+        except Exception as exc:
+            raise self._handle_invoke_error(exc) from exc
+        finally:
+            self.reset_request_tools(request_tools_token)
+
+    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> AIMessage:
+        """Resume a HITL-suspended interaction via ``previous_interaction_id``."""
+        interaction_id = state.get("interaction_id") or state.get("provider_interaction_id")
+        tool_call_id = state.get("tool_call_id")
+        if not interaction_id:
+            raise ValueError("Missing interaction_id in Gemini resume state")
+        if not tool_call_id:
+            raise ValueError("Missing tool_call_id in Gemini resume state")
+
+        state_model = state.get("model")
+        resolved_model = gemini4_io.validate_gemini4_model(
+            state_model if state_model is not None else self.model,
+            default=self._default_model,
+        )
+        resolved_max_tokens = self._resolve_max_tokens(model=resolved_model)
+        generation_config = gemini4_io.build_generation_config(
+            model=resolved_model,
+            thinking_level=self.thinking_level,
+            thinking_summaries=self.thinking_summaries,
+            max_tokens=resolved_max_tokens,
+        )
+        request_tools_token = self.bind_request_tools(None)
+        try:
+            active_tools = self._build_tools(
+                self._resolve_function_sources(None) if self.enable_tools else (),
+                google_search=False,
+                code_execution=False,
+                url_context=False,
+                file_search_store_names=None,
+                mcp_servers=None,
+            )
+            current_payload: Dict[str, Any] = {
+                "model": resolved_model,
+                "input": [
+                    {
+                        "type": "function_result",
+                        "call_id": str(tool_call_id),
+                        "name": str(state.get("tool_name") or "handoff_to_human"),
+                        "result": self._wire_tool_result(self._scrubber.scrub(user_input)),
+                        "is_error": False,
+                    }
+                ],
+                "previous_interaction_id": str(interaction_id),
+                "store": True,
+                "automatic_continuation": self.automatic_continuation,
+                "background": False,
+            }
+            if active_tools:
+                current_payload["tools"] = active_tools
+            if generation_config is not None:
+                current_payload["generation_config"] = generation_config
+
+            client = await self.get_client(model=resolved_model)
+            usage = CompletionUsage()
+            all_tool_calls: List[ToolCall] = []
+            for tool_round in range(self._invoke_max_tool_rounds + 1):
+                await self._reserve_interaction_budget(current_payload, max_tokens=resolved_max_tokens)
+                interaction = await client.aio.interactions.create(**current_payload)
+                text, reasoning, function_calls, _, round_usage = gemini4_io.extract_interaction_outputs(interaction)
+                usage += round_usage
+                usage.extra_usage["rounds"] = tool_round + 1
+                if not function_calls or not active_tools:
+                    return self._message_from_interaction(
+                        prompt=user_input,
+                        model=resolved_model,
+                        interaction=interaction,
+                        text=text,
+                        reasoning=reasoning,
+                        usage=usage,
+                        tool_calls=all_tool_calls,
+                        output_config=None,
+                    )
+                if tool_round >= self._invoke_max_tool_rounds:
+                    raise InvokeError(
+                        f"Gemini resume tool loop exceeded {self._invoke_max_tool_rounds} iterations"
+                    )
+
+                next_interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
+                tool_calls, function_results = await self._execute_interaction_tool_calls(
+                    function_calls,
+                    interaction_id=next_interaction_id,
+                    tool_context={"session_id": session_id},
+                )
+                all_tool_calls.extend(tool_calls)
+                current_payload = {
+                    "model": resolved_model,
+                    "input": function_results,
+                    "previous_interaction_id": next_interaction_id,
+                    "store": True,
+                    "automatic_continuation": self.automatic_continuation,
+                    "background": False,
+                }
+                if active_tools:
+                    current_payload["tools"] = active_tools
+                if generation_config is not None:
+                    current_payload["generation_config"] = generation_config
+            raise InvokeError(f"Gemini resume tool loop exceeded {self._invoke_max_tool_rounds} iterations")
         finally:
             self.reset_request_tools(request_tools_token)

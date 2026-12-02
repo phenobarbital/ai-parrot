@@ -5,11 +5,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from google.genai import errors as genai_errors
-from google.genai.interactions import TextResponseFormat
+from google.genai.interactions import FunctionResultStep, TextResponseFormat
 from pydantic import BaseModel
 
 from parrot.clients.google.gemini4 import GeminiClient
 from parrot.exceptions import InvokeError
+from parrot.models import StructuredOutputConfig
+from parrot.models.responses import InvokeResult
 
 
 class Answer(BaseModel):
@@ -195,3 +197,128 @@ async def test_gemini_client_tool_loop_limit_raises_invoke_error() -> None:
 
     with pytest.raises(InvokeError, match="exceeded 1 iterations"):
         await client.ask("Loop", tools=[tool], max_iterations=1)
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_invoke_stateless_and_structured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replay stateless tool rounds and use native structured response settings."""
+    first = SimpleNamespace(
+        id="invoke-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-1", name="lookup", arguments={"city": "Madrid"})],
+        usage=SimpleNamespace(input_tokens=2, output_tokens=3),
+    )
+    second = SimpleNamespace(
+        id="invoke-2",
+        status="completed",
+        output_text='{"answer":{"value":"done"}}',
+        usage=SimpleNamespace(input_tokens=4, output_tokens=5),
+    )
+    create = AsyncMock(side_effect=[first, second])
+    client = _client_with_interactions(create)
+    tool = SimpleNamespace(name="lookup", description="Look up a city", input_schema={"type": "object"})
+    client._execute_tool = AsyncMock(return_value="secret result")
+    monkeypatch.setattr(
+        client._scrubber,
+        "scrub",
+        lambda value, tool_name=None: value.replace("secret", "[redacted]") if isinstance(value, str) else value,
+    )
+    budget = SimpleNamespace(max_output_tokens=64, reserve=AsyncMock())
+    client.generation_budget = budget
+
+    result = await client.invoke(
+        "Weather?",
+        output_type=Answer,
+        structured_output=StructuredOutputConfig(output_type=StructuredAnswer),
+        tools=[tool],
+        use_tools=True,
+    )
+
+    assert isinstance(result, InvokeResult)
+    assert result.output == StructuredAnswer(answer=Answer(value="done"))
+    assert result.output_type is StructuredAnswer
+    assert result.usage.total_tokens == 14
+    assert budget.reserve.await_count == 2
+    first_payload = create.await_args_list[0].kwargs
+    second_payload = create.await_args_list[1].kwargs
+    assert first_payload["store"] is False
+    assert first_payload["generation_config"]["thinking_level"] == "low"
+    TextResponseFormat.model_validate(first_payload["response_format"])
+    assert "previous_interaction_id" not in second_payload
+    assert second_payload["store"] is False
+    assert second_payload["input"][0]["type"] == "user_input"
+    assert {step["type"] for step in second_payload["input"]} == {
+        "user_input",
+        "function_call",
+        "function_result",
+    }
+    FunctionResultStep.model_validate(second_payload["input"][-1])
+    assert second_payload["input"][-1]["result"] == "[redacted] result"
+    assert client._request_tools_contextvar().get() is None
+
+    create.side_effect = [second, second]
+    await client.invoke("Explicit thinking", output_type=StructuredAnswer, thinking_level="high")
+    assert create.await_args.kwargs["generation_config"]["thinking_level"] == "high"
+
+    create.side_effect = [SimpleNamespace(id="plain", status="completed", output_text="plain", usage=SimpleNamespace())]
+    plain = await client.invoke("Plain")
+    assert plain.output == "plain"
+    assert plain.output_type is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_invoke_wraps_sdk_failures() -> None:
+    """Wrap ordinary stateless provider failures in the inherited invoke error."""
+    client = _client_with_interactions(AsyncMock(side_effect=RuntimeError("provider unavailable")))
+
+    with pytest.raises(InvokeError, match="provider unavailable"):
+        await client.invoke("Unavailable")
+    assert client._request_tools_contextvar().get() is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_resume_hitl(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate HITL state then continue through the stored provider interaction."""
+    create = AsyncMock()
+    client = _client_with_interactions(create)
+
+    with pytest.raises(ValueError, match="interaction_id"):
+        await client.resume("session-1", "Yes", {"tool_call_id": "human-call"})
+    with pytest.raises(ValueError, match="tool_call_id"):
+        await client.resume("session-1", "Yes", {"interaction_id": "stored-1"})
+    create.assert_not_awaited()
+
+    follow_up = SimpleNamespace(
+        id="resume-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-2", name="lookup", arguments={"city": "Madrid"})],
+        usage=SimpleNamespace(input_tokens=2, output_tokens=3),
+    )
+    completed = SimpleNamespace(
+        id="resume-2",
+        status="completed",
+        output_text="The weather is clear.",
+        usage=SimpleNamespace(input_tokens=4, output_tokens=5),
+    )
+    create.side_effect = [follow_up, completed]
+    registered = SimpleNamespace(name="lookup", description="Look up a city", input_schema={"type": "object"})
+    monkeypatch.setattr(client.tool_manager, "all_tools", lambda: [registered])
+    client.enable_tools = True
+    client._execute_tool = AsyncMock(return_value="clear")
+
+    message = await client.resume(
+        "session-1",
+        "Yes",
+        {"interaction_id": "stored-1", "tool_call_id": "human-call", "tool_name": "handoff_to_human"},
+    )
+
+    assert message.response == "The weather is clear."
+    first_payload = create.await_args_list[0].kwargs
+    second_payload = create.await_args_list[1].kwargs
+    assert first_payload["previous_interaction_id"] == "stored-1"
+    FunctionResultStep.model_validate(first_payload["input"][0])
+    assert first_payload["input"][0]["call_id"] == "human-call"
+    assert second_payload["previous_interaction_id"] == "resume-1"
+    FunctionResultStep.model_validate(second_payload["input"][0])
+    assert second_payload["input"][0]["call_id"] == "call-2"
+    assert client._request_tools_contextvar().get() is None
