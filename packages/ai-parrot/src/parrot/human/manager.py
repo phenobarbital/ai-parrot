@@ -348,11 +348,40 @@ class HumanInteractionManager:
             )
             return []
 
-    async def _persist_result(self, result: InteractionResult) -> None:
-        """Store the final result in Redis (24h TTL)."""
+    async def _persist_result(self, result: InteractionResult) -> bool:
+        """Atomically create a terminal result with a 24-hour retention period.
+
+        Returns:
+            ``True`` only when this caller created the result key. ``False``
+            means another terminal path already owns the outcome.
+        """
         redis = await self._get_redis()
         key = f"hitl:result:{result.interaction_id}"
-        await redis.setex(key, 86400, result.model_dump_json())
+        written = await redis.set(key, result.model_dump_json(), nx=True, ex=86400)
+        return bool(written)
+
+    async def _reconcile_local_waiter(self, interaction_id: str) -> Optional[InteractionResult]:
+        """Resolve a local waiter with the stored terminal winner.
+
+        This does not publish rehydration events or emit lifecycle events: a
+        different terminal writer already owns those effects.
+        """
+        stored = await self.get_result(interaction_id)
+        if stored is None:
+            self.logger.error(
+                "HITL %s: terminal claim lost but no stored result (storage inconsistency)",
+                interaction_id,
+            )
+            return None
+
+        timeout_task = self._timeout_tasks.pop(interaction_id, None)
+        if timeout_task is not None and not timeout_task.done() and timeout_task is not asyncio.current_task():
+            timeout_task.cancel()
+
+        future = self._pending_futures.pop(interaction_id, None)
+        if future is not None and not future.done():
+            future.set_result(stored)
+        return stored
 
     # ------------------------------------------------------------------
     # Ownership validation
@@ -426,23 +455,28 @@ class HumanInteractionManager:
             interaction.interaction_id,
             interaction.policy_id,
         )
-        # Emit hitl.chain.exhausted when no applicable starting tier is found
-        # (Issue 6).
-        await self._emit(
-            "hitl.chain.exhausted",
-            HitlChainExhaustedEvent(
-                interaction_id=interaction.interaction_id,
-                policy_id=interaction.policy_id or "",
-            ),
-            interaction=interaction,
-        )
         result = InteractionResult(
             interaction_id=interaction.interaction_id,
             status=InteractionStatus.TIMEOUT,
             timed_out=True,
         )
-        await self._persist_result(result)
-        return result
+        if await self._persist_result(result):
+            # Emit hitl.chain.exhausted when no applicable starting tier is found
+            # (Issue 6), but only after winning the terminal claim.
+            await self._emit(
+                "hitl.chain.exhausted",
+                HitlChainExhaustedEvent(
+                    interaction_id=interaction.interaction_id,
+                    policy_id=interaction.policy_id or "",
+                ),
+                interaction=interaction,
+            )
+            return result
+
+        stored = await self.get_result(interaction.interaction_id)
+        if stored is None:
+            raise RuntimeError("Terminal claim lost but no stored result exists for " f"{interaction.interaction_id}")
+        return stored
 
     async def request_human_input(
         self,
@@ -781,6 +815,10 @@ class HumanInteractionManager:
             )
             return
 
+        if await self.get_result(interaction.interaction_id) is not None:
+            await self._reconcile_local_waiter(interaction.interaction_id)
+            return
+
         # --- Escalate-sentinel interception (TASK-1279) ---
         # Check BEFORE type validation: the escalate sentinel may arrive as
         # FREE_TEXT even when the interaction is APPROVAL (Teams sends the
@@ -861,7 +899,9 @@ class HumanInteractionManager:
             consolidated_value=consolidated,
         )
 
-        await self._persist_result(result)
+        if not await self._persist_result(result):
+            await self._reconcile_local_waiter(interaction.interaction_id)
+            return
 
         # Cancel timeout task in both modes — suspend/resume also schedules one.
         timeout_task = self._timeout_tasks.pop(interaction.interaction_id, None)
@@ -903,38 +943,54 @@ class HumanInteractionManager:
             expired, or unknown id).
         """
         interaction = await self._load_interaction(interaction_id)
+        if await self.get_result(interaction_id) is not None:
+            await self._reconcile_local_waiter(interaction_id)
+            return False
+        if interaction is None and interaction_id not in self._pending_futures:
+            return False
+
         result = InteractionResult(
             interaction_id=interaction_id,
             status=InteractionStatus.CANCELLED,
         )
+        if not await self._persist_result(result):
+            await self._reconcile_local_waiter(interaction_id)
+            return False
 
-        # Cancel the timeout task first so it can't race us.
         timeout_task = self._timeout_tasks.pop(interaction_id, None)
         if timeout_task and not timeout_task.done():
             timeout_task.cancel()
 
-        # Hot-wait path: resolve the future so ask_human returns.
         future = self._pending_futures.pop(interaction_id, None)
         if future is not None and not future.done():
             future.set_result(result)
-            await self._persist_result(result)
-            self.logger.info(
-                "Interaction %s cancelled (reason=%s)", interaction_id, reason
-            )
-            return True
-
-        # Suspend/resume path: persist result + publish event.
-        if interaction is not None:
-            await self._persist_result(result)
+            self.logger.info("Interaction %s cancelled (reason=%s)", interaction_id, reason)
+        elif interaction is not None:
             await self._trigger_rehydration(interaction, result)
             self.logger.info(
                 "Interaction %s cancelled (suspend/resume, reason=%s)",
                 interaction_id,
                 reason,
             )
-            return True
 
-        return False
+        event = HitlTierEvent(
+            kind="cancelled",
+            interaction_id=interaction_id,
+            policy_id=interaction.policy_id if interaction is not None else None,
+            tier_level=interaction.current_tier_level if interaction is not None else 0,
+            tier_name=(
+                self._tier_name(interaction, interaction.current_tier_level) if interaction is not None else None
+            ),
+            originator=interaction.originator if interaction is not None else None,
+            source_agent=interaction.source_agent if interaction is not None else None,
+            question=interaction.question if interaction is not None else None,
+            action_metadata={"reason": reason},
+        )
+        if interaction is None:
+            await self._emit("hitl.interaction.cancelled", event)
+        else:
+            await self._emit("hitl.interaction.cancelled", event, interaction=interaction)
+        return True
 
     # ------------------------------------------------------------------
     # Consensus
