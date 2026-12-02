@@ -372,7 +372,10 @@ async def test_three_tier_chain_end_to_end(hitl_manager, notify_log) -> None:
     ]
     assert len(notify_log) == 1
     assert hitl_manager.channels["fake"].notifications == [
-        ("requester@example.test", "Tu solicitud fue escalada a tier two. Por favor espera un momento mientras la revisan."),
+        (
+            "requester@example.test",
+            "Tu solicitud fue escalada a tier two. Por favor espera un momento mientras la revisan.",
+        ),
         (
             "requester@example.test",
             "Hemos notificado a los responsables (tier three). Te avisaremos en cuanto haya una decisión.",
@@ -431,6 +434,9 @@ async def test_manual_escalation_then_approval(hitl_manager) -> None:
         ("approved", 2),
     ]
     assert hitl_manager.channels["fake"].notifications == [
-        ("requester@example.test", "Tu solicitud fue escalada a tier two. Por favor espera un momento mientras la revisan."),
+        (
+            "requester@example.test",
+            "Tu solicitud fue escalada a tier two. Por favor espera un momento mientras la revisan.",
+        ),
         ("requester@example.test", "tier two approved"),
     ]
