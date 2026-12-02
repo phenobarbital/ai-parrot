@@ -2150,6 +2150,15 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             component_hint = get_component_hint(ctx) or a2ui_component
             # After output-mode routing: its internal LLM call must not take the /trigger skill.
             _skill_question, _routed_skill_context = await self._skill_turn_for(question)
+            _direct_skill_reply = self._consume_direct_skill_response()
+            if _direct_skill_reply is not None:
+                return self._build_direct_skill_response(
+                    question=question,
+                    content=_direct_skill_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
 
             # Apply agent-level default (e.g. output_mode=TEXT in constructor)
             # when neither the caller nor the router resolved a specific mode.
@@ -2277,6 +2286,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                             "- Do not attach tables directly to the previous paragraph.\n"
                         ),
                     )
+
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
             # print(' :::: System Prompt:\n')
             # print(system_prompt)

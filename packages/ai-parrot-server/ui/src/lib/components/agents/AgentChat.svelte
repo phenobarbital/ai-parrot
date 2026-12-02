@@ -201,6 +201,23 @@
   let pendingQuestions = $state<
     Map<string, { query: string; controller: AbortController }>
   >(new Map());
+
+  const SKILL_TRIGGER_RE = /^\s*(\/[a-zA-Z0-9_-]+)(?:\s|$)/;
+  const INSTANT_SKILL_COMMANDS = new Set(["/skills", "/help"]);
+
+  function extractSkillTrigger(text: string): string | null {
+    const match = SKILL_TRIGGER_RE.exec(text);
+    if (!match) return null;
+    return INSTANT_SKILL_COMMANDS.has(match[1].toLowerCase()) ? null : match[1];
+  }
+
+  let activeSkillTrigger = $derived.by(() => {
+    for (const entry of pendingQuestions.values()) {
+      const trigger = extractSkillTrigger(entry.query);
+      if (trigger) return trigger;
+    }
+    return null;
+  });
   let chatContainer = $state<HTMLElement>();
   let messagesContent = $state<HTMLElement>(); // Inner scrollable content (for scroll anchoring)
   let drawerOpen = $state(false); // Mobile drawer
@@ -873,6 +890,14 @@
 
     await tick();
     scrollToBottom();
+
+    const skillTrigger = extractSkillTrigger(query);
+    if (skillTrigger) {
+      toastStore.info(
+        `Running skill ${skillTrigger} — this can be a long-running job and may take several minutes.`,
+        8000,
+      );
+    }
 
     try {
       let assistantMsg: AgentMessage;
@@ -2628,6 +2653,19 @@
               ? "w-full"
               : "max-w-3xl mx-auto"}
           >
+            {#if activeSkillTrigger}
+              <div
+                data-testid="skill-long-running-notice"
+                role="status"
+                aria-live="polite"
+                class="mb-2 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+              >
+                <Icon icon="mdi:clock-outline" class="size-4 shrink-0" />
+                <span>
+                  Running skill <code class="font-mono font-semibold">{activeSkillTrigger}</code> — skills can be long-running jobs and may take several minutes.
+                </span>
+              </div>
+            {/if}
             <ChatInput
               bind:text={inputText}
               onSend={handleSend}
