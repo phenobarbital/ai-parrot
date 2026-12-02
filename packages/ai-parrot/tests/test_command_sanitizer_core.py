@@ -1062,8 +1062,10 @@ class TestSandboxSedAwk:
         result = _policy("permissive", tmp_path).validate(command)
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
 
-    @pytest.mark.parametrize("command", ["sed 'e id' f", "sed '1r x' f", "awk '{print > \"o\"}' f"])
+    @pytest.mark.parametrize("command", ["sed '1r x' f", "awk '{print > \"o\"}' f"])
     def test_no_sandbox_unchanged(self, command):
+        # The file checks stay sandbox-only; rev 0.6 runs the command checks
+        # (sed "e", awk "system") at every level (TestSedEveryLevel, TestAwkEveryLevel).
         assert _policy("permissive").validate(command).verdict is CommandVerdict.ALLOWED
 
 
@@ -1209,3 +1211,64 @@ class TestRestrictiveDefaultRules:
 
     def test_explicit_rules_kept(self):
         assert SecurityPolicy.restrictive(allowed_commands={"find"}, command_rules={}).command_rules == {}
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.6 (TASK-5905): sed at every level
+# ---------------------------------------------------------------------------
+
+
+class TestSedEveryLevel:
+    """The sed reader's command checks run without a sandbox_dir too (issue:ecec1c099eb7)."""
+
+    @pytest.mark.parametrize("level", ["restrictive", "moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command, reason",
+        [
+            ("sed 's/x/id/e' f", "flag 'e' of 's' runs a command"),
+            ("sed '1e id' f", "command 'e' runs a command"),
+            ("sed 'e' f", "command 'e' runs a command"),
+            ("sed -n -e p -e '1e id' f", "command 'e' runs a command"),
+            ("sed -f script.sed f", "reads a script the sanitizer cannot check"),
+            ("sed --expr='e id' f", "is not understood"),
+            ("sed -i.bak 's/a/b/' f", "disagree on which word is the script"),
+            ("gsed '1e id' f", "command 'e' runs a command"),
+            ("env sed '1e id' f", "command 'e' runs a command"),
+        ],
+    )
+    def test_denied_without_sandbox(self, level, command, reason):
+        result = _any_level(level, allowed={"sed", "gsed", "env"}).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+        assert any(reason in r for r in result.reasons), result.reasons
+
+    @pytest.mark.parametrize("level", ["restrictive", "moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -n 's/a/b/p' f",
+            "sed '1r x' f",
+            "sed '1R x' f",
+            "sed -n '/re/w out' f",
+            "sed 's/a/b/w out' f",
+            "sed 's/a/b/gw out' f",
+            "sed -e '1w out' -e 's/a/b/' f",
+        ],
+    )
+    def test_file_commands_allowed_without_sandbox(self, level, command):
+        result = _any_level(level, allowed={"sed"}).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["sed '1r x\ne id' f", "sed 's/a/b/w out\n1e id' f"])
+    def test_command_after_file_name_line_denied(self, command):
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+        assert any("command 'e' runs a command" in r for r in result.reasons), result.reasons
+
+    def test_file_name_runs_to_end_of_line(self):
+        # GNU sed reads the file name "x;e id"; MODERATE's raw-string ";" check refuses it anyway.
+        result = _policy("permissive").validate("sed '1r x;e id' f")
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_reason_without_sandbox_has_no_sandbox_wording(self):
+        result = _policy("permissive").validate("sed --bogus 's/a/b/' f")
+        assert any(r == "sed option '--bogus' is not understood" for r in result.reasons), result.reasons

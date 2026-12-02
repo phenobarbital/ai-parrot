@@ -1184,19 +1184,22 @@ def _sed_text_end(script: str, index: int) -> int:
     return len(script)
 
 
-def _sed_script_problem(script: str, brackets: str) -> Optional[str]:
-    """Tell why a sed script may not run under a ``sandbox_dir``.
+def _sed_script_problem(script: str, brackets: str, files: bool = True) -> Optional[str]:
+    """Tell why a sed script may not run.
 
     The script is split into commands (addresses, ``!``, the command letter and
-    its arguments). ``e``, ``r``, ``R``, ``w``, ``W``, the ``e`` and ``w`` flags
-    of ``s``, a command the reader does not know, and any unterminated command
-    are refused. Text of ``a``/``i``/``c`` runs to the end of the line, labels
-    to ``;`` or the end of the line.
+    its arguments). ``e`` and the ``e`` flag of ``s`` (they run a command), a
+    command the reader does not know, and any unterminated command are refused
+    at every level. ``r``, ``R``, ``w``, ``W`` and the ``w`` flag of ``s`` are
+    refused with ``files``; without it their file name, which runs to the end of
+    the line as in GNU sed, is skipped. Text of ``a``/``i``/``c`` runs to the end
+    of the line, labels to ``;`` or the end of the line.
 
     Args:
         script: The sed script (``-e`` scripts joined by newlines, as sed does).
         brackets: How regex addresses and ``s`` patterns treat ``[``
             (a ``_BRACKET_READINGS`` value).
+        files: Also refuse what reads or writes a file (under a ``sandbox_dir``).
 
     Returns:
         The reason string, or ``None``.
@@ -1243,7 +1246,11 @@ def _sed_script_problem(script: str, brackets: str) -> Optional[str]:
         if command == "e":
             return "sed command 'e' runs a command"
         if command in _SED_FILE_COMMANDS:
-            return f"sed command '{command}' reads or writes a file the sandbox check cannot see"
+            if files:
+                return f"sed command '{command}' reads or writes a file the sandbox check cannot see"
+            newline = script.find("\n", index)
+            index = end if newline < 0 else newline + 1
+            continue
         if command in _SED_TEXT_COMMANDS:
             index = _sed_text_end(script, index)
             continue
@@ -1270,7 +1277,11 @@ def _sed_script_problem(script: str, brackets: str) -> Optional[str]:
                 if index < end and script[index] == "e":
                     return "sed flag 'e' of 's' runs a command"
                 if index < end and script[index] == "w":
-                    return "sed flag 'w' of 's' writes a file the sandbox check cannot see"
+                    if files:
+                        return "sed flag 'w' of 's' writes a file the sandbox check cannot see"
+                    newline = script.find("\n", index)
+                    index = end if newline < 0 else newline + 1
+                    continue
         elif command not in _SED_SIMPLE_COMMANDS:
             return f"sed command '{command}' is not recognised"
         index = _skip_blanks(script, index)
@@ -1278,8 +1289,8 @@ def _sed_script_problem(script: str, brackets: str) -> Optional[str]:
             return f"sed command '{command}' is followed by unexpected text"
 
 
-def _sed_problem(args: List["_ShellWord"]) -> Optional[str]:
-    """Tell why a ``sed`` invocation may not run under a ``sandbox_dir``.
+def _sed_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
+    """Tell why a ``sed`` invocation may not run.
 
     The script comes from every ``-e``/``--expression`` (joined by newlines,
     as sed does), else from the first operand. GNU sed reads options after an
@@ -1287,13 +1298,17 @@ def _sed_problem(args: List["_ShellWord"]) -> Optional[str]:
     read as a script. ``-f``/``--file`` is refused (the script is in a file),
     and so are ``-i``, ``-I`` and ``-l``, which GNU and BSD sed read
     differently, so the script word is unknown. Unknown options are refused.
+    These option checks apply at every level; ``files`` is passed on to
+    ``_sed_script_problem``.
 
     Args:
         args: The words after ``sed``.
+        files: Also refuse what reads or writes a file (under a ``sandbox_dir``).
 
     Returns:
         The reason string, or ``None``.
     """
+    where = " under a sandbox_dir" if files else ""
     scripts: List[Tuple[str, "_ShellWord"]] = []
     first_operand: Optional["_ShellWord"] = None
     operand_first = False
@@ -1327,7 +1342,7 @@ def _sed_problem(args: List["_ShellWord"]) -> Optional[str]:
             elif option == "--line-length":
                 index += 0 if glued else 1
             elif option not in _SED_LONG_FLAGS:
-                return f"sed option '{option}' is not understood under a sandbox_dir"
+                return f"sed option '{option}' is not understood{where}"
             index += 1
             continue
         for position in range(1, len(text)):
@@ -1347,7 +1362,7 @@ def _sed_problem(args: List["_ShellWord"]) -> Optional[str]:
             if letter in "iIl":
                 return f"sed -{letter}: GNU and BSD sed disagree on which word is the script"
             if letter not in _SED_SHORT_FLAGS:
-                return f"sed option '-{letter}' is not understood under a sandbox_dir"
+                return f"sed option '-{letter}' is not understood{where}"
         index += 1
     readings: List[Tuple[str, List["_ShellWord"]]] = []
     if scripts:
@@ -1359,7 +1374,7 @@ def _sed_problem(args: List["_ShellWord"]) -> Optional[str]:
             if word.expands or _has_active_pattern(word):
                 return f"sed script '{word.text}' holds an expansion or pattern the sanitizer cannot check"
         for brackets in _BRACKET_READINGS:
-            problem = _sed_script_problem(script, brackets)
+            problem = _sed_script_problem(script, brackets, files)
             if problem:
                 return problem
     return None
@@ -2564,18 +2579,19 @@ class CommandSanitizer:
                 reasons.append(f"'{name}' changes the directory the other commands of the line resolve paths in")
                 risk = max(risk, 0.8)
             problem = _chdir_option_problem(name, [word.text for word in command_words[1:]])
-            if name in _SED_NAMES:
-                problem = problem or _sed_problem(command_words[1:])
             if problem:
                 reasons.append(problem)
                 risk = max(risk, 0.8)
-        if name in _AWK_NAMES:
-            # What runs a command is refused at every level; what opens a file
-            # only under a sandbox_dir.
+        # sed and awk: what runs a command is refused at every level, what opens
+        # a file only under a sandbox_dir.
+        problem = None
+        if name in _SED_NAMES:
+            problem = _sed_problem(command_words[1:], files=sandboxed)
+        elif name in _AWK_NAMES:
             problem = _awk_problem(command_words[1:], files=sandboxed)
-            if problem:
-                reasons.append(problem)
-                risk = max(risk, 0.8)
+        if problem:
+            reasons.append(problem)
+            risk = max(risk, 0.8)
         launcher = _LAUNCHERS.get(name)
         if launcher is not None:
             launch_reasons, launch_risk = self._check_launched(name, launcher, command_words[1:], depth, base, total)
