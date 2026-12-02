@@ -108,4 +108,20 @@ class VertexAIModel(Enum):
     IMAGEN_4_ULTRA = "imagen-4.0-ultra-generate-001"
 
 
-__all__ = ["GoogleModel", "VertexAIModel"]
+class Gemini4Model(Enum):
+    """Active Gemini 4.x model catalogue (excludes deprecated gemini-4-argon)."""
+
+    GEMINI_4_NEON = "gemini-4-neon"
+    GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
+    GEMINI_4_CARBON = "gemini-4-carbon"
+
+
+class ManagedAgent(Enum):
+    """Google-hosted managed agent identifiers for the Interactions API."""
+
+    ANTIGRAVITY = "antigravity-preview-09-2026"
+    DEEP_RESEARCH = "deep-research-preview-04-2026"
+    DEEP_RESEARCH_MAX = "deep-research-max-preview-04-2026"
+
+
+__all__ = ["GoogleModel", "VertexAIModel", "Gemini4Model", "ManagedAgent"]
