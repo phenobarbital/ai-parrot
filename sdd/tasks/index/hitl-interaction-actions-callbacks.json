@@ -212,7 +212,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -222,8 +222,9 @@
       "parallelism_notes": "Modifies manager.py, test_tier_events.py, test_tier_callbacks.py and test_requester_confirmation.py after TASK-5927 (same files); event mapping from TASK-5924 is exercised through it.",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5928-hitl-manual-source-tier-advance.md"
+      "completed_at": "2026-12-02T23:59:09+00:00",
+      "file": "sdd/tasks/completed/TASK-5928-hitl-manual-source-tier-advance.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5929",
