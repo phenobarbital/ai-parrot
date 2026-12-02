@@ -1,4 +1,5 @@
 """FEAT-940 Module 2: tier/policy callbacks, factories and stable policy builder."""
+
 from __future__ import annotations
 
 import ast

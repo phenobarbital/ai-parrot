@@ -168,7 +168,7 @@ def _parse_days(days_str: str) -> List[int]:
         if start <= end:
             return list(range(start, end + 1))
         # Wrap-around (e.g., "fri-mon")
-        return list(range(start, 7)) + list(range(0, end + 1))
+        return list(range(start, 7)) + list(range(end + 1))
     else:
         result: List[int] = []
         for day in days_str.split(","):
@@ -285,9 +285,7 @@ def _ensure_async_callback(value: Any) -> Any:
     """Return ``value`` for an async callback or ``None``; raise otherwise."""
     if value is None or inspect.iscoroutinefunction(value):
         return value
-    raise ValueError(
-        "on_event must be an async callable (async def); sync callables are not supported"
-    )
+    raise ValueError("on_event must be an async callable (async def); sync callables are not supported")
 
 
 class EscalationTier(BaseModel):
@@ -459,10 +457,7 @@ class EscalationPolicy(BaseModel):
         policy_id = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
         if not policy_id:
             raise ValueError(f"Cannot derive a policy_id from name {name!r}")
-        renumbered = [
-            tier.model_copy(update={"level": index})
-            for index, tier in enumerate(tiers, start=1)
-        ]
+        renumbered = [tier.model_copy(update={"level": index}) for index, tier in enumerate(tiers, start=1)]
         return cls(
             policy_id=policy_id,
             name=name,
