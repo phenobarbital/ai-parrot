@@ -60,7 +60,7 @@ async def test_handler_builtin_default(monkeypatch):
     _env(monkeypatch, {})
     agent = await _create(_handler())
     assert agent.kwargs["llm"] == "google"
-    assert agent.kwargs["model"] == "gemini-4-argon"
+    assert agent.kwargs["model"] == "gemini-4-hydrogen"
     assert "llm_kwargs" not in agent.kwargs
 
 

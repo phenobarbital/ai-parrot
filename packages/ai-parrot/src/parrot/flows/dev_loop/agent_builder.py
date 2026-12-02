@@ -280,7 +280,7 @@ def build_dispatcher(
 
     if spec.agent == "google-compat":
         dispatcher = GoogleCompatCodeDispatcher(**common)
-        compat_model = spec.model or config_getter("DEV_LOOP_GOOGLE_COMPAT_MODEL", "gemini-3.5-flash")
+        compat_model = spec.model or config_getter("DEV_LOOP_GOOGLE_COMPAT_MODEL", "gemini-3.6-flash")
         profile = GoogleCompatCodeDispatchProfile(
             model=compat_model,
             llm=f"google-compat:{compat_model}",

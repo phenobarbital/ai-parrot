@@ -37,7 +37,7 @@ async def test_video_generation_default_routes_omni(client, tmp_path):
     generate_many.assert_awaited_once()
     veo.assert_not_awaited()
     assert message.files == [clips[0].local_path]
-    assert message.model == "gemini-omni-1.1-flash"
+    assert message.model == "gemini-omni-1.2-flash"
 
 
 async def test_video_generation_rejects_before_paid_call(client, tmp_path):

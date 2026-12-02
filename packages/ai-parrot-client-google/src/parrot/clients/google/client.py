@@ -131,9 +131,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     models: type[Enum] = GoogleModel
 
     _default_model: str = GoogleModel.GEMINI_FLASH_LATEST.value
-    _fallback_model: str = "gemini-3.1-flash-lite"
+    _fallback_model: str = "gemini-3.5-flash-lite"
     _model_garden: bool = False
-    _lightweight_model: str = "gemini-3.1-flash-lite"
+    _lightweight_model: str = "gemini-3.5-flash-lite"
     # Gemini bills reasoning tokens against max_output_tokens, and the Gemini 3.x
     # Pro family is thinking-only (see _requires_thinking) so reasoning cannot be
     # switched off. Reasoning routinely consumes several thousand tokens before
@@ -273,13 +273,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     def _allowed_thinking_levels(model: Any) -> tuple[str, ...]:
         """Return the supported ``ThinkingLevel`` names for a Gemini 4.x model.
 
-        Verified live against ``google-genai==3.6.1`` (2026-11-30):
-        - ``gemini-4-neon`` accepts ``LOW``, ``MEDIUM``, ``HIGH``, ``XHIGH``.
-        - ``gemini-4-argon`` (and other 4.x models) accept ``LOW``, ``MEDIUM``, ``HIGH``.
+        Verified live against ``google-genai==3.6.1`` and Gemini 4 release notes:
+        - ``gemini-4-neon`` and ``gemini-4-hydrogen`` accept ``LOW``, ``MEDIUM``, ``HIGH``, ``XHIGH``.
+        - ``gemini-4-argon`` and ``gemini-4-carbon`` accept ``LOW``, ``MEDIUM``, ``HIGH``.
         - ``MINIMAL`` returns ``400 INVALID_ARGUMENT`` on Gemini 4.x.
         """
         model_str = GoogleGenAIClient._as_model_str(model).lower()
-        if model_str.startswith("gemini-4-neon"):
+        if model_str.startswith(("gemini-4-neon", "gemini-4-hydrogen")):
             return ("LOW", "MEDIUM", "HIGH", "XHIGH")
         if model_str.startswith("gemini-4"):
             return ("LOW", "MEDIUM", "HIGH")

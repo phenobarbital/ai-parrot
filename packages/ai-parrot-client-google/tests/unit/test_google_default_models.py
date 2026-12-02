@@ -27,8 +27,8 @@ def test_flash_class_defaults_are_3_8_flash(method_name: str) -> None:
     assert _default(method_name) is GoogleModel.GEMINI_3_8_FLASH
 
 
-def test_image_identification_default_is_argon() -> None:
-    assert _default("image_identification") is GoogleModel.GEMINI_4_ARGON
+def test_image_identification_default_is_neon() -> None:
+    assert _default("image_identification") is GoogleModel.GEMINI_4_NEON
 
 
 def test_generate_speech_default_is_3_8_tts() -> None:

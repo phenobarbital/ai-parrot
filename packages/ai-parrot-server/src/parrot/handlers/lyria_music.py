@@ -50,7 +50,7 @@ class LyriaMusicHandler(BaseView):
 
         # Extract control keys separately; pass only model fields to Pydantic.
         stream_mode = data.get("stream", True)
-        model = data.get("model", "lyria-3-pro-preview")
+        model = data.get("model", "lyria-3.5")
         _control_keys = {"stream", "model"}
         model_data = {k: v for k, v in data.items() if k not in _control_keys}
 

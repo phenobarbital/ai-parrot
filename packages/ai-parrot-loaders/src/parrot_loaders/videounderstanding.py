@@ -118,7 +118,7 @@ class VideoUnderstandingLoader(BaseVideoLoader):
         tokenizer: Union[str, Callable] = None,
         text_splitter: Union[str, Callable] = None,
         source_type: str = "video_understanding",
-        model: str = "gemini-3.1-pro-preview",
+        model: str = "gemini-4-neon",
         temperature: float = 0.2,
         prompt: Optional[str] = None,
         custom_instructions: Optional[str] = None,
