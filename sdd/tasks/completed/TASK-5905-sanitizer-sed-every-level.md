@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.6, Module 12)
 **Discovered-from**: `issue:ecec1c099eb7`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5904
@@ -112,4 +112,17 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:34823831`)
 
 ## Completion Note
 
-(Agent fills this in when done)
+**Completed**: 2026-12-02 by `agent:sdd-fix:34823831` — code commit `5013a6d2e4`.
+
+- `_sed_script_problem(script, brackets, files=True)`, `_sed_problem(args, files=True)`. With
+  `files=False`, `r R w W` and the `s///w` flag are accepted and their file name is skipped to the end
+  of the line (GNU reads it that way, so `1r x;e id` names the file `x;e id`); a command on the next
+  line is still read. `e`, `s///e`, `-f`/`--file`, `-i`/`-I`/`-l`, unknown options and malformed
+  scripts are refused at every level; without a sandbox the option reason drops "under a sandbox_dir".
+- `_check_simple_command` runs both readers outside the `if sandboxed:` block with `files=sandboxed`.
+- `TestSandboxSedAwk.test_no_sandbox_unchanged` no longer lists `sed 'e id' f` (now DENIED at every
+  level, the point of this task); `sed '1r x' f` and `awk '{print > "o"}' f` stay there.
+- Tests: `TestSedEveryLevel` (RESTRICTIVE with sed allowlisted, MODERATE, PERMISSIVE, no sandbox).
+  The `1r x;e id` control runs at PERMISSIVE only (Layer 2 refuses `;` at the other levels).
+- Validation: `test_command_sanitizer_core.py`, `test_command_sanitizer.py`, `test_sandbox.py`:
+  750 passed; `ruff` and `black --check` clean.
