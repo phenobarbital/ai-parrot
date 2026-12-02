@@ -1157,6 +1157,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             if tool_manager is not None and request_session.get(marker_key) == marker:
                 return tool_manager
             base = tool_manager if tool_manager is not None else agent.tool_manager.clone()
+            bot_policy = getattr(agent.tool_manager, "execution_policy", None)
             defaults = {spec.slug: spec for spec in (getattr(agent, "_pending_toolkit_specs", None) or [])}
             for override in overrides:
                 default_spec = defaults.get(override.slug)
@@ -1180,7 +1181,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 }
                 filtered = {name: value for name, value in params.items() if name in accepted}
                 # PA-9: a user override is a construction path too: through the agent's bound host parameter hook
-                base.register_toolkit(base.build_toolkit(cls, override.slug, filtered))
+                toolkit = base.build_toolkit(cls, override.slug, filtered)
+                base.register_toolkit(toolkit)
+                if base.execution_policy is None and bot_policy is not None:
+                    # FEAT-933: an existing session manager (PATCH tool configuration, OAuth hydration) has no
+                    # policy of its own; give the override's tools the bot's route as their fallback, which a
+                    # dispatch through that manager uses, so the override follows the bot's sandbox rules.
+                    for tool_name in base.list_tools():
+                        tool = base.get_tool(tool_name)
+                        if get_toolkit_owner(tool) is toolkit:
+                            bot_policy.apply_to_tool(tool)
             request_session[f"{ref}_tool_manager"] = base
             request_session[marker_key] = marker
             return base

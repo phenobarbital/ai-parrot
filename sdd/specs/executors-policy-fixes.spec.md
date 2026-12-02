@@ -57,7 +57,10 @@ FEAT-932 split them out as `issue:3c281eae1bbd`.
 - **G2** — Inside a `ToolManager` dispatch, the dispatching manager's policy decides the tool's route, resolved
   per call. The decision reaches `AbstractTool.execute()` through a task-local scope bound to that one tool
   instance. A dispatch never writes `executor`, `remote_timeout_seconds` or `webhook_callback_url` onto the
-  instance. A dispatch through a manager whose policy does not match the tool runs it in-process.
+  instance. A dispatch through a manager with no policy, or whose policy has no rule for the tool, keeps the
+  tool's registration-time route (G5): a manager's lack of a rule never moves a sandboxed tool in-process
+  (revised in 0.2). The binding ends with the dispatch: a task the body spawns copies the context but stops
+  seeing the binding once the dispatch returns.
 - **G3** — An explicit constructor `executor=` (tool or toolkit) still wins over any policy, in a dispatch and
   outside one.
 - **G4** — The policy never routes a tenant-bound tool (`parrot.tools.scope.is_tenant_bound`, the predicate
@@ -66,17 +69,25 @@ FEAT-932 split them out as `issue:3c281eae1bbd`.
 - **G5** — A direct `tool.execute()` call outside any dispatch keeps today's routing, as FEAT-932 kept its
   guards for direct calls (Gemini Live `clients/google/live.py:284`, the ontology `tool_dispatcher.py:363` and
   the MCP `adapter.py:176` call `tool.execute()` on tools taken from a `ToolManager`). Registration still
-  applies the policy, but stores the route in a private fallback (`AbstractTool._policy_route`) that only a
-  direct call reads. It is never visible as `tool.executor`.
+  applies the policy, but stores the route in a private fallback (`AbstractTool._policy_route`) that a direct
+  call, and a dispatch through a manager with no rule for the tool, read. It is never visible as
+  `tool.executor`. A copy of a registered tool that is swapped into a manager without registration
+  (`PythonPandasTool.create_session_clone`) carries it.
+- **G6** — A FEAT-593 user override registered into an **existing** session manager that has no policy of its
+  own (PATCH tool configuration, OAuth hydration) gets the bot's policy route as its fallback, so it follows the
+  bot's sandbox rules too. The session manager's other tools are unchanged (added in 0.2).
 
 ### Non-Goals (explicitly out of scope)
 
 - Rule syntax, matching precedence, `ExecutorSpec`, `build_executor` and the executor registry are unchanged.
 - Fail-open on a broken rule is unchanged: when an executor cannot be built, the error is logged and the tool
-  runs in-process, at registration (today) and now also at dispatch. Failing closed is a separate decision.
+  runs in-process at registration (today); at dispatch the tool falls back to its registration route, which is
+  `None` for that rule. Failing closed is a separate decision.
 - Routing direct `tool.execute()` callers through a `ToolManager`.
-- `pythonpandas.py` and `semantic/bootstrap.py` keep copying `executor=`; after this feature they copy only a
-  constructor executor, which is the intended behavior. No edit there.
+- `semantic/bootstrap.py` (and `AbstractToolkit` building its tools) keep copying `executor=`: they run in
+  `get_tools()`, before registration, so there is no policy route to carry. `pythonpandas.py` also copies
+  `_policy_route` (G5, revised in 0.2): its session clone is created after registration and swapped in unregistered.
+- Making PATCH / OAuth session managers adopt the bot's policy for their own tools (only override toolkits, G6).
 - The FEAT-932 TOOL_OUTPUT guard handling is unchanged.
 
 ---
@@ -97,7 +108,8 @@ This mirrors FEAT-932's per-dispatch TOOL_OUTPUT guards (`ToolOutputGuards` / `t
    ContextVar holding `(tool, route)`, and `tool_execution_route_scope(tool, route)`.
    `AbstractTool._execution_route()` returns the effective route, in this order:
    1. the constructor executor, when `self.executor is not None` (G3);
-   2. the decision bound for **this instance** by a dispatch: a route, or `None` for in-process (G2);
+   2. the decision bound for **this instance** by a dispatch that is still running: a route, or `None` for
+      in-process (G2);
    3. `self._policy_route`, the registration-time fallback for direct calls (G5).
 
    `execute()` captures it once, before the body. The `auto_open` gate and the remote branch use the captured
@@ -108,9 +120,10 @@ This mirrors FEAT-932's per-dispatch TOOL_OUTPUT guards (`ToolOutputGuards` / `t
    `route_for(tool)` in `tool._policy_route`. It still skips a tool with a constructor executor or a route
    already stamped (first match wins, as today), and logs a warning when a matched rule is skipped for a
    tenant-bound tool.
-3. `ToolManager._execution_route_for(tool)` resolves this manager's route for one dispatch. It returns `None`
-   when there is no policy, for a non-`AbstractTool`, when the tool has a constructor executor, or when a rule
-   fails (logged, as at registration). `_execute_tool_impl` computes it next to `output_guards`, and
+3. `ToolManager._execution_route_for(tool)` resolves the route for one dispatch: `route_for(tool)` when this
+   manager's policy matches the tool (`None` for a tenant-bound tool), otherwise the tool's `_policy_route`
+   (no policy, no matching rule, or a rule that raises — logged). It returns `None` for a non-`AbstractTool`
+   and when the tool has a constructor executor (revised in 0.2; 0.1 returned `None` without a match). `_execute_tool_impl` computes it next to `output_guards`, and
    `_call_tool_execute(..., route=...)` **always** enters `tool_execution_route_scope(tool, route)` around
    the awaited `tool.execute()`, so `None` explicitly means in-process for this dispatch.
 4. `clone()` sets `new_tm._execution_policy = self._execution_policy`. `ToolManager` gains
@@ -241,7 +254,11 @@ spec, a small `AbstractToolkit`):
 | `test_override_toolkit_in_clone_is_routed` | M1 | a toolkit registered only into the clone (the FEAT-593 path) dispatches through the policy's executor via `clone.execute_tool` (fails on the old code: in-process) |
 | `test_clone_close_executors_leaves_shared_policy_open` | M1 | `clone.close_executors()` does not close the policy; the owner's `close_executors()` does |
 | `test_dispatch_uses_dispatching_managers_policy` | M1 | one instance registered in managers A (rule → executor X) and B (rule → executor Y): A's dispatch reaches X, B's reaches Y (fails on the old code: both X) |
-| `test_dispatch_through_manager_without_matching_rule_runs_in_process` | M1 | the instance stamped by A, dispatched by B with no policy: runs in-process and X records no envelope (fails on the old code) |
+| `test_dispatch_through_manager_without_matching_rule_keeps_registration_route` | M1 | the instance stamped by A (→X), dispatched by B with no policy and by C with a non-matching rule: both reach X (0.2) |
+| `test_unregistered_tool_through_policyless_manager_runs_in_process` | M1 | no policy anywhere: in-process (0.2) |
+| `test_spawned_task_after_dispatch_uses_registration_route` | M1 | a task the body spawned calls the instance after the dispatch returned: registration route (0.2) |
+| `test_pandas_session_clone_carries_policy_route` | M1 | `create_session_clone()` carries `_policy_route`; via a policy-less manager the clone reaches X (0.2) |
+| `test_override_in_existing_session_manager_follows_bot_policy` | M1 | an override into an existing policy-less session manager dispatches through the bot policy's executor (0.2) |
 | `test_policy_never_writes_public_routing_attributes` | M1 | after registration and dispatch, `tool.executor is None` and `remote_timeout_seconds` / `webhook_callback_url` are the constructor values; the rule's overrides travel in the envelope (`timeout_seconds`, `webhook_callback_url`) |
 | `test_constructor_executor_wins_over_dispatch_policy` | M1 | a tool built with `executor=mine` reaches `mine` through a manager whose policy routes it elsewhere |
 | `test_direct_execute_uses_registration_fallback` | M1 | a direct `tool.execute()` after registration in a policy manager is routed through the policy's executor (G5) |
@@ -297,7 +314,9 @@ The policy does not close live instances, so the close-ownership test registers 
 - [ ] `ToolManager.clone()` carries `_execution_policy` by reference; a toolkit registered into a clone dispatches through the bot's policy.
 - [ ] `close_executors()` on a clone does not close the shared policy; the owning manager's does.
 - [ ] No `ToolManager` path writes `executor`, `remote_timeout_seconds` or `webhook_callback_url` onto a tool instance.
-- [ ] A dispatch uses only the dispatching manager's policy; one with no matching rule runs the tool in-process.
+- [ ] A dispatch through a manager whose policy matches the tool uses that manager's route; one with no policy or no matching rule keeps the tool's registration route, and a tool never registered under a policy runs in-process.
+- [ ] A task spawned inside a dispatch that calls the same instance after the dispatch returned uses the registration route.
+- [ ] `PythonPandasTool.create_session_clone()` carries the registration route; an override registered into an existing policy-less session manager follows the bot's policy.
 - [ ] A constructor `executor=` wins over every policy; a direct `execute()` outside a dispatch keeps today's routing via `_policy_route`.
 - [ ] The policy never routes a tenant-bound tool (dispatch and registration); a warning names the skipped rule at registration.
 - [ ] `wiki/flows/executors/docker-executor.md` no longer says the policy is applied at registration; it describes per-dispatch routing, the clone behavior and the tenant-bound skip.
@@ -646,8 +665,10 @@ Coverage:
 ## 8. Open Questions
 
 None. Decided while writing the spec:
-- A dispatch through a manager whose policy does not match runs the tool in-process, even if another manager's
-  policy stamped the fallback route (the dispatching manager decides; issue fix direction).
+- ~~A dispatch through a manager whose policy does not match runs the tool in-process~~ — revised in 0.2 after the
+  adversarial review: real session managers (PATCH tool configuration, OAuth hydration) are fresh and policy-less,
+  so that rule moved sandboxed tools (the PythonPandas session clone, override toolkits) in-process. A manager
+  whose policy matches decides; otherwise the tool keeps its registration route (fail-safe).
 - Direct `execute()` calls keep the registration-time route (first matching manager), as FEAT-932 kept its guards.
 - Tenant-bound tools are skipped by the policy rather than refused (decision `policy-never-routes-tenant-bound-tools`).
 
@@ -675,3 +696,4 @@ Status: skipped (ledger-sourced `/sdd-fix` spec; no exploration document).
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (via /sdd-fix) | Initial spec from `issue:3c281eae1bbd` |
+| 0.2 | 2026-12-02 | Jesus Lara (via /sdd-fix) | codex review (TASK-5859): no matching rule keeps the registration route (fail-safe) instead of in-process; dispatch-bound binding; G6 overrides in existing session managers; pandas session clones carry the route |

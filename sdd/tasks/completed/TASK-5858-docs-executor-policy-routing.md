@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-933 — executors policy fixes
 **Spec**: `sdd/specs/executors-policy-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5857
@@ -154,10 +154,19 @@ the techwiki check is the docs gate (Acceptance Criteria).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:fda49a91 (Claude Code, Opus 5.5, `/sdd-fix issue:3c281eae1bbd`)
+**Date**: 2026-12-02
+**Implementing commit**: `964b803c5b` on `feat-FEAT-933-executors-policy-fixes`
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Notes**: Replaced the single paragraph starting "Each rule instantiates its executor **once**" in the
+`## ExecutionPolicy` section of `wiki/flows/executors/docker-executor.md`. It now covers, in order: one executor per
+rule; per-dispatch routing via `ExecutionPolicy.route_for` (in-process when the dispatching manager's policy has no
+matching rule); registration (`apply_to_tool`) as the private direct-call fallback with `tool.executor` keeping the
+constructor value; explicit `executor=` never overridden; `ToolManager.clone()` sharing the policy with only the bot's
+manager closing executors on `cleanup()`; the tenant-bound skip (warning at registration). Private names
+(`_policy_route`, `_execution_route()`) are described, not cited. No other section or page touched.
 
-**Deviations from spec**: none | describe if any
+**Validation**: `parrot sdd techwiki check --spec sdd/specs/executors-policy-fixes.spec.md --root .` → `Docs: required — ok`;
+`pytest tests/tools/executors/test_execution_policy.py -q` → 20 passed (worktree, `PYTHONPATH=packages/ai-parrot/src`).
+
+**Deviations from spec**: none
