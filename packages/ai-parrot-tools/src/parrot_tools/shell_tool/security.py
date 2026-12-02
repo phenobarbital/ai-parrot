@@ -10,6 +10,7 @@ All public names are re-exported verbatim here so every existing import of
 the form ``from parrot_tools.shell_tool.security import ...`` keeps working
 without any change at the call-site.
 """
+
 from __future__ import annotations
 
 import os

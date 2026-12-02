@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 # ---------- Command spec & args schema ----------
 
+
 def _expand_work_dir(value: Optional[str]) -> Optional[str]:
     """Expand a leading ``~`` in a working directory; leave anything else unchanged.
 
@@ -44,6 +45,7 @@ class CommandObject(BaseModel):
     """
     Represents a shell command to be executed.
     """
+
     command: str = Field(..., description="The command string to execute, e.g. 'git status'")
     timeout: Optional[int] = Field(None, description="Timeout in seconds for this command")
     work_dir: Optional[str] = Field(None, description="Working directory for this command")
@@ -63,6 +65,7 @@ class PlanStep(BaseModel):
     """
     Represents a step in a shell command plan.
     """
+
     # type: run_command | exec_file | list_files | check_exists | read_file | eval
     type: str = Field(..., description="Action type")
     # Optional "uses" reference (e.g., 'prev.stdout', 'result[0].stdout')
@@ -71,9 +74,9 @@ class PlanStep(BaseModel):
     template: Optional[str] = Field(None, description="A Jinja-lite string to render with context")
     # Command / args depending on type
     command: Optional[Union[str, List[Union[str, CommandObject]]]] = None
-    path: Optional[str] = None            # for check_exists/read_file
-    max_bytes: Optional[int] = None       # for read_file
-    encoding: Optional[str] = "utf-8"     # for read_file + write_file
+    path: Optional[str] = None  # for check_exists/read_file
+    max_bytes: Optional[int] = None  # for read_file
+    encoding: Optional[str] = "utf-8"  # for read_file + write_file
     # Eval:
     eval_type: Optional[str] = Field(None, description="regex | jsonpath | jq")
     expr: Optional[str] = Field(None, description="Pattern or path for evaluation")
@@ -88,15 +91,15 @@ class PlanStep(BaseModel):
     non_interactive: Optional[bool] = None
     ignore_errors: Optional[bool] = None
     # File ops:
-    content: Optional[str] = None       # for write_file
-    append: Optional[bool] = False      # for write_file (append vs overwrite)
-    make_dirs: Optional[bool] = True    # for write_file (create parent dirs)
-    overwrite: Optional[bool] = True    # for write_file (ignored if append=True)
+    content: Optional[str] = None  # for write_file
+    append: Optional[bool] = False  # for write_file (append vs overwrite)
+    make_dirs: Optional[bool] = True  # for write_file (create parent dirs)
+    overwrite: Optional[bool] = True  # for write_file (ignored if append=True)
     # For copy/move:
-    dest: Optional[str] = None          # destination path for copy/move
+    dest: Optional[str] = None  # destination path for copy/move
 
-    recursive: Optional[bool] = False   # for delete_file (directories)
-    missing_ok: Optional[bool] = True   # for delete_file (ignore if not exists)
+    recursive: Optional[bool] = False  # for delete_file (directories)
+    missing_ok: Optional[bool] = True  # for delete_file (ignore if not exists)
 
     @field_validator("work_dir")
     @classmethod
@@ -108,15 +111,12 @@ class ShellToolArgs(AbstractToolArgsSchema):
     """
     Arguments for the ShellTool.
     """
+
     command: Union[str, List[Union[str, CommandObject]]] = Field(
-        ...,
-        description="Shell command(s) to execute. Accepts string, list of strings, or list of objects."
+        ..., description="Shell command(s) to execute. Accepts string, list of strings, or list of objects."
     )
     # NEW: tiny DAG plan mode:
-    plan: Optional[List[PlanStep]] = Field(
-        default=None,
-        description="A list of steps (tiny DAG, sequential)."
-    )
+    plan: Optional[List[PlanStep]] = Field(default=None, description="A list of steps (tiny DAG, sequential).")
     parallel: bool = Field(False, description="Execute multiple commands in parallel")
     ignore_errors: bool = Field(False, description="Continue when a command fails")
     timeout: Optional[int] = Field(None, description="Default timeout for each command (seconds)")
@@ -150,6 +150,7 @@ class ShellToolArgs(AbstractToolArgsSchema):
 @dataclass
 class ActionResult:
     """Result of a shell action execution."""
+
     ok: bool
     exit_code: Optional[int]
     stdout: str
@@ -166,6 +167,7 @@ class ActionResult:
 
 class BaseAction:
     """Base class for shell and utility actions."""
+
     def __init__(
         self,
         *,
@@ -203,9 +205,7 @@ class BaseAction:
             return
         result = self._sanitizer.validate_path(str(target))
         if not result.is_allowed:
-            raise PermissionError(
-                f"Path validation failed: {'; '.join(result.reasons)}"
-            )
+            raise PermissionError(f"Path validation failed: {'; '.join(result.reasons)}")
 
     async def run(self) -> ActionResult:
         return await self._run_impl()
@@ -230,13 +230,7 @@ class BaseAction:
             master_fd, slave_fd = pty.openpty()
             loop = asyncio.get_event_loop()
             proc = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=slave_fd,
-                stdout=slave_fd,
-                stderr=slave_fd,
-                cwd=work_dir,
-                env=env,
-                preexec_fn=os.setsid
+                *argv, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, cwd=work_dir, env=env, preexec_fn=os.setsid
             )
             os.close(slave_fd)
             out_q: asyncio.Queue[bytes] = asyncio.Queue()
@@ -309,7 +303,7 @@ class BaseAction:
                 work_dir=work_dir,
                 timed_out=timed_out,
                 metadata={"pty": True},
-                type=self.type_name
+                type=self.type_name,
             )
         else:
             proc = await asyncio.create_subprocess_exec(
@@ -319,7 +313,7 @@ class BaseAction:
                 stderr=asyncio.subprocess.PIPE,
                 cwd=work_dir,
                 env=env,
-                preexec_fn=os.setsid
+                preexec_fn=os.setsid,
             )
 
             async def _pump(reader: asyncio.StreamReader, sink: List[bytes], is_err: bool):
@@ -397,5 +391,5 @@ class BaseAction:
                 work_dir=work_dir,
                 timed_out=timed_out,
                 metadata={"pty": False, "truncated": truncated},
-                type=self.type_name
+                type=self.type_name,
             )

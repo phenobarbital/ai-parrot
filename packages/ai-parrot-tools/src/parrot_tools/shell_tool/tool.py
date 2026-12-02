@@ -17,7 +17,7 @@ from .actions import (
     DeleteFile,
     CopyFile,
     MoveFile,
-    CheckExists
+    CheckExists,
 )
 from .engine import EvalAction
 from .security import (
@@ -47,8 +47,11 @@ class ShellTool(SecureShellMixin, AbstractTool):
     resolve inside the sandbox, and ``env`` may only set the keys in
     ``SecureShellMixin.allowed_env_keys`` / ``allowed_env_prefixes``.
     """
+
     name: str = "shell"
-    description: str = "Execute shell commands with optional PTY, sequential/parallel control, and rich command objects."
+    description: str = (
+        "Execute shell commands with optional PTY, sequential/parallel control, and rich command objects."
+    )
     args_schema = ShellToolArgs
 
     def __init__(self, security_policy: Any = _NO_POLICY, **kwargs: Any) -> None:
@@ -81,7 +84,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
         work_dir: Optional[str] = None,
         pty: bool = False,
         env: Optional[Dict[str, str]] = None,
-        non_interactive: bool = False
+        non_interactive: bool = False,
     ) -> Dict[str, Any]:
         # Without a sandbox this is ``work_dir or os.getcwd()``; with one, the
         # sandbox root by default, and any other directory must lie inside it.
@@ -96,7 +99,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
                 work_dir=base_work_dir,
                 pty=pty,
                 env=env or {},
-                non_interactive=non_interactive
+                non_interactive=non_interactive,
             )
         if command is not None:
             return await self._run_commands(
@@ -107,14 +110,13 @@ class ShellTool(SecureShellMixin, AbstractTool):
                 work_dir=base_work_dir,
                 pty=pty,
                 env=env or {},
-                non_interactive=non_interactive
+                non_interactive=non_interactive,
             )
         return {"ok": True, "results": []}
 
     # ---- helpers ----
     def _normalize_to_objects(
-        self,
-        command: Union[str, List[Union[str, CommandObject, Dict[str, Any]]]]
+        self, command: Union[str, List[Union[str, CommandObject, Dict[str, Any]]]]
     ) -> List[CommandObject]:
         if isinstance(command, str):
             return [CommandObject(command=command)]
@@ -147,15 +149,13 @@ class ShellTool(SecureShellMixin, AbstractTool):
         work_dir: str,
         pty: bool,
         env: Dict[str, str],
-        non_interactive: bool
+        non_interactive: bool,
     ) -> Dict[str, Any]:
         cmds = self._normalize_to_objects(command)
         # _make_action_from_cmdobj validates each command (with its working
         # directory and environment), and every action is built before any runs.
         actions = [
-            self._make_action_from_cmdobj(
-                c, timeout, work_dir, env, pty, non_interactive, ignore_errors
-            ) for c in cmds
+            self._make_action_from_cmdobj(c, timeout, work_dir, env, pty, non_interactive, ignore_errors) for c in cmds
         ]
 
         results: List[ActionResult] = []
@@ -180,7 +180,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
         base_env: Dict[str, str],
         tool_level_pty: bool,
         tool_level_non_interactive: bool,
-        tool_level_ignore_errors: bool
+        tool_level_ignore_errors: bool,
     ) -> BaseAction:
         timeout = spec.timeout if spec.timeout is not None else default_timeout
         # Resolve and check where and with what environment the command runs,
@@ -197,10 +197,16 @@ class ShellTool(SecureShellMixin, AbstractTool):
         raw = spec.command.strip()
         self.assert_command_safe(raw, cwd=work_dir)
         common = dict(
-            cmd=raw, work_dir=work_dir, timeout=timeout, env=env,
-            pty_mode=pty_mode, stdin_lines=spec.stdin or [],
-            non_interactive=non_interactive, ignore_errors=ignore_errors,
-            live_callback=self._live_cb, sanitizer=self._sanitizer,
+            cmd=raw,
+            work_dir=work_dir,
+            timeout=timeout,
+            env=env,
+            pty_mode=pty_mode,
+            stdin_lines=spec.stdin or [],
+            non_interactive=non_interactive,
+            ignore_errors=ignore_errors,
+            live_callback=self._live_cb,
+            sanitizer=self._sanitizer,
         )
         if raw.startswith("ls"):
             return ListFiles(type_name="list_files", **common)
@@ -220,7 +226,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
             "duration": round(r.duration, 4),
             "stdout": r.stdout,
             "stderr": r.stderr,
-            "metadata": r.metadata
+            "metadata": r.metadata,
         }
 
     # ---- plan mode ----
@@ -256,7 +262,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
         work_dir: str,
         pty: bool,
         env: Dict[str, str],
-        non_interactive: bool
+        non_interactive: bool,
     ) -> Dict[str, Any]:
         steps = [PlanStep(**s) if not isinstance(s, PlanStep) else s for s in plan]
         # A refused work_dir or env on any step must stop the plan before step one.
@@ -323,7 +329,9 @@ class ShellTool(SecureShellMixin, AbstractTool):
                 target = (step.path or rendered or "").strip()
                 if not target:
                     raise ValueError(f"Plan step {idx}: write_file requires 'path'.")
-                content_src: Any = rendered if rendered is not None else (src if src is not None else step.content or "")
+                content_src: Any = (
+                    rendered if rendered is not None else (src if src is not None else step.content or "")
+                )
                 # If content is not a string, JSON-dump it for safety
                 if not isinstance(content_src, str):
                     try:
@@ -395,13 +403,11 @@ class ShellTool(SecureShellMixin, AbstractTool):
                     src_text_or_obj=eval_src,
                     as_json=bool(step.as_json),
                     work_dir=step_work_dir,
-                    ignore_errors=step_ignore
+                    ignore_errors=step_ignore,
                 )
 
             else:
-                raise ValueError(
-                    f"Unsupported plan step type: {step.type}"
-                )
+                raise ValueError(f"Unsupported plan step type: {step.type}")
 
             # Run step
             r = await action.run()
@@ -435,7 +441,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
             elif uses == "prev.stderr":
                 return base.stderr
             else:
-                return self._attr_path(self._ar_to_src(base), uses[len("prev."):])
+                return self._attr_path(self._ar_to_src(base), uses[len("prev.") :])
         m = re.match(r"result\[(\-?\d+)\](?:\.(stdout|stderr))?$", uses)
         if m:
             i = int(m.group(1))
@@ -464,7 +470,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
             "exit_code": ar.exit_code,
             "metadata": ar.metadata,
             "cmd": ar.cmd,
-            "work_dir": ar.work_dir
+            "work_dir": ar.work_dir,
         }
 
     @staticmethod
@@ -500,6 +506,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
             if key == "src":
                 return json.dumps(src) if isinstance(src, (dict, list)) else (src or "")
             return ""
+
         # {{ ... }}
         out = re.sub(r"\{\{\s*(.*?)\s*\}\}", repl_prev, out)
         return out
