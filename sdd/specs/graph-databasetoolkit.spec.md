@@ -48,6 +48,8 @@ La autoridad será el catálogo SQLite existente de SchemaPlaneService/SchemaSto
 
 ## Governing Decisions
 
+<!-- decision-audit: input_digest=sha256:6d9c0dc87ec604205e8e868834a98cb4cbdcdabcda187d03487b4ee7a53b4b6f evaluation_digest=sha256:29a0f8bf6462537c6b50d94305cbcbdd116d75cbe85920cc1d0ce2088cf500e0 rules_version=1 status=pass -->
+
 ## 2. Architectural Design
 
 ### Overview
@@ -148,7 +150,7 @@ El host entrega un `access_provider: Callable[[], Awaitable[GraphAccess]]` que l
 
 `sql_analysis` separa dos salidas: usos por cláusula y dependencias de cada proyección final. Un ID use-only puede atravesar CTEs para JOIN sin mostrarse; `CAST(id)`, CASE, ventanas y subqueries escalares que devuelvan ese ID requieren project. `COUNT(*)` necesita tablas autorizadas y no inventa una columna '*'. Expansión de `*` solo con columnas project autorizadas; si no hay ninguna, denegar. Cada JOIN físico debe corresponder a pares elegibles del snapshot o a una resolución humana registrada; no aceptar igualdad por categoría. La resolución se hace en AST calificado por alias/columnas y no por búsqueda textual.
 
-El host conserva la `QueryRequest` original. `validate` devuelve un informe, no un SQL firmado reutilizable; `execute` repite parse, permisos, resolución de relaciones, revisión/generation y límites. Generación/contexto antiguos → `stale_context`. Parámetros nombrados normalizados en AST; lista de parámetros debe coincidir exactamente con placeholders, sin parámetros para identificadores. Una consulta inválida nunca alcanza el adaptador de ejecución.
+El host conserva la `QueryRequest` original. `validate` devuelve un informe, no un SQL firmado reutilizable; `execute` repite parse, permisos, resolución de relaciones, revisión/generation y límites. Generación/contexto antiguos → `stale_context`. Parámetros nombrados normalizados en AST; lista de parámetros debe coincidir exactamente con placeholders, sin parámetros para identificadores. Una consulta inválida nunca alcanza el adaptador de ejecución. Las subqueries correlacionadas también deben justificar sus relaciones físicas; no pueden eludir la regla por no escribir JOIN. En pg, tipos/casts/operadores y funciones ejecutables se restringen a los built-ins escalares admitidos, con resolución pg_catalog; una sobrecarga o tipo definido por usuario deniega.
 
 **PostgreSQL:** reutilizar asyncdb pg y su conexión asyncpg, sin `_run_query`/fetch-all heredado. Abrir una transacción READ COMMITTED READ ONLY en una única sesión; adquirir ACCESS SHARE de las tablas base ordenadas, fijar statement_timeout/lock_timeout y search_path seguro, comprobar database/OIDs y metadata viva después de los locks; comparar columnas y constraints relevantes con el snapshot. Preparar/ejecutar SQL parametrizado con cursor acotado y aplicar tope de bytes además de LIMIT. Reintrospectar antes de entregar resultados; drift → rollback y `schema_changed`, sin datos. ACCESS SHARE impide DDL incompatible que requiere ACCESS EXCLUSIVE, pero no todo cambio de catálogo; por eso el contrato exige comparación antes/después, no exclusión absoluta de DDL. [PostgreSQL locks](https://www.postgresql.org/docs/current/explicit-locking.html).
 
@@ -160,7 +162,7 @@ La cancelación BigQuery y jobTimeoutMs son de mejor esfuerzo. El timeout local 
 
 **Presupuestos:** todo ConnectionSpec ejecutable necesita GraphLimits explícito; no se ejecuta con límites ausentes, cero o negativos. El agente puede pedir menos filas pero no más que el host. El perfil sintético usa 100 tablas, 200 columnas/tabla, 20 candidatos/tabla, contexto de 12 tablas/4 saltos/24 000 caracteres, 100 filas/1 MiB, 30 s, concurrencia 1 y 20 llamadas LLM/2 048 tokens de salida; son valores de prueba, no defaults de producción. BigQuery exige además max_bytes_billed explícito. Saturación devuelve `capacity_exceeded`; no cola ilimitada. Enriquecimiento limita llamadas, caracteres de entrada y tokens de salida; no equipara caracteres con tokens ni promete un presupuesto monetario de LLM no configurado.
 
-**Muestreo:** solo SamplePolicy enabled más columnas explícitas con grant sample y project. Lectura acotada mediante el mismo adaptador de lectura gobernada, con huellas verificadas y budgets; sin validación de FK mediante scans cuando está deshabilitado. Muestras viven solo en la llamada de enriquecimiento; no forman parte del snapshot, caches, logs ni prompt de retry. No existe herramienta de sampling para el agente.
+**Muestreo:** solo SamplePolicy enabled más columnas explícitas con grant sample y project. Lectura acotada mediante el mismo adaptador de lectura gobernada, con huellas verificadas y budgets; sin validación de FK mediante scans cuando está deshabilitado. Muestras viven solo en la llamada de enriquecimiento; no forman parte del snapshot, caches, logs ni prompt de retry. No existe herramienta de sampling para el agente. Categorías/descripciones derivadas de muestras registran las columnas de soporte y solo son visibles para sujetos con project sobre ese soporte; los textos no deben reproducir valores muestreados. El filtrado de TableNode también alcanza claves, relaciones, evidencia y comentarios que referencian columnas ocultas, no solo su colección columns.
 
 ## 3. Module Breakdown
 
@@ -356,6 +358,9 @@ def resolve_output_dependencies(tree: exp.Expression, *, schema: dict[str, Any])
 def resolve_column_uses(tree: exp.Expression, schema: PhysicalSchema) -> list[ColumnUse]:
     """Delegar y traducir errores preservando contrato semantic."""
     # verified: packages/ai-parrot-semantic/src/parrot/semantic/governance/lineage.py:130
+def apply_masks(tree: exp.Expression, uses: list[ColumnUse], policy: ModelPolicy, roles: frozenset[str], dialect: str) -> tuple[exp.Expression, tuple[str, ...], set[int]]:
+    """Preservar firma/mutación/errores; delegar solo análisis de dependencias físicas."""
+    # verified: packages/ai-parrot-semantic/src/parrot/semantic/governance/masking.py:85
 ```
 
 `masking.apply_masks` conserva firma y semántica, delegando solo resolución de dependencias. Se mantiene la resolución interna que sus callers necesiten hasta adaptar ambos archivos en el mismo task; no quedan imports privados rotos. Los nuevos modelos de analysis viven en ese módulo, no en graph_models. Las pruebas semánticas existentes deben pasar sin debilitar expectativas.
@@ -432,6 +437,9 @@ class DatabaseAgent(BasicAgent):
     async def cleanup(self) -> None:
         """Cerrar runtime y delegar cleanup del padre exactamente una vez."""
         # verified: packages/ai-parrot/src/parrot/bots/database/agent.py:341
+    async def ask(self, question: str, user_role: Optional[UserRole] = None, database: Optional[str] = None, context: Optional[str] = None, output_components: Optional[Union[str, OutputComponent]] = None, output_format: Optional[Any] = None, session_id: Optional[str] = None, user_id: Optional[str] = None, structured_output: Optional[Any] = None, output_mode: Optional[OutputMode] = None, **kwargs: Any) -> AIMessage:
+        """Preservar firma; modo grafo delega al padre sin router/retry legacy ni permisos del prompt."""
+        # verified: packages/ai-parrot/src/parrot/bots/database/agent.py:413
 ```
 
 Nombres finales exactos: `graphdb_search_tables`, `graphdb_describe_table`, `graphdb_plan_join`, `graphdb_validate_query`, `graphdb_execute_query`. `get_tools()` no debe descubrir close/build/refresh/sample/execute_sql/fetch/CRUD. El runtime se cierra desde el hook privado `_close` del toolkit o propietario, con ownership único e idempotencia. `DatabaseAgent.ask` en modo grafo delega al camino del padre con estas herramientas y contexto host; no entra en el retry/router antiguo. `conversation`, `invoke`, `ask_stream` siguen llamando a ask como hoy. El prompt exige evidence, usa QueryRequest parametrizada y explica `needs_clarification` sin inventar resultados. `user_role` de presentación nunca otorga permisos.
@@ -736,8 +744,6 @@ No instalar paquetes ni actualizar lock en autoría del spec. Implementación M3
 
 Los skeletons de M3/M5/M7 deben llevar docstring y comentario `# shortcut:` con estos límites al implementar. Ningún shortcut relaja permisos, validación o preservación de datos.
 
-## Consequences
-
 ## Worktree Strategy
 
 - **Isolation**: per-spec, un worktree de feature; tareas sin dependencia pueden ejecutarse concurrentemente en sus sub-worktrees. No convertir aislamiento en una cadena artificial.
@@ -745,6 +751,89 @@ Los skeletons de M3/M5/M7 deben llevar docstring y comentario `# shortcut:` con 
 - **Shared files**: `packages/ai-parrot/pyproject.toml` (M3 y M6); un task de integración combina ambos cambios. `store.py` pertenece a M2; M9 lo llama y no lo modifica.
 - **Exclusive resources**: generación del lockfile, migración de un catálogo real y exploración live comparten estado; sus tasks serán `parallel: false`. Tests SQLite usan tmp_path y no requieren exclusividad global.
 - **Cross-feature dependencies**: contratos actuales schema plane/semantic ya presentes en dev; ninguna feature no integrada se declara prerequisito. Revalidar anchors al descomponer tareas y preservar cambios ajenos al alcance.
+
+## Consequences
+
+<!-- decision-audit: input_digest=sha256:6d9c0dc87ec604205e8e868834a98cb4cbdcdabcda187d03487b4ee7a53b4b6f evaluation_digest=sha256:29a0f8bf6462537c6b50d94305cbcbdd116d75cbe85920cc1d0ce2088cf500e0 rules_version=1 status=pass -->
+
+Audit status: `pass` (exit 0)
+
+Findings:
+- none
+
+Diagnostics:
+- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/graph-databasetoolkit.spec.md; message: no fenced yaml block under '## Decisions'
+
+Coverage:
+- Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, skills, tools
+- Unmapped tags: access-control, database, knowledge-graph, sqlglot, sqlite, text-to-sql
+- Targets resolved: 0/0
+- Impact complete: true
+- Inventory complete: true
+- Omitted ids: not recorded
+
+```json
+{
+  "coverage": {
+    "impact_complete": true,
+    "inventory_complete": true,
+    "omitted_ids": [],
+    "subsystems": [
+      "bots",
+      "clients",
+      "config",
+      "flows",
+      "knowledge-graphindex",
+      "knowledge-pageindex",
+      "knowledge-wiki",
+      "memory",
+      "skills",
+      "tools"
+    ],
+    "targets_resolved": 0,
+    "targets_total": 0,
+    "unmapped_tags": [
+      "access-control",
+      "database",
+      "knowledge-graph",
+      "sqlglot",
+      "sqlite",
+      "text-to-sql"
+    ]
+  },
+  "diagnostics": [
+    {
+      "code": "SPEC_BLOCK_MISSING",
+      "decision_id": null,
+      "message": "no fenced yaml block under '## Decisions'",
+      "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/graph-databasetoolkit.spec.md"
+    }
+  ],
+  "evaluation_digest": "sha256:29a0f8bf6462537c6b50d94305cbcbdd116d75cbe85920cc1d0ce2088cf500e0",
+  "exit_code": 0,
+  "findings": [],
+  "input_digest": "sha256:6d9c0dc87ec604205e8e868834a98cb4cbdcdabcda187d03487b4ee7a53b4b6f",
+  "snapshot": {
+    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
+    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
+    "inventory": {
+      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
+      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
+      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
+      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
+      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
+      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
+      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
+      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
+      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
+    },
+    "rules_version": 1,
+    "structural_revision": "sha256:b11fe8e33d80455017c18de7c66615b790b28eae29c88d3cc6defc398db393fb",
+    "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
+  },
+  "status": "pass"
+}
+```
 
 ## 8. Open Questions
 

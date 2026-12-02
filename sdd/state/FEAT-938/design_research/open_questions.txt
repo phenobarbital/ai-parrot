@@ -1,0 +1,3 @@
+- [ ] Escala y presupuestos: número esperado de conexiones/tablas, latencia aceptable, filas/bytes/tiempo máximos, coste BigQuery y presupuesto de enriquecimiento — *Owner: Jesus Lara + responsable del spec*.
+- [ ] Fixture Navigator: tablas y claves reales de grupos/membresías/personas, reglas de activo/administrador y conjunto esperado de personas — *Owner: Jesus Lara + responsable de integración*.
+- [ ] Cerrar contratos técnicos del spec: subconjunto SQL inicial, extracción compartida de gobierno sin ciclo de paquetes, cobertura del adaptador BigQuery y garantía ante carrera DDL por motor — *Owner: responsable del spec*. Validar mediante pruebas de contrato; el brainstorm no promete atomicidad distribuida ni soporte universal de SQL.
