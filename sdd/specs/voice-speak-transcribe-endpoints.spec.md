@@ -638,7 +638,7 @@ No real provider is called: `VoiceTranscriber`, `VoiceSynthesizer`, `TokenValida
 
 - [ ] **AC1** `POST /api/v1/agents/transcribe/{agent_id}` with `stt_backend=gemini` and no `stt_model` builds `VoiceTranscriberConfig(model="gemini-3.6-flash")`.
 - [ ] **AC2** `stt_model` from `GEMINI_STT_MODELS` is passed through; an unknown model → 400 `{"error", "field": "stt_model", "valid_models": [...]}`; `stt_model` with a non-gemini or absent backend → 400.
-- [ ] **AC3** Existing behaviour holds: no `stt_backend` → `faster_whisper`; unknown backend → 400 with `valid_backends`; `test_transcribe_stt.py` and `test_agent_voice.py` pass unchanged.
+- [ ] **AC3** Existing behaviour holds: no `stt_backend` → `faster_whisper` (transcriber config built with no kwargs); unknown backend → 400 with `valid_backends`; `test_agent_voice.py`, `test_agent_voice_integration.py` and `test_avatar_endpoint.py` pass unchanged. In `test_transcribe_stt.py` only what AC1 forces changes: the two Gemini config assertions (`test_gemini_backend_and_aliases`, `test_post_returns_the_transcript`) gain `"model": "gemini-3.6-flash"`, and the fake handler gains `_stt_model`.
 - [ ] **AC4** `POST /api/v1/agents/speak/{agent_id}` returns `SpeakResponse`; the segments' texts, in order, are the sentences of `split_speech_segments(text)`; each `audio_base64` decodes; status map 400/403/404/502/503 as in §3 M2.
 - [ ] **AC5** Voice defaults follow request > agent `speech_*` > `TTSConfig`; an agent with `speech_backend="gemini"` narrates with `google`.
 - [ ] **AC6** The shared synthesizer is used only when the request overrides nothing; otherwise an ephemeral synthesizer is created and closed.
@@ -1070,4 +1070,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial draft |
-| 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Fold the resolved open questions: mid-connection session re-check (M3 step 4, AC7) and `gemini-3.5-flash-lite` dropped from the allowlist |
+| 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Fold the resolved open questions: mid-connection session re-check (M3 step 4, AC7) and `gemini-3.5-flash-lite` dropped from the allowlist; AC3 corrected — the AC1 default model changes two Gemini config assertions in `test_transcribe_stt.py` |
