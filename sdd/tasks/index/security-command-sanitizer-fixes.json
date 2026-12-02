@@ -474,7 +474,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "critical",
       "parallel": false,
       "assigned_to": "agent:sdd-fix:821158fb",
@@ -484,7 +484,8 @@
       ],
       "parallelism_notes": "After TASK-5933: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
       "file": "sdd/tasks/active/TASK-5934-sandbox-git-repository-preflight.md",
-      "discovered_from": "issue:27b2917b3493"
+      "discovered_from": "issue:27b2917b3493",
+      "started_at": "2026-12-02T23:47:03+00:00"
     }
   ]
 }
