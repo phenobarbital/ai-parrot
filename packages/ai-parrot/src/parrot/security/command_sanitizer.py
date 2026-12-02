@@ -1478,8 +1478,60 @@ def _git_exec_problem(args: List[str]) -> Optional[str]:
     return None
 
 
+# --- wget options that run a program (TASK-5910) --------------------------------
+# wget (1.19+) runs the --use-askpass program to read a password; -e/--execute
+# runs a wgetrc command (use_askpass=CMD is one) and --config reads wgetrc
+# commands from a file. Each long option counts down to its shortest unique
+# getopt abbreviation: "--use" is also "--user", "--con" also
+# "--connect-timeout" and "--content-*", "--ex" also "--exclude-*".
+_WGET_EXEC_LONG_OPTIONS = (("--use-askpass", len("--use-")), ("--config", len("--conf")))
+_WGET_EXECUTE = ("--execute", len("--exe"))
+# wgetrc command names ignore case, "-" and "_" (use_askpass, useAskPass).
+_WGET_EXEC_COMMANDS = frozenset({"useaskpass"})
+
+
+def _wgetrc_command_runs_program(command: str) -> bool:
+    """Tell whether a wgetrc command (``NAME = VALUE``) names a program wget runs."""
+    name = command.partition("=")[0]
+    return "".join(ch for ch in name.lower() if ch not in "-_ \t") in _WGET_EXEC_COMMANDS
+
+
+def _wget_exec_problem(args: List[str]) -> Optional[str]:
+    """Tell whether ``wget`` is told to run a program or to read wgetrc commands.
+
+    Refuses ``--use-askpass`` and ``--config`` (and their abbreviations), and an
+    ``-e``/``--execute`` wgetrc command that names a program, glued or as the
+    next word, also inside a short-option cluster (``-qe CMD``). The scan does
+    not stop at ``--``: an option's value may be ``--`` (``-O -- -e CMD``), and a
+    word after a real ``--`` that looks like these options is refused,
+    fail-closed.
+
+    Args:
+        args: wget's arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    for index, arg in enumerate(args):
+        following = args[index + 1] if index + 1 < len(args) else ""
+        command: Optional[str] = None
+        if arg.startswith("--"):
+            option, glued, value = arg.partition("=")
+            for refused, shortest in _WGET_EXEC_LONG_OPTIONS:
+                if len(option) >= shortest and refused.startswith(option):
+                    return f"'wget {option}' runs a program or reads wgetrc commands the sanitizer does not check"
+            execute, shortest = _WGET_EXECUTE
+            if len(option) >= shortest and execute.startswith(option):
+                command = value if glued else following
+        elif arg.startswith("-") and "e" in arg[1:]:
+            command = arg[arg.index("e", 1) + 1 :] or following
+        if command is not None and _wgetrc_command_runs_program(command):
+            return f"'wget -e {command}' runs a program the sanitizer does not check"
+    return None
+
+
 def _exec_option_problem(name: str, args: List[str]) -> Optional[str]:
-    """Tell whether an option makes ``git``, ``tar``, ``zip`` or ``sort`` run a command.
+    """Tell whether an option makes ``git``, ``tar``, ``zip``, ``sort`` or ``wget`` run a command.
 
     Args:
         name: The program's name.
@@ -1490,6 +1542,8 @@ def _exec_option_problem(name: str, args: List[str]) -> Optional[str]:
     """
     if name == "git":
         return _git_exec_problem(args)
+    if name == "wget":
+        return _wget_exec_problem(args)
     table = _EXEC_OPTIONS.get(name)
     word = _refused_option(args, table) if table is not None else None
     if word is None:
