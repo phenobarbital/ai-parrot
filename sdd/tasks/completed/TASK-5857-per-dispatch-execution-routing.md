@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-933 — executors policy fixes
 **Spec**: `sdd/specs/executors-policy-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -564,10 +564,19 @@ Import names that do not exist on old code (`tool_execution_route_scope`) inside
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:fda49a91 (Claude Code, Opus 5.5, `/sdd-fix issue:3c281eae1bbd`)
+**Date**: 2026-12-02
+**Implementing commit**: `7b0ae9c75b` on `feat-FEAT-933-executors-policy-fixes`
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Notes**:
+- `parrot/tools/abstract.py`: new `ToolExecutionRoute` NamedTuple, `_TOOL_EXECUTION_ROUTE_VAR` + `tool_execution_route_scope(tool, route)` (binding names the dispatched instance), `AbstractTool._policy_route` fallback and `_execution_route()` (constructor `executor=` → bound dispatch route for this instance → `_policy_route`). `execute()` resolves the route once; the `auto_open` skip and the envelope's timeout/webhook now come from the route.
+- `parrot/tools/executors/policy.py`: `route_for(tool)` (no writes; tenant-bound → `None`, debug log), `_executor_for()` shared with `resolve()`; `apply_to_tool()` stores only `tool._policy_route` (first policy wins, constructor executor left alone) and logs a WARNING naming the rule for a tenant-bound tool.
+- `parrot/tools/manager.py`: `_owns_execution_policy` (set by `set_execution_policy`, False on a clone) gates `close_executors()`; `_execution_route_for(tool)` resolves per dispatch (errors logged, never raised); `_call_tool_execute(..., route=)` wraps `execute()` in `tool_execution_route_scope`; `clone()` copies `_execution_policy` by reference.
+- Tests: new `packages/ai-parrot/tests/tools/test_execution_policy_dispatch.py` (12); the four registration-stamping assertions in `tests/tools/executors/test_execution_policy.py` now assert `_policy_route` and untouched public attributes.
 
-**Deviations from spec**: none | describe if any
+**Validation** (worktree root, `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-server/src`, import probe confirmed the worktree's `policy.py`):
+- the four Validation Commands: 12 + 36 + 85 + 6 passed; all of `tests/tools/executors/` 69 passed.
+- AC-8, run from a `parrot sdd worktree baseline` tree at `origin/dev` (`ec060b6314`): the 8 "yes" tests and the 2 new-API tests fail, the 2 guards (`test_constructor_executor_wins_over_dispatch_policy`, `test_direct_execute_uses_registration_fallback`) pass. Note: running the test file from the feature worktree with `PYTHONPATH` pointed at the baseline still imports the worktree's sources (the repo's pytest config wins), so the file must be copied into the baseline tree to test old code.
+- `ruff check`: clean on all five files. `black --check`: `policy.py` (4 hunks) and `test_execution_policy.py` (3 hunks) have the same hunks at base; no new ones.
+
+**Deviations from spec**: none
