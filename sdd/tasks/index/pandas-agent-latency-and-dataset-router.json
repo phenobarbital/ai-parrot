@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-01T21:27:42Z",
-  "completed_at": null,
+  "completed_at": "2026-12-02T00:47:10+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,16 +43,17 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No prerequisites: adds request_tools= to ToolManager.execute_tool/_execute_tool_impl in tools/manager.py and creates tests/tools/test_request_tool_enforcement.py; no other task declares manager.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5840-toolmanager-request-tool-lookup.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T21:48:45+00:00",
+      "file": "sdd/tasks/completed/TASK-5840-toolmanager-request-tool-lookup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5841",
@@ -61,7 +62,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,9 +71,10 @@
       "parallel": true,
       "parallelism_notes": "Needs ToolManager.execute_tool(request_tools=) from TASK-5840 (tools/manager.py) and appends to tests/tools/test_request_tool_enforcement.py, which TASK-5840 creates.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5841-client-request-tool-scope.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T21:56:06+00:00",
+      "file": "sdd/tasks/completed/TASK-5841-client-request-tool-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5842",
@@ -81,7 +83,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -90,9 +92,10 @@
       "parallel": true,
       "parallelism_notes": "Calls bind_request_tools/reset_request_tools/_current_request_tools that TASK-5841 adds to AbstractClient (clients/base.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5842-google-request-tool-contextvar.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T22:14:17+00:00",
+      "file": "sdd/tasks/completed/TASK-5842-google-request-tool-contextvar.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5843",
@@ -101,7 +104,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -110,9 +113,10 @@
       "parallel": true,
       "parallelism_notes": "Modifies google/client.py and tests/unit/test_google_request_tools.py after TASK-5842 (same files); its invoke() loop relies on the enforced _execute_tool path TASK-5842 leaves.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5843-google-split-invoke-tool-loop.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T22:24:33+00:00",
+      "file": "sdd/tasks/completed/TASK-5843-google-split-invoke-tool-loop.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5844",
@@ -121,7 +125,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -130,9 +134,10 @@
       "parallel": true,
       "parallelism_notes": "Modifies google/client.py after TASK-5843 (same file); removing 3.7/3.8 Flash from the combined prefixes is only safe once TASK-5843's split-invoke tool loop exists.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5844-google-schema-strategy-gate.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T22:53:20+00:00",
+      "file": "sdd/tasks/completed/TASK-5844-google-schema-strategy-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5845",
@@ -141,16 +146,17 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No prerequisites: only tools/dataset_manager/tool.py and tests/test_dataset_manager.py, declared by no other task.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5845-datasetmanager-tool-hygiene.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T21:48:47+00:00",
+      "file": "sdd/tasks/completed/TASK-5845-datasetmanager-tool-hygiene.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5846",
@@ -159,16 +165,17 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No prerequisites: adds RequestToolPreparation and BaseBot._prepare_stream_request to bots/base.py and creates tests/bots/test_pandasagent_dataset_router_stream.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5846-basebot-stream-preparation-hook.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T21:48:48+00:00",
+      "file": "sdd/tasks/completed/TASK-5846-basebot-stream-preparation-hook.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5847",
@@ -177,16 +184,17 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No prerequisites: adds DataToolRoute, DataRouteDecision, deferred tools and _route_data_tools to bots/data.py using only AbstractClient.invoke(), which already exists; creates tests/bots/test_pandasagent_dataset_router.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5847-pandasagent-router-core.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T21:48:50+00:00",
+      "file": "sdd/tasks/completed/TASK-5847-pandasagent-router-core.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5848",
@@ -195,7 +203,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -205,9 +213,10 @@
       "parallel": true,
       "parallelism_notes": "Needs _route_data_tools/_collect_deferred_data_tools from TASK-5847 (bots/data.py, same file and test file) and GoogleGenAIClient.supports_enforced_request_tools=True from TASK-5843 (google/client.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5848-pandasagent-ask-routing.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T22:53:52+00:00",
+      "file": "sdd/tasks/completed/TASK-5848-pandasagent-ask-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5849",
@@ -216,7 +225,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -227,9 +236,10 @@
       "parallel": true,
       "parallelism_notes": "Needs _prepare_routed_request from TASK-5848 (bots/data.py, same file), RequestToolPreparation/_prepare_stream_request and the stream test file from TASK-5846 (bots/base.py), and TASK-5844's combined-prefix defaults for the model-aware split check.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5849-pandasagent-stream-routing.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T23:14:23+00:00",
+      "file": "sdd/tasks/completed/TASK-5849-pandasagent-stream-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5850",
@@ -238,7 +248,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -247,9 +257,10 @@
       "parallel": true,
       "parallelism_notes": "Needs the routed ask() from TASK-5848 (and, through it, session_data_tool_scope from TASK-5847 in bots/data.py) to exercise session clones as request tools; only task touching handlers/agent.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5850-agenttalk-router-session-tools.md"
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T23:14:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5850-agenttalk-router-session-tools.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5851",
@@ -258,7 +269,7 @@
       "feature_id": "FEAT-931",
       "feature": "pandas-agent-latency-and-dataset-router",
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -270,9 +281,98 @@
       "parallel": true,
       "parallelism_notes": "Documents symbols created by TASK-5844 (prompt_schema_prefixes), TASK-5845 (expose_admin_tools), TASK-5849 (stream routing) and TASK-5850 (session scope); earlier tasks are covered transitively.",
       "assigned_to": null,
+      "started_at": "2026-12-01T21:32:07+00:00",
+      "completed_at": "2026-12-01T23:17:07+00:00",
+      "file": "sdd/tasks/completed/TASK-5851-pandas-agent-router-docs.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5852",
+      "slug": "agenttalk-session-dataset-manager-scope",
+      "title": "AgentTalk: request-local session DatasetManager for PandasAgent",
+      "feature_id": "FEAT-931",
+      "feature": "pandas-agent-latency-and-dataset-router",
+      "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
+      "assigned_to": null,
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5850"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Touches bots/data.py and handlers/agent.py after TASK-5850; discovered from issue:edfc35a915bf.",
+      "discovered_from": "issue:edfc35a915bf",
+      "started_at": "2026-12-01T23:51:20+00:00",
+      "completed_at": "2026-12-01T23:51:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5852-agenttalk-session-dataset-manager-scope.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5853",
+      "slug": "feat-931-review-nits",
+      "title": "FEAT-931 review nits: request-tool reset fallback, router-timeout sentinel, empty finally blocks",
+      "feature_id": "FEAT-931",
+      "feature": "pandas-agent-latency-and-dataset-router",
+      "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
+      "assigned_to": null,
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5852"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Shares bots/data.py with TASK-5852; discovered from issue:2108c191e522.",
+      "discovered_from": "issue:2108c191e522",
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5851-pandas-agent-router-docs.md"
+      "completed_at": "2026-12-01T23:58:23+00:00",
+      "file": "sdd/tasks/completed/TASK-5853-feat-931-review-nits.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5854",
+      "slug": "pandas-agent-request-local-mirrors",
+      "title": "PandasAgent: request-local dataframes, df_metadata and Prophet frames",
+      "feature_id": "FEAT-931",
+      "feature": "pandas-agent-latency-and-dataset-router",
+      "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
+      "assigned_to": null,
+      "parallel": false,
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5853"
+      ],
+      "parallelism_notes": "Touches bots/data.py, handlers/agent.py and parrot_tools/prophetforecast.py after TASK-5853; discovered from issue:9f6387f6dd77.",
+      "discovered_from": "issue:9f6387f6dd77",
+      "started_at": "2026-12-02T00:16:31+00:00",
+      "completed_at": "2026-12-02T00:28:11+00:00",
+      "file": "sdd/tasks/completed/TASK-5854-pandas-agent-request-local-mirrors.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5855",
+      "slug": "feat-931-request-tool-leftovers",
+      "title": "FEAT-931 leftovers: request-tool resolution, mismatch envelope, one request-options type",
+      "feature_id": "FEAT-931",
+      "feature": "pandas-agent-latency-and-dataset-router",
+      "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
+      "assigned_to": null,
+      "parallel": false,
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5854"
+      ],
+      "parallelism_notes": "Shares bots/data.py with TASK-5854; discovered from issue:f3dd7d88c9b3.",
+      "discovered_from": "issue:f3dd7d88c9b3",
+      "started_at": "2026-12-02T00:28:34+00:00",
+      "completed_at": "2026-12-02T00:35:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5855-feat-931-request-tool-leftovers.md",
+      "verification": "verified"
     }
   ]
 }

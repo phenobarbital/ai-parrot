@@ -4,7 +4,7 @@ A specialized agent for data analysis using pandas DataFrames.
 """
 
 from __future__ import annotations
-from typing import Any, ClassVar, List, Dict, Tuple, Union, Optional
+from typing import Any, ClassVar, Iterator, List, Dict, Sequence, Tuple, Union, Optional
 import ast
 import asyncio
 import inspect
@@ -15,6 +15,8 @@ import contextlib
 from pathlib import Path
 from datetime import datetime, timezone
 from string import Template
+from contextvars import ContextVar
+from enum import Enum
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 import pandas as pd
 from aiohttp import web
@@ -25,7 +27,7 @@ from ..tools.dataset_manager import DatasetManager
 from ..tools.pythonpandas import PythonPandasTool
 from ..tools.json_tool import ToJsonTool
 from .agent import BasicAgent
-from .base import with_call_identity
+from .base import RequestToolPreparation, with_call_identity
 from .mixins.intent_router import IntentRouterMixin
 from .abstract import _OUTPUT_BLOCKED_TEXT
 from .guardrails.base import GuardrailContext, GuardrailStage
@@ -457,6 +459,34 @@ DEFAULT_OUTPUT_MODE_ROUTES: Dict[str, List[str]] = {
 }
 
 
+class DataToolRoute(str, Enum):
+    """Per-turn tool-injection route decided by the PandasAgent dataset router."""
+
+    CONVERSATIONAL = "conversational"
+    NON_DATA_TOOLS = "non_data_tools"
+    DATA_ANALYSIS = "data_analysis"
+
+
+# Routes answered in prose: ask() drops a requested structured result on these.
+_PROSE_ROUTES = frozenset({DataToolRoute.CONVERSATIONAL, DataToolRoute.NON_DATA_TOOLS})
+
+
+class DataRouteDecision(BaseModel):
+    """Structured decision returned by the lightweight DatasetManager router."""
+
+    route: DataToolRoute = Field(
+        default=DataToolRoute.DATA_ANALYSIS,
+        description=(
+            "'conversational' for greetings, introductions, thanks, or general "
+            "capability/meta questions answerable without tools; "
+            "'non_data_tools' for glossary, skill, or memory operations that do "
+            "not touch datasets; 'data_analysis' for any question requiring "
+            "dataset inspection, querying, calculations, forecasting, or charts."
+        ),
+    )
+    reason: str = Field(default="", description="Short 1-sentence rationale for logging.")
+
+
 class PandasAgent(IntentRouterMixin, BasicAgent):
     """
     A specialized agent for data analysis using pandas DataFrames.
@@ -477,6 +507,20 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
     # re-invoking the same fetch/query tool — see Task 2 in the
     # "Completed N tool calls" investigation.
     DEFAULT_MAX_ITERATIONS = 10
+    # FEAT-931: opt-in pre-LLM router. Subclasses may set these declaratively; constructor kwargs also work.
+    dataset_router: bool = False
+    dataset_router_model: Optional[str] = None
+    dataset_router_timeout: float = 3.0
+    # Output modes that always need the data tools (no classifier call).
+    _ROUTER_DATA_MODES: ClassVar[frozenset] = frozenset(
+        {
+            OutputMode.STRUCTURED_CHART,
+            OutputMode.STRUCTURED_TABLE,
+            OutputMode.STRUCTURED_MAP,
+            OutputMode.TABLE,
+            OutputMode.A2UI,
+        }
+    )
     queries: Union[List[str], dict] = None
     # NOTE: _prompt_builder is created per-instance in __init__ (not as a
     # class attribute) because configure() bakes instance identity ($name,
@@ -503,6 +547,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         output_routing_config: Optional[IntentRouterConfig] = None,
         python_repl_execution_mode: Optional[str] = None,
         python_repl_executor_max_workers: Optional[int] = None,
+        dataset_router: bool = False,
+        dataset_router_model: Optional[str] = None,
+        dataset_router_timeout: Optional[float] = None,
         **kwargs,
     ):
         """
@@ -543,8 +590,34 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 default) auto-sizes the REPL thread pool to the ``WorkerPool``
                 capacity (max workers + prewarm), avoiding the "shared executor
                 undersized" warning.
+            dataset_router: When True (or when the class attribute
+                ``dataset_router`` is True), hold the REPL/Prophet/ToJson and
+                DatasetManager tools out of the persistent tool registry and
+                inject them per request only when the router classifies the
+                turn as data analysis (FEAT-931).
+            dataset_router_model: Model used by the Tier 1 router call. ``None``
+                falls back to the client's lightweight model.
+            dataset_router_timeout: Seconds before the Tier 1 router call fails
+                open to ``data_analysis``. ``None`` uses the class attribute
+                ``dataset_router_timeout`` (3.0 by default); any explicit value,
+                3.0 included, overrides it.
             **kwargs: Additional configuration
         """
+        # FEAT-931: resolved before anything else — super().__init__() calls _get_default_tools().
+        cls = type(self)
+        self._dataset_router_enabled: bool = bool(dataset_router or cls.dataset_router)
+        self._dataset_router_model: Optional[str] = dataset_router_model or cls.dataset_router_model
+        self._dataset_router_timeout: float = (
+            dataset_router_timeout if dataset_router_timeout is not None else cls.dataset_router_timeout
+        )
+        self._deferred_data_tools: List[AbstractTool] = []
+        self._session_pandas_tool_var: ContextVar[Optional[PythonPandasTool]] = ContextVar(
+            f"pandas_agent_session_repl_{id(self)}", default=None
+        )
+        # A request's session DatasetManager (see session_dataset_manager_scope), never stored on the shared agent.
+        self._session_dataset_manager_var: ContextVar[Optional[DatasetManager]] = ContextVar(
+            f"pandas_agent_session_dm_{id(self)}", default=None
+        )
         self._output_routing_enabled = output_routing
         self._output_routing_config = output_routing_config
         self._python_repl_execution_mode = python_repl_execution_mode
@@ -592,12 +665,104 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         )
         self.description = "A specialized agent for data analysis using pandas DataFrames"
 
+    def _bound_session_dataset_manager(self) -> Optional[DatasetManager]:
+        """Return the session DatasetManager bound to the current request, or ``None``."""
+        session_var = self.__dict__.get("_session_dataset_manager_var")
+        return session_var.get() if session_var is not None else None
+
+    @property
+    def _dataset_manager(self) -> Optional[DatasetManager]:
+        """The DatasetManager the current call reads.
+
+        Inside :meth:`session_dataset_manager_scope` this is the request's session DatasetManager; everywhere
+        else it is the agent's own. The session value lives in a ContextVar, so concurrent requests on one
+        shared agent never read each other's catalog.
+        """
+        session_dm = self._bound_session_dataset_manager()
+        if session_dm is not None:
+            return session_dm
+        return self.__dict__.get("_agent_dataset_manager")
+
+    @_dataset_manager.setter
+    def _dataset_manager(self, dm: Optional[DatasetManager]) -> None:
+        """Replace the agent's own DatasetManager; a bound session DatasetManager still wins in its request."""
+        self.__dict__["_agent_dataset_manager"] = dm
+
+    @contextlib.contextmanager
+    def session_dataset_manager_scope(self, dm: DatasetManager) -> Iterator[DatasetManager]:
+        """Use ``dm`` as this request's DatasetManager without attaching it to the shared agent.
+
+        Every read of ``self._dataset_manager``, ``self.dataframes`` and ``self.df_metadata`` in the current
+        context (the per-request data tool bundle, the prompt catalog, Prophet, drained artifacts) reads ``dm``
+        until the block exits; other requests keep their own. The caller wires ``dm``'s change callbacks.
+        Nothing on the shared agent is written while ``dm`` is bound, so exit only unbinds it, unless
+        :meth:`attach_dm` replaced the agent's own DatasetManager meanwhile: then the agent-level state is
+        synced from the new one.
+
+        Args:
+            dm: The session-scoped DatasetManager for this request.
+
+        Yields:
+            ``dm``.
+        """
+        own_dm = self.__dict__.get("_agent_dataset_manager")
+        token = self._session_dataset_manager_var.set(dm)
+        try:
+            yield dm
+        finally:
+            self._session_dataset_manager_var.reset(token)
+            if self.__dict__.get("_agent_dataset_manager") is not own_dm:
+                try:
+                    self._sync_dataframes_from_dm()
+                except Exception:  # the sync must never mask the request's own outcome
+                    self.logger.warning(
+                        "Could not sync agent '%s' from its replaced DatasetManager.", self.name, exc_info=True
+                    )
+
+    @property
+    def dataframes(self) -> Dict[str, pd.DataFrame]:
+        """The active DataFrames the current call sees.
+
+        Inside :meth:`session_dataset_manager_scope` these are the bound session DatasetManager's active frames;
+        elsewhere the agent's own mirror, rebuilt by :meth:`_sync_dataframes_from_dm`. Concurrent requests on one
+        shared agent never read each other's frames.
+        """
+        session_dm = self._bound_session_dataset_manager()
+        if session_dm is not None:
+            return session_dm.get_active_dataframes()
+        return self.__dict__.setdefault("_agent_dataframes", {})
+
+    @dataframes.setter
+    def dataframes(self, value: Optional[Dict[str, pd.DataFrame]]) -> None:
+        """Replace the agent's own mirror; a bound session DatasetManager still wins in its request."""
+        self.__dict__["_agent_dataframes"] = value if value is not None else {}
+
+    @property
+    def df_metadata(self) -> Dict[str, Dict[str, Any]]:
+        """Metadata for :attr:`dataframes`: built per read inside a session scope, else the agent's own mirror."""
+        session_dm = self._bound_session_dataset_manager()
+        if session_dm is not None:
+            return {
+                name: self._build_metadata_entry(name, dataframe)
+                for name, dataframe in session_dm.get_active_dataframes().items()
+            }
+        return self.__dict__.setdefault("_agent_df_metadata", {})
+
+    @df_metadata.setter
+    def df_metadata(self, value: Optional[Dict[str, Dict[str, Any]]]) -> None:
+        """Replace the agent's own metadata mirror."""
+        self.__dict__["_agent_df_metadata"] = value if value is not None else {}
+
     def attach_dm(self, dm: DatasetManager) -> None:
         """
         Attach a DatasetManager to this agent.
 
         The DatasetManager provides the data catalog. Active datasets
         will be registered to PythonPandasTool when the agent is configured.
+        This replaces the agent's own DatasetManager for every caller; to
+        give one request a session DatasetManager on a shared agent, use
+        :meth:`session_dataset_manager_scope` instead. Called inside such a
+        scope, the sync is deferred to the scope's exit.
 
         Args:
             dm: DatasetManager instance
@@ -606,11 +771,17 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         # Auto-sync when DatasetManager mutates (fetch, activate, deactivate)
         dm.set_on_change(self._sync_dataframes_from_dm)
         dm.set_repl_locals_getter(self._get_repl_locals)
-        # Sync current state
-        self._sync_dataframes_from_dm()
+        # Sync current state (a bound session DatasetManager would be read instead; the scope syncs on exit)
+        if self._bound_session_dataset_manager() is None:
+            self._sync_dataframes_from_dm()
 
     def _sync_dataframes_from_dm(self) -> None:
-        """Sync active datasets from DatasetManager to PythonPandasTool and internal state."""
+        """Sync active datasets from DatasetManager to PythonPandasTool and internal state.
+
+        With a session DatasetManager bound (:meth:`session_dataset_manager_scope`) only the request's own REPL
+        is written: ``dataframes``, ``df_metadata``, Prophet and the prompt catalog read the bound DatasetManager
+        per call, and the shared tools and mirrors belong to every other request.
+        """
         if not self._dataset_manager:
             return
 
@@ -638,16 +809,22 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         df.shape,
                     )
 
+        # Get stable alias map from DatasetManager so REPL aliases
+        # match what list_datasets advertises (based on registration
+        # order of ALL datasets, not just loaded ones).
+        alias_map = self._dataset_manager._get_alias_map()
+
+        if self._bound_session_dataset_manager() is not None:
+            # Session scope: only a request-local REPL, never the shared one (no session REPL = nothing to write).
+            if (session_tool := self._session_pandas_tool_var.get()) is not None:
+                session_tool.register_dataframes(active_dfs, alias_map=alias_map)
+            return
+
         # Update agent's dataframes reference
         self.dataframes = active_dfs
 
         # Rebuild metadata for active datasets
         self.df_metadata = {name: self._build_metadata_entry(name, df) for name, df in active_dfs.items()}
-
-        # Get stable alias map from DatasetManager so REPL aliases
-        # match what list_datasets advertises (based on registration
-        # order of ALL datasets, not just loaded ones).
-        alias_map = self._dataset_manager._get_alias_map()
 
         # Register to PythonPandasTool
         if pandas_tool := self._get_python_pandas_tool():
@@ -685,10 +862,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             executor_max_workers=self._python_repl_executor_max_workers,
         )
 
-        # Prophet forecasting tool
+        # Prophet forecasting tool: one shared instance that resolves each call's frames through _prophet_context.
         prophet_tool = ProphetForecastTool(
             dataframes=self.dataframes,
             alias_map=self._get_dataframe_alias_map(),
+            context_provider=self._prophet_context,
         )
         prophet_tool.description = (
             "Forecast future values for a time series using Facebook Prophet. "
@@ -701,8 +879,14 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # append WHATIF_PROMPT to system prompt
             self.system_prompt_template += WHATIF_SYSTEM_PROMPT
 
+        core_tools: List[AbstractTool] = [pandas_tool, prophet_tool, ToJsonTool()]
+        if self._dataset_router_enabled:
+            # FEAT-931: held out of the persistent ToolManager; injected per request on DATA_ANALYSIS only.
+            self._deferred_data_tools = core_tools
+            return tools
+
         # Add core tools
-        tools.extend([pandas_tool, prophet_tool, ToJsonTool()])
+        tools.extend(core_tools)
 
         # Add DatasetManager tools (replaces MetadataTool)
         if self._dataset_manager:
@@ -862,8 +1046,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             if rules and rules.strip():
                 df_info_parts.extend([rules.strip(), ""])
 
-        loaded_nonempty = {n: df for n, df in self.dataframes.items() if not df.empty}
-        loaded_empty = {n: df for n, df in self.dataframes.items() if df.empty}
+        # The request's own frames (``dataframes`` reads a bound session DatasetManager).
+        frames = self.dataframes
+        loaded_nonempty = {n: df for n, df in frames.items() if not df.empty}
+        loaded_empty = {n: df for n, df in frames.items() if df.empty}
 
         # ── Loaded DataFrames (compact: name, shape, column names) ────
         if loaded_nonempty:
@@ -907,7 +1093,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 alias_tag = f" (alias: `{alias}`)" if alias else ""
                 df_info_parts.append(f"- `{df_name}`{alias_tag}: 0×{df.shape[1]}")
 
-        if not self.dataframes and not (
+        if not frames and not (
             self._dataset_manager and any(not e.loaded for e in self._dataset_manager._datasets.values())
         ):
             return "No DataFrames loaded. Use `add_dataframe` to register data."
@@ -1279,9 +1465,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         return SpatialResult(version=2, layers=merged_layers)
 
     @staticmethod
-    def _client_uses_split_structured_with_tools(client: Any) -> bool:
-        """Return True when the LLM client splits a tool-using call and a
-        structured-output call into two separate LLM invocations.
+    def _client_uses_split_structured_with_tools(client: Any, model: Optional[str] = None) -> bool:
+        """Return whether the resolved Google model splits tools and structured output.
 
         Why: Gemini refuses to combine ``tools`` with ``response_schema``
         in a single ``generateContent`` call, so the Google client falls
@@ -1291,11 +1476,18 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         embed the structured JSON inline in the first answer, triggering
         the client's fast-path parser and skipping the reformat call.
 
-        Other providers (OpenAI, Anthropic, Groq) accept tools +
-        structured output in a single call and do not benefit from the
-        in-band JSON hint.
+        Other providers (OpenAI, Anthropic, Groq) do not benefit from the
+        in-band JSON hint. Google models in the configured combined-call
+        prefix list also avoid the split path.
         """
-        return client.__class__.__name__ == "GoogleGenAIClient"
+        if client.__class__.__name__ != "GoogleGenAIClient":
+            return False
+        supports = getattr(client, "_supports_combined_tools_and_schema", None)
+        if supports is None:
+            return True
+        resolved_model = model or getattr(client, "model", None)
+        prefixes = getattr(client, "_combined_call_prefixes", ())
+        return not supports(resolved_model, prefixes)
 
     @staticmethod
     def _build_fast_path_json_addendum(output_type: type) -> Optional[str]:
@@ -1381,6 +1573,218 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         r"^\s*(?:hi|hello|hey|hola|buenas|buenos\s+d[ií]as|good\s+morning|" r"help|ayuda|ping|test)\b[\s!.?]*$",
         re.IGNORECASE,
     )
+    # FEAT-931: self-introductions and "I'm testing this bot" greetings. Only honoured when the text
+    # carries no analytical term (see _ANALYTICAL_TERMS), so "hi, show me sales by month" never matches.
+    _INTRODUCTION_PATTERNS = re.compile(
+        r"""\b(?:
+            my\s+name\s+is | i['’]?m\s+(?:a|an|the)\s+\w+ | i\s+am\s+(?:a|an|the)\s+\w+ |
+            i['’]?m\s+testing | i\s+am\s+testing | testing\s+(?:this|the)\s+(?:bot|agent|assistant) |
+            just\s+testing | me\s+llamo | mi\s+nombre\s+es | soy\s+(?:un|una)\s+\w+ |
+            estoy\s+probando | probando\s+(?:este|el)\s+(?:bot|agente|asistente)
+        )\b""",
+        re.IGNORECASE | re.VERBOSE,
+    )
+    _ANALYTICAL_TERMS = re.compile(
+        r"""\b(?:
+            show | display | list | plot | chart | graph | table | forecast | predict | trend | compare |
+            sales | revenue | total | sum | average | avg | mean | median | count | top | rank | group |
+            by | per | month | year | week | quarter | daily | monthly | yearly | rows? | columns? |
+            dataset | datasets | dataframe | dataframes | query | filter | sort | calculate | compute |
+            how\s+many | how\s+much | muestra | muestrame | mu[eé]strame | ventas | ingresos | promedio |
+            gr[aá]fico | tabla | pron[oó]stico | cu[aá]ntos | cu[aá]ntas | mes | a[nñ]o
+        )\b""",
+        re.IGNORECASE | re.VERBOSE,
+    )
+    _INTRODUCTION_MAX_CHARS = 300
+    # A request clause after an introduction ("I am a customer, what is my balance...") means a real question.
+    _REQUEST_PHRASES = re.compile(
+        r"\b(can you|could you|would you|please|what(?:'s| is| are)?|which|how (?:many|much)|show|give|list|check|"
+        r"find|tell me|dame|dime|muestra|cu[aá]l(?:es)?|cu[aá]nt[oa]s?|qu[eé]|lista|revisa|busca)\b",
+        re.IGNORECASE,
+    )
+
+    async def _prepare_routed_request(
+        self,
+        question: str,
+        *,
+        client: Any,
+        rendered_history: Optional[Sequence[Any]],
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Optional[Any],
+    ) -> RequestToolPreparation:
+        """Apply the dataset-router precedence rules and return this request's options.
+
+        ``route`` carries the :class:`DataToolRoute` (``None`` when the router did not run); ``ask()`` drops a
+        structured result on :data:`_PROSE_ROUTES`. ``ask_stream()`` uses the same object unchanged.
+        """
+        if not self._dataset_router_enabled:
+            return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
+        if not getattr(client, "supports_enforced_request_tools", False):
+            raise ValueError(
+                f"{type(self).__name__}: dataset_router=True requires an LLM client with enforced request tools; "
+                f"{type(client).__name__} does not support them. Use a Google client or set dataset_router=False."
+            )
+        if not use_tools:
+            return RequestToolPreparation(use_tools=False, structured_output=structured_output)
+
+        # Collected before the classifier await. The session DatasetManager and REPL are request-local
+        # (session_dataset_manager_scope / session_data_tool_scope), so this is this request's own bundle.
+        deferred_tools = self._collect_deferred_data_tools()
+        decision = await self._route_data_tools(
+            question,
+            rendered_history=rendered_history,
+            output_mode=output_mode,
+            structured_output=structured_output,
+            client=client,
+        )
+        if decision.route == DataToolRoute.CONVERSATIONAL:
+            return RequestToolPreparation(
+                route=decision.route,
+                use_tools=False,
+                structured_output=structured_output,
+                prompt_addition=self._dataset_catalog_summary(),
+            )
+        if decision.route == DataToolRoute.NON_DATA_TOOLS:
+            return RequestToolPreparation(
+                route=decision.route,
+                use_tools=True,
+                structured_output=structured_output,
+            )
+        return RequestToolPreparation(
+            route=DataToolRoute.DATA_ANALYSIS,
+            use_tools=True,
+            structured_output=structured_output,
+            request_tools=deferred_tools,
+        )
+
+    def _dataset_catalog_summary(self) -> Optional[str]:
+        """Return a bounded one-line dataset inventory for tool-less turns."""
+        if not self._dataset_manager:
+            return None
+        dataframes = self._dataset_manager.list_dataframes()
+        if not dataframes:
+            return None
+
+        max_items = 6
+        catalog_items: List[str] = []
+        for name in list(dataframes)[:max_items]:
+            entry = self._dataset_manager.get_dataset_entry(name)
+            description = " ".join((getattr(entry, "description", "") or "").split())
+            if description:
+                catalog_items.append(f"{name} ({description[:80]})")
+            else:
+                catalog_items.append(name)
+        remaining = len(dataframes) - len(catalog_items)
+        if remaining > 0:
+            catalog_items.append(f"+{remaining} more")
+        return f"Available datasets: {'; '.join(catalog_items)}."
+
+    async def _prepare_stream_request(
+        self,
+        question: str,
+        *,
+        llm: Any,
+        rendered_history: Any,
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Any,
+        ctx: Optional[Any] = None,
+    ) -> RequestToolPreparation:
+        """Apply the dataset router to an inherited ``ask_stream()`` call (same rules as ``ask()``)."""
+        return await self._prepare_routed_request(
+            question,
+            client=llm,
+            rendered_history=rendered_history,
+            output_mode=output_mode,
+            use_tools=use_tools,
+            structured_output=structured_output,
+        )
+
+    async def _route_data_tools(
+        self,
+        question: str,
+        *,
+        rendered_history: Optional[Sequence[Any]] = None,
+        output_mode: Any = None,
+        structured_output: Optional[Any] = None,
+        client: Any = None,
+    ) -> DataRouteDecision:
+        """Classify whether this turn requires DatasetManager/REPL tools, non-data tools, or no tools.
+
+        Short-circuit order: explicit schema, visual/tabular output mode, Tier 0 regex, Tier 1
+        lightweight LLM call. Anything unexpected fails open to ``DATA_ANALYSIS``.
+
+        Args:
+            question: The raw user question.
+            rendered_history: Rendered conversation history (last turns are used as context).
+            output_mode: The requested output mode, if any.
+            structured_output: An explicit structured-output request, if any.
+            client: The effective LLM client; falls back to ``self._llm``.
+
+        Returns:
+            The routing decision.
+        """
+        if structured_output is not None:
+            return DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="explicit structured_output")
+        if output_mode in self._ROUTER_DATA_MODES:
+            return DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="visual/tabular output mode")
+        if self._is_conversational_query(question):
+            return DataRouteDecision(route=DataToolRoute.CONVERSATIONAL, reason="tier0 pattern")
+        llm = client or self._llm
+        try:
+            result = await asyncio.wait_for(
+                llm.invoke(
+                    self._build_router_prompt(question, rendered_history),
+                    output_type=DataRouteDecision,
+                    model=self._dataset_router_model or getattr(llm, "_lightweight_model", None),
+                    max_tokens=64,
+                    temperature=0.0,
+                    use_tools=False,
+                ),
+                timeout=self._dataset_router_timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — fail open: a data question must never be blocked
+            self.logger.warning("dataset router failed open to data_analysis: %s", exc)
+            return DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="router error (fail-open)")
+        decision = getattr(result, "output", None)
+        if not isinstance(decision, DataRouteDecision):
+            return DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="invalid decision (fail-open)")
+        self.logger.info("dataset router: route=%s reason=%s", decision.route.value, decision.reason)
+        return decision
+
+    def _build_router_prompt(self, question: str, rendered_history: Optional[Sequence[Any]]) -> str:
+        """Build the Tier 1 classifier prompt: route definitions, the last turn snippets, the question."""
+        lines: List[str] = [
+            "Classify the user's latest message into exactly one route.",
+            "Routes:",
+            "- conversational: greetings, introductions, thanks, or general capability/meta questions "
+            "answerable without tools.",
+            "- non_data_tools: glossary, skill, or memory operations that do not touch datasets.",
+            "- data_analysis: any question requiring dataset inspection, querying, calculations, "
+            "forecasting, or charts.",
+            "A short follow-up to an analytical turn (e.g. 'and by month?') is data_analysis. "
+            "When in any doubt, answer data_analysis.",
+        ]
+        snippets: List[str] = []
+        for message in list(rendered_history or [])[-2:]:
+            if isinstance(message, dict):
+                role = message.get("role", "")
+                content = message.get("content", "")
+            else:
+                role = getattr(message, "role", "")
+                content = getattr(message, "content", message)
+            text = " ".join(str(content).split())
+            if len(text) > 200:
+                text = text[:200] + "..."
+            snippets.append(f"{role}: {text}".strip(": "))
+        if snippets:
+            lines.append("Recent conversation:")
+            lines.extend(snippets)
+        lines.append(f"Latest user message: {question}")
+        return "\n".join(lines)
 
     def _is_conversational_query(self, question: str) -> bool:
         """Detect meta / capability / greeting questions answerable in prose.
@@ -1400,6 +1804,14 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             return False
         q = question.strip()
         if self._GREETING_PATTERNS.match(q):
+            return True
+        if (
+            len(q) <= self._INTRODUCTION_MAX_CHARS
+            and not any(ch.isdigit() for ch in q)
+            and not self._REQUEST_PHRASES.search(q)
+            and self._INTRODUCTION_PATTERNS.search(q)
+            and not self._ANALYTICAL_TERMS.search(q)
+        ):
             return True
         return bool(self._CONVERSATIONAL_PATTERNS.search(q))
 
@@ -1799,6 +2211,23 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             if episodic_context:
                 user_context = f"{user_context}\n\n{episodic_context}" if user_context else episodic_context
 
+            effective_llm = self._llm
+            new_llm = kwargs.pop("llm", None)
+            llm_config = kwargs.pop("llm_config", {})
+            if new_llm:
+                effective_llm = self.configure_llm(llm=new_llm, **llm_config)
+            routed = await self._prepare_routed_request(
+                question,
+                client=effective_llm,
+                rendered_history=rendered_history,
+                output_mode=output_mode,
+                use_tools=use_tools,
+                structured_output=structured_output,
+            )
+            use_tools = routed.use_tools
+            return_structured = return_structured and routed.route not in _PROSE_ROUTES
+            structured_output = routed.structured_output
+
             # Build system prompt with DataFrame context (no vector context)
             # Create system prompt
             system_prompt = await self.create_system_prompt(
@@ -1810,6 +2239,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 tools_enabled=use_tools,
                 **kwargs,
             )
+            if routed.prompt_addition:
+                system_prompt = self._with_prompt_addition(system_prompt, routed.prompt_addition)
             # Handle output mode in system prompt
             if output_mode != OutputMode.DEFAULT:
                 _mode = output_mode if isinstance(output_mode, str) else getattr(output_mode, "value", "default")
@@ -1856,10 +2287,6 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         ),
                     )
 
-            # Configure LLM if needed
-            if new_llm := kwargs.pop("llm", None):
-                self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
-
             system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
             # print(' :::: System Prompt:\n')
@@ -1870,7 +2297,17 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # explicit ``use_tools`` flag — never by clearing the shared
             # ToolManager, which would strip them from the agent itself and from
             # any concurrent ask() on the same client.
-            async with self._llm as client:
+            async with effective_llm as client:
+                if (
+                    self._dataset_router_enabled
+                    and client is not effective_llm
+                    and not getattr(client, "supports_enforced_request_tools", False)
+                ):
+                    raise ValueError(
+                        f"{type(self).__name__}: dataset_router=True requires an LLM client with enforced request "
+                        f"tools; {type(client).__name__} does not support them. Use a Google client or set "
+                        "dataset_router=False."
+                    )
                 llm_kwargs = {
                     "prompt": _skill_question,
                     "system_prompt": system_prompt,
@@ -1943,7 +2380,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 # Without tools the client applies the schema natively in one
                 # call, so the in-band JSON hint is unnecessary.
                 structured_cfg = llm_kwargs.get("structured_output")
-                if use_tools and structured_cfg is not None and self._client_uses_split_structured_with_tools(client):
+                if (
+                    use_tools
+                    and structured_cfg is not None
+                    and self._client_uses_split_structured_with_tools(client, llm_kwargs.get("model"))
+                ):
                     output_type = getattr(structured_cfg, "output_type", None)
                     if isinstance(output_type, type) and issubclass(output_type, BaseModel):
                         addendum = self._build_fast_path_json_addendum(output_type)
@@ -1951,6 +2392,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                             llm_kwargs["system_prompt"] = self._with_prompt_addition(
                                 llm_kwargs["system_prompt"], addendum
                             )
+
+                if routed.request_tools is not None:
+                    llm_kwargs["tools"] = routed.request_tools
 
                 # Call the LLM
                 response: AIMessage = await client.ask(**llm_kwargs)
@@ -2649,12 +3093,39 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         self._sync_dataframes_from_dm()
         return f"DataFrame '{resolved}' removed successfully"
 
+    def _collect_deferred_data_tools(self) -> List[AbstractTool]:
+        """Return the per-request data tool bundle (REPL, Prophet, ToJson, live DatasetManager tools)."""
+        bundle: List[AbstractTool] = []
+        session_tool = self._session_pandas_tool_var.get()
+        for tool in self._deferred_data_tools:
+            if session_tool is not None and isinstance(tool, PythonPandasTool):
+                bundle.append(session_tool)
+            else:
+                bundle.append(tool)
+        if self._dataset_manager:
+            bundle.extend(self._dataset_manager.get_tools())
+        return bundle
+
+    @contextlib.contextmanager
+    def session_data_tool_scope(self, pandas_tool: Optional[PythonPandasTool]) -> Iterator[None]:
+        """Use ``pandas_tool`` as this request's REPL without registering it anywhere (router-enabled agents)."""
+        token = self._session_pandas_tool_var.set(pandas_tool)
+        try:
+            yield
+        finally:
+            self._session_pandas_tool_var.reset(token)
+
     def _get_python_pandas_tool(self) -> Optional[PythonPandasTool]:
-        """Get the registered PythonPandasTool instance if available."""
-        return next(
+        """Return the active PythonPandasTool: session override, then registered, then deferred."""
+        if (session_tool := self._session_pandas_tool_var.get()) is not None:
+            return session_tool
+        registered = next(
             (tool for tool in self.tool_manager.get_tools() if isinstance(tool, PythonPandasTool)),
             None,
         )
+        if registered is not None:
+            return registered
+        return next((tool for tool in self._deferred_data_tools if isinstance(tool, PythonPandasTool)), None)
 
     async def _get_repl_locals(self) -> Dict[str, Any]:
         """Return the REPL local variables from PythonPandasTool.
@@ -3184,11 +3655,14 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         return missing
 
     def _get_prophet_tool(self) -> Optional[ProphetForecastTool]:
-        """Get the ProphetForecastTool instance if registered."""
-        return next(
+        """Get the ProphetForecastTool instance (registered first, then deferred)."""
+        registered = next(
             (tool for tool in self.tool_manager.get_tools() if isinstance(tool, ProphetForecastTool)),
             None,
         )
+        if registered is not None:
+            return registered
+        return next((tool for tool in self._deferred_data_tools if isinstance(tool, ProphetForecastTool)), None)
 
     def _get_dataframe_alias_map(self) -> Dict[str, str]:
         """Return mapping of dataframe names to standardized dfN aliases."""
@@ -3196,10 +3670,20 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             return self._dataset_manager._get_alias_map()
         return {name: f"df{i + 1}" for i, name in enumerate(self.dataframes.keys())}
 
+    def _prophet_context(self) -> Tuple[Dict[str, pd.DataFrame], Dict[str, str]]:
+        """Return the ``(dataframes, alias_map)`` a forecast resolves names against: the current request's."""
+        return self.dataframes, self._get_dataframe_alias_map()
+
     def _sync_prophet_tool(self) -> None:
-        """Synchronize ProphetForecastTool with current dataframes and aliases."""
+        """Synchronize ProphetForecastTool with the agent's own dataframes and aliases.
+
+        A Prophet tool without a ``context_provider`` gets :meth:`_prophet_context`, so it resolves each call's
+        frames (a session's, inside :meth:`session_dataset_manager_scope`) instead of the last synced ones.
+        """
 
         if prophet_tool := self._get_prophet_tool():
+            if prophet_tool.context_provider is None:
+                prophet_tool.context_provider = self._prophet_context
             prophet_tool.update_context(
                 dataframes=self.dataframes,
                 alias_map=self._get_dataframe_alias_map(),
