@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from pydantic import BaseModel, Field, field_validator
+from parrot.security.command_sanitizer import sandbox_git_environment
 from ..abstract import AbstractToolArgsSchema
 
 if TYPE_CHECKING:
@@ -238,6 +239,9 @@ class BaseAction:
         env.update(self.env)
         if self.sandboxed:
             env["HOME"] = SANDBOX_HOME
+            # A command may write a repository's .git without naming it: git must
+            # not run what that config says (hooks, fsmonitor, pagers, transports).
+            env.update(sandbox_git_environment())
 
         if self.pty_mode:
             master_fd, slave_fd = pty.openpty()

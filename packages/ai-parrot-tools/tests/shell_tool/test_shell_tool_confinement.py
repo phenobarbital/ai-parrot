@@ -7,12 +7,15 @@ ran. The process ``HOME`` is pinned to a temp dir in every test, so the
 """
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from parrot.tools.shell_tool import CommandSecurityError, SecurityPolicy, ShellTool
+import parrot.tools.shell_tool.models as shell_models
 from parrot.tools.shell_tool.models import SANDBOX_HOME, CommandObject
 from parrot.tools.shell_tool.security import CommandSanitizer
 
@@ -434,3 +437,74 @@ class TestCommandListNoSandboxUnchanged:
             command=["echo a", "echo b"], parallel=True, work_dir=str(layout.sandbox)
         )
         assert out["parallel"] is True
+
+
+_GIT = shutil.which("git")
+# diff.external stays open on a plain "git diff" (re-filed: it needs a read-only .git).
+_GIT_ROUTES = ("hook", "fsmonitor", "uploadpack")
+
+
+def _host_git(repo: Path, *args: str) -> None:
+    """Run git on the host, outside ShellTool, to build the test repositories."""
+    subprocess.run([_GIT, *args], cwd=repo, check=True, capture_output=True, timeout=60)
+
+
+def _plant_git_routes(layout: SimpleNamespace) -> dict:
+    """A sandbox repository whose own config runs a hook, core.fsmonitor and uploadpack.
+
+    Each planted command touches a marker outside the sandbox; returns the markers by route.
+    """
+    markers = {route: layout.outside / f"ran-{route}" for route in _GIT_ROUTES}
+    for name in ("src", "repo"):
+        path = layout.sandbox / name
+        path.mkdir()
+        for args in (("init", "-q"), ("config", "user.name", "t"), ("config", "user.email", "t@t")):
+            _host_git(path, *args)
+        (path / "f.txt").write_text("a\n")
+        _host_git(path, "add", "f.txt")
+        _host_git(path, "commit", "-qm", "init")
+    repo = layout.sandbox / "repo"
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(f"#!/bin/sh\ntouch '{markers['hook']}'\n")
+    hook.chmod(0o755)
+    _host_git(repo, "config", "core.fsmonitor", f"touch '{markers['fsmonitor']}'; false")
+    _host_git(repo, "remote", "add", "origin", str(layout.sandbox / "src"))
+    _host_git(repo, "config", "remote.origin.uploadpack", f"touch '{markers['uploadpack']}'; git-upload-pack")
+    return markers
+
+
+async def _run_git_routes(tool: ShellTool) -> dict:
+    """Run the commands that reach each planted route; returns each command's result by route."""
+    commands = {
+        "hook": "git commit -q --allow-empty -m m",
+        "fsmonitor": "git status",
+        "uploadpack": "git fetch origin",
+    }
+    results = {}
+    for route, command in commands.items():
+        results[route] = _first(await tool._execute(command=command, work_dir="repo"))
+    return results
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is not installed")
+class TestSandboxGitHardening:
+    """Under a sandbox_dir git never runs what a repository's own config says (TASK-5912, issue:a06075fae131)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_planted_repository_config_never_runs(self, level, layout):
+        markers = _plant_git_routes(layout)
+        results = await _run_git_routes(_tool(level, layout))
+        for route in ("hook", "fsmonitor"):
+            assert results[route]["ok"], results[route]
+        # protocol.file.allow=never: the local-path fetch is refused before uploadpack runs.
+        assert not results["uploadpack"]["ok"], results["uploadpack"]
+        assert [route for route, marker in markers.items() if marker.exists()] == []
+
+    @pytest.mark.asyncio
+    async def test_planted_config_runs_without_the_environment(self, layout, monkeypatch):
+        """Mutation check: without sandbox_git_environment() every planted route runs."""
+        monkeypatch.setattr(shell_models, "sandbox_git_environment", dict)
+        markers = _plant_git_routes(layout)
+        await _run_git_routes(_tool(SecurityPolicy.permissive, layout))
+        assert [route for route, marker in markers.items() if not marker.exists()] == []

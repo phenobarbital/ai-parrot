@@ -800,6 +800,8 @@ class _Launcher:
         lookup_options: Options after which nothing is launched (``command -v``).
         assignments: ``NAME=value`` operands set the command's environment (``env``).
         numeric_flags: ``-N`` is a flag (obsolete ``nice -10``).
+        clear_options: Options that empty the command's environment (``env -i``).
+        unset_options: Options whose value names a variable removed from it (``env -u``).
     """
 
     flags: FrozenSet[str] = frozenset()
@@ -810,6 +812,8 @@ class _Launcher:
     lookup_options: FrozenSet[str] = frozenset()
     assignments: bool = False
     numeric_flags: bool = False
+    clear_options: FrozenSet[str] = frozenset()
+    unset_options: FrozenSet[str] = frozenset()
 
 
 _LAUNCHERS: Dict[str, _Launcher] = {
@@ -833,6 +837,8 @@ _LAUNCHERS: Dict[str, _Launcher] = {
         code_options=frozenset({"-S", "--split-string"}),
         chdir_options=frozenset({"-C", "--chdir"}),
         assignments=True,
+        clear_options=frozenset({"-", "-i", "--ignore-environment"}),
+        unset_options=frozenset({"-u", "--unset"}),
     ),
     "timeout": _Launcher(
         flags=frozenset({"--preserve-status", "--foreground", "-v", "--verbose"}),
@@ -889,12 +895,16 @@ class _LaunchedCommand:
         assignments: ``NAME=value`` operands (``env``).
         problems: Reasons to refuse the launcher outright.
         chdir: The launcher changes the working directory (``env -C``).
+        cleared: The launcher empties the command's environment (``env -i``).
+        unset: Variables the launcher removes from it (``env -u NAME``).
     """
 
     words: List["_ShellWord"] = field(default_factory=list)
     assignments: List["_ShellWord"] = field(default_factory=list)
     problems: List[str] = field(default_factory=list)
     chdir: bool = False
+    cleared: bool = False
+    unset: List[str] = field(default_factory=list)
 
 
 def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) -> _LaunchedCommand:
@@ -917,6 +927,7 @@ def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) 
             index += 1
             break
         if text == "-" and "-" in launcher.flags:
+            found.cleared = found.cleared or "-" in launcher.clear_options
             index += 1
             continue
         if not text.startswith("-") or text == "-":
@@ -931,8 +942,9 @@ def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) 
                 return found
             options = [option]
             takes_next = option in launcher.value_options and not glued
+            value = text.partition("=")[2] if glued else None
         else:
-            options, takes_next = [], False
+            options, takes_next, value = [], False, None
             for position, letter in enumerate(text[1:], start=1):
                 option = f"-{letter}"
                 if option not in known:
@@ -942,8 +954,15 @@ def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) 
                 if option in launcher.value_options:
                     # The rest of the cluster, or else the next word, is the value.
                     takes_next = position == len(text) - 1
+                    value = text[position + 1 :] or None
                     break
+        if takes_next:
+            value = args[index + 1].text if index + 1 < len(args) else ""
         for option in options:
+            if option in launcher.clear_options:
+                found.cleared = True
+            if option in launcher.unset_options and value is not None:
+                found.unset.append(value)
             if option in launcher.code_options:
                 found.problems.append(f"launcher '{name}': option '{option}' runs a command string")
             if option in launcher.chdir_options:
@@ -1713,6 +1732,243 @@ def _git_repository_problem(args: List[str]) -> Optional[str]:
     if word is None:
         return None
     return f"'git {subcommand} {word}' creates a repository whose configuration the sandbox check cannot see"
+
+
+# --- git under a sandbox_dir (TASK-5912) --------------------------------------
+# A program that never names ".git" can still write there (cp -r, tar or unzip
+# members, a symlink), and the next git command runs what that config says.
+# Under a sandbox_dir, git runs with sandbox_git_environment(), whose
+# command-line configuration outranks every config file, and only with one of
+# the subcommands below: git's built-in commands, which an alias cannot shadow,
+# less those that run a program a config, a remote or their arguments name
+# (help viewers, submodule update commands, maintenance schedulers, hooks,
+# merge programs, difftools, archive filters, trailer commands, transport and
+# credential plumbing, daemons).
+_GIT_SANDBOX_SUBCOMMANDS = frozenset(
+    {
+        "add",
+        "am",
+        "annotate",
+        "apply",
+        "bisect",
+        "blame",
+        "branch",
+        "bugreport",
+        "bundle",
+        "cat-file",
+        "check-attr",
+        "check-ignore",
+        "check-mailmap",
+        "check-ref-format",
+        "checkout",
+        "checkout-index",
+        "cherry",
+        "cherry-pick",
+        "clean",
+        "clone",
+        "column",
+        "commit",
+        "commit-graph",
+        "commit-tree",
+        "config",
+        "count-objects",
+        "describe",
+        "diagnose",
+        "diff",
+        "diff-files",
+        "diff-index",
+        "diff-tree",
+        "fast-export",
+        "fast-import",
+        "fetch",
+        "fmt-merge-msg",
+        "for-each-ref",
+        "format-patch",
+        "fsck",
+        "fsck-objects",
+        "gc",
+        "get-tar-commit-id",
+        "grep",
+        "hash-object",
+        "index-pack",
+        "init",
+        "init-db",
+        "log",
+        "ls-files",
+        "ls-remote",
+        "ls-tree",
+        "mailinfo",
+        "mailsplit",
+        "merge",
+        "merge-base",
+        "merge-file",
+        "merge-ours",
+        "merge-recursive",
+        "merge-recursive-ours",
+        "merge-recursive-theirs",
+        "merge-subtree",
+        "merge-tree",
+        "mktag",
+        "mktree",
+        "multi-pack-index",
+        "mv",
+        "name-rev",
+        "notes",
+        "pack-objects",
+        "pack-redundant",
+        "pack-refs",
+        "patch-id",
+        "pickaxe",
+        "prune",
+        "prune-packed",
+        "pull",
+        "push",
+        "range-diff",
+        "read-tree",
+        "rebase",
+        "reflog",
+        "remote",
+        "repack",
+        "replace",
+        "rerere",
+        "reset",
+        "restore",
+        "rev-list",
+        "rev-parse",
+        "revert",
+        "rm",
+        "shortlog",
+        "show",
+        "show-branch",
+        "show-index",
+        "show-ref",
+        "sparse-checkout",
+        "stage",
+        "stash",
+        "status",
+        "stripspace",
+        "switch",
+        "symbolic-ref",
+        "tag",
+        "unpack-file",
+        "unpack-objects",
+        "update-index",
+        "update-ref",
+        "update-server-info",
+        "var",
+        "verify-commit",
+        "verify-pack",
+        "verify-tag",
+        "version",
+        "whatchanged",
+        "worktree",
+        "write-tree",
+    }
+)
+# Under a sandbox_dir: options that run a program a repository config names.
+# --ext-diff runs diff.external or a .gitattributes diff.<driver>.command for
+# any diff-producing subcommand; "--ext" is its shortest prefix.
+_GIT_SANDBOX_ANY_OPTIONS = _OptionTable(long=(("--ext-diff", len("--ext")),))
+_GIT_SANDBOX_OPTIONS: Dict[str, _OptionTable] = {
+    # trailer.<token>.cmd runs for a --trailer naming its token; "--tr" is the
+    # shortest prefix that is not also "--template".
+    "commit": _OptionTable(long=(("--trailer", len("--tr")),)),
+}
+# Set through GIT_CONFIG_COUNT under a sandbox_dir: command-line configuration,
+# read after every config file, so a repository's own config cannot change
+# these. An empty credential.helper resets the list of helpers read before it.
+_SANDBOX_GIT_CONFIG: Tuple[Tuple[str, str], ...] = (
+    ("core.hooksPath", "/dev/null"),
+    ("core.fsmonitor", "false"),
+    ("core.pager", "cat"),
+    ("core.editor", "true"),
+    ("sequence.editor", "true"),
+    ("core.sshCommand", "ssh"),
+    ("core.alternateRefsCommand", "true"),
+    ("safe.bareRepository", "explicit"),
+    ("credential.helper", ""),
+    ("log.showSignature", "false"),
+    ("commit.gpgSign", "false"),
+    ("tag.gpgSign", "false"),
+    ("gpg.program", "gpg"),
+    ("gpg.ssh.program", "ssh-keygen"),
+    ("gpg.x509.program", "gpgsm"),
+    ("protocol.ext.allow", "never"),
+    # A repository's remote.<name>.uploadpack runs on a local-path fetch.
+    ("protocol.file.allow", "never"),
+    # core.gitProxy runs a command for git:// URLs.
+    ("protocol.git.allow", "never"),
+)
+# An empty GIT_ASKPASS stops git from falling back to core.askPass and SSH_ASKPASS.
+_SANDBOX_GIT_VARIABLES: Dict[str, str] = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_PAGER": "cat",
+    "GIT_EDITOR": "true",
+    "GIT_SEQUENCE_EDITOR": "true",
+    "GIT_ASKPASS": "",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_SSH_COMMAND": "ssh",
+}
+
+
+def sandbox_git_environment() -> Dict[str, str]:
+    """Return the environment variables git must run with under a ``sandbox_dir``.
+
+    Commands under a ``sandbox_dir`` may write a repository's ``.git``
+    directory without naming it, so its config is untrusted. These variables
+    keep git from running the programs a config file names: hooks,
+    ``core.fsmonitor``, pagers, editors, credential helpers, signing programs,
+    ``core.alternateRefsCommand`` and the ``ext``, ``file`` and ``git``
+    transports. An executor that runs commands under a ``sandbox_dir`` must
+    add them to every command's environment, after the variables a caller
+    supplied. They do not cover ``diff.external`` (an empty value makes every
+    ``git diff`` fail), ``filter``/``diff``/``merge`` drivers selected by
+    ``.gitattributes`` or ``core.worktree``, which need a read-only ``.git``.
+
+    Returns:
+        A new dict of variable names and values.
+    """
+    env = dict(_SANDBOX_GIT_VARIABLES)
+    for index, (key, value) in enumerate(_SANDBOX_GIT_CONFIG):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    env["GIT_CONFIG_COUNT"] = str(len(_SANDBOX_GIT_CONFIG))
+    return env
+
+
+def _git_sandbox_subcommand_problem(args: List[str]) -> Optional[str]:
+    """Tell whether git runs a subcommand a repository config can turn into a command (``sandbox_dir`` only).
+
+    Allowed: ``git`` with no subcommand (``git --version``) and the
+    subcommands in ``_GIT_SANDBOX_SUBCOMMANDS``. Refused: any other
+    subcommand (an alias, an external ``git-*`` program), ``--help`` anywhere
+    (the help viewer comes from config), ``--ext-diff`` and the options in
+    ``_GIT_SANDBOX_OPTIONS``.
+
+    Args:
+        args: git's arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    if "--help" in args:
+        return "'git --help' runs the help viewer a git config names (not allowed under a sandbox_dir)"
+    _, subcommand, rest = _split_git_arguments(args)
+    if subcommand is None:
+        return None
+    if subcommand not in _GIT_SANDBOX_SUBCOMMANDS:
+        return (
+            f"'git {subcommand}' is not a git built-in command allowed under a sandbox_dir "
+            "(an alias or a program a repository config can make git run)"
+        )
+    table = _GIT_SANDBOX_OPTIONS.get(subcommand)
+    word = _refused_option(rest, _GIT_SANDBOX_ANY_OPTIONS)
+    if word is None and table is not None:
+        word = _refused_option(rest, table)
+    if word is not None:
+        return f"'git {subcommand} {word}' runs a command a repository config names (not allowed under a sandbox_dir)"
+    return None
 
 
 class _UnclearCommandLine(ValueError):
@@ -3696,6 +3952,7 @@ class CommandSanitizer:
                 _chdir_option_problem(name, arg_texts),
                 _name_list_problem(name, arg_texts),
                 _git_repository_problem(arg_texts) if name == "git" else None,
+                _git_sandbox_subcommand_problem(arg_texts) if name == "git" else None,
                 _variable_setter_problem(name, arg_texts, total, any(word.sets_variable for word in words)),
             ):
                 if problem:
@@ -3759,6 +4016,15 @@ class CommandSanitizer:
             if launched.chdir:
                 reasons.append(f"launcher '{name}' changes the working directory (-C/--chdir)")
                 risk = max(risk, 0.8)
+            # The executor's sandbox environment (HOME, sandbox_git_environment)
+            # must reach the command.
+            if launched.cleared:
+                reasons.append(f"launcher '{name}' empties the environment the sandbox_dir sets (env -i)")
+                risk = max(risk, 0.8)
+            for variable in launched.unset:
+                if variable == "HOME" or variable.startswith("GIT_"):
+                    reasons.append(f"launcher '{name}' unsets '{variable}', which the sandbox_dir sets")
+                    risk = max(risk, 0.8)
             for word in launched.assignments:
                 problem = self._assignment_problem(word.text, word.expands)
                 if problem:

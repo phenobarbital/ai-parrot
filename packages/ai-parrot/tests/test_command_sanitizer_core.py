@@ -784,7 +784,8 @@ class TestLaunchers:
             "timeout 5 ls",
             "timeout --preserve-status 5 ls -la",
             "env",
-            "env -i ls",
+            # "env -i" drops the sandbox environment: refused under a sandbox_dir (TASK-5912).
+            "env -u LC_ALL ls",
             "nice -n 5 ls",
             "nice -10 ls",
             "command -v git",
