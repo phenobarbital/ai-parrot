@@ -1,4 +1,5 @@
 """Narration core and POST /api/v1/agents/speak/{agent_id} (FEAT-941, AC4-AC6)."""
+
 from __future__ import annotations
 
 import base64

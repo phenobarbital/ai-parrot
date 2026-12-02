@@ -3,6 +3,7 @@
 Text is split into speakable sentences, then synthesized one sentence at a time. The response pairs each sentence
 with its audio so narration UIs can display a synchronized subtitle. ``/ws/speak`` reuses these pure components.
 """
+
 from __future__ import annotations
 
 import base64
