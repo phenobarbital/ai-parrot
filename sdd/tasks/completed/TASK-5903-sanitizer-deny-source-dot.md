@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.6, Module 10)
 **Discovered-from**: `issue:5a16bd2cd057`
-**Status**: pending
+**Status**: done
 **Priority**: minor
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5901, TASK-5902
@@ -100,4 +100,10 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:34823831`)
 
 ## Completion Note
 
-(Agent fills this in when done)
+**Completed**: 2026-12-02 by `agent:sdd-fix:34823831` — code commit `fb1fe3be44`.
+
+- `source` and `.` added to `_DEFAULT_DENIED_COMMANDS` (after the interpreters). Layer 4b checks the
+  name after quote removal, so `"source" x.sh`, `'.' x.sh` and `\. x.sh` are refused ("is explicitly
+  denied"); `./x.sh`, `ls .`, `cat ./f` and `echo source` keep their verdicts.
+- Tests: `TestSourceDot` (27 cases). Validation: `test_command_sanitizer_core.py` +
+  `test_command_sanitizer.py` 619 passed; `ruff` and `black --check` clean.

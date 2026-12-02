@@ -234,7 +234,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "minor",
       "effort": "S",
       "depends_on": [
@@ -244,8 +244,10 @@
       "parallel": false,
       "parallelism_notes": "After TASK-5901 (same files) and TASK-5902 (last task of rev 0.5).",
       "assigned_to": "agent:sdd-fix:34823831",
-      "file": "sdd/tasks/active/TASK-5903-sanitizer-deny-source-dot.md",
-      "discovered_from": "issue:5a16bd2cd057"
+      "file": "sdd/tasks/completed/TASK-5903-sanitizer-deny-source-dot.md",
+      "discovered_from": "issue:5a16bd2cd057",
+      "completed_at": "2026-12-02T21:27:54+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5904",
