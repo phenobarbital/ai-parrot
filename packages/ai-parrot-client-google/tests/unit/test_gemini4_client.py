@@ -1,5 +1,6 @@
 """FEAT-937 native Gemini 4 regression tests."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -372,3 +373,145 @@ async def test_gemini_client_suspension_state_resumes_the_same_call() -> None:
     assert payload["model"] == "gemini-4-carbon"
     assert payload["previous_interaction_id"] == "interaction-1"
     assert (payload["input"][0]["call_id"], payload["input"][0]["name"]) == ("call-1", "ask_owner")
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_ask_stream_multihop_and_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Continue streamed hops, assemble tool arguments, and emit one terminal message."""
+    async def events(*values: SimpleNamespace):
+        for value in values:
+            yield value
+
+    continuation = events(
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="Hello ")),
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(
+                id="continuation-1",
+                status="requires_continuation",
+                usage=SimpleNamespace(input_tokens=1, output_tokens=2, cache_read_tokens=3, thought_tokens=4),
+            ),
+        ),
+    )
+    tool_round = events(
+        SimpleNamespace(
+            event_type="step.start",
+            index=0,
+            interaction=SimpleNamespace(id="tool-1"),
+            step=SimpleNamespace(
+                type="function_call",
+                function_call=SimpleNamespace(call_id="call-1", name="lookup", arguments="{}"),
+            ),
+        ),
+        SimpleNamespace(
+            event_type="step.delta",
+            index=0,
+            interaction=SimpleNamespace(id="tool-1"),
+            delta=SimpleNamespace(type="arguments_delta", arguments='{"city":"Madrid"}'),
+        ),
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(
+                id="tool-1",
+                status="requires_action",
+                usage=SimpleNamespace(input_tokens=2, output_tokens=3, cache_read_tokens=4, thought_tokens=5),
+            ),
+        ),
+    )
+    final = events(
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="world")),
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(
+                id="final-1",
+                status="completed",
+                usage=SimpleNamespace(input_tokens=4, output_tokens=5, cache_read_tokens=6, thought_tokens=7),
+            ),
+        ),
+    )
+    create = AsyncMock(side_effect=[continuation, tool_round, final])
+    client = _client_with_interactions(create)
+    client._execute_tool = AsyncMock(return_value="sunny")
+    tool = SimpleNamespace(name="lookup", description="Look up a city", input_schema={"type": "object"})
+
+    streamed = [item async for item in client.ask_stream("Weather?", tools=[tool])]
+
+    assert streamed[:2] == ["Hello ", "world"]
+    assert len([item for item in streamed if not isinstance(item, str)]) == 1
+    message = streamed[-1]
+    assert message.response == "Hello world"
+    assert message.usage.total_tokens == 17
+    assert message.usage.cache_read_tokens == 13
+    assert message.usage.reasoning_output_tokens == 16
+    assert client._execute_tool.await_args.args[:2] == ("lookup", {"city": "Madrid"})
+    assert create.await_count == 3
+    assert create.await_args_list[1].kwargs["previous_interaction_id"] == "continuation-1"
+    assert create.await_args_list[1].kwargs["input"] == []
+    assert create.await_args_list[2].kwargs["previous_interaction_id"] == "tool-1"
+    assert create.await_args_list[2].kwargs["input"][0]["result"] == "sunny"
+    assert client._request_tools_contextvar().get() is None
+
+    split_secret = events(
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="PASSWORD=super")),
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="secret ")),
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(id="redacted-1", status="completed", usage=SimpleNamespace()),
+        ),
+    )
+    create.side_effect = [split_secret]
+    redacted = [item async for item in client.ask_stream("Redact")]
+    assert "supersecret" not in "".join(item for item in redacted if isinstance(item, str))
+    assert "supersecret" not in redacted[-1].response
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_stream_early_close_and_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Close provider streams promptly and keep concurrent request-tool scopes isolated."""
+    closed = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def pending_events():
+        try:
+            yield SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="partial "))
+            await gate.wait()
+        finally:
+            closed.set()
+
+    create = AsyncMock(return_value=pending_events())
+    client = _client_with_interactions(create)
+    monkeypatch.setattr(client._scrubber, "scrub", lambda value, tool_name=None: value)
+    first_tool = SimpleNamespace(name="first", description="First", input_schema={"type": "object"})
+
+    stream = client.ask_stream("Close me", tools=[first_tool])
+    assert await anext(stream) == "partial "
+    await asyncio.wait_for(stream.aclose(), timeout=0.5)
+    await asyncio.wait_for(closed.wait(), timeout=0.5)
+    assert client._request_tools_contextvar().get() is None
+
+    observed_scopes: list[set[str]] = []
+
+    async def scoped_create(**kwargs: object):
+        observed_scopes.append(set(client._current_request_tools()))
+
+        async def completed_events():
+            yield SimpleNamespace(
+                event_type="interaction.completed",
+                interaction=SimpleNamespace(id=kwargs["model"], status="completed", usage=SimpleNamespace()),
+            )
+
+        return completed_events()
+
+    create.side_effect = scoped_create
+    second_tool = SimpleNamespace(name="second", description="Second", input_schema={"type": "object"})
+    await asyncio.gather(
+        anext(client.ask_stream("One", tools=[first_tool])),
+        anext(client.ask_stream("Two", tools=[second_tool])),
+    )
+
+    assert {frozenset(scope) for scope in observed_scopes} == {frozenset({"first"}), frozenset({"second"})}
+
+    create.side_effect = RuntimeError("provider unavailable")
+    with pytest.raises(RuntimeError, match="provider unavailable"):
+        await anext(client.ask_stream("Failure", tools=[first_tool]))
+    assert client._request_tools_contextvar().get() is None
