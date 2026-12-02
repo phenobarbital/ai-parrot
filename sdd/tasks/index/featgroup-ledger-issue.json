@@ -63,7 +63,7 @@
       "feature_id": "FEAT-934",
       "feature": "featgroup-ledger-issue",
       "spec": "sdd/specs/featgroup-ledger-issue.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -73,8 +73,9 @@
       "parallelism_notes": "Consumes enrich_issue_listing created by TASK-5860 in ledger/listing.py. Owns only service.py and test_ledger_list_issues.py; task-index reads are off-thread and read-only.",
       "assigned_to": null,
       "started_at": "2026-12-02T13:49:05+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5861-ledger-source-feature-resolution.md"
+      "completed_at": "2026-12-02T14:16:38+00:00",
+      "file": "sdd/tasks/completed/TASK-5861-ledger-source-feature-resolution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5862",
