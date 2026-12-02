@@ -191,11 +191,20 @@ all only when the policy sets `sandbox_dir`:
   re-filed as `issue:a06075fae131`. `wget --use-askpass` and `-e use_askpass=` — filed as
   `issue:11d7e1d85efa`. Subcommand-specific git options beyond Module 15's table, launched forms of
   the pattern-word skip (`timeout 5 sed '/re/d' f` is still path-checked), and `awk -F/`.
+- Rev 0.7 folds in `issue:11d7e1d85efa` (Module 16), `issue:855b5230e161` (Module 17) and, from
+  `issue:a06075fae131`, git's environment hardening and the built-in subcommand allowlist under a
+  `sandbox_dir` (Module 18). Still out, re-filed when TASK-5912 closes: the repository-config routes the
+  hardening cannot override (`filter`/`diff`/`merge` drivers selected by `.gitattributes` or
+  `info/attributes`, `core.worktree` outside the sandbox). Also out: a config file the agent writes
+  without a `sandbox_dir` (`~/.wgetrc`), `PATH` assignments without a `sandbox_dir`, and OS-level
+  containment.
 - Rev 0.3 accepts these over-denials under a `sandbox_dir` (fail closed): any unquoted `$NAME`
   (`echo $HOME`), bracket globs (`ls [a-z]*`) and brace expansion (`echo {a,b}`). Without a
   `sandbox_dir` they are unchanged.
 - `env` and `work_dir` without a `sandbox_dir`: unchanged. Without a sandbox the policy does not
-  confine file writes, so an env allowlist would break callers without closing anything.
+  confine file writes, so an env allowlist would break callers without closing anything. Rev 0.7 adds
+  a denylist at every level, not an allowlist: assignments to the variables that make a program run a
+  command (Module 17).
 - Any change to RESTRICTIVE's allowlist or the dangerous-pattern table. Rev 0.5 changes `SecurityPolicy`
   only in `moderate()` under a `sandbox_dir` (Module 6). Rev 0.6 changes `restrictive()` only when the
   caller passes no `command_rules`: it carries the default rules of the allowed commands (Module 11).
@@ -380,7 +389,58 @@ the denylist alike. Reading or writing a **file** the words do not name is refus
    `--separate-git-dir`), a working directory inside a sandbox `.git`, and the variable setters
    `read`, `mapfile`/`readarray`, `getopts`, `printf -v`, `let`, `for` and `select` in a line with
    another command are refused. The same settings passed as environment variables without a
-   `sandbox_dir` (`env GIT_PAGER=x git log`) are `issue:855b5230e161`.
+   `sandbox_dir` (`env GIT_PAGER=x git log`) are `issue:855b5230e161`. Rev 0.7 folds it in (Module 17).
+
+### Overview — rev 0.7 (wget askpass, variables that run commands, git hardening under a sandbox)
+
+Folded in by `/sdd-fix issue:855b5230e161` (2026-12-02, actor `agent:sdd-fix:8334684d`), which claimed its
+planner group: `issue:11d7e1d85efa`, `issue:a06075fae131` and `issue:855b5230e161`. Decisions taken with the
+user: fold into FEAT-939 / PR #2230 as rev 0.7; for `issue:a06075fae131`, harden git's environment under a
+`sandbox_dir` and re-file what the hardening cannot reach.
+
+Rev 0.7 keeps the rev 0.6 rule: what runs a command is refused at every level; what matters only because a
+sandbox confines files stays sandbox-only.
+
+1. **wget** (Module 16, every level). `--use-askpass` (down to the abbreviation `--use-`) and `--config`
+   (down to `--conf`) are refused, and so is an `-e`/`--execute` wgetrc command named `use_askpass`
+   (wgetrc names ignore case, `-` and `_`), glued or as the next word, in any short-option cluster, also
+   after a `--` value. `-e robots=off` stays allowed.
+2. **Variables that make a program run a command** (Module 17, every level). Refused when the name is in
+   `_EXEC_VARIABLES` or starts with `GIT_` (except the author/committer identity and dates and
+   `GIT_TERMINAL_PROMPT`), `LD_`, `DYLD_`, `LESS` or `BASH_FUNC_`:
+   - an assignment in the command string: leading (`GIT_PAGER=x git log`), standalone
+     (`LESSOPEN='|x %s'; less f`: a variable already exported, as distros export `LESSOPEN`, passes the
+     new value on), an `env` operand, or an argument of `export`/`readonly`/`declare`/`typeset`/`local`
+     (the target of `declare -n REF=NAME` too); bash's `NAME+=value` and `NAME[i]=value` count;
+   - the variable a builtin sets: `read`, `mapfile`/`readarray`, `getopts`, `let`, `for`, `select`,
+     `printf -v`.
+   The list is never complete. Under a `sandbox_dir` the env allowlist still applies first.
+3. **git under a `sandbox_dir`** (Module 18).
+   - Sanitizer: the subcommand must be in `_GIT_SANDBOX_SUBCOMMANDS`, git's built-in commands, which a
+     repository config cannot shadow with an alias. So `git <alias>`, `help`/`--help` (help viewers come
+     from config), `submodule` (`submodule.<name>.update=!cmd`), `maintenance`, `for-each-repo`, `hook`,
+     `merge-index`, transport plumbing and external commands (`git lfs`) are refused. `env -i`/`-`/
+     `--ignore-environment` and `env -u` of `HOME` or a `GIT_*` variable are refused, since they drop the
+     hardening below.
+   - ShellTool: every command run under a `sandbox_dir` gets `sandbox_git_environment()`:
+     `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_PAGER=cat`, `GIT_EDITOR` and
+     `GIT_SEQUENCE_EDITOR` `true`, an empty `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT=0`, `GIT_SSH_COMMAND=ssh`,
+     and through `GIT_CONFIG_COUNT` (command-line precedence, above any repository config):
+     `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.pager=cat`, `core.editor=true`,
+     `sequence.editor=true`, `core.sshCommand=ssh`, `safe.bareRepository=explicit`, an empty
+     `diff.external`, an empty `credential.helper` (resets the list), `log.showSignature=false`,
+     `commit.gpgSign=false`, `tag.gpgSign=false`, `gpg.program=gpg`, `gpg.ssh.program=ssh-keygen`,
+     `gpg.x509.program=gpgsm`, `protocol.ext.allow=never`, `protocol.file.allow=never` (a repository's
+     `remote.<name>.uploadpack` runs on a local-path fetch) and `protocol.git.allow=never`
+     (`core.gitProxy`). Checked with git 2.43 on a scratch repository: a hook, `core.fsmonitor`,
+     `diff.external`, bare-repository discovery and `remote.<name>.uploadpack` run without it and not with
+     it.
+   - Out, re-filed: `filter.<driver>.clean`/`smudge`/`process`, `diff.<driver>.command`/`textconv` and
+     `merge.<driver>.driver` selected by `.gitattributes` or `info/attributes`, and `core.worktree`
+     pointing outside the sandbox. They need OS containment (a read-only `.git`).
+   - Over-denials accepted under a `sandbox_dir`: `git help`, `--help`, `submodule`, `lfs`, local-path and
+     `git://` remotes; `git commit` without `-m` fails instead of opening an editor; `/etc/gitconfig` is
+     not read.
 
 ### Integration Points
 
@@ -392,6 +452,7 @@ the denylist alike. Reading or writing a **file** the words do not name is refus
 | `parrot_tools.shell_tool.tool.ShellTool` | modified | `_execute`, `_run_commands`, `_make_action_from_cmdobj`, `_run_plan` |
 | `parrot_tools.shell_tool.models.ShellToolArgs` | modified | `work_dir` validator no longer resolves; field descriptions mention the sandbox |
 | `parrot_tools.shell_tool.actions` file actions | unchanged | still call `_check_path(work_dir / target)`; `work_dir` is now absolute under a sandbox |
+| `parrot_tools.shell_tool.models.BaseAction._run_subprocess` | modified | under a `sandbox_dir`, adds `sandbox_git_environment()` after `HOME` (rev 0.7) |
 
 ### New Public Interfaces
 
@@ -402,6 +463,7 @@ the denylist alike. Reading or writing a **file** the words do not name is refus
 - `SecureShellMixin.env_value_allowed(key: str, value: object) -> bool`
 - `CommandSanitizer.sandbox_root -> Optional[Path]`
 - `SecureShellMixin.allowed_env_keys: frozenset[str]`, `allowed_env_prefixes: Tuple[str, ...]`
+- `parrot.security.command_sanitizer.sandbox_git_environment() -> Dict[str, str]` (rev 0.7)
 
 Verdicts change only under a `sandbox_dir` policy: for tokens that start with `~` (rev 0.1), and for
 ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
@@ -418,6 +480,7 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 | M2: ShellTool `work_dir` / `env` confinement + sanitizer `cwd` + regression tests | no | — | Security fix spanning core and tools; implemented directly in the `/sdd-fix` SDD lane |
 | M3: shell-word sandbox check (glued paths, globs, redirections) + regression tests | no | — | Security fix in one function; implemented directly in the `/sdd-fix` SDD lane |
 | M4–M9: rev 0.5 sanitizer and ShellTool fixes + regression tests | no | — | Security fixes on one shared code path; implemented directly in the `/sdd-fix` SDD lane |
+| M16–M18: rev 0.7 wget, exec variables, git hardening + regression tests | no | — | Security fixes on the same shared code path; implemented directly in the `/sdd-fix` SDD lane |
 
 ### Module 1: `~` expansion in `_check_path_sandbox`
 
@@ -631,6 +694,40 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
   def _git_repository_problem(args: List[str]) -> Optional[str]: ...  # sandbox only
   ```
 
+### Module 16: wget options that run a program (rev 0.7, TASK-5910)
+
+- **Path**: `command_sanitizer.py` (MODIFY), `tests/security/test_command_sanitizer_exec_env.py` (CREATE)
+- **Responsibility**: at every level, refuse `wget --use-askpass`, `--config` and an `-e`/`--execute`
+  wgetrc command named `use_askpass`. Resolves `issue:11d7e1d85efa`.
+- **Interface Skeleton**:
+  ```python
+  def _wget_exec_problem(args: List[str]) -> Optional[str]: ...
+  ```
+
+### Module 17: variables that make a program run a command (rev 0.7, TASK-5911)
+
+- **Path**: `command_sanitizer.py`, `tests/security/test_command_sanitizer_exec_env.py` (MODIFY)
+- **Responsibility**: at every level, refuse assignments and builtin-set variables named by
+  `_EXEC_VARIABLES` / `_EXEC_VARIABLE_PREFIXES`. Resolves `issue:855b5230e161`.
+- **Interface Skeleton**:
+  ```python
+  def _is_exec_variable(name: str) -> bool: ...
+  def _exec_variable_problem(name: str, args: List[str]) -> Optional[str]: ...  # declarations and setters
+  ```
+
+### Module 18: git hardening under a `sandbox_dir` (rev 0.7, TASK-5912)
+
+- **Path**: `command_sanitizer.py`, `tests/security/test_command_sanitizer_exec_env.py`,
+  `parrot_tools/shell_tool/models.py`, `tests/shell_tool/test_shell_tool_confinement.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, allow only `_GIT_SANDBOX_SUBCOMMANDS`, refuse `env -i` and
+  `env -u` of the hardened variables, and run every ShellTool command with `sandbox_git_environment()`.
+  Resolves the hardening part of `issue:a06075fae131`; the rest is re-filed.
+- **Interface Skeleton**:
+  ```python
+  def sandbox_git_environment() -> Dict[str, str]: ...
+  def _git_sandbox_subcommand_problem(args: List[str]) -> Optional[str]: ...
+  ```
+
 ---
 
 ## 4. Test Specification
@@ -713,10 +810,25 @@ and each deny case fails on `308da65722` (the FEAT-939 tip before rev 0.6). ALLO
 and `python3 x.py` / `rm f` at RESTRICTIVE when allowlisted. Without a `sandbox_dir`, the name-list,
 `.git` and variable-setter checks change nothing.
 
+### Rev 0.7 tests
+
+The sanitizer cases go in a new file, `packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py`,
+kept apart from `test_command_sanitizer_core.py`, which TASK-5909 edits in parallel. `TestSandboxGitHardening`
+in `test_shell_tool_confinement.py` plants a hook, `core.fsmonitor`, `diff.external` and a
+`remote.<name>.uploadpack` command in a sandbox repository and asserts that none of them runs through
+ShellTool. Every deny case fails on `6fdf16340d` (the FEAT-939 tip before rev 0.7). ALLOWED controls:
+`wget -q URL`, `wget -e robots=off -r URL`, `wget --no-config URL`, `wget --user=a URL`; without a
+`sandbox_dir`, `env LC_ALL=C sort f`, `GIT_AUTHOR_NAME=x git commit -m m`,
+`env GIT_TERMINAL_PROMPT=0 git ls-remote origin`, `export FOO=bar`, `read x`, `printf '%s' x`,
+`for f in a b; do echo x; done`; under a `sandbox_dir`, `git status`, `git log`, `git diff`,
+`git commit -m m`, `git --version`, `git log -h`, `env -u LC_ALL git log`. Without a `sandbox_dir`,
+`git x`, `git help log` and `env -i git log` keep their verdict.
+
 ### Validation Contract
 
 tests:
 - packages/ai-parrot/tests/security/test_command_sanitizer_tilde.py
+- packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py
 - packages/ai-parrot/tests/test_command_sanitizer_core.py
 - packages/ai-parrot-tools/tests/shell_tool/test_sandbox.py
 - packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py
@@ -784,6 +896,20 @@ Rev 0.6:
       `command_rules == {}`; explicit `command_rules` are kept as given.
 - [ ] All seven files of the Validation Contract pass, and so do the other `shell_tool` test files.
 - [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py`.
+
+Rev 0.7:
+
+- [ ] Every repro of `issue:11d7e1d85efa` and `issue:855b5230e161` is DENIED at MODERATE, PERMISSIVE and
+      RESTRICTIVE with the program allowlisted, with and without a `sandbox_dir`; each deny case fails on
+      `6fdf16340d`.
+- [ ] Under a `sandbox_dir`, `git <alias>`, `git help log`, `git log --help`, `git submodule update`,
+      `env -i git log` and `env -u GIT_CONFIG_COUNT git log` are DENIED; without one they keep their verdict.
+- [ ] Through ShellTool under a `sandbox_dir`, a planted hook, `core.fsmonitor`, `diff.external` and
+      `remote.<name>.uploadpack` never run; without a `sandbox_dir` the subprocess environment is unchanged.
+- [ ] The §4 "Rev 0.7 tests" controls stay ALLOWED.
+- [ ] All eight files of the Validation Contract pass, and so do the other `shell_tool` test files.
+- [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py` and the new
+      test file.
 
 ---
 
@@ -954,6 +1080,31 @@ Verified against `308da65722` (FEAT-939 tip, 2026-12-02). The module imports `da
 Does not exist before rev 0.6: `_pattern_words`, `_name_list_problem`, `_exec_option_problem`,
 `_git_repository_problem`, a `files` parameter on the sed/awk readers.
 
+### Rev 0.7 contract
+
+Verified against `6fdf16340d` (FEAT-939 tip with TASK-5909, 2026-12-02). `command_sanitizer.py` imports
+`re` (`:31`), `dataclass, field, replace` (`:33`) and `Callable, Dict, FrozenSet, List, Optional, Set, Tuple`
+(`:36`); `models.py` imports `os` (`:5`).
+
+| File | Symbol | Verified at |
+|---|---|---|
+| `command_sanitizer.py` | `_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")` | `:765` |
+| `command_sanitizer.py` | `_DECLARATION_COMMANDS = frozenset({"export", "readonly", "declare", "typeset", "local"})` | `:771` |
+| `command_sanitizer.py` | `class _LaunchedCommand:` | `:884` |
+| `command_sanitizer.py` | `def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) -> _LaunchedCommand:` | `:900` |
+| `command_sanitizer.py` | `_VARIABLE_SETTERS = frozenset({"read", "mapfile", "readarray", "getopts", "let", "for", "select", "unset"})` | `:1206` |
+| `command_sanitizer.py` | `_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")` | `:1209` |
+| `command_sanitizer.py` | `_EXEC_OPTIONS: Dict[str, _OptionTable] = {` | `:1266` |
+| `command_sanitizer.py` | `def _exec_option_problem(name: str, args: List[str]) -> Optional[str]:` | `:1481` |
+| `command_sanitizer.py` | `def _git_repository_problem(args: List[str]) -> Optional[str]:` | `:1500` |
+| `command_sanitizer.py` | `def _split_command_words(words: List[_ShellWord]) -> Tuple[List[_ShellWord], List[_ShellWord]]:` | `:2784` |
+| `command_sanitizer.py` | `def _check_simple_command(` / `def _check_launched(` | `:3411` / `:3524` |
+| `models.py` | `SANDBOX_HOME = "/nonexistent"` / `env["HOME"] = SANDBOX_HOME` | `:171` / `:240` |
+
+Does not exist before rev 0.7: `_wget_exec_problem`, `_EXEC_VARIABLES`, `_EXEC_VARIABLE_PREFIXES`,
+`_is_exec_variable`, `_exec_variable_problem`, `_GIT_SANDBOX_SUBCOMMANDS`, `_git_sandbox_subcommand_problem`,
+`sandbox_git_environment`, `_LaunchedCommand.cleared` / `_LaunchedCommand.unset`.
+
 ---
 
 ## 7. Implementation Notes & Constraints
@@ -1060,7 +1211,8 @@ took on 2026-12-02 (see "Overview — rev 0.5"), plus `issue:41a3a446883b`. Stil
 Rev 0.6 folds in `issue:16bd7cc9020d`, `issue:5182993c8f59`, `issue:bdef9404cd5a`,
 `issue:ecec1c099eb7`, `issue:5a16bd2cd057` and `issue:7cde092900f9`. Still open after rev 0.6:
 `issue:a06075fae131` (git routes the word checks cannot see) and `issue:11d7e1d85efa` (`wget`
-askpass).
+askpass). Rev 0.7 folds in `issue:11d7e1d85efa`, `issue:855b5230e161` and the hardening part of
+`issue:a06075fae131`; the rest of that issue is re-filed.
 
 ---
 
@@ -1087,3 +1239,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | 0.4 | 2026-12-02 | Jesus Lara (with Claude) | Review follow-ups on TASK-5879: plan overrides checked before step one (`issue:1c09d2c4b5fc`), overridable `env_value_allowed` (`issue:4324c11dfd99`), sandbox root resolved once (`issue:155c9e1f2fc3`), `~` expanded in per-command/step `work_dir` (`issue:1b9d3ad98e71`), spec and tests brought up to date (`issue:cd2690ea3454`); lint and format pass on the changed files |
 | 0.5 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 4–9 (TASK-5897–5902) resolving `issue:41a3a446883b` (Layers 3/4 on every simple command), `issue:cb66794dbfa5` (assignments), `issue:d0afd898c480` (launchers and interpreters), `issue:289c322ea84c` (directory changes), `issue:41eebc05bb80` (`sed`/`awk`) and `issue:679a24dbdb4f` (command lists); files `issue:16bd7cc9020d` for what stays out |
 | 0.6 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 10–15 (TASK-5903–5908) resolving `issue:5a16bd2cd057` (`source`/`.`), `issue:bdef9404cd5a` (awk at every level, RESTRICTIVE default rules), `issue:ecec1c099eb7` (sed at every level), `issue:7cde092900f9` (pattern words), `issue:5182993c8f59` (name lists) and `issue:16bd7cc9020d` (options that run commands, git config, builtins); re-files `issue:a06075fae131`, files `issue:11d7e1d85efa` |
+| 0.7 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 16–18 (TASK-5910–5912) resolving `issue:11d7e1d85efa` (`wget` askpass and wgetrc commands), `issue:855b5230e161` (variables that make a program run a command, at every level) and the hardening part of `issue:a06075fae131` (git's environment and built-in subcommands under a `sandbox_dir`); re-files the rest |
