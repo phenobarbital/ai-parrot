@@ -168,9 +168,7 @@ def test_remote_text_and_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 def test_empty_and_busy_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve empty and busy messages in the local CLI."""
     fake_service = MagicMock()
-    fake_service.list_issues = AsyncMock(
-        side_effect=[[], WikiStoreBusy(Path("/tmp/ledger.db"), "sync", 1.0)]
-    )
+    fake_service.list_issues = AsyncMock(side_effect=[[], WikiStoreBusy(Path("/tmp/ledger.db"), "sync", 1.0)])
     _local_cli(monkeypatch, fake_service)
     runner = CliRunner()
 
@@ -259,9 +257,7 @@ def test_wikitoolkit_ledger_list_end_to_end(tmp_path: Path) -> None:
     artifact = Path(__file__).parents[5] / "artifacts" / "logs" / "FEAT-934" / "TASK-5862" / "e2e.json"
     try:
         default_result = run_command("list")
-        row_pattern = re.compile(
-            r"^(issue:[0-9a-f]+) .* group=(fixgroup:[0-9a-f]{12}|-) feature=(FEAT-\d+|-)$"
-        )
+        row_pattern = re.compile(r"^(issue:[0-9a-f]+) .* group=(fixgroup:[0-9a-f]{12}|-) feature=(FEAT-\d+|-)$")
         parsed_rows = [
             row_pattern.fullmatch(line) for line in default_result.stdout.splitlines() if line.startswith("issue:")
         ]
@@ -277,9 +273,7 @@ def test_wikitoolkit_ledger_list_end_to_end(tmp_path: Path) -> None:
         assert "Fix a group: $sdd-fix <fixgroup:id>" in default_result.stdout
 
         plan = json.loads(run_command("plan-fix", "--json").stdout)
-        plan_groups = {
-            issue["issue_id"]: group["group_id"] for group in plan["groups"] for issue in group["issues"]
-        }
+        plan_groups = {issue["issue_id"]: group["group_id"] for group in plan["groups"] for issue in group["issues"]}
         assert {issue_id: row["group"] for issue_id, row in parsed.items() if row["group"] != "-"} == plan_groups
 
         filtered_result = run_command("list", "--about", "sym:e2e/group.py")
