@@ -330,4 +330,4 @@ Run `python scripts/sdd/check_asset_sync.py --check` from the implementation wor
 
 ## Completion Note
 
-Pending. The task finalizer records completion evidence after implementation and validation.
+BLOCKED (2026-12-02, sdd-worker FEAT-934): not implemented. Two coder seats (gpt-5.6-sol, gpt-5.6-terra) returned empty_delivery because `.agents/skills/sdd-fix/SKILL.md` was read-only in their sandbox; they reverted partial edits to keep the three twin workflow sources consistent. In the worker sandbox `.claude/` is mounted read-only (so `.claude/commands/sdd-fix.md` cannot be written), while `.agent/` and `.agents/` are writable. The guard was not lifted. Apply the six declared workflow/asset edits plus `test_fix_group_selection_docs.py` from the host (or an unrestricted session), then finalize. TASK-5864 depends on this task.
