@@ -16,7 +16,8 @@ from parrot.models.responses import InvokeResult
 
 from . import gemini4_io
 from .client import GoogleGenAIClient
-from .models import Gemini4Model
+from .gemini4_io import EnvironmentConfig, ManagedAgentConfig, MediaInput
+from .models import Gemini4Model, ManagedAgent
 
 
 class GeminiClient(GoogleGenAIClient):
@@ -1147,3 +1148,384 @@ class GeminiClient(GoogleGenAIClient):
         """Delete a stored interaction via ``client.aio.interactions.delete``."""
         client = await self.get_client()
         await client.aio.interactions.delete(interaction_id)
+
+    @staticmethod
+    def _managed_agent_value(agent: Union[str, ManagedAgent]) -> str:
+        """Return the provider identifier for a managed-agent selector."""
+        return agent.value if isinstance(agent, ManagedAgent) else str(agent)
+
+    def _build_managed_agent_config(
+        self,
+        agent: Union[str, ManagedAgent],
+        agent_config: Optional[Union[ManagedAgentConfig, Dict[str, Any]]],
+        model: Optional[Union[str, Gemini4Model]],
+        max_total_tokens: Optional[int],
+    ) -> tuple[str, Dict[str, Any], str]:
+        """Normalize the managed-agent selector and public wire configuration."""
+        resolved_agent = self._managed_agent_value(agent)
+        if isinstance(agent_config, ManagedAgentConfig):
+            config_agent = self._managed_agent_value(agent_config.agent)
+            if resolved_agent == ManagedAgent.ANTIGRAVITY.value and config_agent != resolved_agent:
+                resolved_agent = config_agent
+            wire_config = agent_config.to_agent_config_dict()
+        else:
+            wire_config = dict(agent_config or {})
+            config_agent = wire_config.pop("agent", None)
+            if config_agent is not None and resolved_agent == ManagedAgent.ANTIGRAVITY.value:
+                resolved_agent = self._managed_agent_value(config_agent)
+            agent_type = wire_config.pop("agent_type", None)
+            if agent_type is not None:
+                wire_config.setdefault("type", agent_type)
+
+        if "type" not in wire_config:
+            if "antigravity" in resolved_agent:
+                wire_config["type"] = "antigravity"
+            elif "deep-research" in resolved_agent:
+                wire_config["type"] = "deep-research"
+            else:
+                wire_config["type"] = "dynamic"
+
+        configured_model = wire_config.get("model")
+        if configured_model is not None:
+            wire_config["model"] = gemini4_io.validate_gemini4_model(
+                configured_model,
+                default=self._default_model,
+            )
+        if model is not None:
+            wire_config["model"] = gemini4_io.validate_gemini4_model(model, default=self._default_model)
+        if max_total_tokens is not None:
+            wire_config["max_total_tokens"] = max_total_tokens
+
+        client_model = wire_config.get("model")
+        resolved_client_model = gemini4_io.validate_gemini4_model(
+            client_model if client_model is not None else self.model,
+            default=self._default_model,
+        )
+        return resolved_agent, wire_config, resolved_client_model
+
+    @staticmethod
+    def _build_managed_environment(
+        environment: Optional[Union[str, EnvironmentConfig]],
+        environment_id: Optional[str],
+    ) -> tuple[Optional[Union[str, Dict[str, Any]]], Optional[str]]:
+        """Merge an optional persistent environment id into the managed-agent environment."""
+        if isinstance(environment, EnvironmentConfig):
+            wire_environment: Optional[Union[str, Dict[str, Any]]] = environment.to_wire_dict()
+        elif environment is None and environment_id is not None:
+            wire_environment = {"type": "remote"}
+        else:
+            wire_environment = environment
+
+        if environment_id is not None:
+            if isinstance(wire_environment, str):
+                wire_environment = {"type": wire_environment}
+            if wire_environment is None:
+                wire_environment = {"type": "remote"}
+            wire_environment["environment_id"] = environment_id
+
+        resolved_environment_id = environment_id
+        if resolved_environment_id is None and isinstance(wire_environment, dict):
+            value = wire_environment.get("environment_id")
+            resolved_environment_id = str(value) if value is not None else None
+        return wire_environment, resolved_environment_id
+
+    async def _build_managed_agent_payload(
+        self,
+        prompt: str,
+        *,
+        agent: Union[str, ManagedAgent],
+        agent_config: Optional[Union[ManagedAgentConfig, Dict[str, Any]]],
+        model: Optional[Union[str, Gemini4Model]],
+        environment: Optional[Union[str, EnvironmentConfig]],
+        environment_id: Optional[str],
+        previous_interaction_id: Optional[str],
+        system_instruction: Optional[str],
+        files: Optional[List[Union[str, Path]]],
+        media: Optional[Sequence[MediaInput]],
+        tools: Optional[List[Dict[str, Any]]],
+        background: bool,
+        max_total_tokens: Optional[int],
+    ) -> tuple[Dict[str, Any], str, str, Optional[str]]:
+        """Build a managed-agent request without adding a conflicting top-level model."""
+        resolved_agent, wire_config, resolved_model = self._build_managed_agent_config(
+            agent,
+            agent_config,
+            model,
+            max_total_tokens,
+        )
+        wire_environment, resolved_environment_id = self._build_managed_environment(environment, environment_id)
+        interaction_input = await self._build_interaction_input(
+            prompt,
+            history=None,
+            files=files,
+            media=media,
+        )
+        active_tools = self._build_tools(
+            self._resolve_function_sources(tools),
+            google_search=False,
+            code_execution=False,
+            url_context=False,
+            file_search_store_names=None,
+            mcp_servers=None,
+        )
+        payload: Dict[str, Any] = {
+            "agent": resolved_agent,
+            "agent_config": wire_config,
+            "input": interaction_input,
+            "store": True if background else self.store,
+            "automatic_continuation": self.automatic_continuation,
+            "background": background,
+        }
+        if wire_environment is not None:
+            payload["environment"] = wire_environment
+        if previous_interaction_id is not None:
+            payload["previous_interaction_id"] = previous_interaction_id
+        if system_instruction is not None:
+            payload["system_instruction"] = system_instruction
+        if active_tools:
+            payload["tools"] = active_tools
+        return payload, resolved_agent, resolved_model, resolved_environment_id
+
+    def _managed_agent_message(
+        self,
+        *,
+        prompt: str,
+        model: str,
+        agent: str,
+        environment_id: Optional[str],
+        interaction: Any,
+        text: str,
+        reasoning: Optional[str],
+        usage: CompletionUsage,
+    ) -> AIMessage:
+        """Normalize a managed-agent response and preserve sandbox continuity metadata."""
+        message = self._message_from_interaction(
+            prompt=prompt,
+            model=model,
+            interaction=interaction,
+            text=text,
+            reasoning=reasoning,
+            usage=usage,
+            tool_calls=[],
+            output_config=None,
+        )
+        handle = gemini4_io.interaction_to_handle(interaction)
+        message.metadata.update(
+            {
+                "interaction_id": handle.id or message.metadata.get("interaction_id"),
+                "status": handle.status or message.metadata.get("status"),
+                "agent": handle.agent or agent,
+                "environment_id": handle.environment_id or environment_id,
+            }
+        )
+        return message
+
+    async def run_managed_agent(
+        self,
+        prompt: str,
+        *,
+        agent: Union[str, ManagedAgent] = ManagedAgent.ANTIGRAVITY,
+        agent_config: Optional[Union[ManagedAgentConfig, Dict[str, Any]]] = None,
+        model: Optional[Union[str, Gemini4Model]] = None,
+        environment: Optional[Union[str, EnvironmentConfig]] = "remote",
+        environment_id: Optional[str] = None,
+        previous_interaction_id: Optional[str] = None,
+        system_instruction: Optional[str] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        media: Optional[Sequence[MediaInput]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        background: bool = False,
+        max_total_tokens: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> AIMessage:
+        """Invoke a Google Managed Agent (Antigravity / Deep Research) asynchronously."""
+        request_tools_token = self.bind_request_tools(tools)
+        try:
+            payload, resolved_agent, resolved_model, resolved_environment_id = (
+                await self._build_managed_agent_payload(
+                    prompt,
+                    agent=agent,
+                    agent_config=agent_config,
+                    model=model,
+                    environment=environment,
+                    environment_id=environment_id,
+                    previous_interaction_id=previous_interaction_id,
+                    system_instruction=system_instruction,
+                    files=files,
+                    media=media,
+                    tools=tools,
+                    background=background,
+                    max_total_tokens=max_total_tokens,
+                )
+            )
+            await self._reserve_interaction_budget(payload, max_tokens=max_total_tokens)
+            client = await self.get_client(model=resolved_model)
+            try:
+                interaction = await client.aio.interactions.create(timeout=timeout, **payload)
+            except genai_errors.ContinuationInterruptedError as exc:
+                partial = getattr(exc, "partial_interaction", None)
+                partial_text, _, _, _, partial_usage = gemini4_io.extract_interaction_outputs(partial)
+                exc.state = {
+                    **(getattr(exc, "state", None) or {}),
+                    "interaction_id": getattr(exc, "interaction_id", None),
+                    "continuation_token": getattr(exc, "continuation_token", None),
+                    "continuation_ids": getattr(exc, "continuation_ids", None),
+                    "partial_text": partial_text,
+                    "usage": partial_usage.model_dump(mode="json"),
+                }
+                self.logger.warning("Gemini managed-agent continuation interrupted; resume with interaction metadata.")
+                raise
+
+            text, reasoning, _, _, usage = gemini4_io.extract_interaction_outputs(interaction)
+            return self._managed_agent_message(
+                prompt=prompt,
+                model=resolved_model,
+                agent=resolved_agent,
+                environment_id=resolved_environment_id,
+                interaction=interaction,
+                text=text,
+                reasoning=reasoning,
+                usage=usage,
+            )
+        finally:
+            self.reset_request_tools(request_tools_token)
+
+    async def stream_managed_agent(
+        self,
+        prompt: str,
+        *,
+        agent: Union[str, ManagedAgent] = ManagedAgent.ANTIGRAVITY,
+        agent_config: Optional[Union[ManagedAgentConfig, Dict[str, Any]]] = None,
+        model: Optional[Union[str, Gemini4Model]] = None,
+        environment: Optional[Union[str, EnvironmentConfig]] = "remote",
+        environment_id: Optional[str] = None,
+        previous_interaction_id: Optional[str] = None,
+        system_instruction: Optional[str] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        media: Optional[Sequence[MediaInput]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_total_tokens: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> AsyncIterator[Union[str, AIMessage]]:
+        """Stream text deltas and terminal ``AIMessage`` from a Google Managed Agent."""
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
+
+        async def _produce() -> None:
+            request_tools_token = self.bind_request_tools(tools)
+            cancelled = False
+            try:
+                payload, resolved_agent, resolved_model, resolved_environment_id = (
+                    await self._build_managed_agent_payload(
+                        prompt,
+                        agent=agent,
+                        agent_config=agent_config,
+                        model=model,
+                        environment=environment,
+                        environment_id=environment_id,
+                        previous_interaction_id=previous_interaction_id,
+                        system_instruction=system_instruction,
+                        files=files,
+                        media=media,
+                        tools=tools,
+                        background=False,
+                        max_total_tokens=max_total_tokens,
+                    )
+                )
+                payload["stream"] = True
+                await self._reserve_interaction_budget(payload, max_tokens=max_total_tokens)
+                client = await self.get_client(model=resolved_model)
+                all_text: List[str] = []
+                all_reasoning: List[str] = []
+                all_usage = CompletionUsage()
+                pending_text = ""
+                usage_interactions: set[str] = set()
+                terminal_interaction: Any = None
+                terminal_status: Optional[str] = None
+                try:
+                    sdk_stream = await client.aio.interactions.create(timeout=timeout, **payload)
+                    async with self._closing_stream(sdk_stream):
+                        async for event in sdk_stream:
+                            parsed = gemini4_io.parse_sse_event(event)
+                            event_interaction = getattr(event, "interaction", None)
+                            if isinstance(event, dict):
+                                event_interaction = event.get("interaction", event_interaction)
+                            if parsed.usage is not None and parsed.event_type == "interaction.completed":
+                                usage_key = parsed.interaction_id or parsed.event_id
+                                if usage_key not in usage_interactions:
+                                    all_usage += parsed.usage
+                                    usage_interactions.add(usage_key)
+                            if parsed.text_delta:
+                                all_text.append(parsed.text_delta)
+                                pending_text += parsed.text_delta
+                                boundary = pending_text.rfind("\n") + 1 if self.enable_redaction else len(pending_text)
+                                if boundary:
+                                    safe_text, pending_text = pending_text[:boundary], pending_text[boundary:]
+                                    await queue.put(("item", self._maybe_scrub(safe_text, tool_name="gemini_client")))
+                            if parsed.thought_delta:
+                                all_reasoning.append(parsed.thought_delta)
+                            if parsed.event_type == "error":
+                                raise InvokeError(parsed.error_message or "Gemini managed-agent stream failed")
+                            if parsed.event_type == "interaction.completed":
+                                terminal_status = parsed.status
+                                terminal_interaction = event_interaction
+                                if terminal_status != "requires_continuation":
+                                    break
+                except genai_errors.ContinuationInterruptedError as exc:
+                    exc.state = {
+                        **(getattr(exc, "state", None) or {}),
+                        "interaction_id": getattr(exc, "interaction_id", None),
+                        "continuation_token": getattr(exc, "continuation_token", None),
+                        "continuation_ids": getattr(exc, "continuation_ids", None),
+                        "partial_text": "".join(all_text),
+                        "usage": all_usage.model_dump(mode="json"),
+                    }
+                    self.logger.warning(
+                        "Gemini managed-agent stream continuation interrupted; resume with interaction metadata."
+                    )
+                    raise
+
+                if terminal_status is None or terminal_status == "requires_continuation":
+                    raise InvokeError("Gemini managed-agent stream ended without a final status")
+                if terminal_status == "failed":
+                    raise InvokeError("Gemini managed-agent stream failed")
+                if pending_text:
+                    await queue.put(("item", self._maybe_scrub(pending_text, tool_name="gemini_client")))
+                message = self._managed_agent_message(
+                    prompt=prompt,
+                    model=resolved_model,
+                    agent=resolved_agent,
+                    environment_id=resolved_environment_id,
+                    interaction=terminal_interaction or {},
+                    text="".join(all_text),
+                    reasoning="".join(all_reasoning) or None,
+                    usage=all_usage,
+                )
+                await queue.put(("item", message))
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except BaseException as exc:
+                await queue.put(("error", exc))
+            finally:
+                self.reset_request_tools(request_tools_token)
+                if cancelled:
+                    with contextlib.suppress(asyncio.QueueFull):
+                        queue.put_nowait(("done", None))
+                else:
+                    await queue.put(("done", None))
+
+        producer = asyncio.create_task(_produce())
+        try:
+            while True:
+                kind, value = await queue.get()
+                if kind == "item":
+                    yield value
+                elif kind == "error":
+                    raise value
+                else:
+                    return
+        finally:
+            if not producer.done():
+                producer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await producer
