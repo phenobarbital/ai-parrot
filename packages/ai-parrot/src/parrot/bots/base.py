@@ -5,7 +5,7 @@ This module provides BaseBot, a concrete implementation of the AbstractBot
 abstract base class. It implements all required abstract methods.
 """
 
-from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Tuple
+from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Sequence, Tuple
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from datetime import UTC, datetime
@@ -639,6 +639,7 @@ class BaseBot(AbstractBot):
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -1114,6 +1115,28 @@ class BaseBot(AbstractBot):
         if isinstance(system_prompt, list):
             return [*system_prompt, CacheableSegment(text=addition, cacheable=False)]
         return system_prompt + addition
+
+    _TOOL_ACTIVITY_HISTORY_GUARD = (
+        "\n\nHISTORY FORMAT NOTE:\n"
+        "- Earlier assistant turns in conversation history may include `<tool-activity>...</tool-activity>`, "
+        "`<tool-output-omitted .../>`, or `Omitted content can be recovered...` notes.\n"
+        "- Those tags are system-generated read-only logs of past tool executions. "
+        "NEVER write `<tool-activity>`, `<tool-output-omitted>`, or recovery-note text in your reply.\n"
+        "- When you need data or calculations, invoke the declared tools via real function calls and answer in normal prose."
+    )
+
+    @classmethod
+    def _with_tool_activity_guard(
+        cls,
+        system_prompt: Any,
+        rendered_history: Optional[Sequence[Any]],
+    ) -> Any:
+        """Append an anti-mimicry rule when history contains ``<tool-activity>`` logs."""
+        if not rendered_history:
+            return system_prompt
+        if any("<tool-activity>" in (getattr(msg, "content", "") or "") for msg in rendered_history):
+            return cls._with_prompt_addition(system_prompt, cls._TOOL_ACTIVITY_HISTORY_GUARD)
+        return system_prompt
 
     async def _skill_turn_for(self, question: str) -> Tuple[str, str]:
         """Return model-facing text and routing tail, failing open without a resolver."""
@@ -1692,6 +1715,7 @@ class BaseBot(AbstractBot):
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
             self.logger.debug(
                 "[%s] ask timing: create_system_prompt_ms=%.1f system_prompt_chars=%d",
                 self.name,
@@ -2411,6 +2435,7 @@ class BaseBot(AbstractBot):
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -2465,16 +2490,21 @@ class BaseBot(AbstractBot):
                         elif isinstance(structured_output, StructuredOutputConfig):
                             llm_kwargs["structured_output"] = structured_output
 
+                    # Forward turn_id when the client accepts it so streamed envelopes
+                    # echo the caller's turn/message ID rather than a fresh random UUID.
+                    _stream_sig = inspect.signature(client.ask_stream)
+                    if "turn_id" in _stream_sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in _stream_sig.parameters.values()
+                    ):
+                        llm_kwargs["turn_id"] = _turn_id
+
                     # Owner designation for streaming path
                     from ..clients.budget_scope import current_budget_scope
 
                     _scope = current_budget_scope()
                     if _scope is not None and _scope.is_root and not _scope.owner_designated:
                         _scope.designate_owner(_scope.owner_call_id)
-                        import inspect
-
-                        sig = inspect.signature(client.ask_stream)
-                        if "budget_scope" in sig.parameters:
+                        if "budget_scope" in _stream_sig.parameters:
                             llm_kwargs["budget_scope"] = _scope
 
                     full_response = ""

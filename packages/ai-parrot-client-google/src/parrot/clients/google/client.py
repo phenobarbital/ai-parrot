@@ -3775,7 +3775,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         model = self._as_model_str(model) or model
 
         # Generate unique turn ID for tracking
-        turn_id = str(uuid.uuid4())
+        turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
         original_prompt = prompt
         ask_started = time.perf_counter()
 
@@ -4649,7 +4649,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         if isinstance(model, (list, tuple)):
             model = model[0]
 
-        turn_id = str(uuid.uuid4())
+        turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
 
         # FEAT-176: lifecycle event — BeforeClientCallEvent for stream
         from parrot.core.events.lifecycle.events import ClientStreamChunkEvent as _GoogleStreamChunkEvent
@@ -4768,6 +4768,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 generation_config_args["temperature"] = getattr(self, "temperature", 0.0)
             if thinking_config:
                 generation_config_args["thinking_config"] = thinking_config
+            if _use_tools and gemini_tools:
+                _tool_names = self._extract_manifest_tool_names(gemini_tools)
+                _manifest = self._build_closed_tool_manifest(_tool_names)
+                system_prompt = f"{system_prompt}\n\n{_manifest}" if system_prompt else _manifest
             if system_prompt:
                 generation_config_args["system_instruction"] = system_prompt
             if gemini_tools:
@@ -4827,6 +4831,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
             all_assistant_text = []
             all_tool_calls_history = []
+            accumulated_usage: Optional[CompletionUsage] = None
+            hallucinated_tool_activity_retried = False
+            _TOOL_ACTIVITY_MARKER = "<tool-activity>"
 
             while keep_looping and retry_count <= retry_config.max_retries and iteration < max_iterations:
                 keep_looping = False
@@ -4837,8 +4844,19 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     assistant_content_chunk = ""
                     max_tokens_reached = False
                     collected_function_calls = []
+                    round_usage_metadata = None
+                    # Guard against models mimicking FEAT-525 `<tool-activity>` history logs
+                    # as plain text instead of invoking real tools. Normal responses flush
+                    # immediately on the first non-matching token.
+                    guard_prefix = not all_tool_calls_history and not hallucinated_tool_activity_retried
+                    prefix_buf = ""
+                    prefix_resolved = not guard_prefix
+                    hallucinated_tool_activity = False
 
                     async for chunk in await chat.send_message_stream(current_message_content):
+                        _chunk_um = getattr(chunk, "usage_metadata", None)
+                        if _chunk_um is not None:
+                            round_usage_metadata = _chunk_um
                         if hasattr(chunk, "candidates") and chunk.candidates:
                             candidate = chunk.candidates[0]
                             if (
@@ -4865,8 +4883,27 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
                         chunk_text = self._safe_extract_text(chunk, is_stream_chunk=True)
                         if chunk_text:
-                            assistant_content_chunk += chunk_text
-                            all_assistant_text.append(chunk_text)
+                            if hallucinated_tool_activity:
+                                continue
+                            emit_text = chunk_text
+                            if not prefix_resolved:
+                                prefix_buf += chunk_text
+                                stripped = prefix_buf.lstrip()
+                                if not stripped:
+                                    continue
+                                if stripped.startswith("<tool-activity") or _TOOL_ACTIVITY_MARKER in stripped:
+                                    hallucinated_tool_activity = True
+                                    prefix_resolved = True
+                                    prefix_buf = ""
+                                    continue
+                                if _TOOL_ACTIVITY_MARKER.startswith(stripped):
+                                    continue
+                                prefix_resolved = True
+                                emit_text = prefix_buf
+                                prefix_buf = ""
+
+                            assistant_content_chunk += emit_text
+                            all_assistant_text.append(emit_text)
                             # FEAT-176: per-chunk event
                             if _lc_has_chunk_subs_google:
                                 await self.events.emit(
@@ -4875,13 +4912,46 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                                         client_name="google",
                                         model=str(model) if model else "",
                                         chunk_index=_lc_chunk_idx_google,
-                                        chunk_size_bytes=len(chunk_text.encode("utf-8")),
+                                        chunk_size_bytes=len(emit_text.encode("utf-8")),
                                         source_type="client",
                                         source_name="google",
                                     )
                                 )
                                 _lc_chunk_idx_google += 1
-                            yield chunk_text
+                            yield emit_text
+
+                    if round_usage_metadata is not None:
+                        _round_usage = CompletionUsage.from_gemini(
+                            {
+                                "prompt_token_count": getattr(round_usage_metadata, "prompt_token_count", 0) or 0,
+                                "candidates_token_count": getattr(round_usage_metadata, "candidates_token_count", 0) or 0,
+                                "total_token_count": getattr(round_usage_metadata, "total_token_count", 0) or 0,
+                            }
+                        )
+                        accumulated_usage = (
+                            _round_usage if accumulated_usage is None else accumulated_usage + _round_usage
+                        )
+
+                    if not prefix_resolved and prefix_buf and not hallucinated_tool_activity:
+                        assistant_content_chunk += prefix_buf
+                        all_assistant_text.append(prefix_buf)
+                        yield prefix_buf
+                        prefix_buf = ""
+
+                    if hallucinated_tool_activity and not collected_function_calls and not hallucinated_tool_activity_retried:
+                        self.logger.warning(
+                            "Streaming response echoed a <tool-activity> log block without calling tools; "
+                            "retrying once with a corrective instruction."
+                        )
+                        hallucinated_tool_activity_retried = True
+                        current_message_content = (
+                            "Your previous output printed a `<tool-activity>` history block as plain text instead "
+                            "of answering the user or invoking tools. Never emit `<tool-activity>` or "
+                            "`<tool-output-omitted>` tags. If data or calculations are needed, invoke the declared "
+                            "tool(s) via real function calls and then answer directly in plain prose."
+                        )
+                        keep_looping = True
+                        continue
 
                     if max_tokens_reached and on_max_tokens == "retry" and retry_config.auto_retry_on_max_tokens:
                         if retry_count < retry_config.max_retries:
@@ -5145,6 +5215,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 images=[],
                 code=None,
             )
+            if accumulated_usage is not None:
+                ai_message.usage = accumulated_usage
             ai_message.provider = "google_genai"
             # FEAT-176: lifecycle event — AfterClientCallEvent (stream)
             _lc_google_s_usage = getattr(ai_message, "usage", None)

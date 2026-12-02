@@ -1860,6 +1860,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             if new_llm := kwargs.pop("llm", None):
                 self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
 
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
+
             # print(' :::: System Prompt:\n')
             # print(system_prompt)
             # print('\n:::: End System Prompt\n')
