@@ -265,3 +265,19 @@ is checked like ordinary words; `$[` counts as an expansion; `\r` is not a blank
 `issue:9a24af5f15a8` (claimed by this session, reported again by host session `ai-parrot-98`): a NUL
 byte in a `~user` word is refused instead of raising `ValueError`. 14 more test cases (12 fail on
 `8e02e417db`); core file 193 passed, feature contract 486 passed, wider set 678 passed.
+
+**Follow-up after close (2)** (commit `b8d2c42274`, host session `ai-parrot-98`, asked by the user):
+an independent Claude review of `ea489815c0..fc467f0abf` (codex was blocked by its provider's content
+filter) found that a quote inside a `#` comment opened a quoted string in `_shell_words` that ran
+across the newline and hid the next line from Layer 5. `cat f # it's\ncat /opt/y #'` and
+`cat f # say "hi\ncat /opt/y #"` were ALLOWED at MODERATE and PERMISSIVE on `fc467f0abf` (and on
+`ea489815c0` and `dev`: pre-existing, not a TASK-5880 regression); a backslash ending a comment
+(`cat f # x\` then `/opt/y`) was ALLOWED too. Dropping comments alone would be unsafe, because the
+parser does not follow `${…}` or `((…))`, where the shell reads `#` literally. So `_shell_words`
+gains `skip_comments`, and `_sandbox_argument_words` checks the words of both readings (comments kept
+and comments dropped, deduplicated); a command without `#` is read once, as before. A comment starts
+only after a blank, `; & | (` or the start (not after `)`, `<`, `>`: `<(true)#x` is one word).
+`TestSandboxComments`: 16 cases, 10 fail on `fc467f0abf` (the other 6 guard the literal-`#` and
+plain-comment controls). On top of the TASK-5879 review fixes (`c5f3a05ec4`, `286d5d560f`): core
+file 209 passed, feature contract 522 passed; ruff clean on the feature's changed files. A path
+written inside a comment is still checked (unchanged, fails closed).

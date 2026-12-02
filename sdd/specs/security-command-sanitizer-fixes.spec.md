@@ -153,6 +153,11 @@ all only when the policy sets `sandbox_dir`:
   command and no comment on the `<<` line. Any other body (unquoted, `$'…'` or CRLF delimiters, a
   `<<` in a comment or in bash arithmetic) is checked like ordinary words, which fails closed. `$[`
   (bash arithmetic) counts as an expansion. A NUL byte is refused, never raised.
+- A `#` that starts a word (after a blank, `; & | (` or the start) begins a comment that ends at the
+  newline. A command holding `#` is read twice, with comments kept as words and with them dropped
+  the way `/bin/sh` drops them, and the words of both readings are checked: a quote or backslash
+  inside a comment cannot hide the next line, and a `#` the shell reads literally (`${a:- #}`,
+  `<(true)#x`) still has its line checked.
 - Relative candidates resolve against the rev 0.2 `base` (the command's working directory), while
   containment is still checked against the sandbox root.
 - Regression tests at MODERATE and PERMISSIVE.
@@ -188,7 +193,7 @@ all only when the policy sets `sandbox_dir`:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:06dab1d9c62175c54dd257ce3095763399c25b29ffabb9cc5da2908ce27df853 evaluation_digest=sha256:2be0abb04d24af9d132669619b77d105d2311f692f1b6959f9656913397f4217 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:87e11d3f3a1b8af64290e9d902d4f2f224c5ff94120c470013d82f3e629d27ba evaluation_digest=sha256:6b356de2e647edf306dc61c8180bda52600172f407f5a72f99a71f2e8f16fa46 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -441,6 +446,7 @@ contract), parametrized over MODERATE and PERMISSIVE with the sandbox at `<tmp h
 | `TestSandboxGlobBudget` | `*/` × 12 over three looping symlinks → not ALLOWED, within seconds, reason names the entry budget; `*/` × 1000 → returns a verdict |
 | `TestSandboxHereDocuments` | `<<'EOF'`, `<<"EOF"` and `<<-\END` bodies naming `/opt/y` → ALLOWED; a quoted `$HOME` body (PERMISSIVE) → ALLOWED; unquoted `$(…)` / backtick bodies, with or without a command → DENIED; a redirect or a path outside the body → DENIED; at PERMISSIVE an unquoted body, a `<<` in a comment or in `(( ))`, a CRLF or `$'…'` delimiter and a backslash-joined terminator all leave the following `cat /opt/y` checked → DENIED; `$[1<<2]` → DENIED |
 | `TestSandboxGlobBudget::test_nul_byte_denied_without_raising` | `cat ~a\x00b/x`, `cat ~root\x00/x`, `ls a\x00b/*` → not ALLOWED, no exception (`issue:9a24af5f15a8`) |
+| `TestSandboxComments` | a `'` or `"` inside a comment (also after `;`, or on the first line) and a backslash ending a comment leave the next line's `/opt/y` checked → DENIED at MODERATE and PERMISSIVE; `${a:- #}; cat /opt/y` and `cat <(true)#x /opt/y` → DENIED; `cat f # say "hi"` → ALLOWED |
 | `TestNoSandboxUnchanged` | without `sandbox_dir` the same commands stay ALLOWED (PERMISSIVE) |
 
 ### Validation Contract
@@ -484,6 +490,7 @@ Rev 0.3:
       `issue:303def078376` is DENIED at MODERATE and PERMISSIVE with `sandbox_dir`.
 - [ ] Glob validation is bounded (looping symlinks, `*/` × 1000) and never raises.
 - [ ] Only a quoted, plain here-document body is skipped; every ambiguous body is checked.
+- [ ] A quote or backslash inside a `#` comment cannot hide the next line from the check.
 - [ ] `2>/dev/null`, `2>&1`, quoted regex and awk patterns, `cut -d/` and globs that match only inside
       the sandbox stay ALLOWED. Without `sandbox_dir` nothing changes.
 - [ ] All seven files of the Validation Contract pass.
@@ -637,7 +644,7 @@ import, and any `/dev/null` exemption in the sandbox check.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:06dab1d9c62175c54dd257ce3095763399c25b29ffabb9cc5da2908ce27df853 evaluation_digest=sha256:2be0abb04d24af9d132669619b77d105d2311f692f1b6959f9656913397f4217 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:87e11d3f3a1b8af64290e9d902d4f2f224c5ff94120c470013d82f3e629d27ba evaluation_digest=sha256:6b356de2e647edf306dc61c8180bda52600172f407f5a72f99a71f2e8f16fa46 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -645,7 +652,7 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
+- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
 
 Coverage:
 - Subsystems: not recorded
@@ -674,13 +681,13 @@ Coverage:
       "code": "SPEC_BLOCK_MISSING",
       "decision_id": null,
       "message": "no fenced yaml block under '## Decisions'",
-      "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md"
+      "path": "/home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:2be0abb04d24af9d132669619b77d105d2311f692f1b6959f9656913397f4217",
+  "evaluation_digest": "sha256:6b356de2e647edf306dc61c8180bda52600172f407f5a72f99a71f2e8f16fa46",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:06dab1d9c62175c54dd257ce3095763399c25b29ffabb9cc5da2908ce27df853",
+  "input_digest": "sha256:87e11d3f3a1b8af64290e9d902d4f2f224c5ff94120c470013d82f3e629d27ba",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -734,5 +741,5 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial spec for FEAT-939 resolving `issue:6f200c0c9ee8` |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 2 (TASK-5879) resolving `issue:3620bd888c1c`: ShellTool `work_dir` / `env` confinement and `CommandSanitizer.validate(cwd=...)`; PR #2230 still open |
-| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips only unambiguous (quoted, plain) here-document bodies; also `issue:9a24af5f15a8` (NUL bytes) |
+| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips only unambiguous (quoted, plain) here-document bodies; also `issue:9a24af5f15a8` (NUL bytes); after review, reads a command holding `#` with comments both kept and dropped |
 | 0.4 | 2026-12-02 | Jesus Lara (with Claude) | Review follow-ups on TASK-5879: plan overrides checked before step one (`issue:1c09d2c4b5fc`), overridable `env_value_allowed` (`issue:4324c11dfd99`), sandbox root resolved once (`issue:155c9e1f2fc3`), `~` expanded in per-command/step `work_dir` (`issue:1b9d3ad98e71`), spec and tests brought up to date (`issue:cd2690ea3454`); lint and format pass on the changed files |
