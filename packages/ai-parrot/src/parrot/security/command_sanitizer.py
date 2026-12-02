@@ -972,6 +972,544 @@ class _UnclearCommandLine(ValueError):
     """The command line cannot be split into simple commands with certainty."""
 
 
+# --- sed and awk program text (TASK-5901) -------------------------------------
+# A quoted sed script or awk program is one literal word to Layer 5, so the
+# commands inside it that run programs or open files are refused here, under a
+# sandbox_dir. Every reader fails closed: when it cannot tell where a command,
+# a regular expression or a string ends, the program is refused.
+
+_SED_NAMES = frozenset({"sed", "gsed"})
+_AWK_NAMES = frozenset({"awk", "gawk", "mawk", "nawk"})
+# Unquoted, these make the shell replace a script word with file names.
+_SCRIPT_PATTERN_CHARS = frozenset("*?[")
+# How a reader treats "[" inside a regular expression: not at all (the first
+# delimiter ends it), as a POSIX bracket expression (backslash literal), or as
+# a bracket expression in which a backslash still escapes the next character.
+# sed and awk implementations differ, so every program is read all three ways.
+_BRACKET_READINGS = ("", "posix", "escaped")
+
+_SED_SHORT_FLAGS = frozenset("nrEsuzab")
+_SED_LONG_FLAGS = frozenset(
+    {
+        "--quiet",
+        "--silent",
+        "--regexp-extended",
+        "--separate",
+        "--unbuffered",
+        "--null-data",
+        "--zero-terminated",
+        "--posix",
+        "--debug",
+        "--sandbox",
+        "--follow-symlinks",
+        "--binary",
+        "--in-place",
+    }
+)
+_SED_SIMPLE_COMMANDS = frozenset("=dDgGhHnNpPxzF")
+_SED_COUNT_COMMANDS = frozenset("lqQL")
+_SED_TEXT_COMMANDS = frozenset("aic")
+_SED_LABEL_COMMANDS = frozenset(":btTv")
+_SED_FILE_COMMANDS = frozenset("rRwW")
+_SED_S_FLAGS = frozenset("gpiImM0123456789")
+
+_AWK_SHORT_FLAGS = frozenset("bcnNOPrsStM")
+_AWK_SHORT_VALUE_OPTIONS = frozenset("Fv")
+_AWK_LONG_VALUE_OPTIONS = frozenset({"--field-separator", "--assign"})
+_AWK_LONG_FLAGS = frozenset(
+    {
+        "--posix",
+        "--traditional",
+        "--re-interval",
+        "--sandbox",
+        "--characters-as-bytes",
+        "--non-decimal-data",
+        "--bignum",
+        "--optimize",
+        "--no-optimize",
+        "--lint-old",
+        "--use-lc-numeric",
+    }
+)
+# system() and getline run commands or open files; assigning ARGV makes awk
+# read the files it names.
+_AWK_DENIED_NAMES = frozenset({"system", "getline", "ARGV"})
+# After these words a "/" starts a regular expression, not a division.
+_AWK_OPERAND_KEYWORDS = frozenset({"print", "printf", "return", "case", "do", "else", "in"})
+
+
+def _has_active_pattern(word: "_ShellWord") -> bool:
+    """Tell whether a word holds an unquoted ``*``, ``?`` or ``[`` the shell would glob."""
+    return any(ch in _SCRIPT_PATTERN_CHARS for ch, active in zip(word.text, word.unquoted, strict=True) if active)
+
+
+def _bracket_end(text: str, start: int, brackets: str) -> int:
+    """Return the index after the bracket expression starting at ``text[start]``.
+
+    Args:
+        text: The program text.
+        start: Index of the opening ``[``.
+        brackets: ``"posix"`` (backslash literal) or ``"escaped"``.
+
+    Returns:
+        The index after the closing ``]``, or ``-1`` when it is not closed on the line.
+    """
+    index = start + 1
+    if index < len(text) and text[index] == "^":
+        index += 1
+    if index < len(text) and text[index] == "]":
+        index += 1
+    while index < len(text):
+        ch = text[index]
+        if ch == "\n":
+            return -1
+        if ch == "\\" and brackets == "escaped":
+            index += 2
+            continue
+        if ch == "[" and index + 1 < len(text) and text[index + 1] in ".:=":
+            close = text.find(text[index + 1] + "]", index + 2)
+            if close < 0:
+                return -1
+            index = close + 2
+            continue
+        if ch == "]":
+            return index + 1
+        index += 1
+    return -1
+
+
+def _delimited_end(text: str, start: int, delimiter: str, brackets: str) -> int:
+    """Return the index after the unescaped ``delimiter`` that ends a regex or replacement.
+
+    Args:
+        text: The program text.
+        start: Index just after the opening delimiter.
+        delimiter: The closing character.
+        brackets: A ``_BRACKET_READINGS`` value.
+
+    Returns:
+        The index after the delimiter, or ``-1`` when the line ends first.
+    """
+    index = start
+    while index < len(text):
+        ch = text[index]
+        if ch == "\\":
+            index += 2
+            continue
+        if ch == "\n":
+            return -1
+        if brackets and ch == "[" and delimiter != "[":
+            index = _bracket_end(text, index, brackets)
+            if index < 0:
+                return -1
+            continue
+        if ch == delimiter:
+            return index + 1
+        index += 1
+    return -1
+
+
+def _skip_blanks(text: str, index: int) -> int:
+    """Return the index of the first character at or after ``index`` that is not a space or tab."""
+    while index < len(text) and text[index] in " \t":
+        index += 1
+    return index
+
+
+def _sed_address_end(script: str, index: int, brackets: str) -> int:
+    """Return the index after a sed address at ``index`` (``index`` itself when there is none).
+
+    Args:
+        script: The sed script.
+        index: Where the address may start.
+        brackets: A ``_BRACKET_READINGS`` value.
+
+    Returns:
+        The index after the address, or ``-1`` for an unterminated regex address.
+    """
+    if index >= len(script):
+        return index
+    ch = script[index]
+    if ch.isdigit():
+        while index < len(script) and script[index].isdigit():
+            index += 1
+        if index < len(script) and script[index] == "~":
+            index += 1
+            while index < len(script) and script[index].isdigit():
+                index += 1
+        return index
+    if ch == "$":
+        return index + 1
+    if ch not in "/\\":
+        return index
+    if ch == "\\":
+        if index + 1 >= len(script) or script[index + 1] in "\n\\":
+            return -1
+        delimiter, index = script[index + 1], index + 2
+    else:
+        delimiter, index = "/", index + 1
+    index = _delimited_end(script, index, delimiter, brackets)
+    while 0 <= index < len(script) and script[index] in "IM":
+        index += 1
+    return index
+
+
+def _sed_text_end(script: str, index: int) -> int:
+    """Return the index after the text of an ``a``, ``i`` or ``c`` command (to an unescaped newline)."""
+    while index < len(script):
+        if script[index] == "\\":
+            index += 2
+            continue
+        if script[index] == "\n":
+            return index + 1
+        index += 1
+    return len(script)
+
+
+def _sed_script_problem(script: str, brackets: str) -> Optional[str]:
+    """Tell why a sed script may not run under a ``sandbox_dir``.
+
+    The script is split into commands (addresses, ``!``, the command letter and
+    its arguments). ``e``, ``r``, ``R``, ``w``, ``W``, the ``e`` and ``w`` flags
+    of ``s``, a command the reader does not know, and any unterminated command
+    are refused. Text of ``a``/``i``/``c`` runs to the end of the line, labels
+    to ``;`` or the end of the line.
+
+    Args:
+        script: The sed script (``-e`` scripts joined by newlines, as sed does).
+        brackets: How regex addresses and ``s`` patterns treat ``[``
+            (a ``_BRACKET_READINGS`` value).
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    end = len(script)
+    index = 0
+    while True:
+        while index < end and script[index] in " \t\n;":
+            index += 1
+        if index >= end:
+            return None
+        if script[index] == "#":
+            newline = script.find("\n", index)
+            index = end if newline < 0 else newline
+            continue
+        start = index
+        index = _sed_address_end(script, index, brackets)
+        if index < 0:
+            return "sed script has an unterminated address"
+        index = _skip_blanks(script, index)
+        if index > start and index < end and script[index] == ",":
+            index = _skip_blanks(script, index + 1)
+            if index < end and script[index] in "+~":
+                digits = index + 1
+                while digits < end and script[digits].isdigit():
+                    digits += 1
+                if digits == index + 1:
+                    return "sed script has a malformed address range"
+                index = digits
+            else:
+                second = _sed_address_end(script, index, brackets)
+                if second <= index:
+                    return "sed script has a malformed address range"
+                index = second
+            index = _skip_blanks(script, index)
+        while index < end and script[index] == "!":
+            index = _skip_blanks(script, index + 1)
+        if index >= end:
+            return "sed script has an address without a command"
+        command = script[index]
+        index += 1
+        if command in "{}":
+            continue
+        if command == "e":
+            return "sed command 'e' runs a command"
+        if command in _SED_FILE_COMMANDS:
+            return f"sed command '{command}' reads or writes a file the sandbox check cannot see"
+        if command in _SED_TEXT_COMMANDS:
+            index = _sed_text_end(script, index)
+            continue
+        if command in _SED_LABEL_COMMANDS:
+            while index < end and script[index] not in ";\n":
+                index += 1
+            continue
+        if command in _SED_COUNT_COMMANDS:
+            index = _skip_blanks(script, index)
+            while index < end and script[index].isdigit():
+                index += 1
+        elif command in "sy":
+            if index >= end or script[index] in "\n\\":
+                return f"sed command '{command}' has no delimiter"
+            delimiter = script[index]
+            index = _delimited_end(script, index + 1, delimiter, brackets if command == "s" else "")
+            if index >= 0:
+                index = _delimited_end(script, index, delimiter, "")
+            if index < 0:
+                return f"sed command '{command}' is unterminated"
+            if command == "s":
+                while index < end and script[index] in _SED_S_FLAGS:
+                    index += 1
+                if index < end and script[index] == "e":
+                    return "sed flag 'e' of 's' runs a command"
+                if index < end and script[index] == "w":
+                    return "sed flag 'w' of 's' writes a file the sandbox check cannot see"
+        elif command not in _SED_SIMPLE_COMMANDS:
+            return f"sed command '{command}' is not recognised"
+        index = _skip_blanks(script, index)
+        if index < end and script[index] not in ";\n}#":
+            return f"sed command '{command}' is followed by unexpected text"
+
+
+def _sed_problem(args: List["_ShellWord"]) -> Optional[str]:
+    """Tell why a ``sed`` invocation may not run under a ``sandbox_dir``.
+
+    The script comes from every ``-e``/``--expression`` (joined by newlines,
+    as sed does), else from the first operand. GNU sed reads options after an
+    operand and BSD sed does not, so an operand before the first ``-e`` is also
+    read as a script. ``-f``/``--file`` is refused (the script is in a file),
+    and so are ``-i``, ``-I`` and ``-l``, which GNU and BSD sed read
+    differently, so the script word is unknown. Unknown options are refused.
+
+    Args:
+        args: The words after ``sed``.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    scripts: List[Tuple[str, "_ShellWord"]] = []
+    first_operand: Optional["_ShellWord"] = None
+    operand_first = False
+    options_done = False
+    index = 0
+    while index < len(args):
+        word = args[index]
+        text = word.text
+        if options_done or text == "-" or not text.startswith("-"):
+            if first_operand is None:
+                first_operand = word
+                operand_first = not scripts
+            index += 1
+            continue
+        if text == "--":
+            options_done = True
+            index += 1
+            continue
+        if text.startswith("--"):
+            option, glued, value = text.partition("=")
+            if option == "--expression":
+                if glued:
+                    scripts.append((value, word))
+                elif index + 1 < len(args):
+                    index += 1
+                    scripts.append((args[index].text, args[index]))
+                else:
+                    return "sed --expression has no script"
+            elif option == "--file":
+                return "sed --file reads a script the sanitizer cannot check"
+            elif option == "--line-length":
+                index += 0 if glued else 1
+            elif option not in _SED_LONG_FLAGS:
+                return f"sed option '{option}' is not understood under a sandbox_dir"
+            index += 1
+            continue
+        for position in range(1, len(text)):
+            letter = text[position]
+            if letter == "e":
+                rest = text[position + 1 :]
+                if rest:
+                    scripts.append((rest, word))
+                elif index + 1 < len(args):
+                    index += 1
+                    scripts.append((args[index].text, args[index]))
+                else:
+                    return "sed -e has no script"
+                break
+            if letter == "f":
+                return "sed -f reads a script the sanitizer cannot check"
+            if letter in "iIl":
+                return f"sed -{letter}: GNU and BSD sed disagree on which word is the script"
+            if letter not in _SED_SHORT_FLAGS:
+                return f"sed option '-{letter}' is not understood under a sandbox_dir"
+        index += 1
+    readings: List[Tuple[str, List["_ShellWord"]]] = []
+    if scripts:
+        readings.append(("\n".join(text for text, _ in scripts), [word for _, word in scripts]))
+    if first_operand is not None and (not scripts or operand_first):
+        readings.append((first_operand.text, [first_operand]))
+    for script, words in readings:
+        for word in words:
+            if word.expands or _has_active_pattern(word):
+                return f"sed script '{word.text}' holds an expansion or pattern the sanitizer cannot check"
+        for brackets in _BRACKET_READINGS:
+            problem = _sed_script_problem(script, brackets)
+            if problem:
+                return problem
+    return None
+
+
+def _awk_string_end(text: str, start: int) -> int:
+    """Return the index after the awk string literal starting at ``text[start]``, or ``-1``."""
+    index = start + 1
+    while index < len(text):
+        ch = text[index]
+        if ch == "\\":
+            index += 2
+            continue
+        if ch == '"':
+            return index + 1
+        if ch == "\n":
+            return -1
+        index += 1
+    return -1
+
+
+def _awk_program_problem(program: str, brackets: str = "") -> Optional[str]:
+    """Tell why an awk program may not run under a ``sandbox_dir``.
+
+    Strings, comments and regex literals are skipped; a ``/`` starts a regex
+    only where an operand is expected, and is read as a division elsewhere, so
+    a wrong guess scans text instead of skipping it. Refused: ``>``/``>>`` at
+    the top parenthesis level of a ``print``/``printf`` statement (which runs to
+    ``;``, ``{`` or ``}``, since its arguments may continue on the next line),
+    any ``|`` that is not ``||`` (pipes and ``|&``), ``@`` (``@include``,
+    ``@load``, indirect calls), and the names ``system``, ``getline`` and
+    ``ARGV``. Backslash-newline continuations are joined first.
+
+    Args:
+        program: The awk program text.
+        brackets: How regex literals treat ``[`` (a ``_BRACKET_READINGS`` value).
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    text = re.sub(r"\\\r?\n", "", program)
+    end = len(text)
+    index = 0
+    depth = 0
+    print_depth: Optional[int] = None
+    operand = True
+    while index < end:
+        ch = text[index]
+        if ch in " \t\r":
+            index += 1
+            continue
+        if ch == "#":
+            newline = text.find("\n", index)
+            index = end if newline < 0 else newline
+            continue
+        if ch == "\\":
+            return "awk program has a backslash outside a string or regex"
+        if ch == '"':
+            index = _awk_string_end(text, index)
+            if index < 0:
+                return "awk program has an unterminated string"
+            operand = False
+            continue
+        if ch == "/" and operand:
+            index = _delimited_end(text, index + 1, "/", brackets)
+            if index < 0:
+                return "awk program has an unterminated regular expression"
+            operand = False
+            continue
+        if ch.isalpha() or ch == "_":
+            start = index
+            while index < end and (text[index].isalnum() or text[index] == "_"):
+                index += 1
+            name = text[start:index]
+            if name in _AWK_DENIED_NAMES:
+                return f"awk program uses '{name}', which runs a command or opens a file the sandbox check cannot see"
+            if name in ("print", "printf"):
+                print_depth = depth
+            operand = name in _AWK_OPERAND_KEYWORDS
+            continue
+        if ch.isdigit() or ch == ".":
+            index += 1
+            while index < end and (text[index].isalnum() or text[index] in "._"):
+                index += 1
+            operand = False
+            continue
+        if ch == "@":
+            return "awk program uses '@' (@include, @load or an indirect function call)"
+        if ch == "|":
+            if text.startswith("||", index):
+                index += 2
+                operand = True
+                continue
+            return "awk program pipes to or from a command ('|' or '|&')"
+        if ch == ">" and print_depth is not None and depth == print_depth:
+            return "awk program redirects print/printf output to a file ('>' or '>>')"
+        if ch in "([":
+            depth += 1
+            operand = True
+        elif ch in ")]":
+            depth -= 1
+            operand = False
+        elif ch in ";{}":
+            print_depth = None
+            operand = True
+        elif ch == "$" or text.startswith(("++", "--"), index):
+            operand = False
+            index += 1 if ch == "$" else 2
+            continue
+        else:
+            operand = True
+        index += 1
+    return None
+
+
+def _awk_problem(args: List["_ShellWord"]) -> Optional[str]:
+    """Tell why an ``awk`` invocation may not run under a ``sandbox_dir``.
+
+    Only ``-F``, ``-v`` (and their long forms) and a few flags that neither
+    load code nor write files are accepted: ``-f``, ``-e``, ``-E``, ``-i``,
+    ``-l``, ``--file``, ``--exec``, ``--include``, ``--load``, ``--source``, the
+    file-writing ``-d``/``-o``/``-p`` and any unknown option are refused. The
+    program is the first operand and is read with ``_awk_program_problem``.
+
+    Args:
+        args: The words after ``awk``.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    index = 0
+    while index < len(args):
+        text = args[index].text
+        if text == "--":
+            index += 1
+            break
+        if text == "-" or not text.startswith("-"):
+            break
+        if text.startswith("--"):
+            option, glued, _ = text.partition("=")
+            if option in _AWK_LONG_VALUE_OPTIONS:
+                index += 1 if glued else 2
+                continue
+            if option in _AWK_LONG_FLAGS and not glued:
+                index += 1
+                continue
+            return f"awk option '{option}' is not allowed under a sandbox_dir (it may load a program or write a file)"
+        if text[1] in _AWK_SHORT_VALUE_OPTIONS:
+            index += 1 if len(text) > 2 else 2
+            continue
+        for letter in text[1:]:
+            if letter not in _AWK_SHORT_FLAGS:
+                return (
+                    f"awk option '-{letter}' is not allowed under a sandbox_dir (it may load a program or write a file)"
+                )
+        index += 1
+    if index >= len(args):
+        return None
+    word = args[index]
+    if word.expands or _has_active_pattern(word):
+        return f"awk program '{word.text}' holds an expansion or pattern the sanitizer cannot check"
+    for brackets in _BRACKET_READINGS:
+        problem = _awk_program_problem(word.text, brackets)
+        if problem:
+            return problem
+    return None
+
+
 @dataclass(frozen=True)
 class _ShellWord:
     """One shell word, after quote removal, as Layer 5 sees it.
@@ -1991,6 +2529,10 @@ class CommandSanitizer:
                 reasons.append(f"'{name}' changes the directory the other commands of the line resolve paths in")
                 risk = max(risk, 0.8)
             problem = _chdir_option_problem(name, [word.text for word in command_words[1:]])
+            if name in _SED_NAMES:
+                problem = problem or _sed_problem(command_words[1:])
+            elif name in _AWK_NAMES:
+                problem = problem or _awk_problem(command_words[1:])
             if problem:
                 reasons.append(problem)
                 risk = max(risk, 0.8)
@@ -2148,8 +2690,10 @@ class CommandSanitizer:
         always allowed.
 
         This is a check of the words the shell passes, not a containment
-        boundary. It does not see paths inside program text (``sed``/``awk``
-        scripts, ``-c`` strings) or paths a program takes from its environment.
+        boundary. It does not see paths inside program text (``-c`` strings; the
+        ``sed``/``awk`` commands that run programs or open files are refused by
+        Layer 4b) or paths a program takes from its environment or reads from a
+        file.
         A directory change inside the command would move where relative words
         resolve: Layer 4b refuses ``cd``/``pushd``/``popd`` next to another
         command, ``env -C`` and ``git``/``make``/``tar`` ``-C`` under a

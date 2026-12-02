@@ -933,3 +933,135 @@ class TestSandboxDirectoryChanges:
     )
     def test_no_sandbox_unchanged(self, command):
         assert _policy("permissive").validate(command).verdict is CommandVerdict.ALLOWED
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.5 (TASK-5901): sed and awk program text
+# ---------------------------------------------------------------------------
+
+
+class TestSandboxSedAwk:
+    """Under a sandbox_dir, sed and awk programs cannot run commands or open files (issue:41eebc05bb80)."""
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed 'e cat /etc/hostname' f",
+            "sed '1r /etc/hostname' f",
+            "sed -n 'w /etc/zz' f",
+            "awk '{print > \"/etc/zz\"}' f",
+        ],
+    )
+    def test_issue_repros_denied(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any(r.startswith(("sed ", "awk ")) for r in result.reasons), result.reasons
+
+    @pytest.mark.parametrize(
+        "command, reason",
+        [
+            ("sed 's/a/b/e' f", "flag 'e' of 's' runs a command"),
+            ("sed 's/x/y/w out' f", "flag 'w' of 's' writes a file"),
+            ("sed '1R x' f", "command 'R' reads or writes a file"),
+            ("sed '1W x' f", "command 'W' reads or writes a file"),
+            ("sed -f script.sed f", "reads a script the sanitizer cannot check"),
+            ("sed --file=script.sed f", "reads a script the sanitizer cannot check"),
+            ("sed --expression='e id' f", "command 'e' runs a command"),
+            ("sed -ne 'e id' f", "command 'e' runs a command"),
+            ("sed -n -e p -e '1!G;e id' f", "command 'e' runs a command"),
+            ("sed 't;e id' f", "command 'e' runs a command"),  # a label ends at ";"
+            ("sed '$!{N;e id' -e '}' f", "command 'e' runs a command"),  # -e scripts are joined
+            ("sed 's/[/]/x/;e id' f", "sed command"),  # GNU and BSD find the delimiter differently
+            ("sed t* f", "holds an expansion or pattern"),  # a file named "t;e id" would become the script
+            ("sed --expr='e id' f", "is not understood"),  # getopt would take the abbreviation
+            ("sed -ni s/a/b/p f", "disagree on which word is the script"),  # BSD: "s/a/b/p" is the suffix
+            ("sed 'k' f", "is not recognised"),
+            ("sed 's/a/b/x' f", "followed by unexpected text"),
+            ("sed 's/a/b' f", "is unterminated"),
+        ],
+    )
+    def test_sed_denied(self, tmp_path, command, reason):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any(reason in r for r in result.reasons), result.reasons
+
+    @pytest.mark.parametrize(
+        "command, reason",
+        [
+            ("awk '{print $1 >> \"out\"}' f", "redirects print/printf output"),
+            ('awk \'{printf "%s", $1 > "o"}\' f', "redirects print/printf output"),
+            ('awk \'{printf("%s", $1) > "o"}\' f', "redirects print/printf output"),
+            ('awk \'{print "a",\n"b" > "o"}\' f', "redirects print/printf output"),  # args continue after ","
+            ('awk \'$0 ~ /[/"]/ {print > "x"} /"/\' f', "redirects print/printf output"),  # bracket-aware awk
+            ("awk '{print | \"sh\"}' f", "pipes to or from a command"),
+            ("awk '{print |& \"sh\"}' f", "pipes to or from a command"),
+            ("awk 'BEGIN{system\\\n(\"id\")}'", "uses 'system'"),  # a continuation hides it from the rule
+            ("awk 'BEGIN{ARGV[1]=\"x\"; ARGC=2} {print}'", "uses 'ARGV'"),
+            ("awk '@include \"x\"'", "uses '@'"),
+            ('awk \'BEGIN{f="system"; @f("id")}\'', "uses '@'"),
+            ("awk -f prog.awk f", "option '-f' is not allowed"),
+            ("awk -e 'BEGIN{}' f", "option '-e' is not allowed"),
+            ("awk --source='BEGIN{}' f", "option '--source' is not allowed"),
+            ("awk --load=x f", "option '--load' is not allowed"),
+            ("awk -dvars f", "option '-d' is not allowed"),
+            ("gawk '{print > \"o\"}' f", "redirects print/printf output"),
+            ("env awk '{print > \"o\"}' f", "redirects print/printf output"),
+        ],
+    )
+    def test_awk_denied(self, tmp_path, command, reason):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any(reason in r for r in result.reasons), result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -n 's/a/b/p' f",
+            "sed '1i header' f",
+            "sed '1,/re/d' f",
+            "sed -e 's/a/b/' report.txt",
+            "sed -E 's/(a|b)+/X/g' f",
+            "awk '{print $1}' f",
+            "awk '$1 > 5' f",
+            "awk '{print ($1 > 5)}' f",
+            "awk -F: '{print $1}' f",
+        ],
+    )
+    def test_allowed_controls_moderate(self, tmp_path, command):
+        # MODERATE's own raw-string checks (";", "&&", "$VAR", "|") refuse the other controls.
+        result = _policy("moderate", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -n 's/a/b/p' f",
+            "sed 's|/x|/y|g' f",
+            "sed '1i header' f",
+            "sed '1,/re/d' f",
+            "sed '\\%re%d' f",
+            "sed ':a;N;$!ba;s/\\n/ /g' f",
+            "sed -e 's/a/b/' report.txt",  # with -e, operands are files
+            "sed -n '$p' f",
+            "sed '2,4d;y/abc/xyz/' f",
+            "sed -E 's/(a|b)+/X/g' f",
+            "sed '$a\\\nlast line' f",
+            "sed '# comment\ns/a/b/' f",
+            "awk '{print $1}' f",
+            "awk '$1 > 5' f",
+            "awk '{print ($1 > 5)}' f",
+            "awk -F: '{print $1}' f",
+            "awk -v x=1 '{print x, $0}' f",
+            "awk 'NR > 1 && $3 ~ /x/ {n++} END {print n}' f",
+            "awk '{a[$1] += $2} END {for (k in a) print k, a[k]}' f",
+            "awk 'BEGIN {FS=\",\"} {print $2 / 2}' f",
+        ],
+    )
+    def test_allowed_controls(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["sed 'e id' f", "sed '1r x' f", "awk '{print > \"o\"}' f"])
+    def test_no_sandbox_unchanged(self, command):
+        assert _policy("permissive").validate(command).verdict is CommandVerdict.ALLOWED
