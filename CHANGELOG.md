@@ -9,6 +9,93 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.2.0] — 2026-12-02 — Agent Memory and Agent's Brain, durable conversation turns, procedural plane, wiki glossary
+
+Minor release. Core and its siblings move to `2.2.0`; the fifteen `ai-parrot-client-*`
+satellites and `ai-parrot-openlit-bridge` move to `1.2.0`. Every sibling now pins
+`ai-parrot>=2.2.0`. The supported Python floor rises to `>=3.11.4`.
+
+### Added
+- **Agent Memory** (FEAT-892, FEAT-907): a unified memory mixin with user knowledge and
+  dynamics, configuration contracts, and automatic recall for user and episodic memory,
+  tested end to end (FEAT-904); cross-scope episodic citations and reviews (FEAT-903); shared
+  local embeddings and scoped semantic recall tools.
+- **Agent's Brain** (FEAT-889): an operational, tenant-scoped brain for any agent. Executed
+  tool attempts become tool episodes, and a user-memory forget reaches the brain pages
+  derived from that user's episodes.
+- **Durable conversation memory** (FEAT-886): event-driven turn persistence through a
+  ChatStorage subscriber, tombstone-first deletion, history hydration from ChatStorage, and
+  rich history. Turns are saved outbox-first, one at a time per session (FEAT-895).
+- **Procedural graph plane** (`procedure`, FEAT-891) with guards (FEAT-899).
+- **Expert stages and dispatch modes** (FEAT-890): a generic gate host and SDD expert
+  delegation (FEAT-778 phases 3–4).
+- **Accounting metrics layer** (FEAT-713): chart-of-accounts rollups compiled to
+  deterministic queries.
+- **WikiToolkit glossary of terms** (FEAT-917): glossary tools, term files and write-through.
+- **Agent as a local stdio MCP server** (FEAT-877).
+- **Redis user stores** (FEAT-878): local installs no longer need MongoDB; Studio handlers
+  dispatch BYOK Redis.
+- **Packaged PostgreSQL migrations** (FEAT-884).
+- **DatasetManager:** a semantic source via `add_semantic()` (FEAT-880), an optional dataset
+  router, and lower PandasAgent latency (FEAT-931).
+- **Bookstore:** notebooks over a shared PageIndex store (FEAT-876) and optional PyMuPDF
+  layout for PDF ingestion (FEAT-875).
+- **Per-agent environment LLM credentials** and a default key for AgentsFlow (FEAT-882).
+- **Skills:** a token limit, `/trigger` caching and skill loading routed by the question
+  (FEAT-910).
+- **SDD:** experience memory (`experience.pitfall`, FEAT-887) and
+  `parrot sdd experience export` (FEAT-905); the Necessity Ladder least-new-code gate
+  (FEAT-908); `--env KEY=VALUE` for `parrot sdd launch worker` (FEAT-929);
+  `parrot sdd task close` closes `/sdd-brief` tasks in place (FEAT-901); extra writable
+  sandbox paths declared by the operator.
+- **Voice:** a Gemini STT backend and a language hint for `AgentTranscribeOnly`.
+- **Server:** an `ENABLE_UI_ADMIN` flag that turns the admin UI routes on or off.
+- **OpenTelemetry attribution:** spans carry the agent and the tenant, including for agents
+  that override `ask`, and record model client latency.
+
+### Changed
+- **Gemini 4 support:** `google-genai>=3.6.1`; the Gemini API-key path pins `v1beta`.
+  Bookstore defaults to `google:gemini-3.5-flash`.
+- **Anthropic SDK** upgraded to `anthropic>=2.7.0`, adding Claude Fable 5.2 to
+  `AnthropicClient` (FEAT-911).
+- Model deprecation follow-ups: the o3/o3-pro Responses-only path and the gpt-5-nano
+  `max_tokens` exception are removed (FEAT-719).
+- The Studio Assistant's LLM provider is configurable, and its client is built through
+  `LLMFactory`.
+- The Claude agent prefers Claude Code session auth over `ANTHROPIC_API_KEY`.
+- Python floor `>=3.11.4` in every package and in both installers.
+- Dependencies: `onnxruntime>=1.32.0`, `pytest-asyncio` 1.5.0, `ipython` 9.18.1,
+  `mkdocs-glightbox>=0.5.3`.
+- The sdd-worker format hook runs black only when the repository configures `[tool.black]`.
+
+### Fixed
+- **OUTPUT guardrails:** `PandasAgent.ask` answers are scanned (FEAT-893), as are
+  presentation wrappers (FEAT-894) and the text answer beside a structured output
+  (FEAT-898); PandasAgent reuses guardrail verdicts (FEAT-923); governed frames stay out of
+  shared REPL state (FEAT-924).
+- **Tool isolation:** TOOL_OUTPUT guards (FEAT-932) and execution-policy routing (FEAT-933)
+  are applied per dispatch on shared tool instances; handler uploads and tools are isolated
+  (FEAT-928).
+- **ChatStorage hot tier:** it is never seeded partially or from the legacy prefix fallback,
+  and deleted turns are not resurrected. Conversation listing reads session tombstones in
+  one batch (FEAT-897).
+- GroqClient's streaming tool loop and default model (FEAT-896); PandasAgent early-return
+  persistence and Redis unset dimensions (FEAT-921).
+- Wiki and ledger SQLite hardening (FEAT-902); atomic gate transitions (FEAT-918); ledger
+  audit reports an invalid cursor and every append drains on cancellation (FEAT-919).
+- MS Teams shrinks oversize Adaptive Cards instead of dropping the turn. Dataset fetch
+  classifies terminal errors and stops retrying them. The formdesigner `promote()` upsert is
+  fixed. `onAfterSubmit` carries the plausibility verdict and the submission id (FEAT-920).
+  Telegram confirms browser logins (FEAT-906).
+- Cross-session recall provenance (FEAT-925); execution plan recovery and a checkpoint import
+  cycle (FEAT-926); the episodic cache and redacted reviews (FEAT-930).
+- Tooling: xdist workers in a worktree collect that worktree's tests (FEAT-912); pytest 9
+  strict markers (FEAT-913); the wheel smoke test (FEAT-915); wheel-only foreign repositories
+  (FEAT-922); MCP config hardening and legacy shell-prefix fixes (FEAT-881); a symlinked
+  legacy `bin/uv` guard (FEAT-872); Gemini Live envelope tests (FEAT-883).
+
+---
+
 ## [2.1.3] — 2026-11-10 — PageIndex segment store and optimizer, ontology backend, AGY compatibility
 
 Patch release. Core and its siblings move to `2.1.3`; the fifteen `ai-parrot-client-*`
