@@ -32,6 +32,21 @@ class GeminiClient(GoogleGenAIClient):
     _fallback_model: str = Gemini4Model.GEMINI_4_HYDROGEN.value
     _lightweight_model: str = Gemini4Model.GEMINI_4_HYDROGEN.value
     supports_enforced_request_tools: bool = True
+    _NATIVE_REQUEST_FIELDS: frozenset[str] = frozenset(
+        {
+            "agent",
+            "agent_config",
+            "cached_content",
+            "extra_body",
+            "extra_headers",
+            "extra_query",
+            "labels",
+            "response_modalities",
+            "safety_settings",
+            "service_tier",
+            "webhook_config",
+        }
+    )
 
     def __init__(
         self,
@@ -60,9 +75,23 @@ class GeminiClient(GoogleGenAIClient):
             thinking_summaries=thinking_summaries,
         )
         super().__init__(model=resolved_model, thinking_level=thinking_level, **kwargs)
+        self._explicit_model = model is not None
         self.thinking_summaries = thinking_summaries
         self.automatic_continuation = automatic_continuation
         self.store = store
+
+    def _resolve_invoke_model(self, model: Optional[str] = None) -> str:
+        """Prefer the lightweight model unless a model was selected explicitly."""
+        if model is None and not self._explicit_model:
+            return self._lightweight_model
+        return super()._resolve_invoke_model(model)
+
+    def _native_request_fields(self, extra: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep native request fields and drop framework-only keyword arguments."""
+        dropped = sorted(set(extra) - self._NATIVE_REQUEST_FIELDS)
+        if dropped:
+            self.logger.debug("Gemini request ignores non-native arguments: %s", ", ".join(dropped))
+        return {key: value for key, value in extra.items() if key in self._NATIVE_REQUEST_FIELDS}
 
     @staticmethod
     def _interaction_dict(value: Any) -> Dict[str, Any]:
@@ -135,6 +164,13 @@ class GeminiClient(GoogleGenAIClient):
         generation_budget = self.generation_budget
         if generation_budget is None:
             return
+        output_tokens = generation_budget.max_output_tokens if max_tokens is None else max_tokens
+        output_tokens = min(output_tokens, generation_budget.max_output_tokens)
+        if "agent" not in payload:
+            payload["generation_config"] = {
+                **(payload.get("generation_config") or {}),
+                "max_output_tokens": output_tokens,
+            }
         request_bytes = len(
             json.dumps(
                 payload,
@@ -144,8 +180,6 @@ class GeminiClient(GoogleGenAIClient):
                 sort_keys=True,
             ).encode("utf-8")
         )
-        output_tokens = generation_budget.max_output_tokens if max_tokens is None else max_tokens
-        output_tokens = min(output_tokens, generation_budget.max_output_tokens)
         await generation_budget.reserve(request_bytes=request_bytes, output_tokens=output_tokens)
 
     async def _build_interaction_input(
@@ -167,6 +201,20 @@ class GeminiClient(GoogleGenAIClient):
                 media=media,
             )
         return gemini4_io.build_interaction_input(prompt, history=history, files=files, media=media)
+
+    @staticmethod
+    def _raise_on_failed_status(interaction: Any) -> None:
+        """Raise ``InvokeError`` for an interaction the provider failed or cancelled."""
+        status = getattr(interaction, "status", None)
+        if status in ("failed", "cancelled"):
+            raise InvokeError(f"Gemini interaction ended with status {status!r}")
+
+    @staticmethod
+    def _with_turn_id(message: AIMessage, turn_id: Optional[str]) -> AIMessage:
+        """Stamp the caller's turn id on a response."""
+        if turn_id is not None:
+            message.turn_id = turn_id
+        return message
 
     @staticmethod
     def _wire_tool_result(value: Any) -> str:
@@ -405,6 +453,7 @@ class GeminiClient(GoogleGenAIClient):
             **kwargs: Additional supported native request fields.
         """
         del temperature, use_thinking
+        turn_id = kwargs.pop("turn_id", None)
         request_tools_token = self.bind_request_tools(tools)
         try:
             resolved_model = gemini4_io.validate_gemini4_model(
@@ -437,7 +486,9 @@ class GeminiClient(GoogleGenAIClient):
             )
             effective_store = True if background else self.store if store is None else store
             effective_continuation = (
-                self.automatic_continuation if automatic_continuation is None else automatic_continuation
+                True
+                if background
+                else self.automatic_continuation if automatic_continuation is None else automatic_continuation
             )
             environment_value: Any = (
                 environment.to_wire_dict() if isinstance(environment, gemini4_io.EnvironmentConfig) else environment
@@ -461,9 +512,9 @@ class GeminiClient(GoogleGenAIClient):
                 base_payload["previous_interaction_id"] = previous_interaction_id
             if environment_value is not None:
                 base_payload["environment"] = environment_value
-            base_payload.update(kwargs)
+            base_payload.update(self._native_request_fields(kwargs))
 
-            client = await self.get_client(model=resolved_model)
+            client = await self._ensure_client(model=resolved_model)
             all_usage = CompletionUsage()
             all_tool_calls: List[ToolCall] = []
             current_payload = base_payload
@@ -495,7 +546,7 @@ class GeminiClient(GoogleGenAIClient):
                             output_config=output_config,
                         )
                         message.metadata.update(metadata)
-                        return message
+                        return self._with_turn_id(message, turn_id)
                     exc.state = {
                         **(getattr(exc, "state", None) or {}),
                         **metadata,
@@ -505,11 +556,12 @@ class GeminiClient(GoogleGenAIClient):
                     self.logger.warning("Gemini continuation interrupted; resume with interaction metadata.")
                     raise
 
+                self._raise_on_failed_status(interaction)
                 text, reasoning, function_calls, _, round_usage = gemini4_io.extract_interaction_outputs(interaction)
                 all_usage += round_usage
                 all_usage.extra_usage["rounds"] = iteration + 1
                 if background:
-                    return self._message_from_interaction(
+                    message = self._message_from_interaction(
                         prompt=prompt,
                         model=resolved_model,
                         interaction=interaction,
@@ -519,6 +571,7 @@ class GeminiClient(GoogleGenAIClient):
                         tool_calls=all_tool_calls,
                         output_config=output_config,
                     )
+                    return self._with_turn_id(message, turn_id)
                 if not function_calls or not tools_enabled:
                     message = self._message_from_interaction(
                         prompt=prompt,
@@ -540,7 +593,7 @@ class GeminiClient(GoogleGenAIClient):
                         message.output = parsed
                         message.data = parsed
                         message.structured_output = parsed
-                    return message
+                    return self._with_turn_id(message, turn_id)
                 if iteration >= max_iterations:
                     raise InvokeError(f"Gemini tool loop exceeded {max_iterations} iterations")
 
@@ -570,7 +623,7 @@ class GeminiClient(GoogleGenAIClient):
                         exc.tool_call_id = call_id
                         raise
                     except Exception as exc:
-                        tool_call.error = str(exc)
+                        tool_call.error = str(self._maybe_scrub(str(exc), tool_name=tool_name))
                         function_results.append(
                             {
                                 "type": "function_result",
@@ -651,6 +704,7 @@ class GeminiClient(GoogleGenAIClient):
         occur in a different task than the consumer.
         """
         del temperature, use_thinking
+        turn_id = kwargs.pop("turn_id", None)
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
 
         async def _produce() -> None:
@@ -711,9 +765,9 @@ class GeminiClient(GoogleGenAIClient):
                     base_payload["previous_interaction_id"] = previous_interaction_id
                 if environment_value is not None:
                     base_payload["environment"] = environment_value
-                base_payload.update(kwargs)
+                base_payload.update(self._native_request_fields(kwargs))
 
-                client = await self.get_client(model=resolved_model)
+                client = await self._ensure_client(model=resolved_model)
                 all_usage = CompletionUsage()
                 all_tool_calls: List[ToolCall] = []
                 all_text: List[str] = []
@@ -792,7 +846,7 @@ class GeminiClient(GoogleGenAIClient):
                             "interaction_id": getattr(exc, "interaction_id", None),
                             "continuation_token": getattr(exc, "continuation_token", None),
                             "continuation_ids": getattr(exc, "continuation_ids", None),
-                            "partial_text": "".join(all_text),
+                            "partial_text": self._maybe_scrub("".join(all_text), tool_name="gemini_client"),
                             "usage": all_usage.model_dump(mode="json"),
                         }
                         self.logger.warning(
@@ -804,8 +858,8 @@ class GeminiClient(GoogleGenAIClient):
                         terminal_status == "requires_continuation" and effective_continuation
                     ):
                         raise InvokeError("Gemini streaming interaction ended without a final status")
-                    if terminal_status == "failed":
-                        raise InvokeError("Gemini streaming interaction failed")
+                    if terminal_status in ("failed", "cancelled"):
+                        raise InvokeError(f"Gemini streaming interaction ended with status {terminal_status!r}")
                     incomplete = terminal_status == "requires_continuation"
 
                     completed_calls: List[Dict[str, Any]] = []
@@ -881,6 +935,8 @@ class GeminiClient(GoogleGenAIClient):
                         message.output = parsed_output
                         message.data = parsed_output
                         message.structured_output = parsed_output
+                    if turn_id is not None:
+                        message.turn_id = turn_id
                     await queue.put(("item", message))
                     return
             except asyncio.CancelledError:
@@ -980,13 +1036,14 @@ class GeminiClient(GoogleGenAIClient):
             if system_prompt is not None:
                 base_payload["system_instruction"] = system_prompt
 
-            client = await self.get_client(model=resolved_model)
+            client = await self._ensure_client(model=resolved_model)
             usage = CompletionUsage()
             replay_input = self._replay_input(interaction_input)
             current_payload = dict(base_payload)
             for tool_round in range(self._invoke_max_tool_rounds + 1):
                 await self._reserve_interaction_budget(current_payload, max_tokens=resolved_max_tokens)
                 interaction = await client.aio.interactions.create(timeout=timeout, **current_payload)
+                self._raise_on_failed_status(interaction)
                 text, _, function_calls, _, round_usage = gemini4_io.extract_interaction_outputs(interaction)
                 usage += round_usage
                 usage.extra_usage["rounds"] = tool_round + 1
@@ -1081,12 +1138,13 @@ class GeminiClient(GoogleGenAIClient):
             if generation_config is not None:
                 current_payload["generation_config"] = generation_config
 
-            client = await self.get_client(model=resolved_model)
+            client = await self._ensure_client(model=resolved_model)
             usage = CompletionUsage()
             all_tool_calls: List[ToolCall] = []
             for tool_round in range(self._invoke_max_tool_rounds + 1):
                 await self._reserve_interaction_budget(current_payload, max_tokens=resolved_max_tokens)
                 interaction = await client.aio.interactions.create(**current_payload)
+                self._raise_on_failed_status(interaction)
                 text, reasoning, function_calls, _, round_usage = gemini4_io.extract_interaction_outputs(interaction)
                 usage += round_usage
                 usage.extra_usage["rounds"] = tool_round + 1
@@ -1132,7 +1190,7 @@ class GeminiClient(GoogleGenAIClient):
         self, interaction_id: str, *, include_input: bool = False
     ) -> gemini4_io.InteractionHandle:
         """Fetch current status/output of an interaction via ``client.aio.interactions.get``."""
-        client = await self.get_client()
+        client = await self._ensure_client()
         interaction = await client.aio.interactions.get(interaction_id, include_input=include_input)
         return gemini4_io.interaction_to_handle(interaction)
 
@@ -1152,7 +1210,7 @@ class GeminiClient(GoogleGenAIClient):
             except asyncio.TimeoutError as exc:
                 raise TimeoutError(f"Gemini interaction {interaction_id!r} did not finish before the timeout") from exc
 
-        client = await await_before_deadline(lambda: self.get_client())
+        client = await await_before_deadline(lambda: self._ensure_client())
         terminal_statuses = {"completed", "requires_action", "incomplete", "budget_exceeded"}
         while True:
             interaction = await await_before_deadline(
@@ -1192,13 +1250,13 @@ class GeminiClient(GoogleGenAIClient):
 
     async def cancel_interaction(self, interaction_id: str) -> gemini4_io.InteractionHandle:
         """Cancel an in-progress interaction via ``client.aio.interactions.cancel``."""
-        client = await self.get_client()
+        client = await self._ensure_client()
         interaction = await client.aio.interactions.cancel(interaction_id)
         return gemini4_io.interaction_to_handle(interaction)
 
     async def delete_interaction(self, interaction_id: str) -> None:
         """Delete a stored interaction via ``client.aio.interactions.delete``."""
-        client = await self.get_client()
+        client = await self._ensure_client()
         await client.aio.interactions.delete(interaction_id)
 
     @staticmethod
@@ -1410,7 +1468,7 @@ class GeminiClient(GoogleGenAIClient):
                 max_total_tokens=max_total_tokens,
             )
             await self._reserve_interaction_budget(payload, max_tokens=max_total_tokens)
-            client = await self.get_client(model=resolved_model)
+            client = await self._ensure_client(model=resolved_model)
             try:
                 interaction = await client.aio.interactions.create(timeout=timeout, **payload)
             except genai_errors.ContinuationInterruptedError as exc:
@@ -1427,6 +1485,7 @@ class GeminiClient(GoogleGenAIClient):
                 self.logger.warning("Gemini managed-agent continuation interrupted; resume with interaction metadata.")
                 raise
 
+            self._raise_on_failed_status(interaction)
             text, reasoning, _, _, usage = gemini4_io.extract_interaction_outputs(interaction)
             return self._managed_agent_message(
                 prompt=prompt,
@@ -1484,7 +1543,7 @@ class GeminiClient(GoogleGenAIClient):
                 )
                 payload["stream"] = True
                 await self._reserve_interaction_budget(payload, max_tokens=max_total_tokens)
-                client = await self.get_client(model=resolved_model)
+                client = await self._ensure_client(model=resolved_model)
                 all_text: List[str] = []
                 all_reasoning: List[str] = []
                 all_usage = CompletionUsage()
@@ -1527,7 +1586,7 @@ class GeminiClient(GoogleGenAIClient):
                         "interaction_id": getattr(exc, "interaction_id", None),
                         "continuation_token": getattr(exc, "continuation_token", None),
                         "continuation_ids": getattr(exc, "continuation_ids", None),
-                        "partial_text": "".join(all_text),
+                        "partial_text": self._maybe_scrub("".join(all_text), tool_name="gemini_client"),
                         "usage": all_usage.model_dump(mode="json"),
                     }
                     self.logger.warning(
@@ -1596,7 +1655,7 @@ class GeminiClient(GoogleGenAIClient):
             if config.sources:
                 raise ValueError("sources cannot be combined with environment_id when forking an environment")
             payload["from_environment"] = self._validate_environment_id(environment_id)
-        client = await self.get_client()
+        client = await self._ensure_client()
         environment = await client.aio.environments.create(**payload)
         plain_environment = self._plain_response_value(environment)
         return plain_environment if isinstance(plain_environment, dict) else {"value": plain_environment}
@@ -1622,7 +1681,7 @@ class GeminiClient(GoogleGenAIClient):
             if mime_type is None:
                 mime_type, _ = mimetypes.guess_type(local_path.name)
 
-        client = await self.get_client()
+        client = await self._ensure_client()
         uploaded = await client.aio.environments.files.upload(
             path=remote_path,
             file=upload_file,
@@ -1637,18 +1696,18 @@ class GeminiClient(GoogleGenAIClient):
         """Download a file from a remote sandbox via ``client.aio.environments.files.download``."""
         self._validate_environment_id(environment_id)
         self._validate_remote_path(remote_path)
-        client = await self.get_client()
+        client = await self._ensure_client()
         return await client.aio.environments.files.download(path=remote_path, environment_id=environment_id)
 
     async def list_environment_files(self, environment_id: str) -> List[Dict[str, Any]]:
         """List files in a remote sandbox via ``client.aio.environments.files.list``."""
         self._validate_environment_id(environment_id)
-        client = await self.get_client()
+        client = await self._ensure_client()
         files = await client.aio.environments.files.list(environment=environment_id, path="")
         return self._plain_file_list(files)
 
     async def delete_environment(self, environment_id: str) -> None:
         """Delete a remote sandbox via ``client.aio.environments.delete``."""
         self._validate_environment_id(environment_id)
-        client = await self.get_client()
+        client = await self._ensure_client()
         await client.aio.environments.delete(environment_id)

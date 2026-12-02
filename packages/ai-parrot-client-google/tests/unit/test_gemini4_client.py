@@ -1056,3 +1056,38 @@ async def test_gemini_client_create_environment_matches_sdk_signature() -> None:
 
     with pytest.raises(ValueError, match="env is not supported"):
         await client.create_environment(EnvironmentConfig(env={"KEY": "value"}))
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_drops_framework_kwargs_and_reuses_client() -> None:
+    """Bot-forwarded arguments never reach the SDK and the SDK client is built once per loop."""
+    completed = SimpleNamespace(id="interaction", status="completed", output_text="ok", usage=SimpleNamespace())
+    create = AsyncMock(return_value=completed)
+    client = _client_with_interactions(create)
+
+    message = await client.ask("Hi", turn_id="turn-1", tool_type="any")
+    await client.ask("Again")
+
+    assert message.turn_id == "turn-1"
+    sent = create.await_args_list[0].kwargs
+    assert "turn_id" not in sent and "tool_type" not in sent
+    assert client.get_client.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_background_and_failed_status() -> None:
+    """Background forces continuation; a failed interaction raises instead of returning empty text."""
+    queued = SimpleNamespace(id="interaction", status="in_progress", output_text="", usage=SimpleNamespace())
+    create = AsyncMock(return_value=queued)
+    client = _client_with_interactions(create)
+    client.automatic_continuation = False
+
+    await client.ask("Long job", background=True)
+    assert create.await_args.kwargs["automatic_continuation"] is True
+
+    create.return_value = SimpleNamespace(id="interaction", status="failed", output_text="", usage=SimpleNamespace())
+    with pytest.raises(InvokeError, match="failed"):
+        await client.ask("Hi")
+    with pytest.raises(InvokeError, match="failed"):
+        await client.invoke("Hi")
+    assert create.await_args.kwargs["model"] == "gemini-4-hydrogen"
