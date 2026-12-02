@@ -1418,9 +1418,7 @@ class HumanInteractionManager:
             asyncio.create_task(
                 self._notify_originator(
                     interaction,
-                    self._build_user_escalation_message(
-                        interaction, next_tier, "notify"
-                    ),
+                    self._build_user_escalation_message(interaction, next_tier, "notify"),
                 )
             )
 
@@ -1544,9 +1542,7 @@ class HumanInteractionManager:
         async with sender as conn:
             await conn.send(recipient=recipients, message=message)
 
-    async def _finish_with_timeout(
-        self, interaction: HumanInteraction, *, emit_exhausted: bool = False
-    ) -> None:
+    async def _finish_with_timeout(self, interaction: HumanInteraction, *, emit_exhausted: bool = False) -> None:
         """Claim and resolve a timeout, optionally emitting chain exhaustion.
 
         Losing attempts reconcile their local waiter and leave terminal side
