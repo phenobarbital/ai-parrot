@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.6, Module 11)
 **Discovered-from**: `issue:bdef9404cd5a`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5903
@@ -128,4 +128,21 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:34823831`)
 
 ## Completion Note
 
-(Agent fills this in when done)
+**Completed**: 2026-12-02 by `agent:sdd-fix:34823831` — code commit `de9ccdf539`.
+
+- `_awk_program_problem(program, brackets="", files=True)` and `_awk_problem(args, files=True)`.
+  With `files=False`, the `print`/`printf` `>`/`>>` check and the name `ARGV` (`_AWK_FILE_NAMES`) are
+  skipped, and the file-writing `-d`/`-o`/`-p` (`_AWK_SHORT_FILE_OPTIONS`, the rest of the cluster is
+  their value) and `--dump-variables`/`--pretty-print`/`--profile` (`_AWK_LONG_FILE_OPTIONS`) are
+  accepted. `system`, `getline`, pipes, `|&`, `@`, the code-loading options and unknown options are
+  refused at every level; the reason drops "under a sandbox_dir" when no sandbox is set.
+- `_check_simple_command` runs the awk reader outside the `if sandboxed:` block, with
+  `files=sandboxed` (launched awk too, through the launcher recursion).
+- `SecurityPolicy.restrictive()`: `command_rules=None` carries
+  `replace(rule, risk_base=0.0)` for each allowed command that has a default rule; explicit rules,
+  `{}` included, are kept. `restrictive().command_rules` is still `{}`.
+- Tests: `TestAwkEveryLevel`, `TestRestrictiveDefaultRules`. RESTRICTIVE refuses `>`, `;` and `||`
+  in Layer 2 on its own, so the file-part controls run at PERMISSIVE only.
+- Validation: `test_command_sanitizer_core.py`, `test_command_sanitizer.py`, `test_sandbox.py`, plus
+  `test_security_policy.py`, `test_security_levels.py`, `test_secure_shell_mixin.py`: 833 passed;
+  `ruff` and `black --check` clean.
