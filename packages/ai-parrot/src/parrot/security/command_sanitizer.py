@@ -684,16 +684,19 @@ _DANGEROUS_PATTERNS: List[Tuple[str, str, float]] = [
 # Shell words for the path sandbox (Layer 5)
 # =============================================================================
 
-_SHELL_BLANKS = frozenset(" \t\r\n")
+# "\r" is an ordinary character to /bin/sh, not a blank.
+_SHELL_BLANKS = frozenset(" \t\n")
 # Unquoted, these end a word: control operators and redirections.
 _SHELL_OPERATOR_CHARS = frozenset("|&;<>()")
 _GLOB_CHARS = frozenset("*?[")
 # A glob pattern component holding an active (or escaped "[*]") metacharacter.
 _GLOB_MAGIC = re.compile(r"[*?[]")
 # A "$" followed by one of these starts an expansion: $NAME, $1, $@, ${…}, $(…),
-# and (bash, unquoted only) $'…' / $"…".
-_EXPANSION_START = re.compile(r"[A-Za-z0-9_@*#?$!{(\-'\"]")
-_EXPANSION_START_DQ = re.compile(r"[A-Za-z0-9_@*#?$!{(\-]")
+# bash $[…] arithmetic, and (bash, unquoted only) $'…' / $"…".
+_EXPANSION_START = re.compile(r"[A-Za-z0-9_@*#?$!{(\[\-'\"]")
+_EXPANSION_START_DQ = re.compile(r"[A-Za-z0-9_@*#?$!{(\[\-]")
+# A here-document delimiter plain enough that every shell ends the body at the same line.
+_PLAIN_DELIMITER = re.compile(r"[A-Za-z0-9_.\-]+")
 # Directory entries the globs of one command may examine. Past this the glob is
 # not expanded and the command is refused, so validation stays fast and bounded.
 _GLOB_SCAN_LIMIT = 10_000
@@ -713,15 +716,12 @@ class _ShellWord:
             (``$NAME``, ``${…}``, ``$(…)``, a backtick) that the shell performs.
         is_path: The word is known to be a path: a redirection target, or the
             argument of ``validate_path``.
-        heredoc: The word stands for an unquoted here-document body that runs a
-            command substitution; it is never the command name.
     """
 
     text: str
     unquoted: Tuple[bool, ...]
     expands: bool = False
     is_path: bool = False
-    heredoc: bool = False
 
     @classmethod
     def literal_path(cls, path: str) -> "_ShellWord":
@@ -735,26 +735,22 @@ def _starts_expansion(command: str, index: int, in_double_quotes: bool) -> bool:
     return pattern.match(command, index + 1) is not None
 
 
-def _heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool, bool]]) -> Tuple[int, List[_ShellWord]]:
-    """Skip the here-document bodies that start at ``command[start]``.
+def _skip_heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool]]) -> int:
+    """Return the offset just after the here-document bodies that start at ``command[start]``.
 
-    A body is stdin text, not arguments: a quoted delimiter (``<<'EOF'``) keeps
-    it literal, and an unquoted one only expands it, which touches no file
-    unless it holds a command substitution (``$(…)`` or a backtick).
+    Only bodies ``_shell_words`` decided to skip reach here: a quoted, plain
+    delimiter, so the shell keeps the body literal and ends it at the same line.
 
     Args:
         command: The raw command string.
         start: Offset just after the newline that ends the ``<<`` line.
-        pending: ``(delimiter, strip_tabs, quoted)`` per ``<<`` on that line, in order.
+        pending: ``(delimiter, strip_tabs)`` per skipped ``<<`` on that line, in order.
 
     Returns:
-        The offset after the last body, and one expanding word per unquoted
-        body that holds a command substitution.
+        The offset after the last body's terminator line, or the end of ``command``.
     """
-    words: List[_ShellWord] = []
     pos, n = start, len(command)
-    for delimiter, strip_tabs, quoted in pending:
-        body: List[str] = []
+    for delimiter, strip_tabs in pending:
         while pos < n:
             line_end = command.find("\n", pos)
             line_end = n if line_end < 0 else line_end
@@ -762,12 +758,7 @@ def _heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool, boo
             pos = line_end + 1
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 break
-            body.append(line)
-        text = "\n".join(body)
-        if not quoted and ("`" in text or "$(" in text):
-            snippet = text.strip()[:80]
-            words.append(_ShellWord(snippet, (False,) * len(snippet), expands=True, heredoc=True))
-    return min(pos, n), words
+    return min(pos, n)
 
 
 def _shell_words(command: str) -> List[_ShellWord]:
@@ -776,8 +767,14 @@ def _shell_words(command: str) -> List[_ShellWord]:
     Unlike ``shlex.split``, unquoted ``| & ; < > ( )`` end a word, so a
     redirection target glued to its operator (``>/abs``, ``x>/abs``) is a word
     of its own and is marked ``is_path``. Each word also records which of its
-    characters were unquoted and whether it holds an expansion. A ``<<``
-    delimiter and its here-document body are not words (``_heredoc_bodies``).
+    characters were unquoted and whether it holds an expansion.
+
+    A here-document body is stdin, not arguments, so it is skipped, but only
+    when every shell ends it at the same line and keeps it literal: the
+    delimiter is quoted and plain (``<<'EOF'``, ``<<-"END"``), and neither a
+    ``((`` (bash arithmetic, where ``<<`` is a shift) nor a comment (a ``#``
+    starting a word on that line) has been seen. Any other body is scanned like
+    ordinary words, which fails closed. The skipped delimiter is not a word.
 
     Args:
         command: The raw command string (already accepted by ``shlex.split``).
@@ -794,19 +791,21 @@ def _shell_words(command: str) -> List[_ShellWord]:
     redirect_target = False
     # When not None, the next word is a "<<" delimiter; the value is "<<-" (strip tabs).
     heredoc_delimiter: Optional[bool] = None
-    pending_heredocs: List[Tuple[str, bool, bool]] = []
+    pending_heredocs: List[Tuple[str, bool]] = []
+    arithmetic_seen = False
+    comment_on_line = False
     i, n = 0, len(command)
 
     def close_word() -> None:
         nonlocal chars, unquoted, expands, quoted, open_word, redirect_target, heredoc_delimiter
         if open_word:
             text = "".join(chars)
-            if heredoc_delimiter is not None:
-                pending_heredocs.append((text, heredoc_delimiter, quoted))
-                heredoc_delimiter = None
+            if heredoc_delimiter is not None and quoted and _PLAIN_DELIMITER.fullmatch(text):
+                pending_heredocs.append((text, heredoc_delimiter))
             else:
                 words.append(_ShellWord(text, tuple(unquoted), expands, redirect_target))
-                redirect_target = False
+            heredoc_delimiter = None
+            redirect_target = False
         chars, unquoted, expands, quoted, open_word = [], [], False, False, False
 
     while i < n:
@@ -816,10 +815,10 @@ def _shell_words(command: str) -> List[_ShellWord]:
             i += 1
             if ch == "\n":
                 heredoc_delimiter = None
-                if pending_heredocs:
-                    i, body_words = _heredoc_bodies(command, i, pending_heredocs)
-                    words.extend(body_words)
-                    pending_heredocs.clear()
+                if pending_heredocs and not arithmetic_seen and not comment_on_line:
+                    i = _skip_heredoc_bodies(command, i, pending_heredocs)
+                pending_heredocs.clear()
+                comment_on_line = False
             continue
         if ch in _SHELL_OPERATOR_CHARS:
             close_word()
@@ -830,6 +829,8 @@ def _shell_words(command: str) -> List[_ShellWord]:
             while end < n and command[end] in _SHELL_OPERATOR_CHARS:
                 end += 1
             run = command[i:end]
+            if "((" in run:
+                arithmetic_seen = True
             if "<<" in run and "<<<" not in run:
                 # A here-document: the next word is its delimiter, not a file.
                 heredoc_delimiter = end < n and command[end] == "-"
@@ -840,6 +841,8 @@ def _shell_words(command: str) -> List[_ShellWord]:
                 redirect_target = True
             i = end
             continue
+        if ch == "#" and not open_word:
+            comment_on_line = True
         open_word = True
         if ch in "\\'\"":
             quoted = True
@@ -891,12 +894,12 @@ def _shell_words(command: str) -> List[_ShellWord]:
 def _sandbox_argument_words(command: str) -> List[_ShellWord]:
     """Return the words Layer 5 checks: every word but the command name.
 
-    The command name is the first word that is not a redirection target or a
-    here-document body; a leading ``>/abs`` is still checked.
+    The command name is the first word that is not a redirection target; a
+    leading ``>/abs`` is still checked.
     """
     words = _shell_words(command)
     for index, word in enumerate(words):
-        if not word.is_path and not word.heredoc:
+        if not word.is_path:
             return words[:index] + words[index + 1 :]
     return words
 
@@ -1070,7 +1073,7 @@ def _expand_glob(pattern: str, base: Path, budget: _ScanBudget) -> Optional[List
                             keep = False
                         if keep:
                             matches.append(os.path.join(directory, entry.name))
-            except OSError:
+            except (OSError, ValueError):  # unreadable, or a NUL byte in the path
                 continue
         frontier = matches
         if not frontier:
@@ -1495,8 +1498,8 @@ class CommandSanitizer:
         match ``..`` in ``/bin/sh``). Other globs are expanded and every match is
         checked; all globs of one command share a budget of ``_GLOB_SCAN_LIMIT``
         directory entries, and a glob that needs more is refused. A here-document
-        body is stdin, not a path; an unquoted one that runs a command
-        substitution is refused like any other expansion. ``/dev/null`` is
+        body with a quoted, plain delimiter is stdin and is skipped; any other
+        body is checked like ordinary words (``_shell_words``). ``/dev/null`` is
         always allowed.
 
         This is a check of the words the shell passes, not a containment
@@ -1586,7 +1589,10 @@ class CommandSanitizer:
         if candidate.startswith("~"):
             # /bin/sh expands an unquoted leading "~" ("~", "~/x", "~user/x");
             # a quoted one stays literal. Check both readings.
-            expanded = os.path.expanduser(candidate)
+            try:
+                expanded = os.path.expanduser(candidate)
+            except ValueError:  # a NUL byte in the user name (pwd.getpwnam)
+                expanded = candidate
             if expanded.startswith("~"):
                 # Unknown user, or a form only some shells expand ("~+", "~-",
                 # "~N"): the target cannot be known here, so fail closed.

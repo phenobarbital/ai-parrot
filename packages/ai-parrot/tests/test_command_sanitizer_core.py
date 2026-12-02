@@ -399,13 +399,19 @@ class TestSandboxGlobBudget:
         result = sanitizer.validate("ls " + "*/" * 1000 + "*")
         assert isinstance(result, ValidationResult)
 
+    @pytest.mark.parametrize("command", ["cat ~a\x00b/x", "cat ~root\x00/x", "ls a\x00b/*"])
+    def test_nul_byte_denied_without_raising(self, sandboxed, command):
+        """A NUL byte cannot reach a real path; it is refused, never raised (issue:9a24af5f15a8)."""
+        sanitizer, _ = sandboxed
+        assert sanitizer.validate(command).verdict is not CommandVerdict.ALLOWED
+
 
 class TestSandboxHereDocuments:
-    """A here-document body is stdin, not arguments (review of TASK-5880)."""
+    """A quoted here-document body is stdin, not arguments (review of TASK-5880)."""
 
     @pytest.mark.parametrize(
         "command",
-        ["cat <<'EOF'\nsee *.txt and /opt/y\nEOF", 'cat <<"EOF"\n/opt/y\nEOF', "cat <<-EOF\n\t/opt/y\n\tEOF"],
+        ["cat <<'EOF'\nsee *.txt and /opt/y\nEOF", 'cat <<"EOF"\n/opt/y\nEOF', "cat <<-\\END\n\t/opt/y\n\tEND"],
     )
     def test_body_not_checked(self, sandboxed, command):
         sanitizer, _ = sandboxed
@@ -416,6 +422,31 @@ class TestSandboxHereDocuments:
         sanitizer = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(tmp_path)))
         result = sanitizer.validate("cat <<'EOF'\n$HOME\nEOF")
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat <<EOF\n/opt/y\nEOF",  # unquoted: the shell expands the body, so it is checked
+            "cat x.txt # <<'EOF'\ncat /opt/y\nEOF",  # "<<" inside a comment starts no body
+            "(( n <<'EOF' ))\ncat /opt/y\nEOF",  # bash arithmetic: "<<" is a shift
+            "cat <<'EOF'\r\nx\nEOF\r\ncat /opt/y",  # the delimiter is "EOF\r" to the shell
+            "cat <<$'EOF'\nx\nEOF\ncat /opt/y",  # bash decodes $'…' delimiters
+            "cat <<EOF\nEO\\\nF\ncat /opt/y\nEOF",  # unquoted body: backslash-newline joins lines
+        ],
+    )
+    def test_ambiguous_bodies_checked(self, tmp_path, command):
+        """Only a quoted, plain delimiter skips the body; every other line stays checked."""
+        sandbox = tmp_path / "work"
+        sandbox.mkdir()
+        result = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(sandbox))).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    def test_bash_arithmetic_expansion_denied(self, sandboxed):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate("echo $[1<<2]")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("shell expansion" in r for r in result.reasons)
 
     @pytest.mark.parametrize(
         "command", ["cat <<EOF\n$(cat /opt/y)\nEOF", "cat <<EOF\n`cat /opt/y`\nEOF", "<<EOF\n$(cat /opt/y)\nEOF"]
