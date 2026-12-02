@@ -492,6 +492,17 @@ class TestSandboxComments:
         assert result.verdict is CommandVerdict.DENIED
         assert _outside(result)
 
+    @pytest.mark.parametrize(
+        "command", ["(cat f)#it's\ncat /opt/y #'", "cat f;(true)#it's\ncat /opt/y #'", "(cat f) #it's\ncat /opt/y #'"]
+    )
+    def test_comment_after_subshell_checked(self, tmp_path, command):
+        """After a subshell's ``)`` the shell starts a comment too (PERMISSIVE allows the subshell)."""
+        sandbox = tmp_path / "work"
+        sandbox.mkdir()
+        result = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(sandbox))).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
     def test_plain_comment_allowed(self, sandboxed):
         sanitizer, _ = sandboxed
         result = sanitizer.validate('cat f # say "hi"')

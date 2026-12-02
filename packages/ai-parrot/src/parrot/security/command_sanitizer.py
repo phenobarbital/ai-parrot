@@ -688,9 +688,6 @@ _DANGEROUS_PATTERNS: List[Tuple[str, str, float]] = [
 _SHELL_BLANKS = frozenset(" \t\n")
 # Unquoted, these end a word: control operators and redirections.
 _SHELL_OPERATOR_CHARS = frozenset("|&;<>()")
-# An unquoted "#" right after one of these (or at the start) begins a comment.
-# Not after ")", "<" or ">": bash reads "<(true)#x" as one word.
-_COMMENT_LEADERS = frozenset(" \t\n;&|(")
 _GLOB_CHARS = frozenset("*?[")
 # A glob pattern component holding an active (or escaped "[*]") metacharacter.
 _GLOB_MAGIC = re.compile(r"[*?[]")
@@ -786,10 +783,11 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
 
     Args:
         command: The raw command string (already accepted by ``shlex.split``).
-        skip_comments: Drop a comment, from a ``#`` that starts a word after a
-            blank, ``; & | (`` or the start of the command, up to the next
-            newline, the way ``/bin/sh`` does. Quotes and backslashes inside
-            the comment are then inert, so they cannot hide the next line.
+        skip_comments: Drop a comment, from any ``#`` that starts a word up to
+            the next newline, the way ``/bin/sh`` does. Quotes and backslashes
+            inside the comment are then inert, so they cannot hide the next
+            line. A ``#`` the shell may read literally at a word start (bash
+            ``<(true)#x``) is still checked by the reading that keeps comments.
 
     Returns:
         The words in order. Operators themselves are not returned.
@@ -855,7 +853,7 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
             continue
         if ch == "#" and not open_word:
             comment_on_line = True
-            if skip_comments and (i == 0 or command[i - 1] in _COMMENT_LEADERS):
+            if skip_comments:
                 # Up to, not past, the newline: its branch above resets the line state.
                 newline = command.find("\n", i)
                 i = n if newline < 0 else newline
