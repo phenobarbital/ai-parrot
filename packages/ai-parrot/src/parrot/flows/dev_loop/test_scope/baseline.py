@@ -19,6 +19,7 @@ from pathlib import Path
 from types import ModuleType
 
 from .datatypes import BaselineVerdict
+from .layout import PythonLayout
 from .mirror import distribution_of
 from .report import parse_junit
 
@@ -137,19 +138,18 @@ def _file_part(nodeid: str) -> str:
 
 
 def _baseline_pythonpath(checkout: Path, src_dist: str) -> str:
-    """Return a PYTHONPATH that imports every distribution from ``checkout``.
+    """Return a PYTHONPATH that imports the checkout's own sources (FEAT-830, FEAT-916).
 
     Args:
         checkout: Root of the baseline checkout.
         src_dist: Distribution whose tests run (its ``src`` goes first).
 
     Returns:
-        ``checkout/packages/<src_dist>/src`` followed by every other existing ``checkout/packages/*/src``
-        (sorted), joined with ``os.pathsep``.
+        The existing import roots of the checkout's detected layout, joined with ``os.pathsep``:
+        ``checkout/packages/<src_dist>/src``, every other ``checkout/packages/*/src`` (sorted), then
+        ``checkout/src`` for a src layout and ``checkout`` itself for a flat layout.
     """
-    first = checkout / "packages" / src_dist / "src"
-    others = sorted(path for path in (checkout / "packages").glob("*/src") if path.is_dir() and path != first)
-    return os.pathsep.join(str(path) for path in (first, *others))
+    return os.pathsep.join(PythonLayout.detect(checkout).pythonpath(checkout, first=src_dist))
 
 
 def _classify_group(

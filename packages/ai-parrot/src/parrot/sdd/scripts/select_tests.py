@@ -205,8 +205,9 @@ def _worktree_env(worktree: Path) -> dict[str, str]:
 
     The shared venv is editable-installed against the main checkout, so a runner launched in a
     worktree would otherwise import the wrong tree (false reds, or worse, false greens). Every
-    ``<worktree>/packages/*/src`` directory is prepended to ``PYTHONPATH``; a repo without that
-    layout gets the inherited environment unchanged.
+    detected import root of the worktree is prepended to ``PYTHONPATH``: each
+    ``<worktree>/packages/*/src``, then ``<worktree>/src`` for a src layout and ``<worktree>``
+    itself for a flat layout (FEAT-916). A tree with none of them keeps the inherited environment.
 
     Args:
         worktree: Root of the tree the tests run in.
@@ -215,7 +216,10 @@ def _worktree_env(worktree: Path) -> dict[str, str]:
         A copy of ``os.environ`` with ``PYTHONPATH`` extended.
     """
     env = dict(os.environ)
-    sources = sorted(str(src) for src in (worktree / "packages").glob("*/src") if src.is_dir())
+    _load_kernel()
+    import test_scope.layout as layout_mod  # noqa: PLC0415 — path-dependent import
+
+    sources = layout_mod.PythonLayout.detect(worktree).pythonpath(worktree)
     if sources:
         inherited = env.get("PYTHONPATH")
         env["PYTHONPATH"] = os.pathsep.join([*sources, inherited] if inherited else sources)

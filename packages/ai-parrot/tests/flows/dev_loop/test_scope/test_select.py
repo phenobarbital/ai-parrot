@@ -143,3 +143,28 @@ def test_declared_directory_operand_is_dropped_with_note(repo):
     assert "packages/a/tests/unit" not in paths
     assert "packages/a/tests/test_leaf.py" in paths
     assert "declared path is a directory, dropped: packages/a/tests/unit" in plan.notes
+
+
+def test_fallback_selects_flat_layout_mirror_and_importers(tmp_path):
+    """FEAT-916: a flat-layout change selects its mirrored root test and the root tests importing it."""
+    files = {
+        "pyproject.toml": '[project]\nname = "pkg"\n',
+        "pkg/__init__.py": "",
+        "pkg/mod.py": "X = 1\n",
+        "pkg/user.py": "from pkg.mod import X\n",
+        "tests/test_mod.py": "import pkg.mod\n",
+        "tests/test_user.py": "import pkg.user\n",
+        "tests/test_unrelated.py": "import os\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    _git(tmp_path, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+
+    plan = plan_tests(worktree=tmp_path, changed_files=["pkg/mod.py"], tier="merge")
+    selected = {(t.path, t.distribution) for inv in plan.invocations for t in inv.targets}
+    assert ("tests/test_mod.py", "root") in selected
+    assert ("tests/test_user.py", "root") in selected
+    assert all(path != "tests/test_unrelated.py" for path, _ in selected)

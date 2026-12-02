@@ -1,5 +1,7 @@
 """Parity tests for the moved mirror selector (FEAT-563 M1)."""
 
+from pathlib import PurePosixPath
+
 import pytest
 
 from parrot.flows.dev_loop.nodes.qa import QANode
@@ -123,3 +125,30 @@ def test_conftest_maps_to_its_directory_never_itself(tmp_path):
     )
     assert pytest_target_for("tests/conftest.py", str(tmp_path)) == "tests"
     assert pytest_file_target_for("packages/ai-parrot/tests/flows/conftest.py", str(tmp_path)) is None
+
+
+@pytest.mark.parametrize(
+    ("pyproject", "source"),
+    [('[project]\nname = "my-pkg"\n', "my_pkg/a/b.py"), (None, "src/my_pkg/a/b.py")],
+)
+def test_file_mirror_flat_and_src_layouts(tmp_path, pyproject, source):
+    """FEAT-916: flat and src sources mirror into the root tests/ tree, walking up like packages/ sources."""
+    if pyproject is not None:
+        (tmp_path / "pyproject.toml").write_text(pyproject)
+    package = tmp_path / PurePosixPath(source).parts[0]
+    if source.startswith("src/"):
+        package = package / "my_pkg"
+    (package / "__init__.py").parent.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").touch()
+    (tmp_path / source).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / source).touch()
+
+    assert pytest_file_target_for(source, str(tmp_path)) is None  # no tests yet
+    shallow = tmp_path / "tests" / "test_b.py"
+    shallow.parent.mkdir(parents=True)
+    shallow.touch()
+    assert pytest_file_target_for(source, str(tmp_path)) == "tests/test_b.py"
+    deep = tmp_path / "tests" / "a" / "test_b.py"
+    deep.parent.mkdir(parents=True)
+    deep.touch()
+    assert pytest_file_targets([source], str(tmp_path)) == ["tests/a/test_b.py"]

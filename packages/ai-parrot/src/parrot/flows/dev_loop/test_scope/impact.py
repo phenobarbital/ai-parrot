@@ -15,27 +15,26 @@ from pathlib import Path, PurePosixPath
 from typing import Sequence
 
 from .datatypes import CoreHit
-from .mirror import distribution_of
+from .layout import PythonLayout
 from .policy import ScopePolicy
 
-INDEX_CACHE_PREFIX: str = "parrot-test-scope-index-"
+# v2 (FEAT-916): entries now cover src and flat layouts; a cache written before that never matches.
+INDEX_CACHE_PREFIX: str = "parrot-test-scope-index-v2-"
 _TOOLS_SRC_PREFIX: str = "packages/ai-parrot/src/parrot/tools/"
+_WORKSPACE_LAYOUT = PythonLayout()
 
 
-def module_name_for(path: str) -> str | None:
-    """Map `packages/<dist>/src/<top>/a/b.py` to `<top>.a.b` (`__init__.py` → package).
+def module_name_for(path: str, layout: PythonLayout | None = None) -> str | None:
+    """Map a source path to its dotted module (`__init__.py` → package).
+
+    Without a layout only `packages/<dist>/src/<top>/a/b.py` → `<top>.a.b` is recognised (the
+    workspace layout, unchanged for callers such as `regen_core_paths.py`); with a detected
+    `PythonLayout` the src and flat layouts map too (FEAT-916).
 
     A `parrot/tools/<x>` source path yields its dotted name; callers that need the
     `parrot_tools.<x>` alias use `module_aliases`. Returns None for non-source paths.
     """
-    parts = PurePosixPath(path).parts
-    if len(parts) < 5 or parts[0] != "packages" or parts[2] != "src" or not path.endswith(".py"):
-        return None
-    dotted = list(parts[3:])
-    dotted[-1] = dotted[-1][:-3]
-    if dotted[-1] == "__init__":
-        dotted.pop()
-    return ".".join(dotted) or None
+    return (layout or _WORKSPACE_LAYOUT).module_name(path)
 
 
 def module_aliases(module: str) -> tuple[str, ...]:
@@ -116,19 +115,22 @@ class ImportIndex:
     src_importers: dict[str, set[str]] = field(default_factory=dict)
     module_dist: dict[str, str] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
+    layout: PythonLayout = field(default_factory=PythonLayout)
 
     @classmethod
     def build(cls, worktree: Path) -> "ImportIndex":
-        """Parse every test and source module under `worktree` once."""
-        index = cls()
+        """Parse every test and source module under `worktree` once, for its detected layout."""
+        layout = PythonLayout.detect(worktree)
+        index = cls(layout=layout)
 
         source_files: list[tuple[Path, str, str]] = []
-        for src_file in sorted(worktree.glob("packages/*/src/**/*.py")):
-            rel = str(src_file.relative_to(worktree))
-            module = module_name_for(rel)
+        candidates = {path for pattern in layout.source_globs() for path in worktree.glob(pattern)}
+        for src_file in sorted(candidates):
+            rel = src_file.relative_to(worktree).as_posix()
+            module = layout.module_name(rel)
             if module is None:
                 continue
-            index.module_dist[module] = distribution_of(rel)
+            index.module_dist[module] = layout.distribution(rel)
             source_files.append((src_file, rel, module))
         known_modules = set(index.module_dist)
 
@@ -193,6 +195,7 @@ class ImportIndex:
                     src_importers={k: set(v) for k, v in data["src_importers"].items()},
                     module_dist=dict(data["module_dist"]),
                     skipped=list(data["skipped"]),
+                    layout=PythonLayout.detect(worktree),
                 )
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # corrupt cache: fall through and rebuild
@@ -233,7 +236,7 @@ def _expand_modules(index: ImportIndex, start: set[str], depth: int) -> set[str]
 
 def impacted_tests(index: ImportIndex, changed: Sequence[str], *, worktree: Path, depth: int) -> list[str]:
     """Test files importing a changed module directly, or via ≤ `depth` source-module hops. Sorted."""
-    start = {module for path in changed if (module := module_name_for(path)) is not None}
+    start = {module for path in changed if (module := index.layout.module_name(path)) is not None}
     modules = _expand_modules(index, start, depth)
     tests: set[str] = set()
     for module in modules:
@@ -265,13 +268,13 @@ def detect_core(index: ImportIndex, changed: Sequence[str], *, policy: ScopePoli
     """CoreHit per changed source file with fan-in ≥ threshold or listed in `policy.core_paths`."""
     hits: list[CoreHit] = []
     for path in changed:
-        module = module_name_for(path)
+        module = index.layout.module_name(path)
         if module is None:
             continue
         fanin, dists = source_fanin(index, module)
         forced = path in policy.core_paths
         if forced or fanin >= policy.core_fanin_threshold:
-            own = distribution_of(path)
+            own = index.layout.distribution(path)
             hits.append(
                 CoreHit(
                     path=path, module=module, fanin=fanin, forced=forced, distributions=tuple(sorted(dists | {own}))

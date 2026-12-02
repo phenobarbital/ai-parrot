@@ -7,7 +7,8 @@ from pathlib import Path, PurePosixPath
 from typing import Sequence
 
 from .datatypes import CoreHit, ScopePlan, TestContract, TestTarget
-from .impact import ImportIndex, detect_core, impacted_tests, module_name_for
+from .impact import ImportIndex, detect_core, impacted_tests
+from .layout import PythonLayout
 from .mirror import distribution_of
 from .planner import build_plan
 from .policy import TIERS, ScopePolicy
@@ -206,7 +207,8 @@ def plan_tests(
 
     if tier != "task":
         index: ImportIndex | None = None
-        package_sources_changed = any(module_name_for(path) is not None for path in changed_files)
+        layout = PythonLayout.detect(worktree)
+        package_sources_changed = any(layout.module_name(path) is not None for path in changed_files)
         if contract is None or package_sources_changed:
             try:
                 is_git = (
