@@ -1497,9 +1497,7 @@ class HumanInteractionManager:
             "pendiente de revisión y te avisaremos cuando se resuelva."
         )
 
-    def _build_user_decision_message(
-        self, interaction: HumanInteraction, approved: Optional[bool]
-    ) -> str:
+    def _build_user_decision_message(self, interaction: HumanInteraction, approved: Optional[bool]) -> str:
         """Build the final requester notice for an approval decision.
 
         The deciding tier may override the default text through its

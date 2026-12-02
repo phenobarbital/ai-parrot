@@ -19,7 +19,6 @@ from parrot.human.models import (
     InteractionType,
 )
 
-
 def _interaction() -> HumanInteraction:
     """Build a two-target first-response interaction with a unique id."""
     return HumanInteraction(

@@ -387,7 +387,9 @@ async def test_callback_fires_approved_and_rejected(hitl_manager) -> None:
 
         assert result.consolidated_value is value
 
-    assert [(name, payload.kind, payload.respondent, payload.value, payload.tier_name) for name, payload in emissions] == [
+    assert [
+        (name, payload.kind, payload.respondent, payload.value, payload.tier_name) for name, payload in emissions
+    ] == [
         ("hitl.tier.decided", "approved", "reviewer", True, "approvals"),
         ("hitl.tier.decided", "rejected", "reviewer", False, "approvals"),
     ]
@@ -435,9 +437,7 @@ async def test_conflicting_approval_is_not_a_decision(hitl_manager, caplog) -> N
     result = await _complete_interaction(
         hitl_manager,
         unexpected,
-        [
-            _approval_response(unexpected.interaction_id, "reviewer", True)
-        ],
+        [_approval_response(unexpected.interaction_id, "reviewer", True)],
     )
 
     assert result.consolidated_value == "not-a-boolean"
