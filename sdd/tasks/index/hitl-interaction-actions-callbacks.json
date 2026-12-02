@@ -69,7 +69,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -77,8 +77,9 @@
       "parallelism_notes": "No dependencies: touches only parrot/human/models.py and creates tests/human/test_policy_builders.py.",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5921-hitl-tier-policy-builders.md"
+      "completed_at": "2026-12-02T22:51:27+00:00",
+      "file": "sdd/tasks/completed/TASK-5921-hitl-tier-policy-builders.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5922",
