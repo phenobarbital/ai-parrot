@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from google.genai import environments as genai_environments
 from google.genai import errors as genai_errors
 from google.genai.interactions import (
     AntigravityAgentConfig,
@@ -964,3 +965,65 @@ async def test_gemini_client_managed_agent_tool_gating_and_background() -> None:
 
     assert "tools" not in create.await_args.kwargs
     assert create.await_args.kwargs["automatic_continuation"] is True
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_environment_file_helpers_and_validation(tmp_path) -> None:
+    """Verify async sandbox operations, local uploads, normalization, and traversal guards."""
+    create = AsyncMock(return_value=SimpleNamespace(id="interaction", status="completed", output_text="done"))
+    client = _client_with_interactions(create)
+    sdk = client.get_client.return_value
+    sdk.aio.environments.create = AsyncMock(return_value=genai_environments.Environment(id="environment-1"))
+    file_response = genai_environments.GetEnvironmentFilesResponse(
+        files=[genai_environments.EnvironmentFile(path="workspace/result.txt", type="file")]
+    )
+    sdk.aio.environments.files.upload = AsyncMock(return_value=file_response)
+    sdk.aio.environments.files.download = AsyncMock(return_value=b"downloaded")
+    sdk.aio.environments.files.list = AsyncMock(return_value=file_response)
+    sdk.aio.environments.delete = AsyncMock(return_value=None)
+
+    created = await client.create_environment(EnvironmentConfig(mode="on_demand"))
+    assert created == {"id": "environment-1"}
+    sdk.aio.environments.create.assert_awaited_once_with(type="remote", mode="on_demand", sources=[])
+
+    uploaded = await client.upload_environment_file(
+        "environment-1",
+        "workspace/input.txt",
+        b"inline",
+        mime_type="text/plain",
+        overwrite=False,
+    )
+    assert uploaded == {"files": [{"path": "workspace/result.txt", "type": "file"}]}
+    sdk.aio.environments.files.upload.assert_awaited_once_with(
+        path="workspace/input.txt",
+        file=b"inline",
+        environment_id="environment-1",
+        mime_type="text/plain",
+        overwrite=False,
+    )
+
+    local_file = tmp_path / "local.txt"
+    local_file.write_bytes(b"local")
+    await client.upload_environment_file("environment-1", "workspace/local.txt", local_file)
+    assert sdk.aio.environments.files.upload.await_args.kwargs["file"] == b"local"
+    assert sdk.aio.environments.files.upload.await_args.kwargs["mime_type"] == "text/plain"
+
+    assert await client.download_environment_file("environment-1", "workspace/result.txt") == b"downloaded"
+    sdk.aio.environments.files.download.assert_awaited_once_with(
+        path="workspace/result.txt", environment_id="environment-1"
+    )
+    assert await client.list_environment_files("environment-1") == [{"path": "workspace/result.txt", "type": "file"}]
+    sdk.aio.environments.files.list.assert_awaited_once_with(environment="environment-1", path="")
+
+    assert await client.delete_environment("environment-1") is None
+    sdk.aio.environments.delete.assert_awaited_once_with("environment-1")
+
+    client.get_client.reset_mock()
+    for operation in (
+        client.upload_environment_file("", "workspace/file.txt", b"data"),
+        client.download_environment_file("environment-1", "../secret.txt"),
+        client.download_environment_file("environment-1", "workspace/../../secret.txt"),
+    ):
+        with pytest.raises(ValueError):
+            await operation
+    client.get_client.assert_not_awaited()
