@@ -94,7 +94,7 @@ tier action (an MS Teams adaptive card to the Tier 1 approver) and wait for the 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:477979e4d9243477b6096de56ad66a90d19235900930353fb8218a178c028bcd evaluation_digest=sha256:a9cfb199b55e761b6b1baabbfcd766d93c0ff9235642d0b78c07baeb027243c3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:666e5c852cd60c7dcd3996377e25e049a36140b09246b50d975ea6dcd8fd3ff2 evaluation_digest=sha256:e6f5b87ec30208cde1117395f4758ab4b9d61d92bd24b384b450f9768b98a7f9 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -553,7 +553,9 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   ```
 
 ### Module 9: `ExpenseApprovalAgent` rewrite
-- **Path**: `agents/expense_approval.py`
+- **Path**: `agents/expense_approval.py` (re-added to git with `git add -f`: `.gitignore` ignores `/agents/*`
+  and the file was removed from git in `1fac04add8`; it exists only in local checkouts, so the feature
+  worktree does not have it — §8 Q18)
 - **Responsibility**: reference implementation of the feature (G8).
 - **Depends on**: Modules 2, 4, 6, 7, 8
 - **Interface Skeleton**:
@@ -640,6 +642,11 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 | `test_expense_policy_shape` | M9 | three tiers, recipients, 300 s on tiers 1–2, email provider on tier 3, stable id |
 | `test_expense_audit_callback_logs` | M9 | `info` on approved, `warning` on rejected, silent otherwise |
 | `test_expense_agent_model` | M9 | `llm == "google"`, `model == "gemini-3.6-flash"`, two tools with the existing names |
+| `test_hitl_tier_callbacks_docs_page` | M10 | the wiki page exists, its frontmatter title carries no hyphen, and it names the public symbols of M1, M2, M4, M6 and M7 |
+
+The three M9 tests live in `packages/ai-parrot/tests/agents/test_expense_approval.py`, rewritten in place
+(it keeps its load-by-path helper and its skip when the agent file is absent) — §8 Q19. The M10 test is
+appended to `test_tier_callbacks.py`.
 
 ### Integration Tests
 | Test | Description |
@@ -673,7 +680,7 @@ tests:
 - packages/ai-parrot/tests/human/actions/test_notify_config.py
 - packages/ai-parrot/tests/human/test_approval_tool.py
 - packages/ai-parrot/tests/human/test_hitl_bootstrap.py
-- packages/ai-parrot/tests/human/test_expense_approval_agent.py
+- packages/ai-parrot/tests/agents/test_expense_approval.py
 - packages/ai-parrot/tests/auth/test_session_email.py
 markers: none
 
@@ -901,7 +908,7 @@ signatures and behavior above describe the required implementation.
 | `packages/ai-parrot/src/parrot/human/actions/notify.py` | MODIFY | `        notify_cfg: Optional[Dict[str, Any]] = None,` | `notify.py:52` | 1 |
 | `packages/ai-parrot/src/parrot/auth/session_identity.py` | MODIFY | `def resolve_user_id(request: Any, session: Any = None) -> str | None:` | `session_identity.py:90` | 1 |
 | `packages/ai-parrot/src/parrot/human/__init__.py` | MODIFY | `    "HumanTool": ".tool",` | `__init__.py:40` | 1 |
-| `agents/expense_approval.py` | MODIFY | `class ExpenseApprovalAgent(Agent):` | `expense_approval.py:392` | 1 |
+| `agents/expense_approval.py` | CREATE | — (untracked; written whole and re-added with `git add -f`, §8 Q18) | local checkout `expense_approval.py:392` | — |
 | `packages/ai-parrot/src/parrot/human/approval.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/human/bootstrap.py` | CREATE | — | — | — |
 | `wiki/integrations/hitl-tier-callbacks.md` | CREATE | — | — | — |
@@ -911,7 +918,7 @@ signatures and behavior above describe the required implementation.
 | `packages/ai-parrot/tests/human/actions/test_notify_config.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/human/test_approval_tool.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/human/test_hitl_bootstrap.py` | CREATE | — | — | — |
-| `packages/ai-parrot/tests/human/test_expense_approval_agent.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/agents/test_expense_approval.py` | MODIFY | `def _load_agent_module():` | rewrite in place against the new agent (§8 Q19) | 1 |
 | `packages/ai-parrot/tests/auth/test_session_email.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/human/conftest.py` | MODIFY | shared fixtures | add recording callbacks/channels and isolated Redis fixture for claim races | — |
 | `packages/ai-parrot/tests/human/test_tier_events.py` | MODIFY | existing lifecycle tests | add real manual-advance assertions; update successful `_persist_result` fakes to return True | — |
@@ -1066,7 +1073,7 @@ No new dependency.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:477979e4d9243477b6096de56ad66a90d19235900930353fb8218a178c028bcd evaluation_digest=sha256:a9cfb199b55e761b6b1baabbfcd766d93c0ff9235642d0b78c07baeb027243c3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:666e5c852cd60c7dcd3996377e25e049a36140b09246b50d975ea6dcd8fd3ff2 evaluation_digest=sha256:e6f5b87ec30208cde1117395f4758ab4b9d61d92bd24b384b450f9768b98a7f9 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1122,10 +1129,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/hitl-interaction-actions-callbacks.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:a9cfb199b55e761b6b1baabbfcd766d93c0ff9235642d0b78c07baeb027243c3",
+  "evaluation_digest": "sha256:e6f5b87ec30208cde1117395f4758ab4b9d61d92bd24b384b450f9768b98a7f9",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:477979e4d9243477b6096de56ad66a90d19235900930353fb8218a178c028bcd",
+  "input_digest": "sha256:666e5c852cd60c7dcd3996377e25e049a36140b09246b50d975ea6dcd8fd3ff2",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1166,6 +1173,8 @@ Coverage:
 - [x] Q14. How does the tool obtain the requester's email? — *Resolved by spec research*: server-side, candidate (a). `AgentTalk` already wraps the turn in `agent.session(request=self.request, ...)` (`handlers/agent.py:1997`), which binds a `RequestContext` readable anywhere below through `current_context()` (`utils/helpers.py:62`); the tool reads the email from that request's session with the new `resolve_session_email`. No AgentTalk change is needed. Candidate (b) (the LLM copies it from the user context) is not used: `get_user_context()` returns `""` by default, and the value would transit the LLM.
 - [x] Q15. Keep both approval tools (BLOCK and SUSPEND)? — *Resolved in brainstorm*: yes.
 - [x] Q16. Streaming requester context — *Resolved by review against `f7e407900a`*: `agent.session(request=self.request, ...)` at `handlers/agent.py:1997` encloses the awaited `_handle_stream_response` call at lines 2015–2035, which iterates `bot.ask_stream` at line 2912. The streaming tool therefore inherits the bound `RequestContext`; no handler change is required.
+- [x] Q18. `agents/expense_approval.py` is untracked (`/agents/*` gitignored, removed in `1fac04add8`): how is M9 delivered? — *Resolved in /sdd-task, 2026-12-02*: re-add the rewritten file with `git add -f`, so it reaches `dev` through the feature PR and its tests run in CI.
+- [x] Q19. The tracked `packages/ai-parrot/tests/agents/test_expense_approval.py` tests the classes M9 removes — *Resolved in /sdd-task, 2026-12-02*: rewrite it in place as the M9 test file; the planned `tests/human/test_expense_approval_agent.py` is dropped.
 - [ ] Q17. When the chain ends on the email tier, the requester text is the existing "Hemos notificado a los responsables…" notice. Is that wording acceptable as the "no decision" message, or should tier 3 of the expense agent set `user_message`? — *Owner: Jesus Lara (can be decided during implementation)*
 
 ---
@@ -1236,3 +1245,4 @@ until the feature tasks implement and validate these contracts.
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial draft from the brainstorm; requester-email path resolved by research |
 | 0.2 | 2026-12-02 | Codex, at Jesus Lara's request | Applied all four code-review findings: conflict-safe decisions, atomic terminal ownership, source-tier manual escalation events, explicit manager binding; aligned tests, acceptance criteria, edit scope and docs; resolved streaming Q16 |
+| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | /sdd-task findings: M9 re-tracks the gitignored agent file with `git add -f` (Q18); the agent tests are rewritten in `tests/agents/test_expense_approval.py` instead of a new file (Q19); docs content test added to §4 |

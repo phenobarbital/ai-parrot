@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-934 — Ledger Issue Group Visibility
 **Spec**: `sdd/specs/featgroup-ledger-issue.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5860, TASK-5861, TASK-5862, TASK-5863
@@ -174,4 +174,21 @@ Also run `pytest packages/ai-parrot/tests/knowledge/wiki/test_ledger_listing.py:
 
 ## Completion Note
 
-Pending. The task finalizer records completion evidence after implementation and validation.
+
+- Task: TASK-5864
+- Feature: featgroup-ledger-issue
+- Implementation SHA: d6d62b87abb0688142d64916ef64c438ad9b49b3
+- Closed at (UTC): 2026-12-02T21:59:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviation_refs | ref: links name modules (listing, service, operations, fix_planner) with the symbols in the link text; no wiki page links a function-level ref |
+| deviation_title | frontmatter title 'Ledger issue and fix group identifiers' (no hyphen): techwiki page_name() rejects a literal hyphen and would drop every authored page |
+| merge_tier | green (execution 9b18ace8, all 11 targets cached green) |
+| seat_summary | Seat: host (Claude Opus 5.5) · Backend: native · Model: claude-opus-5-5 · Attempts: 1 · Duration: n/a · Tokens: n/a |
+| task_tests | test_ledger_list_issues.py + test_render_issue_listing: 8 passed |
+| techwiki_bundle_strict_dry_run | exit 0, authored 319 (includes this page), dangling 0, collisions 0 |
+| techwiki_check | Docs: required — ok |

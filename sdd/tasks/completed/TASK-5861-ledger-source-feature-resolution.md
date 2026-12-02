@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-934 — Ledger Issue Group Visibility
 **Spec**: `sdd/specs/featgroup-ledger-issue.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5860
@@ -227,4 +227,15 @@ Preserve all original tests. Add mixed kind/severity bridge-member filtering, al
 
 ## Completion Note
 
-Pending. The task finalizer records completion evidence after implementation and validation.
+
+- Task: TASK-5861
+- Feature: featgroup-ledger-issue
+- Implementation SHA: 8300ebec3749518aadd3457812c7b15aa19c3afd
+- Closed at (UTC): 2026-12-02T14:16:38+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 306.7s · Tokens: n/a |
