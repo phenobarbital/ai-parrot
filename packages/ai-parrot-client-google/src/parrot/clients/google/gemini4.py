@@ -1,9 +1,10 @@
 """Gemini 4 native asynchronous Interactions client."""
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Union
 
 from google.genai import errors as genai_errors
 
@@ -235,7 +236,10 @@ class GeminiClient(GoogleGenAIClient):
             tool_name = str(function_call.get("name", ""))
             parameters = function_call.get("arguments", {})
             if isinstance(parameters, str):
-                parameters = json.loads(parameters)
+                try:
+                    parameters = json.loads(parameters)
+                except json.JSONDecodeError as exc:
+                    raise InvokeError(f"Gemini function call {tool_name!r} has invalid JSON arguments") from exc
             if not isinstance(parameters, dict):
                 raise InvokeError(f"Gemini function call {tool_name!r} has non-object arguments")
             tool_call = ToolCall(id=call_id, name=tool_name, arguments=parameters)
@@ -548,6 +552,313 @@ class GeminiClient(GoogleGenAIClient):
             raise InvokeError(f"Gemini tool loop exceeded {max_iterations} iterations")
         finally:
             self.reset_request_tools(request_tools_token)
+
+    async def ask_stream(
+        self,
+        prompt: str,
+        model: Optional[Union[str, Gemini4Model]] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        media: Optional[Sequence[gemini4_io.MediaInput]] = None,
+        system_prompt: Optional[str] = None,
+        structured_output: Union[type, StructuredOutputConfig, None] = None,
+        history: Optional[Sequence[HistoryMessage]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        use_tools: Optional[bool] = None,
+        use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        previous_interaction_id: Optional[str] = None,
+        environment: Optional[Union[str, gemini4_io.EnvironmentConfig]] = None,
+        store: Optional[bool] = None,
+        automatic_continuation: Optional[bool] = None,
+        google_search: bool = False,
+        code_execution: bool = False,
+        url_context: bool = False,
+        file_search_store_names: Optional[List[str]] = None,
+        mcp_servers: Optional[Sequence[Dict[str, Any]]] = None,
+        max_iterations: int = 15,
+        timeout: Optional[float] = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[Union[str, AIMessage]]:
+        """Stream text deltas via ``client.aio.interactions.create(stream=True)``.
+
+        The producer owns the request-tool ContextVar because generator finalization can
+        occur in a different task than the consumer.
+        """
+        del temperature, use_thinking
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
+
+        async def _produce() -> None:
+            request_tools_token = self.bind_request_tools(tools)
+            cancelled = False
+            try:
+                resolved_model = gemini4_io.validate_gemini4_model(
+                    model if model is not None else self.model,
+                    default=self._default_model,
+                )
+                resolved_max_tokens = self._resolve_max_tokens(max_tokens=max_tokens, model=resolved_model)
+                generation_config = gemini4_io.build_generation_config(
+                    model=resolved_model,
+                    thinking_level=thinking_level if thinking_level is not None else self.thinking_level,
+                    thinking_summaries=self.thinking_summaries,
+                    max_tokens=resolved_max_tokens,
+                )
+                output_config = self._get_structured_config(structured_output)
+                interaction_input = await self._build_interaction_input(
+                    prompt,
+                    history=history,
+                    files=files,
+                    media=media,
+                )
+                functions_enabled = use_tools if use_tools is not None else bool(tools) or self.enable_tools
+                active_tools = self._build_tools(
+                    self._resolve_function_sources(tools) if functions_enabled else (),
+                    google_search=google_search if use_tools is not False else False,
+                    code_execution=code_execution if use_tools is not False else False,
+                    url_context=url_context if use_tools is not False else False,
+                    file_search_store_names=file_search_store_names if use_tools is not False else None,
+                    mcp_servers=mcp_servers if use_tools is not False else None,
+                )
+                effective_store = self.store if store is None else store
+                effective_continuation = (
+                    self.automatic_continuation if automatic_continuation is None else automatic_continuation
+                )
+                environment_value: Any = (
+                    environment.to_wire_dict() if isinstance(environment, gemini4_io.EnvironmentConfig) else environment
+                )
+                base_payload: Dict[str, Any] = {
+                    "model": resolved_model,
+                    "input": interaction_input,
+                    "store": effective_store,
+                    "automatic_continuation": effective_continuation,
+                    "background": False,
+                }
+                if active_tools:
+                    base_payload["tools"] = active_tools
+                if generation_config is not None:
+                    base_payload["generation_config"] = generation_config
+                response_format = self._build_response_format(output_config)
+                if response_format is not None:
+                    base_payload["response_format"] = response_format
+                if system_prompt is not None:
+                    base_payload["system_instruction"] = system_prompt
+                if previous_interaction_id is not None:
+                    base_payload["previous_interaction_id"] = previous_interaction_id
+                if environment_value is not None:
+                    base_payload["environment"] = environment_value
+                base_payload.update(kwargs)
+
+                client = await self.get_client(model=resolved_model)
+                all_usage = CompletionUsage()
+                all_tool_calls: List[ToolCall] = []
+                all_text: List[str] = []
+                all_reasoning: List[str] = []
+                pending_text = ""
+                usage_interactions: set[str] = set()
+                current_payload = base_payload
+                tool_round = 0
+
+                while True:
+                    await self._reserve_interaction_budget(current_payload, max_tokens=resolved_max_tokens)
+                    try:
+                        sdk_stream = await client.aio.interactions.create(
+                            stream=True,
+                            timeout=timeout,
+                            **current_payload,
+                        )
+                    except genai_errors.ContinuationInterruptedError as exc:
+                        partial = getattr(exc, "partial_interaction", None)
+                        _, _, _, _, partial_usage = gemini4_io.extract_interaction_outputs(partial)
+                        all_usage += partial_usage
+                        exc.state = {
+                            **(getattr(exc, "state", None) or {}),
+                            "interaction_id": getattr(exc, "interaction_id", None),
+                            "continuation_token": getattr(exc, "continuation_token", None),
+                            "continuation_ids": getattr(exc, "continuation_ids", None),
+                            "partial_text": "".join(all_text),
+                            "usage": all_usage.model_dump(mode="json"),
+                        }
+                        self.logger.warning(
+                            "Gemini streaming continuation interrupted; resume with interaction metadata."
+                        )
+                        raise
+
+                    terminal_status: Optional[str] = None
+                    terminal_interaction: Any = None
+                    current_interaction_id: Optional[str] = current_payload.get("previous_interaction_id")
+                    function_calls: Dict[str, Dict[str, Any]] = {}
+                    function_order: List[str] = []
+                    argument_fragments: Dict[str, List[str]] = {}
+                    saw_continuation = False
+                    async with contextlib.aclosing(sdk_stream):
+                        async for event in sdk_stream:
+                            parsed = gemini4_io.parse_sse_event(event)
+                            event_interaction = getattr(event, "interaction", None)
+                            if isinstance(event, dict):
+                                event_interaction = event.get("interaction", event_interaction)
+                            if parsed.interaction_id is not None:
+                                current_interaction_id = parsed.interaction_id
+                            if parsed.usage is not None:
+                                usage_key = current_interaction_id or parsed.event_id
+                                if usage_key is not None and usage_key not in usage_interactions:
+                                    all_usage += parsed.usage
+                                    usage_interactions.add(usage_key)
+                            if parsed.text_delta:
+                                all_text.append(parsed.text_delta)
+                                pending_text += parsed.text_delta
+                                last_safe_boundary = max(
+                                    (index for index, character in enumerate(pending_text) if character.isspace()),
+                                    default=-1,
+                                )
+                                if last_safe_boundary >= 0:
+                                    safe_text = pending_text[: last_safe_boundary + 1]
+                                    pending_text = pending_text[last_safe_boundary + 1 :]
+                                    await queue.put(("item", self._scrubber.scrub(safe_text)))
+                            if parsed.thought_delta:
+                                all_reasoning.append(parsed.thought_delta)
+                            for function_call in parsed.function_calls:
+                                index = function_call.get("index")
+                                call_id = function_call.get("call_id")
+                                key = f"{current_interaction_id or ''}:{index if index is not None else call_id}"
+                                if "arguments_delta" in function_call:
+                                    argument_fragments.setdefault(key, []).append(str(function_call["arguments_delta"]))
+                                else:
+                                    function_calls[key] = dict(function_call)
+                                    function_order.append(key)
+                            if parsed.event_type == "error":
+                                raise InvokeError(parsed.error_message or "Gemini streaming interaction failed")
+                            if parsed.event_type == "interaction.completed":
+                                terminal_status = parsed.status
+                                terminal_interaction = event_interaction
+                                saw_continuation = parsed.status == "requires_continuation"
+                                if terminal_status != "requires_continuation":
+                                    break
+
+                    if saw_continuation:
+                        if current_interaction_id is None:
+                            raise InvokeError("Gemini continuation did not provide an interaction id")
+                        current_payload = {
+                            "model": resolved_model,
+                            "input": [],
+                            "previous_interaction_id": current_interaction_id,
+                            "store": effective_store,
+                            "automatic_continuation": effective_continuation,
+                            "background": False,
+                        }
+                        if active_tools:
+                            current_payload["tools"] = active_tools
+                        if generation_config is not None:
+                            current_payload["generation_config"] = generation_config
+                        if response_format is not None:
+                            current_payload["response_format"] = response_format
+                        if system_prompt is not None:
+                            current_payload["system_instruction"] = system_prompt
+                        if environment_value is not None:
+                            current_payload["environment"] = environment_value
+                        continue
+                    if terminal_status is None:
+                        raise InvokeError("Gemini streaming interaction ended without a terminal status")
+
+                    completed_calls: List[Dict[str, Any]] = []
+                    for key in function_order:
+                        function_call = function_calls[key]
+                        fragments = argument_fragments.get(key, [])
+                        if fragments:
+                            try:
+                                function_call["arguments"] = json.loads("".join(fragments))
+                            except json.JSONDecodeError as exc:
+                                tool_name = function_call.get("name", "")
+                                raise InvokeError(
+                                    f"Gemini function call {tool_name!r} has invalid streamed JSON arguments"
+                                ) from exc
+                        completed_calls.append(function_call)
+
+                    if completed_calls and active_tools:
+                        if tool_round >= max_iterations:
+                            raise InvokeError(f"Gemini tool loop exceeded {max_iterations} iterations")
+                        if current_interaction_id is None:
+                            raise InvokeError("Gemini tool call did not provide an interaction id")
+                        tool_calls, function_results = await self._execute_interaction_tool_calls(
+                            completed_calls,
+                            interaction_id=current_interaction_id,
+                            model=resolved_model,
+                        )
+                        all_tool_calls.extend(tool_calls)
+                        tool_round += 1
+                        current_payload = {
+                            "model": resolved_model,
+                            "input": function_results,
+                            "previous_interaction_id": current_interaction_id,
+                            "store": effective_store,
+                            "automatic_continuation": effective_continuation,
+                            "background": False,
+                        }
+                        if active_tools:
+                            current_payload["tools"] = active_tools
+                        if generation_config is not None:
+                            current_payload["generation_config"] = generation_config
+                        if response_format is not None:
+                            current_payload["response_format"] = response_format
+                        if system_prompt is not None:
+                            current_payload["system_instruction"] = system_prompt
+                        if environment_value is not None:
+                            current_payload["environment"] = environment_value
+                        continue
+
+                    final_text = "".join(all_text)
+                    if pending_text:
+                        await queue.put(("item", self._scrubber.scrub(pending_text)))
+                    message = self._message_from_interaction(
+                        prompt=prompt,
+                        model=resolved_model,
+                        interaction=terminal_interaction or {},
+                        text=final_text,
+                        reasoning="".join(all_reasoning) or None,
+                        usage=all_usage,
+                        tool_calls=all_tool_calls,
+                        output_config=output_config,
+                    )
+                    if output_config is not None and message.response:
+                        parsed_output = await self._parse_structured_output(
+                            message.response,
+                            output_config,
+                            finish_reason=terminal_status,
+                            model=resolved_model,
+                        )
+                        message.output = parsed_output
+                        message.data = parsed_output
+                        message.structured_output = parsed_output
+                    await queue.put(("item", message))
+                    return
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except BaseException as exc:
+                await queue.put(("error", exc))
+            finally:
+                self.reset_request_tools(request_tools_token)
+                if cancelled:
+                    with contextlib.suppress(asyncio.QueueFull):
+                        queue.put_nowait(("done", None))
+                else:
+                    await queue.put(("done", None))
+
+        producer = asyncio.create_task(_produce())
+        try:
+            while True:
+                kind, value = await queue.get()
+                if kind == "item":
+                    yield value
+                elif kind == "error":
+                    raise value
+                else:
+                    return
+        finally:
+            if not producer.done():
+                producer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await producer
 
     async def invoke(
         self,
