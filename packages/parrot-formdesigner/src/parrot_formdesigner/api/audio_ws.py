@@ -930,6 +930,7 @@ class AudioFormWSHandler:
                 wire.pop(key, None)
         elif mtype == "answer_rejected":
             wire.pop("value", None)
+            wire.pop("audio_keys", None)  # NAV-10726: v1 has no audio_segment frames to name
         elif mtype == "form_complete":
             wire.pop("stored_in", None)
             wire.pop("plausibility_summary", None)

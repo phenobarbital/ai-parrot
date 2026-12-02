@@ -198,8 +198,8 @@ def _holds(raw: Any, expected: Any) -> bool:
     if raw is None:
         return False
     if isinstance(raw, (list, tuple, set)):
-        return expected in [_to_comparable(v) for v in raw]
-    return _to_comparable(raw) == expected
+        return any(_loose_equals(_to_comparable(v), expected) for v in raw)
+    return _loose_equals(_to_comparable(raw), expected)
 
 
 def _eval_condition(

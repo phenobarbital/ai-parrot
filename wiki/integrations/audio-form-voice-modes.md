@@ -770,7 +770,12 @@ The session does not advance — the same question is still active.
 
 FEAT-653: for a spoken value that cannot be valid, `code` is `INVALID_EMAIL` or `INVALID_VALUE` and the optional `value` carries the best-effort candidate (v2 only, omitted for sensitive fields) so the client can prefill an editable input. See §7.6.
 
-NAV-10726: a `NO_MATCH` rejection is spoken. `audio_keys` lists the segments to play, in order: `sys:no_match` (synthesised at `start_session`) and, for a yes/no or choice question, `q:<field_uid>:reject` — "Please answer yes or no." or "The options are: <enabled labels>.". The server sends that segment as an `audio_segment` BEFORE the `answer_rejected` frame, on the first rejection of the question only. `error` carries the same words as text. A client plays the keys, then opens the mic again (hands-free), the same way it does after a question.
+NAV-10726 (v2): a `NO_MATCH` rejection is spoken. `audio_keys` lists the segments to play, in order: `sys:no_match` (synthesised at `start_session`), then the valid options:
+
+- yes/no question: its own `q:<field_uid>:options` segment ("Please answer yes or no."), already sent with the question;
+- choice question: `q:<field_uid>:reject` — "The options are: <enabled labels>.", or the option count when the field's voice `enumerate` is `count_only` or it has more than 6 enabled options; nothing for `enumerate: never`. The server sends this segment as an `audio_segment` BEFORE the `answer_rejected` frame, again only when its text changed.
+
+`error` carries the same words as text. A client plays only the keys it received audio for, then opens the mic again (hands-free), the same way it does after a question. v1 clients never see `audio_keys`.
 
 ```json
 {"type": "answer_rejected", "field_id": "field_10854", "code": "NO_MATCH",
@@ -982,7 +987,7 @@ The closing question of the review ("Say yes to send, or change and a number").
  "audio_keys": ["review:intro", "review:1", "review:2", "review:close"]}
 ```
 
-NAV-10726: `audio_keys` is the review in reading order (`review:intro`, one `review:<position>` per item, `review:flag:<position>` for a flagged answer, then `review:close`). All of them arrive as `audio_segment` frames before `review_prompt`. A client reads them aloud, then listens for the reply.
+NAV-10726: `audio_keys` is the review in reading order: `review:intro`, one `review:<position>` per item, then one `review:flag:<position>` per flagged answer, then `review:close`. All of them arrive as `audio_segment` frames before `review_prompt`. A client reads them aloud, then listens for the reply.
 
 #### `plausibility_result`
 

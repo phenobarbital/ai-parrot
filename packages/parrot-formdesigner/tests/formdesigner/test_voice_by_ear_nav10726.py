@@ -120,21 +120,14 @@ def test_boolean_no_match_rejection_is_spoken_with_yes_or_no() -> None:
     rej = next(o for o in out if isinstance(o, AnswerRejected))
     uid = _by_uid(form, "field_10854")
     assert rej.code == "NO_MATCH"
-    assert rej.audio_keys == ["sys:no_match", f"q:{uid}:reject"]
-    texts = _synth_texts(log)
-    # sys:no_match was synthesised at session start; the options segment goes out in a
-    # Synthesize that comes BEFORE the AnswerRejected (the handler runs items in order).
-    assert texts["sys:no_match"]
-    synth_at = next(i for i, o in enumerate(out) if isinstance(o, Synthesize) and f"q:{uid}:reject" in o.texts)
-    assert synth_at < out.index(rej)
-    assert texts[f"q:{uid}:reject"] == "Please answer yes or no."
-    assert "yes or no" in rej.error
+    # A yes/no question reuses its own "Please answer yes or no." segment: no new synthesis.
+    assert rej.audio_keys == ["sys:no_match", f"q:{uid}:options"]
+    assert not any(isinstance(o, Synthesize) for o in out)
+    texts = _synth_texts(log)  # everything synthesised before the rejection
+    assert texts["sys:no_match"] and texts[f"q:{uid}:options"] == "Please answer yes or no."
+    assert rej.error.endswith("Please answer yes or no.")
     wire = rej.to_wire()
     assert wire["audio_keys"] == rej.audio_keys and wire["type"] == "answer_rejected"
-    # A second rejection of the same question reuses the cached segment (no second synthesis).
-    again = _say(s, "field_10854", "perhaps", log)
-    assert next(o for o in again if isinstance(o, AnswerRejected)).audio_keys == rej.audio_keys
-    assert not any(isinstance(o, Synthesize) for o in again)
 
 
 def _select_form(*, enumerate_meta: str | None, options: list[FieldOption]) -> FormSchema:
@@ -148,31 +141,68 @@ def _select_form(*, enumerate_meta: str | None, options: list[FieldOption]) -> F
     return FormSchema(form_id="f", title="F", sections=[FormSection(section_id="s1", title="S", fields=fields)])
 
 
-@pytest.mark.parametrize("enumerate_meta", [None, "always", "count_only"])
-def test_select_no_match_rejection_names_the_enabled_labels(enumerate_meta: str | None) -> None:
-    opts = [
-        FieldOption(value="r", label="Red"),
-        FieldOption(value="g", label="Green", disabled=True),
-        FieldOption(value="b", label="Blue"),
-    ]
-    form = _select_form(enumerate_meta=enumerate_meta, options=opts)
+_RGB = [
+    FieldOption(value="r", label="Red"),
+    FieldOption(value="g", label="Green", disabled=True),
+    FieldOption(value="b", label="Blue"),
+]
+
+
+def _reject(form: FormSchema, text: str = "purple elephant") -> tuple[AudioFormSession, list, list, AnswerRejected]:
     s, log = _session(form)
     log += _advance(s)
-    out = _say(s, "color", "purple elephant", log)
-    rej = next(o for o in out if isinstance(o, AnswerRejected))
-    uid = _by_uid(form, "color")
-    assert rej.audio_keys == ["sys:no_match", f"q:{uid}:reject"]
-    reject_text = _synth_texts(log)[f"q:{uid}:reject"]
-    assert "Red" in reject_text and "Blue" in reject_text
-    assert "Green" not in reject_text  # a disabled option is never offered
+    out = _say(s, "color", text, log)
+    return s, log, out, next(o for o in out if isinstance(o, AnswerRejected))
+
+
+@pytest.mark.parametrize("enumerate_meta", [None, "always"])
+def test_select_no_match_rejection_names_the_enabled_labels(enumerate_meta: str | None) -> None:
+    form = _select_form(enumerate_meta=enumerate_meta, options=_RGB)
+    _, log, out, rej = _reject(form)
+    key = f"q:{_by_uid(form, 'color')}:reject"
+    assert rej.audio_keys == ["sys:no_match", key]
+    synth = next(o for o in out if isinstance(o, Synthesize) and key in o.texts)
+    assert out.index(synth) < out.index(rej)  # the options audio goes out BEFORE the rejection
+    assert synth.texts[key] == "The options are: Red, Blue."  # a disabled option is never offered
+
+
+def test_a_second_rejection_reuses_the_options_segment() -> None:
+    form = _select_form(enumerate_meta=None, options=_RGB)
+    s, log, _, rej = _reject(form)
+    again = _say(s, "color", "pink", log)
+    assert next(o for o in again if isinstance(o, AnswerRejected)).audio_keys == rej.audio_keys
+    assert not any(isinstance(o, Synthesize) for o in again)
+
+
+def test_changed_options_are_synthesised_again() -> None:
+    form = _select_form(enumerate_meta=None, options=_RGB)
+    s, log, _, rej = _reject(form)
+    s._questions["color"].options = [{"value": "y", "label": "Yellow"}]  # e.g. a dynamic select refreshed
+    again = _say(s, "color", "pink", log)
+    synth = [o for o in again if isinstance(o, Synthesize)]
+    assert synth and synth[0].texts[rej.audio_keys[1]] == "The options are: Yellow."
+
+
+def test_count_only_and_long_lists_say_the_count_not_the_labels() -> None:
+    form = _select_form(enumerate_meta="count_only", options=_RGB)
+    _, _, out, rej = _reject(form)
+    synth = next(o for o in out if isinstance(o, Synthesize))
+    assert synth.texts[rej.audio_keys[1]] == Narrator("en").render("options_count_only", count=2)
+    many = [FieldOption(value=f"s{i}", label=f"Store {i}") for i in range(40)]
+    _, _, out, rej = _reject(_select_form(enumerate_meta=None, options=many))
+    text = next(o for o in out if isinstance(o, Synthesize)).texts[rej.audio_keys[1]]
+    assert text == Narrator("en").render("options_count_only", count=40) and "Store" not in text
+
+
+def test_enumerate_never_speaks_only_the_no_match_phrase() -> None:
+    _, _, out, rej = _reject(_select_form(enumerate_meta="never", options=_RGB))
+    assert rej.audio_keys == ["sys:no_match"]
+    assert not any(isinstance(o, Synthesize) for o in out)
 
 
 def test_select_with_no_enabled_option_speaks_only_the_no_match_phrase() -> None:
     form = _select_form(enumerate_meta=None, options=[FieldOption(value="g", label="Green", disabled=True)])
-    s, log = _session(form)
-    log += _advance(s)
-    out = _say(s, "color", "anything", log)
-    rej = next(o for o in out if isinstance(o, AnswerRejected))
+    _, log, _, rej = _reject(form, "anything")
     assert rej.audio_keys == ["sys:no_match"]
     assert not any(k.endswith(":reject") for k in _synth_texts(log))
 
@@ -184,8 +214,7 @@ def test_spanish_boolean_rejection_uses_the_spanish_prompt() -> None:
     _say(s, "field_10853", "María López", log)
     out = _say(s, "field_10854", "quizás", log)
     rej = next(o for o in out if isinstance(o, AnswerRejected))
-    reject_text = _synth_texts(log)[rej.audio_keys[1]]
-    assert reject_text == Narrator("es").render("boolean_prompt")
+    assert _synth_texts(log)[rej.audio_keys[1]] == Narrator("es").render("boolean_prompt")
 
 
 def test_reject_segment_is_never_read_as_part_of_the_question() -> None:
@@ -259,6 +288,9 @@ def _flag_form() -> FormSchema:
         (True, ["0"], ConditionOperator.NOT_IN, True),
         (False, "maybe", ConditionOperator.EQ, False),  # not a yes/no word: no coercion
         ("0", "false", ConditionOperator.EQ, False),  # string vs string is unchanged
+        ([True], "1", ConditionOperator.CONTAINS, True),  # mirrors condition-engine.ts holds()
+        (False, "no", ConditionOperator.CONTAINS, True),
+        ([True], "0", ConditionOperator.NOT_CONTAINS, True),
     ],
 )
 def test_boolean_answer_matches_yes_no_condition_values(answer, value, op, expected) -> None:
@@ -266,3 +298,58 @@ def test_boolean_answer_matches_yes_no_condition_values(answer, value, op, expec
     cond = _cond(value, op)
     cond = cond.model_copy(update={"field_uid": form.sections[0].fields[0].field_uid})
     assert _eval_condition(cond, {"flag": answer}, form) is expected
+
+
+# ---- 4. over the real WS adapter (aiohttp, in-order outbound loop) -----------------------------
+from tests.formdesigner.test_audio_ws_v2_integration import (  # noqa: E402
+    FakeLLM,
+    _Env,
+    _fill,
+    _voice_form,
+    connect,
+    jsons,
+    say,
+    start,
+    until,
+)
+
+
+class TestRejectionAndReviewOverTheSocket:
+    async def test_v2_choice_rejection_audio_arrives_before_the_frame(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        frames = await start(ws, env)
+        assert "sys:no_match" in {m["key"] for m in jsons(frames, "audio_segment")}
+        await ws.send_json({"type": "answer_text", "field_id": "name", "value": "Ann"})
+        await until(ws, "question")  # "color"
+        fr = await say(ws, env, "purple elephant", 0.95, "answer_rejected", "error")
+        rej = fr[-1]
+        assert rej["type"] == "answer_rejected" and rej["code"] == "NO_MATCH"
+        assert rej["audio_keys"][0] == "sys:no_match" and rej["audio_keys"][1].endswith(":reject")
+        header_at = next(i for i, m in enumerate(fr) if isinstance(m, dict) and m.get("key") == rej["audio_keys"][1])
+        assert isinstance(fr[header_at + 1], bytes) and header_at < len(fr) - 1
+        assert fr[header_at]["text"] == "The options are: Red, Green, Blue."
+        await ws.close()
+
+    async def test_v1_rejection_never_names_audio_keys(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        await ws.send_json({"type": "start_session", "form_uid": str(env.form.form_uid)})
+        await until(ws, "question", "error")
+        await ws.send_json({"type": "answer_text", "field_id": "name", "value": "Ann"})
+        await until(ws, "question")
+        fr = await say(ws, env, "purple elephant", 0.95, "answer_rejected", "error")
+        assert fr[-1]["type"] == "answer_rejected" and "audio_keys" not in fr[-1]
+        await ws.close()
+
+    async def test_every_review_key_is_announced_before_the_review_prompt(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        frames = await start(ws, env)
+        frames += await _fill(ws, env)
+        frames += await until(ws, "review_prompt")
+        prompt = frames[-1]
+        announced = [m["key"] for m in jsons(frames, "audio_segment")]
+        assert prompt["audio_keys"][0] == "review:intro" and prompt["audio_keys"][-1] == "review:close"
+        assert set(prompt["audio_keys"]) <= set(announced)
+        await ws.close()

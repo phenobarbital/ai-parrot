@@ -158,7 +158,7 @@ class AudioFormSession:
         self._refining: _PendingRefine | None = None
         self._refine_warned: set[str] = set()
         self._synthesized: set[str] = set()  # field_ids whose narration has already been requested
-        self._reject_synthesized: set[str] = set()  # NAV-10726: reject-options keys already sent
+        self._reject_texts: dict[str, str] = {}  # NAV-10726: reject-options key -> text already sent
         self._started_emitted = False
         self._last_section: str | None = None
         self._handlers: dict[str, Callable[[Any], list[Outbound]]] = {
@@ -300,23 +300,24 @@ class AudioFormSession:
             )
         return out
 
-    def _no_match(self, field_id: str, q: Any) -> list[Outbound]:
+    def _no_match(self, field_id: str, q: Any, meta: FieldVoiceMeta) -> list[Outbound]:
         """NO_MATCH said out loud: ``sys:no_match`` (synthesised at start), then the valid options.
 
-        NAV-10726. The options segment is synthesised on the first rejection of the question only;
-        the Synthesize goes out BEFORE the AnswerRejected, so its audio reaches the client first.
+        NAV-10726. A new options segment (a choice question) is synthesised when its text is new for
+        the key; the Synthesize goes out BEFORE the AnswerRejected, so its audio reaches the client
+        first. A yes/no question reuses the options segment of the question itself.
         """
         error = self.narrator.render("no_match")
         keys = ["sys:no_match"]
         out: list[Outbound] = []
-        options = self.narrator.reject_options_text(q)
-        if options:
-            key = reject_key(q.field_uid)
+        options = self.narrator.reject_options(q, meta)
+        if options is not None:
+            key, text = options
             keys.append(key)
-            error = f"{error} {options}"
-            if key not in self._reject_synthesized:
-                self._reject_synthesized.add(key)
-                out.append(Synthesize(keys=[key], texts={key: options}))
+            error = f"{error} {text}"
+            if key == reject_key(q.field_uid) and self._reject_texts.get(key) != text:
+                self._reject_texts[key] = text
+                out.append(Synthesize(keys=[key], texts={key: text}))
         return out + [AnswerRejected(field_id=field_id, error=error, code="NO_MATCH", audio_keys=keys)]
 
     def _synthesize_request(self, field_ids: list[str], *, include_system: bool) -> Synthesize:
@@ -458,7 +459,7 @@ class AudioFormSession:
         if outcome is not None:
             multi = field.field_type == FieldType.MULTI_SELECT
             if outcome.status == "no_match":
-                return out + self._no_match(ev.field_id, q)
+                return out + self._no_match(ev.field_id, q, meta)
             value: Any = [m.value for m in outcome.matches] if multi else outcome.match.value  # type: ignore[union-attr]
             if outcome.status == "confirm" or confirm_pref == "always":
                 alternatives = outcome.alternatives or (outcome.matches if multi else [])
