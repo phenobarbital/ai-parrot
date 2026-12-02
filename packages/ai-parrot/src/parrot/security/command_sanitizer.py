@@ -33,7 +33,7 @@ import shlex
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 # =============================================================================
 # Enums
@@ -459,6 +459,11 @@ class SecurityPolicy:
         denied_commands: Commands explicitly denied regardless of level.
         command_rules: Per-command argument restrictions keyed by command name.
         sandbox_dir: If set, all path arguments must resolve under this directory.
+            This is a check of the command's words, not a containment boundary:
+            a program that is allowed to run code (an interpreter, a
+            PERMISSIVE policy) reaches every file the process can. Under a
+            ``sandbox_dir`` a program inside the sandbox cannot run, and
+            ``moderate()`` leaves the interpreters out of its defaults.
         max_command_length: Maximum number of characters in a single command.
         max_output_bytes: Maximum stdout bytes collected before truncation.
         max_stderr_bytes: Maximum stderr bytes collected before truncation.
@@ -565,11 +570,17 @@ class SecurityPolicy:
             allowed_commands: Additional commands to permit on top of the
                 built-in safe defaults. Merged with ``_MODERATE_SAFE_DEFAULTS``.
             sandbox_dir: All path arguments must resolve under this directory.
+                With one, the interpreters (``python``, ``python3``, ``pip``,
+                ``node``, ``npm``) leave the defaults: their code reaches files
+                the argument checks never see. List them in
+                ``allowed_commands`` to allow them anyway.
 
         Returns:
             A SecurityPolicy configured for moderate restriction.
         """
         merged = _MODERATE_SAFE_DEFAULTS.copy()
+        if sandbox_dir:
+            merged -= _SANDBOX_INTERPRETERS
         if allowed_commands:
             merged.update(allowed_commands)
         return cls(
@@ -715,6 +726,192 @@ _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _NAME_PATTERN_CHARS = frozenset("*?[{")
 # Builtins whose NAME=value arguments set (and may export) shell variables.
 _DECLARATION_COMMANDS = frozenset({"export", "readonly", "declare", "typeset", "local"})
+# Interpreters run code the argument checks never see. Under a sandbox_dir,
+# SecurityPolicy.moderate() leaves them out unless the caller lists them.
+_SANDBOX_INTERPRETERS: FrozenSet[str] = frozenset({"python", "python3", "pip", "node", "npm"})
+# Launchers nested deeper than this are refused.
+_MAX_LAUNCH_DEPTH = 8
+
+
+@dataclass(frozen=True)
+class _Launcher:
+    """How the arguments of a launcher (``env``, ``timeout``, ...) reach the command it runs.
+
+    Only the options listed here are understood; any other option is refused,
+    so a mis-read can never make the sanitizer check a word other than the
+    command that runs.
+
+    Attributes:
+        flags: Options that take no value (a long one may still carry ``=value``).
+        value_options: Options that take a value, glued or as the next word.
+        operands: Positional operands before the command (``timeout DURATION``).
+        code_options: Options whose value is a command string: refused.
+        chdir_options: Options that change the command's working directory.
+        lookup_options: Options after which nothing is launched (``command -v``).
+        assignments: ``NAME=value`` operands set the command's environment (``env``).
+        numeric_flags: ``-N`` is a flag (obsolete ``nice -10``).
+    """
+
+    flags: FrozenSet[str] = frozenset()
+    value_options: FrozenSet[str] = frozenset()
+    operands: int = 0
+    code_options: FrozenSet[str] = frozenset()
+    chdir_options: FrozenSet[str] = frozenset()
+    lookup_options: FrozenSet[str] = frozenset()
+    assignments: bool = False
+    numeric_flags: bool = False
+
+
+_LAUNCHERS: Dict[str, _Launcher] = {
+    "env": _Launcher(
+        flags=frozenset(
+            {
+                "-",
+                "-i",
+                "--ignore-environment",
+                "-0",
+                "--null",
+                "-v",
+                "--debug",
+                "--block-signal",
+                "--default-signal",
+                "--ignore-signal",
+                "--list-signal-handling",
+            }
+        ),
+        value_options=frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+        code_options=frozenset({"-S", "--split-string"}),
+        chdir_options=frozenset({"-C", "--chdir"}),
+        assignments=True,
+    ),
+    "timeout": _Launcher(
+        flags=frozenset({"--preserve-status", "--foreground", "-v", "--verbose"}),
+        value_options=frozenset({"-s", "--signal", "-k", "--kill-after"}),
+        operands=1,
+    ),
+    "nice": _Launcher(value_options=frozenset({"-n", "--adjustment"}), numeric_flags=True),
+    "nohup": _Launcher(),
+    "stdbuf": _Launcher(value_options=frozenset({"-i", "-o", "-e", "--input", "--output", "--error"})),
+    "setsid": _Launcher(flags=frozenset({"-c", "--ctty", "-f", "--fork", "-w", "--wait"})),
+    "time": _Launcher(
+        flags=frozenset({"-p", "--portability", "-v", "--verbose", "-a", "--append", "-q", "--quiet"}),
+        value_options=frozenset({"-f", "--format", "-o", "--output"}),
+    ),
+    "ionice": _Launcher(
+        flags=frozenset({"-t", "--ignore"}),
+        value_options=frozenset({"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"}),
+    ),
+    "flock": _Launcher(
+        flags=frozenset(
+            {
+                "-s",
+                "--shared",
+                "-x",
+                "-e",
+                "--exclusive",
+                "-u",
+                "--unlock",
+                "-n",
+                "--nb",
+                "--nonblock",
+                "-o",
+                "--close",
+                "-F",
+                "--no-fork",
+                "--verbose",
+            }
+        ),
+        value_options=frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "-c", "--command"}),
+        code_options=frozenset({"-c", "--command"}),
+        operands=1,
+    ),
+    "command": _Launcher(flags=frozenset({"-p"}), lookup_options=frozenset({"-v", "-V"})),
+    "builtin": _Launcher(),
+}
+
+
+@dataclass
+class _LaunchedCommand:
+    """What a launcher's arguments say it runs.
+
+    Attributes:
+        words: The launched command and its arguments (empty: nothing is launched).
+        assignments: ``NAME=value`` operands (``env``).
+        problems: Reasons to refuse the launcher outright.
+        chdir: The launcher changes the working directory (``env -C``).
+    """
+
+    words: List["_ShellWord"] = field(default_factory=list)
+    assignments: List["_ShellWord"] = field(default_factory=list)
+    problems: List[str] = field(default_factory=list)
+    chdir: bool = False
+
+
+def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) -> _LaunchedCommand:
+    """Parse a launcher's options and return the command it launches.
+
+    Args:
+        name: The launcher's name, for the reason strings.
+        launcher: Its option table.
+        args: The words after the launcher's name.
+
+    Returns:
+        The launched command, its ``env`` assignments, and any reason to refuse.
+    """
+    found = _LaunchedCommand()
+    known = launcher.flags | launcher.value_options | launcher.lookup_options
+    index = 0
+    while index < len(args):
+        text = args[index].text
+        if text == "--":
+            index += 1
+            break
+        if text == "-" and "-" in launcher.flags:
+            index += 1
+            continue
+        if not text.startswith("-") or text == "-":
+            break
+        if launcher.numeric_flags and text[1:].isdigit():
+            index += 1
+            continue
+        if text.startswith("--"):
+            option, glued, _ = text.partition("=")
+            if option not in known:
+                found.problems.append(f"launcher '{name}': unknown option '{option}'")
+                return found
+            options = [option]
+            takes_next = option in launcher.value_options and not glued
+        else:
+            options, takes_next = [], False
+            for position, letter in enumerate(text[1:], start=1):
+                option = f"-{letter}"
+                if option not in known:
+                    found.problems.append(f"launcher '{name}': unknown option '{option}'")
+                    return found
+                options.append(option)
+                if option in launcher.value_options:
+                    # The rest of the cluster, or else the next word, is the value.
+                    takes_next = position == len(text) - 1
+                    break
+        for option in options:
+            if option in launcher.code_options:
+                found.problems.append(f"launcher '{name}': option '{option}' runs a command string")
+            if option in launcher.chdir_options:
+                found.chdir = True
+            if option in launcher.lookup_options:
+                return found  # nothing is launched
+        index += 2 if takes_next else 1
+    index += launcher.operands
+    if index < len(args) and args[index].text.partition("=")[0] in launcher.code_options:
+        # "flock FILE -c CMD": the command string may follow the operand.
+        found.problems.append(f"launcher '{name}': option '{args[index].text}' runs a command string")
+        return found
+    if launcher.assignments:
+        while index < len(args) and "=" in args[index].text:
+            found.assignments.append(args[index])
+            index += 1
+    found.words = list(args[index:])
+    return found
 
 
 class _UnclearCommandLine(ValueError):
@@ -1409,7 +1606,8 @@ class CommandSanitizer:
         # ------------------------------------------------------------------
         # Layer 4b: Layers 3 and 4 for every simple command, not only the first
         # ------------------------------------------------------------------
-        simple_reasons, simple_risk = self._check_simple_commands(raw)
+        base, cwd_reasons = self._sandbox_cwd(cwd)
+        simple_reasons, simple_risk = self._check_simple_commands(raw, base=base)
         if simple_reasons:
             reasons.extend(reason for reason in simple_reasons if reason not in reasons)
             risk_score = max(risk_score, simple_risk)
@@ -1418,7 +1616,6 @@ class CommandSanitizer:
         # Layer 5: Path sandbox enforcement
         # ------------------------------------------------------------------
         if self._sandbox_resolved:
-            base, cwd_reasons = self._sandbox_cwd(cwd)
             if cwd_reasons:
                 reasons.extend(cwd_reasons)
                 risk_score = max(risk_score, 0.8)
@@ -1631,7 +1828,7 @@ class CommandSanitizer:
 
         return reasons, risk
 
-    def _check_simple_commands(self, command: str) -> Tuple[List[str], float]:
+    def _check_simple_commands(self, command: str, base: Optional[Path] = None) -> Tuple[List[str], float]:
         """Layer 4b: run Layers 3 and 4 on every simple command of the line.
 
         Layers 3 and 4 above look at the first command only. A command after
@@ -1640,6 +1837,8 @@ class CommandSanitizer:
 
         Args:
             command: The raw command string (already accepted by ``shlex.split``).
+            base: The command's working directory under a ``sandbox_dir``, which
+                a command name holding ``/`` resolves against.
 
         Returns:
             Tuple of (reason strings, max risk score).
@@ -1651,22 +1850,38 @@ class CommandSanitizer:
         reasons: List[str] = []
         max_risk = 0.0
         for words in simple_commands:
-            cmd_reasons, cmd_risk = self._check_simple_command(words)
+            cmd_reasons, cmd_risk = self._check_simple_command(words, base=base)
             if cmd_reasons:
                 reasons.extend(reason for reason in cmd_reasons if reason not in reasons)
                 max_risk = max(max_risk, cmd_risk)
         return reasons, max_risk
 
-    def _check_simple_command(self, words: List[_ShellWord]) -> Tuple[List[str], float]:
+    def _check_simple_command(
+        self, words: List[_ShellWord], depth: int = 0, base: Optional[Path] = None
+    ) -> Tuple[List[str], float]:
         """Check one simple command against the command access list and its rule.
 
+        A launcher (``env``, ``timeout``, ``nice``, ... — ``_LAUNCHERS``) runs
+        another command: its options are read by ``_launched_command`` and the
+        command it runs is checked here again, at most ``_MAX_LAUNCH_DEPTH``
+        launchers deep.
+
         Args:
-            words: The words of the simple command (no redirection targets).
+            words: The words of the simple command (no redirection targets). At
+                ``depth`` 0 they are shell words, which may start with reserved
+                words and ``NAME=value`` assignments; deeper they are the argv a
+                launcher executes, so its first word is the program.
+            depth: How many launchers run this command.
+            base: The command's working directory under a ``sandbox_dir``.
 
         Returns:
             Tuple of (reason strings, risk score).
         """
-        assignments, command_words = _split_command_words(words)
+        if depth:
+            assignments: List[_ShellWord] = []
+            command_words = words
+        else:
+            assignments, command_words = _split_command_words(words)
         reasons: List[str] = []
         risk = 0.0
         sandboxed = self._sandbox_resolved is not None
@@ -1688,6 +1903,11 @@ class CommandSanitizer:
             reasons.append(f"command name '{name_word.text}' is an expansion or pattern the sanitizer cannot check")
             return reasons, 0.8
         name = self._extract_base_command(name_word.text)
+        if sandboxed and "/" in name_word.text:
+            problem = self._sandbox_program_problem(name_word.text, base)
+            if problem:
+                reasons.append(problem)
+                risk = max(risk, 0.8)
         access_reasons, access_risk = self._check_command_access(name)
         if access_reasons:
             reasons.extend(access_reasons)
@@ -1708,7 +1928,85 @@ class CommandSanitizer:
                     if problem:
                         reasons.append(problem)
                         risk = max(risk, 0.8)
+        launcher = _LAUNCHERS.get(name)
+        if launcher is not None:
+            launch_reasons, launch_risk = self._check_launched(name, launcher, command_words[1:], depth, base)
+            if launch_reasons:
+                reasons.extend(reason for reason in launch_reasons if reason not in reasons)
+                risk = max(risk, launch_risk)
         return reasons, risk
+
+    def _check_launched(
+        self,
+        name: str,
+        launcher: "_Launcher",
+        args: List[_ShellWord],
+        depth: int,
+        base: Optional[Path],
+    ) -> Tuple[List[str], float]:
+        """Check what a launcher runs: its options, its ``env`` assignments, its command.
+
+        Args:
+            name: The launcher's name.
+            launcher: Its option table.
+            args: The words after the launcher's name.
+            depth: How many launchers run the launcher itself.
+            base: The command's working directory under a ``sandbox_dir``.
+
+        Returns:
+            Tuple of (reason strings, risk score).
+        """
+        if depth >= _MAX_LAUNCH_DEPTH:
+            return [f"launchers nested more than {_MAX_LAUNCH_DEPTH} deep"], 0.8
+        launched = _launched_command(name, launcher, args)
+        reasons = list(launched.problems)
+        risk = 0.8 if reasons else 0.0
+        if self._sandbox_resolved is not None:
+            for word in launched.assignments:
+                problem = self._assignment_problem(word.text, word.expands)
+                if problem:
+                    reasons.append(problem)
+                    risk = max(risk, 0.8)
+        if launched.words:
+            sub_reasons, sub_risk = self._check_simple_command(launched.words, depth + 1, base)
+            if sub_reasons:
+                reasons.extend(sub_reasons)
+                risk = max(risk, sub_risk)
+        return reasons, risk
+
+    def _sandbox_program_problem(self, program: str, base: Optional[Path]) -> Optional[str]:
+        """Tell why a command name holding ``/`` may not run under a ``sandbox_dir``.
+
+        The sandbox is where commands may write, so a program there may be one a
+        command wrote, and the sanitizer never sees its code. The path counts as
+        typed (a symlink planted in the sandbox, a quoted ``~``) and as resolved.
+        A program under ``/proc`` or ``/dev`` is refused too: ``/proc/self/cwd/x``
+        names the command's own working directory.
+
+        Args:
+            program: The command name, after quote removal.
+            base: The command's working directory; ``None`` means the sandbox root.
+
+        Returns:
+            The reason string, or ``None`` when the program lies outside the sandbox.
+        """
+        sandbox = self._sandbox_resolved
+        if sandbox is None:
+            return None
+        path = Path(program)
+        if not path.is_absolute():
+            path = (base or sandbox) / path
+        typed = Path(os.path.normpath(path))
+        if typed.parts[1:2] in (("proc",), ("dev",)):
+            return f"program '{program}' lies under /{typed.parts[1]} (not allowed under a sandbox_dir)"
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            return f"cannot resolve program '{program}'"
+        for candidate in (typed, resolved):
+            if candidate.is_relative_to(sandbox):
+                return f"program '{program}' lies inside sandbox '{sandbox}'; programs written there cannot be checked"
+        return None
 
     def _assignment_problem(self, text: str, expands: bool) -> Optional[str]:
         """Tell why a ``NAME=value`` assignment may not stand under a ``sandbox_dir``.

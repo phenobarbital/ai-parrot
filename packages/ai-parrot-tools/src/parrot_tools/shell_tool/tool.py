@@ -45,7 +45,15 @@ class ShellTool(SecureShellMixin, AbstractTool):
     Under a security policy with ``sandbox_dir``, commands run in the sandbox
     root by default; every ``work_dir`` (tool, command or plan step) must
     resolve inside the sandbox, and ``env`` may only set the keys in
-    ``SecureShellMixin.allowed_env_keys`` / ``allowed_env_prefixes``.
+    ``SecureShellMixin.allowed_env_keys`` / ``allowed_env_prefixes``. Commands
+    run through ``/bin/sh -c`` (not a login shell) with ``HOME`` set to
+    ``SANDBOX_HOME``.
+
+    ``sandbox_dir`` is a check of the command's words, not a containment
+    boundary: while the policy allows a program that runs code (an
+    interpreter, or anything at PERMISSIVE), that code reaches every file the
+    process can. ``SecurityPolicy.moderate()`` leaves the interpreters out of
+    its defaults under a ``sandbox_dir`` for that reason.
     """
 
     name: str = "shell"

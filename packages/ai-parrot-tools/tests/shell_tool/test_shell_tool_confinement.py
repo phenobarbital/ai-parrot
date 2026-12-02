@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from parrot.tools.shell_tool import CommandSecurityError, SecurityPolicy, ShellTool
-from parrot.tools.shell_tool.models import CommandObject
+from parrot.tools.shell_tool.models import SANDBOX_HOME, CommandObject
 from parrot.tools.shell_tool.security import CommandSanitizer
 
 LEVELS = [
@@ -336,3 +336,43 @@ class TestSanitizerCwd:
         assert sanitizer.validate("cat link/secret.txt", cwd=str(layout.sandbox / "sub")).is_denied
         # Without cwd the token is read against the sandbox root, where no "link" exists.
         assert sanitizer.validate("cat link/secret.txt").is_allowed
+
+
+class TestSandboxShellInvocation:
+    """Under a sandbox_dir: ``/bin/sh -c`` and ``HOME=SANDBOX_HOME`` (TASK-5899, issue:d0afd898c480)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_home_is_sandbox_home(self, level, layout):
+        out = await _tool(level, layout)._execute(command="printenv HOME")
+        res = _first(out)
+        assert res["ok"], res
+        assert res["stdout"].strip() == SANDBOX_HOME
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_login_profile_not_sourced(self, level, layout):
+        (layout.home / ".profile").write_text("echo PROFILE-RAN\n")
+        out = await _tool(level, layout)._execute(command="echo hi")
+        res = _first(out)
+        assert res["ok"], res
+        assert res["stdout"].strip() == "hi"
+
+    @pytest.mark.asyncio
+    async def test_home_wins_over_allowlisted_env(self, layout):
+        class HomeShell(ShellTool):
+            allowed_env_keys = ShellTool.allowed_env_keys | {"HOME"}
+
+        tool = HomeShell(security_policy=SecurityPolicy.permissive(sandbox_dir=str(layout.sandbox)))
+        out = await tool._execute(command="printenv HOME", env={"HOME": "sub"})
+        res = _first(out)
+        assert res["ok"], res
+        assert res["stdout"].strip() == SANDBOX_HOME
+
+    @pytest.mark.asyncio
+    async def test_no_sandbox_keeps_login_shell_and_home(self, layout):
+        (layout.home / ".profile").write_text("echo PROFILE-RAN\n")
+        out = await ShellTool(security_policy=SecurityPolicy.moderate())._execute(command="printenv HOME")
+        res = _first(out)
+        assert res["ok"], res
+        assert res["stdout"].split() == ["PROFILE-RAN", str(layout.home)]

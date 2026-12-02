@@ -165,6 +165,12 @@ class ActionResult:
     type: str = "command"  # store the action type for plan steps
 
 
+#: ``HOME`` of every command run under a ``sandbox_dir``. A non-root process
+#: cannot create it, and the path check refuses it, so no configuration file
+#: (``.profile``, ``.gitconfig``, ``.curlrc``, ``.wgetrc``) can be planted there.
+SANDBOX_HOME = "/nonexistent"
+
+
 class BaseAction:
     """Base class for shell and utility actions."""
 
@@ -194,6 +200,11 @@ class BaseAction:
         self.ignore_errors = bool(ignore_errors)
         self.live_callback = live_callback
         self._sanitizer = sanitizer  # Optional[CommandSanitizer]
+
+    @property
+    def sandboxed(self) -> bool:
+        """Whether the action runs under a security policy that sets ``sandbox_dir``."""
+        return self._sanitizer is not None and self._sanitizer.sandbox_root is not None
 
     def _check_path(self, target: Path) -> None:
         """Validate a filesystem path via the sanitizer if one is configured.
@@ -225,6 +236,8 @@ class BaseAction:
 
         env = os.environ.copy()
         env.update(self.env)
+        if self.sandboxed:
+            env["HOME"] = SANDBOX_HOME
 
         if self.pty_mode:
             master_fd, slave_fd = pty.openpty()

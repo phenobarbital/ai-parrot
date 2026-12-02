@@ -8,10 +8,14 @@ from .models import BaseAction, ActionResult
 # ---------- Concrete actions ----------
 
 class RunCommand(BaseAction):
-    """Run a shell command via /bin/sh -lc 'command'."""
+    """Run a shell command via ``/bin/sh -lc 'command'``.
+
+    Under a ``sandbox_dir`` the shell is ``/bin/sh -c``: a login shell sources
+    ``/etc/profile`` and ``$HOME/.profile``, code the sanitizer never sees.
+    """
     async def _run_impl(self) -> ActionResult:
-        # Allow complex commands (with pipes, redirects) by invoking through /bin/sh -lc
-        argv = ["/bin/sh", "-lc", self.cmd]
+        # Allow complex commands (with pipes, redirects) by invoking through /bin/sh
+        argv = ["/bin/sh", "-c" if self.sandboxed else "-lc", self.cmd]
         return await self._run_subprocess(argv)
 
 class ExecFile(BaseAction):

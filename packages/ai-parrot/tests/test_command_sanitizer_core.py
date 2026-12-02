@@ -702,3 +702,153 @@ class TestSandboxAssignments:
     @pytest.mark.parametrize("command", ["PATH=./bin ls", "export PATH=./bin; ls"])
     def test_no_sandbox_unchanged(self, command):
         assert _policy("permissive").validate(command).verdict is CommandVerdict.ALLOWED
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.5 (TASK-5899): launchers, interpreters and programs inside the sandbox
+# ---------------------------------------------------------------------------
+
+
+class TestLaunchers:
+    """The command a launcher runs is checked like any other (issue:d0afd898c480)."""
+
+    @pytest.mark.parametrize("sandboxed_policy", [False, True])
+    @pytest.mark.parametrize(
+        "level, command",
+        [
+            ("moderate", 'env sh -c "cat /etc/hostname"'),  # env is a MODERATE default
+            ("moderate", "ls | env bash -c x"),
+            ("moderate", "env -i -u X sh"),
+            ("permissive", 'env sh -c "cat /etc/hostname"'),
+            ("permissive", 'timeout 5 sh -c "cat x"'),
+            ("permissive", "timeout -k5 --signal=KILL 5 bash"),
+            ("permissive", "nice -n 5 env sh"),
+            ("permissive", "nice -10 sh"),
+            ("permissive", "nohup bash"),
+            ("permissive", "stdbuf -oL sh"),
+            ("permissive", "setsid -w sh"),
+            ("permissive", "command sh -c x"),
+            ("permissive", "builtin command sh -c x"),
+            ("permissive", "env -- sh"),
+        ],
+    )
+    def test_launched_command_denied(self, tmp_path, level, sandboxed_policy, command):
+        result = _policy(level, tmp_path if sandboxed_policy else None).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("is explicitly denied" in r for r in result.reasons)
+
+    @pytest.mark.parametrize(
+        "command, reason",
+        [
+            ('env -S "sh -c x"', "runs a command string"),
+            ('env -iS"sh -c x"', "runs a command string"),
+            ('env --split-string="sh -c x"', "runs a command string"),
+            ('flock -c "cat x" lk', "runs a command string"),
+            ('flock lk -c "cat x"', "runs a command string"),  # the string may follow the operand
+            ("env --sp=x ls", "unknown option"),  # getopt would take the abbreviation for --split-string
+            ("timeout --bogus 5 ls", "unknown option"),
+            ("env " * 9 + "ls", "nested more than 8 deep"),
+        ],
+    )
+    def test_launcher_options_denied(self, command, reason):
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any(reason in r for r in result.reasons)
+
+    def test_expanding_launched_name_denied(self):
+        result = _policy("permissive").validate("env $X ls")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("is an expansion or pattern" in r for r in result.reasons)
+
+    @pytest.mark.parametrize("command", ["env FOO=1 ls", "env -i PATH=./bin ls", "timeout 5 env HOME=. git status"])
+    def test_env_assignment_denied_in_sandbox(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("assignment to environment variable" in r for r in result.reasons)
+
+    def test_env_assignment_follows_hook(self, tmp_path):
+        sanitizer = CommandSanitizer(
+            SecurityPolicy.permissive(sandbox_dir=str(tmp_path)),
+            env_assignment_allowed=lambda key, value: key == "LANG",
+        )
+        assert sanitizer.validate("env LANG=C ls").verdict is CommandVerdict.ALLOWED
+        assert sanitizer.validate("env PATH=./bin ls").verdict is CommandVerdict.DENIED
+
+    def test_env_assignment_without_sandbox_unchanged(self):
+        assert _policy("permissive").validate("env FOO=1 ls").verdict is CommandVerdict.ALLOWED
+
+    @pytest.mark.parametrize("sandboxed_policy", [False, True])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "timeout 5 ls",
+            "timeout --preserve-status 5 ls -la",
+            "env",
+            "env -i ls",
+            "nice -n 5 ls",
+            "nice -10 ls",
+            "command -v git",
+            "command -v sh",  # a lookup launches nothing
+            "stdbuf -oL grep a f",
+            "env " * 7 + "ls",
+        ],
+    )
+    def test_allowed_controls(self, tmp_path, sandboxed_policy, command):
+        result = _policy("permissive", tmp_path if sandboxed_policy else None).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_moderate_env_allowed(self, tmp_path):
+        assert _policy("moderate", tmp_path).validate("env").verdict is CommandVerdict.ALLOWED
+        assert _policy("moderate").validate("env ls").verdict is CommandVerdict.ALLOWED
+
+
+class TestSandboxInterpreters:
+    """Under a sandbox_dir, code the argument checks never see does not run (issue:d0afd898c480)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        ["python3 -c \"print(open('/etc/hostname').read())\"", "python3 x.py", "python x.py", "node x.js", "pip list"],
+    )
+    def test_interpreter_denied_at_sandboxed_moderate(self, tmp_path, command):
+        result = _policy("moderate", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("not in allowlist" in r for r in result.reasons)
+
+    def test_interpreter_allowed_when_listed(self, tmp_path):
+        policy = SecurityPolicy.moderate(allowed_commands={"python3"}, sandbox_dir=str(tmp_path))
+        assert CommandSanitizer(policy).validate("python3 x.py").verdict is CommandVerdict.ALLOWED
+
+    def test_interpreter_default_without_sandbox_unchanged(self):
+        assert "python3" in SecurityPolicy.moderate().allowed_commands
+        assert _policy("moderate").validate("python3 x.py").verdict is CommandVerdict.ALLOWED
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize("command", ["./x.py", "bin/tool", "env ./x.py", "timeout 5 ./x.py"])
+    def test_program_inside_sandbox_denied(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("lies inside sandbox" in r for r in result.reasons)
+
+    def test_symlink_in_sandbox_denied(self, tmp_path):
+        (tmp_path / "link").symlink_to("/bin/sh")
+        result = _policy("permissive", tmp_path).validate('"./link" -c id')
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("lies inside sandbox" in r for r in result.reasons)
+
+    def test_program_from_working_directory(self, tmp_path):
+        (tmp_path / "sub").mkdir()
+        # '".."/x.py' is "../x.py" to the shell, without the "../" that Layer 2 refuses.
+        result = _policy("permissive", tmp_path).validate('".."/x.py', cwd="sub")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("lies inside sandbox" in r for r in result.reasons)
+
+    def test_program_under_proc_denied(self, tmp_path):
+        result = _policy("permissive", tmp_path).validate('/pro"c"/self/cwd/x.py')
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("lies under /proc" in r for r in result.reasons)
+
+    def test_program_outside_sandbox_allowed(self, tmp_path):
+        assert _policy("permissive", tmp_path).validate("/usr/bin/ls").verdict is CommandVerdict.ALLOWED
+
+    def test_program_without_sandbox_unchanged(self):
+        assert _policy("permissive").validate("./x.py").verdict is CommandVerdict.ALLOWED
