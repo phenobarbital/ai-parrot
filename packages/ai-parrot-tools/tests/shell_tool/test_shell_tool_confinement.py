@@ -376,3 +376,61 @@ class TestSandboxShellInvocation:
         res = _first(out)
         assert res["ok"], res
         assert res["stdout"].split() == ["PROFILE-RAN", str(layout.home)]
+
+
+def _plant_link_archive(layout: SimpleNamespace) -> None:
+    """Write ``evil.tar`` into the sandbox: one member, the symlink ``d -> <outside>``."""
+    import tarfile
+
+    member = tarfile.TarInfo("d")
+    member.type = tarfile.SYMTYPE
+    member.linkname = str(layout.outside)
+    with tarfile.open(layout.sandbox / "evil.tar", "w") as archive:
+        archive.addfile(member)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+class TestCommandListRecheck:
+    """Each command of a sandboxed list is checked right before it runs (TASK-5902, issue:679a24dbdb4f)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "second",
+        [{"command": "cat secret.txt", "work_dir": "d"}, "cat d/secret.txt"],
+        ids=["work_dir", "argument"],
+    )
+    async def test_link_planted_by_earlier_command_refused(self, level, layout, second):
+        _plant_link_archive(layout)
+        with pytest.raises(CommandSecurityError):
+            await _tool(level, layout)._execute(command=["tar xf evil.tar", second])
+        # The first command ran and planted the link; the second never ran.
+        assert (layout.sandbox / "d").is_symlink()
+
+    @pytest.mark.asyncio
+    async def test_parallel_list_runs_sequentially(self, level, layout):
+        out = await _tool(level, layout)._execute(command=["echo a", "echo b"], parallel=True)
+        assert out["parallel"] is False
+        assert [r["stdout"].strip() for r in out["results"]] == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_refused_command_still_stops_the_list_up_front(self, level, layout):
+        with pytest.raises(CommandSecurityError):
+            await _tool(level, layout)._execute(command=["touch ran.txt", f"cat {layout.outside}/secret.txt"])
+        assert not (layout.sandbox / "ran.txt").exists()
+
+
+class TestCommandListNoSandboxUnchanged:
+    @pytest.mark.asyncio
+    async def test_link_list_runs_without_sandbox(self, layout):
+        _plant_link_archive(layout)
+        tool = ShellTool(security_policy=SecurityPolicy.moderate())
+        out = await tool._execute(command=["tar xf evil.tar", "cat d/secret.txt"], work_dir=str(layout.sandbox))
+        assert [r["ok"] for r in out["results"]] == [True, True], out
+        assert out["results"][1]["stdout"].strip() == "OUTSIDE-SECRET"
+
+    @pytest.mark.asyncio
+    async def test_parallel_flag_without_sandbox(self, layout):
+        out = await ShellTool(security_policy=SecurityPolicy.moderate())._execute(
+            command=["echo a", "echo b"], parallel=True, work_dir=str(layout.sandbox)
+        )
+        assert out["parallel"] is True

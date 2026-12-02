@@ -161,16 +161,26 @@ class ShellTool(SecureShellMixin, AbstractTool):
     ) -> Dict[str, Any]:
         cmds = self._normalize_to_objects(command)
         # _make_action_from_cmdobj validates each command (with its working
-        # directory and environment), and every action is built before any runs.
+        # directory and environment), and every action is built before any runs,
+        # so a refused command stops the list before anything runs.
         actions = [
             self._make_action_from_cmdobj(c, timeout, work_dir, env, pty, non_interactive, ignore_errors) for c in cmds
         ]
+        # Under a sandbox_dir an earlier command can change what a later one's
+        # check resolved (a symlink it extracts or creates), so each command is
+        # checked again right before it runs, and the list runs one at a time.
+        sandboxed = self._sandbox_root() is not None
+        run_parallel = parallel and not sandboxed
 
         results: List[ActionResult] = []
-        if parallel and len(actions) > 1:
+        if run_parallel and len(actions) > 1:
             results = await asyncio.gather(*[a.run() for a in actions])
         else:
-            for act in actions:
+            for spec, act in zip(cmds, actions, strict=True):
+                if sandboxed:
+                    act = self._make_action_from_cmdobj(
+                        spec, timeout, work_dir, env, pty, non_interactive, ignore_errors
+                    )
                 r = await act.run()
                 results.append(r)
                 if not r.ok and not (ignore_errors or act.ignore_errors):
@@ -178,7 +188,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
 
         payload = [self._result_to_dict(r) for r in results]
         overall_ok = all(item["ok"] for item in payload) if payload else True
-        return {"ok": overall_ok, "parallel": parallel, "results": payload}
+        return {"ok": overall_ok, "parallel": run_parallel, "results": payload}
 
     def _make_action_from_cmdobj(
         self,
