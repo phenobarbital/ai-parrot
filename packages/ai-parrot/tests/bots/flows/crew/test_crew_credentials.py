@@ -27,8 +27,8 @@ def no_crew_key(monkeypatch):
     monkeypatch.setattr("parrot.bots.flows.crew.credentials._warned_unset", False, raising=False)
 
 
-def test_google_provider_keys_are_the_three_entry_points():
-    assert GOOGLE_PROVIDER_KEYS == frozenset({"google", "gemini-live", "google-compat"})
+def test_google_provider_keys_are_the_four_entry_points():
+    assert GOOGLE_PROVIDER_KEYS == frozenset({"google", "gemini", "gemini-live", "google-compat"})
 
 
 @pytest.mark.parametrize(
@@ -37,6 +37,8 @@ def test_google_provider_keys_are_the_three_entry_points():
         ("google", True),
         ("google:gemini-3.5-flash", True),
         ("GOOGLE", True),
+        ("gemini", True),
+        ("gemini:gemini-4-carbon", True),
         ("gemini-live", True),
         ("google-compat:x", True),
         ("openai:gpt-5", False),
@@ -109,6 +111,16 @@ def test_apply_injects_for_google_without_credential(crew_key):
     agent = _FakeAgent(llm="google:gemini-3.5-flash")
     assert apply_google_api_key(agent, crew_key) is True
     assert agent._llm_kwargs["api_key"] == crew_key
+
+
+def test_apply_injects_for_gemini_without_credential(crew_key):
+    definition_llm_kwargs = {"temperature": 0.1}
+    agent = _FakeAgent(llm="gemini:gemini-4-carbon", llm_kwargs=definition_llm_kwargs)
+
+    assert apply_google_api_key(agent, crew_key) is True
+    assert agent._llm_kwargs == {"temperature": 0.1, "api_key": crew_key}
+    assert definition_llm_kwargs == {"temperature": 0.1}
+    assert agent._llm_kwargs is not definition_llm_kwargs
 
 
 def test_apply_does_not_mutate_definition_dict(crew_key):
