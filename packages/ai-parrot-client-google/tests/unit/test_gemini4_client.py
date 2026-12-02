@@ -5,9 +5,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from google.genai import errors as genai_errors
+from google.genai.interactions import TextResponseFormat
 from pydantic import BaseModel
 
 from parrot.clients.google.gemini4 import GeminiClient
+from parrot.exceptions import InvokeError
 
 
 class Answer(BaseModel):
@@ -73,7 +75,10 @@ async def test_gemini_client_ask_multiturn_tools_and_structured(monkeypatch: pyt
     assert budget.reserve.await_count == 2
     first_payload = create.await_args_list[0].kwargs
     second_payload = create.await_args_list[1].kwargs
-    assert first_payload["response_format"]["text"]["schema"]["$defs"]
+    response_format = first_payload["response_format"]
+    assert (response_format["type"], response_format["mime_type"]) == ("text", "application/json")
+    assert response_format["schema"]["$defs"]
+    TextResponseFormat.model_validate(response_format)
     assert second_payload["previous_interaction_id"] == "interaction-1"
     assert second_payload["input"] == [
         {
@@ -141,6 +146,52 @@ async def test_gemini_client_model_validation_and_scope(monkeypatch: pytest.Monk
 
     await client.ask("No tools", tools=[], background=True)
 
-    assert create.await_args.kwargs["tools"] if "tools" in create.await_args.kwargs else [] == []
+    assert "tools" not in create.await_args.kwargs
     assert create.await_args.kwargs["store"] is True
     assert client._request_tools_contextvar().get() is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_sends_registered_tools_and_encodes_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offer ToolManager tools without an explicit ``tools`` argument and return string tool results."""
+    call = SimpleNamespace(
+        id="interaction-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-1", name="lookup", arguments={})],
+        usage=SimpleNamespace(),
+    )
+    done = SimpleNamespace(id="interaction-2", status="completed", output_text="ok", usage=SimpleNamespace())
+    create = AsyncMock(side_effect=[call, done])
+    client = _client_with_interactions(create)
+    registered = SimpleNamespace(name="lookup", description="Look up", input_schema={"type": "object"})
+    monkeypatch.setattr(client.tool_manager, "all_tools", lambda: [registered])
+    client.enable_tools = True
+    client._execute_tool = AsyncMock(return_value={"city": "Madrid"})
+
+    await client.ask("Weather?")
+
+    assert [tool["name"] for tool in create.await_args_list[0].kwargs["tools"]] == ["lookup"]
+    assert create.await_args_list[1].kwargs["input"][0]["result"] == '{"city": "Madrid"}'
+
+    create.side_effect = [done, done]
+    await client.ask("Disabled", use_tools=False)
+    assert "tools" not in create.await_args.kwargs
+    await client.ask("Explicitly none", tools=[])
+    assert "tools" not in create.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_tool_loop_limit_raises_invoke_error() -> None:
+    """Raise ``InvokeError`` once the function-call rounds exceed ``max_iterations``."""
+    call = SimpleNamespace(
+        id="interaction-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-1", name="lookup", arguments={})],
+        usage=SimpleNamespace(),
+    )
+    client = _client_with_interactions(AsyncMock(return_value=call))
+    client._execute_tool = AsyncMock(return_value="again")
+    tool = SimpleNamespace(name="lookup", description="Look up", input_schema={"type": "object"})
+
+    with pytest.raises(InvokeError, match="exceeded 1 iterations"):
+        await client.ask("Loop", tools=[tool], max_iterations=1)

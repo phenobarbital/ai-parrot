@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 from google.genai import errors as genai_errors
 
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.exceptions import InvokeError
 from parrot.memory.render import HistoryMessage
 from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolCall
 
@@ -117,16 +118,35 @@ class GeminiClient(GoogleGenAIClient):
             )
         return gemini4_io.build_interaction_input(prompt, history=history, files=files, media=media)
 
+    @staticmethod
+    def _wire_tool_result(value: Any) -> str:
+        """Encode a tool result as the string form of ``FunctionResultStep.result``."""
+        if isinstance(value, str):
+            return value
+        return json.dumps(
+            value,
+            default=lambda item: item.model_dump(mode="json") if hasattr(item, "model_dump") else str(item),
+            ensure_ascii=False,
+        )
+
+    def _resolve_function_sources(self, tools: Optional[Sequence[Any]]) -> List[Any]:
+        """Merge request-scoped and registered tools; an explicit empty list means no function tools.
+
+        Request-scoped tools win over registered tools of the same name. Raw wire dictionaries passed in
+        ``tools`` are appended unchanged.
+        """
+        if tools is not None and not tools:
+            return []
+        merged: Dict[str, Any] = dict(self._current_request_tools())
+        for tool in self.tool_manager.all_tools():
+            merged.setdefault(tool.name, tool)
+        return [*merged.values(), *(tool for tool in tools or () if isinstance(tool, dict))]
+
     def _build_response_format(self, output_config: Optional[StructuredOutputConfig]) -> Optional[Dict[str, Any]]:
         """Return the native JSON Schema response format without changing references."""
         if output_config is None:
             return None
-        return {
-            "text": {
-                "mime_type": "application/json",
-                "schema": output_config.get_schema(),
-            }
-        }
+        return {"type": "text", "mime_type": "application/json", "schema": output_config.get_schema()}
 
     def _build_tools(
         self,
@@ -167,19 +187,12 @@ class GeminiClient(GoogleGenAIClient):
     ) -> AIMessage:
         """Normalize a completed or background interaction into an AI message."""
         scrubbed_text = self._scrubber.scrub(text)
-        output: Any = scrubbed_text
-        structured_value: Any = None
-        if output_config is not None and scrubbed_text:
-            structured_value = None
-            output = scrubbed_text
         interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
         status = getattr(interaction, "status", None)
         return AIMessage(
             input=prompt,
-            output=output,
+            output=scrubbed_text,
             response=scrubbed_text,
-            data=structured_value,
-            structured_output=structured_value,
             is_structured=output_config is not None,
             model=model,
             provider=self.client_name,
@@ -235,7 +248,7 @@ class GeminiClient(GoogleGenAIClient):
             structured_output: Optional structured output schema.
             history: Already-rendered conversation history.
             tools: Tools scoped to this request, including an explicit empty list.
-            use_tools: Whether function declarations are available to the model.
+            use_tools: Whether tools are available; ``None`` follows ``enable_tools`` or a non-empty ``tools``.
             use_thinking: Retained for caller compatibility.
             thinking_level: Per-call Gemini 4 thinking level.
             previous_interaction_id: Interaction to continue.
@@ -276,10 +289,9 @@ class GeminiClient(GoogleGenAIClient):
                 files=files,
                 media=media,
             )
-            request_tools = list(self._current_request_tools().values())
-            tool_sources: Sequence[Any] = tools if tools is not None else request_tools
+            functions_enabled = use_tools if use_tools is not None else bool(tools) or self.enable_tools
             active_tools = self._build_tools(
-                tool_sources if use_tools is not False else (),
+                self._resolve_function_sources(tools) if functions_enabled else (),
                 google_search=google_search if use_tools is not False else False,
                 code_execution=code_execution if use_tools is not False else False,
                 url_context=url_context if use_tools is not False else False,
@@ -348,6 +360,7 @@ class GeminiClient(GoogleGenAIClient):
                         message.metadata.update(metadata)
                         return message
                     exc.state = {**(getattr(exc, "state", None) or {}), **metadata}
+                    self.logger.warning("Gemini continuation interrupted; resume with interaction metadata.")
                     raise
 
                 text, reasoning, function_calls, _, round_usage = gemini4_io.extract_interaction_outputs(interaction)
@@ -419,7 +432,7 @@ class GeminiClient(GoogleGenAIClient):
                                 "type": "function_result",
                                 "call_id": call_id,
                                 "name": tool_name,
-                                "result": self._scrubber.scrub(str(exc), tool_name=tool_name),
+                                "result": self._wire_tool_result(self._scrubber.scrub(str(exc), tool_name=tool_name)),
                                 "is_error": True,
                             }
                         )
@@ -430,7 +443,7 @@ class GeminiClient(GoogleGenAIClient):
                                 "type": "function_result",
                                 "call_id": call_id,
                                 "name": tool_name,
-                                "result": tool_call.result,
+                                "result": self._wire_tool_result(tool_call.result),
                                 "is_error": False,
                             }
                         )
