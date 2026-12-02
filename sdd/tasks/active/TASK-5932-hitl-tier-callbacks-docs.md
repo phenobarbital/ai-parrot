@@ -190,7 +190,7 @@ Add `from pathlib import Path` and `import re` to the file's imports if they are
 
 ## Acceptance Criteria
 
-- [ ] AC26: `wiki/integrations/hitl-tier-callbacks.md` exists and `parrot sdd techwiki check` passes
+- [ ] AC26: `wiki/integrations/hitl-tier-callbacks.md` exists and `parrot sdd techwiki check --spec sdd/specs/hitl-interaction-actions-callbacks.spec.md --root .` passes (docs gate; run it by hand — it is not a registered test runner, so it is not a Validation Command)
 - [ ] frontmatter `title` has no hyphen; every `ref:` names a module from the spec's `docs.api_modules`
 - [ ] the page names the public symbols of M1, M2, M4, M6 and M7
 
@@ -199,7 +199,6 @@ Add `from pathlib import Path` and `import re` to the file's imports if they are
 ## Validation Commands
 
 - `pytest packages/ai-parrot/tests/human/test_tier_callbacks.py::test_hitl_tier_callbacks_docs_page -q`
-- `parrot sdd techwiki check --spec sdd/specs/hitl-interaction-actions-callbacks.spec.md --root .`
 
 ---
 
@@ -216,7 +215,7 @@ See the test block above.
 2. Read the spec (§3 Module 10, frontmatter `docs`) and check `Depends-on` in the per-spec index.
 3. Read the final code of the documented modules in the worktree — document what exists, not what the spec planned.
 4. Mark the task `in-progress`, write the page and the test, complete every `FILL IN`.
-5. Run the Validation Commands (pytest with `PYTHONPATH=packages/ai-parrot/src`).
+5. Run the Validation Commands (pytest with `PYTHONPATH=packages/ai-parrot/src`), then the docs gate from AC26.
 6. Commit only the files listed above; close with `parrot sdd task close TASK-5932 hitl-interaction-actions-callbacks verified`
    (from inside a worktree use `scripts/sdd/close_task.sh`), fill in the Completion Note, commit the SDD state.
 
