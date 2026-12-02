@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.3, Module 3)
 **Discovered-from**: `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`, `issue:303def078376`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5879
@@ -173,14 +173,14 @@ sandbox_reasons, sandbox_risk = self._check_path_sandbox([_ShellWord.literal_pat
 
 ## Acceptance Criteria
 
-- [ ] Every repro of the four issues is DENIED at MODERATE and PERMISSIVE with `sandbox_dir`.
-- [ ] `*/` × 12 over three looping symlinks returns within seconds with a not-allowed verdict;
+- [x] Every repro of the four issues is DENIED at MODERATE and PERMISSIVE with `sandbox_dir`.
+- [x] `*/` × 12 over three looping symlinks returns within seconds with a not-allowed verdict;
   `*/` × 1000 returns a verdict (no `RecursionError`).
-- [ ] A quoted here-document body is not checked; an unquoted one that runs `$(…)` is DENIED.
-- [ ] `2>/dev/null`, `2>&1`, quoted patterns, `cut -d/` and in-sandbox globs stay ALLOWED.
-- [ ] `ls ..` from a `cwd` one level inside the sandbox stays ALLOWED (rev 0.2 `base`).
-- [ ] Without `sandbox_dir` nothing changes.
-- [ ] All Validation Commands pass; `ruff check` clean on both files.
+- [x] A quoted here-document body is not checked; an unquoted one that runs `$(…)` is DENIED.
+- [x] `2>/dev/null`, `2>&1`, quoted patterns, `cut -d/` and in-sandbox globs stay ALLOWED.
+- [x] `ls ..` from a `cwd` one level inside the sandbox stays ALLOWED (rev 0.2 `base`).
+- [x] Without `sandbox_dir` nothing changes.
+- [x] All Validation Commands pass; `ruff check` clean on both files.
 
 ---
 
@@ -214,4 +214,43 @@ baseline tree on the FEAT-939 tip, then fast-forwarded onto
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:52487f4f (Claude Opus 5.5), 2026-12-02. Verification: verified.
+
+**Resolves**: `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`, `issue:303def078376`
+(claimed by this session before the work; `303def078376` claimed after the review, before folding it in).
+
+**What changed**: `command_sanitizer.py` Layer 5 reads `/bin/sh` words (`_shell_words`), checks
+redirection targets, values glued to a flag or after `=`, bare `..`, glob matches and bare-name
+symlinks in the working directory, and denies `$`/backtick expansions, brace expansion, bracket globs
+and dot-leading glob components. Globs expand without recursion under a 10,000-entry budget per
+command (`_expand_glob`, `_ScanBudget`); here-document delimiters and bodies are not words
+(`_heredoc_bodies`). 165 new collected test cases: 116 in the first five classes (glued paths, expansions, globs, redirections, no-sandbox control) and 49 in the three review classes (bare symlinks 28, glob budget 4, here-documents 17).
+
+**Validation** (rebased on `ea489815c0`, `PYTHONPATH` = tree sources, import path checked):
+the four Validation Commands 335 passed; the feature's 7-file test contract 472 passed; the wider
+sanitizer / shell_tool / security set 664 passed; `ruff check` clean on both files; `black --check`
+clean on `command_sanitizer.py`. The new review classes fail on the pre-review sanitizer (30+ cases).
+13 failures in `test_pythonrepl_security.py` / `test_security_base_executor.py` are identical with and
+without this change (pre-existing, outside the contract).
+
+**Review triage** (codex `exec` read-only review; Claude `code-review` subagent, same neutral brief):
+- codex P1, glob traversal unbounded (1.48 s at 10 levels, reproduced): CONFIRM, fixed (0.09 s, NEEDS_REVIEW).
+- codex P2, `RecursionError` on `*/` × 1000 (reproduced): CONFIRM, fixed (iterative walker).
+- codex P2, quoted here-document body denied (reproduced): CONFIRM, fixed.
+- subagent, bare-name symlink (`cat lp`, `sort -olp`, `cp -t lnk`, reproduced): CONFIRM, fixed by
+  folding in `issue:303def078376`.
+- subagent, `cd lnk` allowed at PERMISSIVE: CONFIRM, fixed by the same rule. The wider in-command
+  directory change class (`cd; cat .ssh/x`, `cd sub && cat link`, `env -C`, `git -C`) is
+  pre-existing and needs a policy decision: REJECT for this task, filed as `issue:289c322ea84c`.
+- subagent, `sed 'w /abs'` in program text: pre-existing interpreter class (also `sed e`, `sed r`,
+  `awk print >`): REJECT for this task, filed as `issue:41eebc05bb80` (related `issue:d0afd898c480`).
+- subagent, over-denial of unquoted `$NAME`, bracket globs and brace expansion: REJECT as a defect;
+  intended fail-closed behaviour under a `sandbox_dir`, now documented in spec rev 0.3 Non-Goals.
+- subagent, docstring said "every path a command can touch": CONFIRM, fixed (the docstring now
+  lists what the check does not see).
+The subagent's first hand-back was the single word "placeholder"; it was asked again and its second
+report was spot-checked by running `validate()` before any finding was adopted.
+
+**Not done here**: `issue:cb66794dbfa5` (env assignments in the command string; seen during review as
+`HOME=/etc cat x` allowed at PERMISSIVE) stays open and unclaimed, as do `issue:679a24dbdb4f` and
+`issue:d0afd898c480`.
