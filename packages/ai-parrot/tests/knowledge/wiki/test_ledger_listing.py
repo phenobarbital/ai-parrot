@@ -209,3 +209,57 @@ def test_render_empty_and_legacy_rows() -> None:
         )
         == "issue:legacy [minor] claimed Legacy row (bug) — claimed by agent:legacy group=- feature=-"
     )
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("First line\nsecond line", "First line second line"),
+        ("Windows\r\nline  \r\n\r\n  break", "Windows line break"),
+        ("Trailing break\n", "Trailing break"),
+        ("Unicode separator\x85next\vlast", "Unicode separator next last"),
+        ("  Untouched  single   line  ", "  Untouched  single   line  "),
+    ],
+)
+def test_render_keeps_one_line_per_issue(title: str, expected: str) -> None:
+    """Flatten title line breaks in the text row only, leaving single-line titles and the data intact."""
+    row = {"issue_id": "issue:multiline", "severity": "low", "status": "open", "title": title, "kind": "tech_debt"}
+
+    rendered = render_issue_listing([row])
+
+    assert rendered == f"issue:multiline [low] open {expected} (tech_debt) group=- feature=-"
+    assert len(rendered.splitlines()) == 1
+    assert row["title"] == title
+
+
+def test_render_flattens_claimant_line_breaks() -> None:
+    """Keep the claimed row, and the group hint after it, on their own lines."""
+    rendered = render_issue_listing(
+        [
+            {
+                "issue_id": "issue:claimed",
+                "severity": "minor",
+                "status": "claimed",
+                "title": "Claimed\nrow",
+                "kind": "bug",
+                "claimed_by": "agent:one\nagent:two",
+                "fix_group_id": None,
+                "feature_id": "FEAT-934",
+            },
+            {
+                "issue_id": "issue:grouped",
+                "severity": "low",
+                "status": "open",
+                "title": "Grouped",
+                "kind": "tech_debt",
+                "fix_group_id": "fixgroup:0123456789ab",
+                "feature_id": None,
+            },
+        ]
+    )
+
+    assert rendered.splitlines() == [
+        "issue:claimed [minor] claimed Claimed row (bug) — claimed by agent:one agent:two group=- feature=FEAT-934",
+        "issue:grouped [low] open Grouped (tech_debt) group=fixgroup:0123456789ab feature=-",
+        "Fix a group: $sdd-fix <fixgroup:id> (all open members; list filters do not limit the fix).",
+    ]

@@ -12,6 +12,24 @@ _SPEC_SOURCE_RE = re.compile(r"^spec:(FEAT-\d+)$")
 _TASK_SOURCE_RE = re.compile(r"^(?:task|review):(TASK-\d+)$")
 _FEATURE_ID_RE = re.compile(r"^FEAT-\d+$")
 _GROUP_FIX_HINT = "Fix a group: $sdd-fix <fixgroup:id> (all open members; list filters do not limit the fix)."
+# One run of line breaks (every boundary str.splitlines() honours) with the blanks around it.
+_LINE_BREAK_RUN_RE = re.compile(r"(?:[ \t]*[\n\r\v\f\x1c\x1d\x1e\x85  ])+[ \t]*")
+
+
+def _single_line(text: Any) -> str:
+    """Flatten free text so one issue always renders as exactly one output line.
+
+    Args:
+        text: A free-text row value such as a title or claimant.
+
+    Returns:
+        The text unchanged when it has no line break; otherwise each run of line
+        breaks (with its surrounding blanks) collapsed to one space, then stripped.
+    """
+    value = str(text)
+    if not _LINE_BREAK_RUN_RE.search(value):
+        return value
+    return _LINE_BREAK_RUN_RE.sub(" ", value).strip()
 
 
 def enrich_issue_listing(
@@ -56,7 +74,8 @@ def render_issue_listing(rows: Sequence[Mapping[str, Any]]) -> str:
         rows: Display-selected rows; legacy rows may lack the additive keys.
 
     Returns:
-        Spec §2 text, or 'No matching issues.' when empty.
+        Spec §2 text, or 'No matching issues.' when empty. Line breaks inside a
+        title or claimant are flattened so every issue stays on one line.
     """
     if not rows:
         return "No matching issues."
@@ -67,9 +86,9 @@ def render_issue_listing(rows: Sequence[Mapping[str, Any]]) -> str:
         group_id = row.get("fix_group_id") or "-"
         feature_id = row.get("feature_id") or "-"
         has_group = has_group or group_id != "-"
-        claimed = f" — claimed by {row['claimed_by']}" if row["status"] == "claimed" else ""
+        claimed = f" — claimed by {_single_line(row['claimed_by'])}" if row["status"] == "claimed" else ""
         rendered_rows.append(
-            f"{row['issue_id']} [{row['severity']}] {row['status']} {row['title']} ({row['kind']}){claimed} "
+            f"{row['issue_id']} [{row['severity']}] {row['status']} {_single_line(row['title'])} ({row['kind']}){claimed} "
             f"group={group_id} feature={feature_id}"
         )
     if has_group:
