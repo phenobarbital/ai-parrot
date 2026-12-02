@@ -204,3 +204,33 @@ class TestInheritance:
         obj.set_security_policy(SecurityPolicy.moderate())
         assert obj.method() == "base"
         assert obj._sanitizer is not None
+
+
+# ---------------------------------------------------------------------------
+# Assignments in the command string follow the env allowlist (FEAT-939 rev 0.5, TASK-5898)
+# ---------------------------------------------------------------------------
+
+class TestCommandStringAssignments:
+    def _shell(self, tmp_path, shell_cls=ConcreteShell):
+        shell = shell_cls()
+        shell.set_security_policy(SecurityPolicy.permissive(sandbox_dir=str(tmp_path)))
+        return shell
+
+    @pytest.mark.parametrize("command", ["LC_ALL=C sort f", "TZ=UTC date", "export LANG=C; ls"])
+    def test_allowlisted_assignment_allowed(self, tmp_path, command):
+        result = self._shell(tmp_path).validate_command(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command", ["PATH=./bin ls", "HOME=. git status", "LD_PRELOAD=./x.so ls", "LANG=../x ls", "TZ=/etc/x date"]
+    )
+    def test_other_assignment_denied(self, tmp_path, command):
+        with pytest.raises(CommandSecurityError):
+            self._shell(tmp_path).assert_command_safe(command)
+
+    def test_subclass_allowlist_applies(self, tmp_path):
+        class WiderShell(ConcreteShell):
+            allowed_env_keys = ConcreteShell.allowed_env_keys | {"MY_FLAG"}
+
+        assert self._shell(tmp_path, WiderShell).validate_command("MY_FLAG=1 ls").verdict is CommandVerdict.ALLOWED
+        assert self._shell(tmp_path).validate_command("MY_FLAG=1 ls").verdict is CommandVerdict.DENIED

@@ -144,7 +144,27 @@ class SecureShellMixin:
         Args:
             policy: The ``SecurityPolicy`` to enforce on subsequent calls.
         """
-        self._sanitizer = CommandSanitizer(policy)
+        self._sanitizer = CommandSanitizer(policy, env_assignment_allowed=self.env_assignment_allowed)
+
+    def env_assignment_allowed(self, key: str, value: str) -> bool:
+        """Tell whether a ``NAME=value`` assignment in a command string may stand.
+
+        The sanitizer asks this under a ``sandbox_dir`` for a leading assignment
+        (``LC_ALL=C sort f``), an ``env`` operand and an ``export``-style
+        argument, so the command string obeys the same allowlist as the ``env``
+        argument (``allowed_env_keys``, ``allowed_env_prefixes`` and
+        ``env_value_allowed``).
+
+        Args:
+            key: The variable name.
+            value: The value, after quote removal.
+
+        Returns:
+            ``True`` when the key is allowlisted and the value is acceptable.
+        """
+        if key not in self.allowed_env_keys and not key.startswith(self.allowed_env_prefixes):
+            return False
+        return self.env_value_allowed(key, value)
 
     def _sandbox_root(self) -> Optional[Path]:
         """Return the resolved ``sandbox_dir`` of the active policy, if any.

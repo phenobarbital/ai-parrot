@@ -649,3 +649,56 @@ class TestEveryCommandChecked:
         result = _policy("permissive").validate(command)
         assert result.verdict is CommandVerdict.DENIED
         assert any("cannot split the command line" in r for r in result.reasons)
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.5 (TASK-5898): NAME=value assignments in the command string
+# ---------------------------------------------------------------------------
+
+
+class TestSandboxAssignments:
+    """Under a sandbox_dir, assignments need ``env_assignment_allowed`` (issue:cb66794dbfa5)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "PATH=./bin\nls",  # an assignment-only command sets PATH for the next line
+            "export PATH=./bin\nls",
+            "declare -x HOME=.\ngit status",
+            "LC_ALL=C sort f",  # a bare sanitizer has no allowlist: every assignment is refused
+        ],
+    )
+    def test_assignment_denied(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("assignment to environment variable" in r for r in result.reasons)
+
+    @pytest.mark.parametrize(
+        "command",
+        ["PATH=./bin ls", "HOME=. git status", "LD_PRELOAD=./x.so ls", "export PATH=./bin; ls"],
+    )
+    def test_assignment_denied_permissive(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("assignment to environment variable" in r for r in result.reasons)
+
+    def test_allowlist_hook_decides(self, tmp_path):
+        sanitizer = CommandSanitizer(
+            SecurityPolicy.permissive(sandbox_dir=str(tmp_path)),
+            env_assignment_allowed=lambda key, value: key == "LC_ALL",
+        )
+        assert sanitizer.validate("LC_ALL=C sort f").verdict is CommandVerdict.ALLOWED
+        assert sanitizer.validate("PATH=./bin ls").verdict is CommandVerdict.DENIED
+
+    def test_expanding_value_denied(self, tmp_path):
+        sanitizer = CommandSanitizer(
+            SecurityPolicy.permissive(sandbox_dir=str(tmp_path)), env_assignment_allowed=lambda key, value: True
+        )
+        result = sanitizer.validate("LANG=$X ls")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("holds an expansion" in r for r in result.reasons)
+
+    @pytest.mark.parametrize("command", ["PATH=./bin ls", "export PATH=./bin; ls"])
+    def test_no_sandbox_unchanged(self, command):
+        assert _policy("permissive").validate(command).verdict is CommandVerdict.ALLOWED

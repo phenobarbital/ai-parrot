@@ -33,7 +33,7 @@ import shlex
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 # =============================================================================
 # Enums
@@ -713,6 +713,8 @@ _LEADING_RESERVED_WORDS = frozenset({"!", "{", "}", "if", "then", "else", "elif"
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Unquoted, these make the shell expand a command name into something else.
 _NAME_PATTERN_CHARS = frozenset("*?[{")
+# Builtins whose NAME=value arguments set (and may export) shell variables.
+_DECLARATION_COMMANDS = frozenset({"export", "readonly", "declare", "typeset", "local"})
 
 
 class _UnclearCommandLine(ValueError):
@@ -1267,13 +1269,23 @@ class CommandSanitizer:
         True
     """
 
-    def __init__(self, policy: SecurityPolicy) -> None:
+    def __init__(
+        self,
+        policy: SecurityPolicy,
+        env_assignment_allowed: Optional[Callable[[str, str], bool]] = None,
+    ) -> None:
         """Initialise the sanitizer, pre-compiling all regex patterns.
 
         Args:
             policy: The security policy governing validation behaviour.
+            env_assignment_allowed: Under a ``sandbox_dir``, decides whether a
+                ``NAME=value`` assignment written in the command string (a
+                leading assignment, an ``env`` operand, an ``export`` argument)
+                may stand. ``SecureShellMixin`` passes its environment allowlist.
+                ``None`` refuses every assignment under a ``sandbox_dir``.
         """
         self.policy = policy
+        self.env_assignment_allowed = env_assignment_allowed
         # Pre-compile dangerous patterns for performance
         self._compiled_patterns: List[Tuple[re.Pattern, str, float]] = [
             (re.compile(pat), desc, score) for pat, desc, score in _DANGEROUS_PATTERNS
@@ -1654,16 +1666,32 @@ class CommandSanitizer:
         Returns:
             Tuple of (reason strings, risk score).
         """
-        _assignments, command_words = _split_command_words(words)
+        assignments, command_words = _split_command_words(words)
+        reasons: List[str] = []
+        risk = 0.0
+        sandboxed = self._sandbox_resolved is not None
+        if sandboxed:
+            # A leading assignment changes the environment of the command it
+            # precedes; on its own it sets a shell variable (PATH, HOME, ...)
+            # that every later command of the line uses.
+            for word in assignments:
+                problem = self._assignment_problem(word.text, word.expands)
+                if problem:
+                    reasons.append(problem)
+                    risk = max(risk, 0.8)
         if not command_words:
-            return [], 0.0
+            return reasons, risk
         name_word = command_words[0]
         if name_word.expands or any(
             ch in _NAME_PATTERN_CHARS for ch, active in zip(name_word.text, name_word.unquoted, strict=True) if active
         ):
-            return [f"command name '{name_word.text}' is an expansion or pattern the sanitizer cannot check"], 0.8
+            reasons.append(f"command name '{name_word.text}' is an expansion or pattern the sanitizer cannot check")
+            return reasons, 0.8
         name = self._extract_base_command(name_word.text)
-        reasons, risk = self._check_command_access(name)
+        access_reasons, access_risk = self._check_command_access(name)
+        if access_reasons:
+            reasons.extend(access_reasons)
+            risk = max(risk, access_risk)
         rule = self.policy.command_rules.get(name)
         if rule:
             args = [word.text for word in command_words[1:]]
@@ -1673,7 +1701,32 @@ class CommandSanitizer:
             if rule_reasons:
                 reasons.extend(rule_reasons)
                 risk = max(risk, rule_risk)
+        if sandboxed and name in _DECLARATION_COMMANDS:
+            for word in command_words[1:]:
+                if _ASSIGNMENT.match(word.text):
+                    problem = self._assignment_problem(word.text, word.expands)
+                    if problem:
+                        reasons.append(problem)
+                        risk = max(risk, 0.8)
         return reasons, risk
+
+    def _assignment_problem(self, text: str, expands: bool) -> Optional[str]:
+        """Tell why a ``NAME=value`` assignment may not stand under a ``sandbox_dir``.
+
+        Args:
+            text: The assignment, after quote removal.
+            expands: The word holds an expansion, so its value is unknown.
+
+        Returns:
+            The reason string, or ``None`` when ``env_assignment_allowed`` accepts it.
+        """
+        key, _, value = text.partition("=")
+        if expands:
+            return f"assignment to '{key}' holds an expansion the sanitizer cannot check under a sandbox_dir"
+        allowed = self.env_assignment_allowed
+        if allowed is None or not allowed(key, value):
+            return f"assignment to environment variable '{key}' is not allowed under a sandbox_dir policy"
+        return None
 
     def _sandbox_cwd(self, cwd: Optional[str]) -> Tuple[Optional[Path], List[str]]:
         """Resolve the working directory a command will run in, for Layer 5.
