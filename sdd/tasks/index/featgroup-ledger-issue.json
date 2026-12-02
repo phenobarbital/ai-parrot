@@ -84,7 +84,7 @@
       "feature_id": "FEAT-934",
       "feature": "featgroup-ledger-issue",
       "spec": "sdd/specs/featgroup-ledger-issue.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "Consumes render_issue_listing from TASK-5860 and the enriched list_issues result implemented by TASK-5861. Owns cli.py, ledger/operations.py and one new transport test file; no overlap with service or workflow writers.",
       "assigned_to": null,
       "started_at": "2026-12-02T13:49:05+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5862-ledger-cli-group-visibility.md"
+      "completed_at": "2026-12-02T14:42:13+00:00",
+      "file": "sdd/tasks/completed/TASK-5862-ledger-cli-group-visibility.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5863",
