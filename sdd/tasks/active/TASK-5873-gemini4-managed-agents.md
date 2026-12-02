@@ -291,6 +291,12 @@ The feature-wide cached contract is separate from this task's own validation com
 5. Finalize with `parrot sdd task finalize`, real TaskCompletionEvidence and the exact implementation HEAD;
    inspect and commit the resulting SDD state. Do not manually move the task or write its Completion Note.
 
+### Redaction and stream contract (added after TASK-5871 review)
+
+- Redaction is opt-in: use `self._maybe_scrub(value, tool_name=...)`, never `self._scrubber.scrub` directly (spec: only when `enable_redaction` is True).
+- The SDK stream is an `AsyncStream` with `close()` and no `aclose()`: close it with `async with self._closing_stream(stream)`.
+- Shape test fakes after the installed SDK classes; read the class before relying on a method.
+
 ## Completion Note
 
 Written by the task finalizer after implementation and validation.
