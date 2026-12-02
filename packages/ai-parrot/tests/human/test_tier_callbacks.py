@@ -352,6 +352,22 @@ async def test_callback_fires_action_and_exhausted(hitl_manager, tier_events) ->
 
 
 @pytest.mark.asyncio
+async def test_callback_fires_cancelled(hitl_manager, tier_events) -> None:
+    """A winning cancellation sends its reason to the tier callback once."""
+    policy = _policy("cancelled", callback=tier_events)
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy)
+    await hitl_manager._persist_interaction(interaction)
+
+    assert await hitl_manager.cancel_pending(interaction.interaction_id, reason="requester_withdrew") is True
+    await _drain()
+
+    assert [(event.kind, event.action_metadata) for event in tier_events.events] == [
+        ("cancelled", {"reason": "requester_withdrew"})
+    ]
+
+
+@pytest.mark.asyncio
 async def test_per_policy_notify_action(hitl_manager) -> None:
     """NOTIFY tiers use their policy action when one was registered."""
     first = _policy("first-notify", action_type=EscalationActionType.NOTIFY)

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import sys
 import types
+from dataclasses import dataclass, field
+
+import redis.asyncio as aioredis
 
 import pytest
 
@@ -150,3 +153,41 @@ def hitl_manager():
     manager = HumanInteractionManager(channels={"fake": FakeHumanChannel()})
     manager._redis = InMemoryRedis()
     return manager
+
+
+@dataclass
+class _IsolatedRedis:
+    """Connection details and tracked HITL interaction ids for one test."""
+
+    url: str
+    client: object
+    interaction_ids: set[str] = field(default_factory=set)
+
+    def track(self, interaction_id: str) -> None:
+        """Track an interaction whose scoped Redis keys need cleanup."""
+        self.interaction_ids.add(interaction_id)
+
+
+@pytest.fixture
+async def isolated_redis():
+    """Provide Redis db 15 for claim races, skipping when it is unavailable."""
+    url = "redis://localhost:6379/15"
+    client = aioredis.from_url(url, decode_responses=True)
+    try:
+        await client.ping()
+    except Exception:
+        await client.aclose()
+        pytest.skip("local Redis db 15 is unreachable: cross-manager race evidence unavailable")
+
+    isolated = _IsolatedRedis(url=url, client=client)
+    try:
+        yield isolated
+    finally:
+        keys = [
+            f"hitl:{kind}:{interaction_id}"
+            for interaction_id in isolated.interaction_ids
+            for kind in ("result", "interaction", "responses", "callback")
+        ]
+        if keys:
+            await client.delete(*keys)
+        await client.aclose()
