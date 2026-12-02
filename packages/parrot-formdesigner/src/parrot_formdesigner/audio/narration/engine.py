@@ -26,6 +26,7 @@ NARRATION_KEYS: frozenset[str] = frozenset(
         "option_item",
         "options_count_only",
         "boolean_prompt",
+        "reject_options",
         "required_mark",
         "confirm_readback",
         "confirm_option",
@@ -103,6 +104,11 @@ def render_author_prompt(prompt: str, *, label: str, hint: str, section: str, n:
     except (ValueError, IndexError, KeyError, AttributeError, TypeError):
         # `{0}`, `{label.x}`, `{label[0]}`, unbalanced braces: return the raw author prompt.
         return prompt
+
+
+def reject_key(field_uid: Any) -> str:
+    """Segment key of a question's spoken options for a rejected answer (NAV-10726)."""
+    return f"q:{field_uid}:reject"
 
 
 class Narrator:
@@ -221,6 +227,18 @@ class Narrator:
                 keys.append(f"q:{uid}:options")
         text = " ".join(segments[k] for k in keys if not k.startswith("pause:"))
         return NarrationPlan(text=text, audio_keys=keys, segments=segments)
+
+    def reject_options_text(self, q: AudioQuestion) -> str | None:
+        """What a rejected answer is told it may say: yes/no, or the enabled option labels."""
+        if q.field_type == FieldType.BOOLEAN.value:
+            return self.render("boolean_prompt")
+        if q.field_type not in _SELECT_TYPES:
+            return None
+        labels = [str(o.get("label", o.get("value", ""))) for o in (q.options or []) if not o.get("disabled")]
+        labels = [label for label in labels if label.strip()]
+        if not labels:
+            return None
+        return self.render("reject_options", labels=", ".join(labels))
 
     def plan_review(self, items: list[ReviewItemData], cfg: VoiceFormConfig) -> NarrationPlan:
         """review_intro + one review_item / review_item_skipped per item (sensitive → "[hidden]")."""

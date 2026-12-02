@@ -90,7 +90,7 @@ from .models import (
     Phase,
     ReviewItemData,
 )
-from .narration.engine import Narrator
+from .narration.engine import Narrator, reject_key
 from .narration.lexicon import Lexicon, normalize
 from .option_matcher import match_option, match_review_item
 from .planner import PlanDelta, QuestionPlanner
@@ -158,6 +158,7 @@ class AudioFormSession:
         self._refining: _PendingRefine | None = None
         self._refine_warned: set[str] = set()
         self._synthesized: set[str] = set()  # field_ids whose narration has already been requested
+        self._reject_synthesized: set[str] = set()  # NAV-10726: reject-options keys already sent
         self._started_emitted = False
         self._last_section: str | None = None
         self._handlers: dict[str, Callable[[Any], list[Outbound]]] = {
@@ -299,6 +300,25 @@ class AudioFormSession:
             )
         return out
 
+    def _no_match(self, field_id: str, q: Any) -> list[Outbound]:
+        """NO_MATCH said out loud: ``sys:no_match`` (synthesised at start), then the valid options.
+
+        NAV-10726. The options segment is synthesised on the first rejection of the question only;
+        the Synthesize goes out BEFORE the AnswerRejected, so its audio reaches the client first.
+        """
+        error = self.narrator.render("no_match")
+        keys = ["sys:no_match"]
+        out: list[Outbound] = []
+        options = self.narrator.reject_options_text(q)
+        if options:
+            key = reject_key(q.field_uid)
+            keys.append(key)
+            error = f"{error} {options}"
+            if key not in self._reject_synthesized:
+                self._reject_synthesized.add(key)
+                out.append(Synthesize(keys=[key], texts={key: options}))
+        return out + [AnswerRejected(field_id=field_id, error=error, code="NO_MATCH", audio_keys=keys)]
+
     def _synthesize_request(self, field_ids: list[str], *, include_system: bool) -> Synthesize:
         """One Synthesize for the narration segments of ``field_ids`` (+ sys:* phrases on first plan)."""
         texts: dict[str, str] = dict(self.narrator.system_phrases()) if include_system else {}
@@ -438,9 +458,7 @@ class AudioFormSession:
         if outcome is not None:
             multi = field.field_type == FieldType.MULTI_SELECT
             if outcome.status == "no_match":
-                return out + [
-                    AnswerRejected(field_id=ev.field_id, error=self.narrator.render("no_match"), code="NO_MATCH")
-                ]
+                return out + self._no_match(ev.field_id, q)
             value: Any = [m.value for m in outcome.matches] if multi else outcome.match.value  # type: ignore[union-attr]
             if outcome.status == "confirm" or confirm_pref == "always":
                 alternatives = outcome.alternatives or (outcome.matches if multi else [])
@@ -1042,7 +1060,7 @@ class AudioFormSession:
         segments["review:close"] = closing
         text_parts.append(closing)
         out.append(Synthesize(keys=list(segments), texts=segments))
-        out.append(ReviewPrompt(text=" ".join(text_parts)))
+        out.append(ReviewPrompt(text=" ".join(text_parts), audio_keys=list(segments)))
         return out + [self._save()]
 
     def _review_item(self, position: int, field_id: str) -> ReviewItemData:

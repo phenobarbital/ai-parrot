@@ -7,6 +7,7 @@ templates:
   option_item: "{{ ordinal }}, {{ label }}."
   options_count_only: "There are {{ count }} options on screen."
   boolean_prompt: "Please answer yes or no."
+  reject_options: "The options are: {{ labels }}."
   required_mark: "This question is required."
   confirm_readback: "I heard: {{ answer }}. Is that correct?"
   confirm_option: "Did you mean {{ label }}?"

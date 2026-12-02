@@ -770,6 +770,14 @@ The session does not advance — the same question is still active.
 
 FEAT-653: for a spoken value that cannot be valid, `code` is `INVALID_EMAIL` or `INVALID_VALUE` and the optional `value` carries the best-effort candidate (v2 only, omitted for sensitive fields) so the client can prefill an editable input. See §7.6.
 
+NAV-10726: a `NO_MATCH` rejection is spoken. `audio_keys` lists the segments to play, in order: `sys:no_match` (synthesised at `start_session`) and, for a yes/no or choice question, `q:<field_uid>:reject` — "Please answer yes or no." or "The options are: <enabled labels>.". The server sends that segment as an `audio_segment` BEFORE the `answer_rejected` frame, on the first rejection of the question only. `error` carries the same words as text. A client plays the keys, then opens the mic again (hands-free), the same way it does after a question.
+
+```json
+{"type": "answer_rejected", "field_id": "field_10854", "code": "NO_MATCH",
+ "error": "Sorry, I could not match that answer. Please try again. Please answer yes or no.",
+ "audio_keys": ["sys:no_match", "q:303d9ed1-afa1-5c84-950a-2c01ca07b9a7:reject"]}
+```
+
 ---
 
 #### `form_complete`
@@ -970,8 +978,11 @@ One review line, sent when a single item is re-announced or changed (same `Revie
 The closing question of the review ("Say yes to send, or change and a number").
 
 ```json
-{"type": "review_prompt", "text": "Everything correct? Say send, or change followed by a number."}
+{"type": "review_prompt", "text": "Everything correct? Say send, or change followed by a number.",
+ "audio_keys": ["review:intro", "review:1", "review:2", "review:close"]}
 ```
+
+NAV-10726: `audio_keys` is the review in reading order (`review:intro`, one `review:<position>` per item, `review:flag:<position>` for a flagged answer, then `review:close`). All of them arrive as `audio_segment` frames before `review_prompt`. A client reads them aloud, then listens for the reply.
 
 #### `plausibility_result`
 

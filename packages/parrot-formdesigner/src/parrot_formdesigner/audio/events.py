@@ -374,6 +374,7 @@ class AnswerRejected(_Wire):
     error: str
     code: str | None = None
     value: Any = None  # FEAT-653: best-effort candidate of a rejected spoken value (v2 only; never for sensitive)
+    audio_keys: list[str] | None = None  # NAV-10726: segments to play (already sent as audio_segment)
 
 
 class CommandAck(_Wire):
@@ -421,6 +422,7 @@ class ReviewItem(_Wire):
 class ReviewPrompt(_Wire):
     type: Literal["review_prompt"] = "review_prompt"
     text: str | None = None
+    audio_keys: list[str] | None = None  # NAV-10726: review segments in reading order, ending with review:close
 
 
 class PlausibilityResult(_Wire):
