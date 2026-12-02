@@ -1,4 +1,5 @@
 """FEAT-940 terminal ownership checks across independently configured managers."""
+
 from __future__ import annotations
 
 import asyncio

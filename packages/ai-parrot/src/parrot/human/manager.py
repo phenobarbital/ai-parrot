@@ -375,11 +375,7 @@ class HumanInteractionManager:
             return None
 
         timeout_task = self._timeout_tasks.pop(interaction_id, None)
-        if (
-            timeout_task is not None
-            and not timeout_task.done()
-            and timeout_task is not asyncio.current_task()
-        ):
+        if timeout_task is not None and not timeout_task.done() and timeout_task is not asyncio.current_task():
             timeout_task.cancel()
 
         future = self._pending_futures.pop(interaction_id, None)
@@ -479,10 +475,7 @@ class HumanInteractionManager:
 
         stored = await self.get_result(interaction.interaction_id)
         if stored is None:
-            raise RuntimeError(
-                "Terminal claim lost but no stored result exists for "
-                f"{interaction.interaction_id}"
-            )
+            raise RuntimeError("Terminal claim lost but no stored result exists for " f"{interaction.interaction_id}")
         return stored
 
     async def request_human_input(
@@ -986,9 +979,7 @@ class HumanInteractionManager:
             policy_id=interaction.policy_id if interaction is not None else None,
             tier_level=interaction.current_tier_level if interaction is not None else 0,
             tier_name=(
-                self._tier_name(interaction, interaction.current_tier_level)
-                if interaction is not None
-                else None
+                self._tier_name(interaction, interaction.current_tier_level) if interaction is not None else None
             ),
             originator=interaction.originator if interaction is not None else None,
             source_agent=interaction.source_agent if interaction is not None else None,

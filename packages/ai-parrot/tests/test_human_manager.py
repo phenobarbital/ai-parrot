@@ -441,9 +441,7 @@ class TestTerminalClaims:
         assert await manager._persist_result(first) is True
         assert await manager._persist_result(second) is False
         assert InteractionResult.model_validate_json(stored["hitl:result:claim"]) == first
-        mock_redis.set.assert_awaited_with(
-            "hitl:result:claim", second.model_dump_json(), nx=True, ex=86400
-        )
+        mock_redis.set.assert_awaited_with("hitl:result:claim", second.model_dump_json(), nx=True, ex=86400)
 
     @pytest.mark.asyncio
     async def test_late_response_has_no_terminal_effects(self, manager):
