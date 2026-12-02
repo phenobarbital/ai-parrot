@@ -1,10 +1,12 @@
 """FEAT-937 native Gemini 4 regression tests."""
 
 import asyncio
+import inspect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from google.genai import Client
 from google.genai import environments as genai_environments
 from google.genai import errors as genai_errors
 from google.genai.interactions import (
@@ -18,7 +20,7 @@ from google.genai.interactions import (
 from pydantic import BaseModel
 
 from parrot.clients.google.gemini4 import GeminiClient
-from parrot.clients.google.gemini4_io import EnvironmentConfig, ManagedAgentConfig, MediaInput
+from parrot.clients.google.gemini4_io import EnvironmentConfig, EnvironmentSource, ManagedAgentConfig, MediaInput
 from parrot.clients.google.models import Gemini4Model, ManagedAgent
 from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.exceptions import InvokeError
@@ -984,7 +986,7 @@ async def test_gemini_client_environment_file_helpers_and_validation(tmp_path) -
 
     created = await client.create_environment(EnvironmentConfig(mode="on_demand"))
     assert created == {"id": "environment-1"}
-    sdk.aio.environments.create.assert_awaited_once_with(type="remote", mode="on_demand", sources=[])
+    sdk.aio.environments.create.assert_awaited_once_with(mode="on_demand")
 
     uploaded = await client.upload_environment_file(
         "environment-1",
@@ -1027,3 +1029,28 @@ async def test_gemini_client_environment_file_helpers_and_validation(tmp_path) -
         with pytest.raises(ValueError):
             await operation
     client.get_client.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_create_environment_matches_sdk_signature() -> None:
+    """Send only keywords the installed SDK ``environments.create`` accepts."""
+    resource = type(Client(api_key="test-key").aio.environments)
+    signature = inspect.signature(resource.__mro__[1].create_environment)
+    client = _client_with_interactions(AsyncMock())
+    sdk = client.get_client.return_value
+    sdk.aio.environments.create = AsyncMock(return_value=genai_environments.Environment(id="environment-2"))
+
+    await client.create_environment(
+        EnvironmentConfig(
+            mode="self_hosted",
+            sources=[EnvironmentSource(target="/workspace/a.txt", content="a")],
+            system_instruction="Be tidy",
+        )
+    )
+    signature.bind(None, **sdk.aio.environments.create.await_args.kwargs)
+
+    await client.create_environment(EnvironmentConfig(environment_id="environment-1"))
+    assert sdk.aio.environments.create.await_args.kwargs == {"from_environment": "environment-1"}
+
+    with pytest.raises(ValueError, match="env is not supported"):
+        await client.create_environment(EnvironmentConfig(env={"KEY": "value"}))

@@ -1578,10 +1578,21 @@ class GeminiClient(GoogleGenAIClient):
 
     async def create_environment(self, config: EnvironmentConfig) -> Dict[str, Any]:
         """Provision a remote sandbox environment via ``client.aio.environments.create``."""
-        if config.environment_id is not None:
-            self._validate_environment_id(config.environment_id)
+        # The create request is not the Interactions ``Environment`` shape: it takes no ``type``/``env``.
+        payload = config.to_wire_dict()
+        payload.pop("type", None)
+        if config.env:
+            raise ValueError("env is not supported by environments.create")
+        payload.pop("env", None)
+        if not payload.get("sources"):
+            payload.pop("sources", None)
+        environment_id = payload.pop("environment_id", None)
+        if environment_id is not None:
+            if config.sources:
+                raise ValueError("sources cannot be combined with environment_id when forking an environment")
+            payload["from_environment"] = self._validate_environment_id(environment_id)
         client = await self.get_client()
-        environment = await client.aio.environments.create(**config.to_wire_dict())
+        environment = await client.aio.environments.create(**payload)
         plain_environment = self._plain_response_value(environment)
         return plain_environment if isinstance(plain_environment, dict) else {"value": plain_environment}
 
