@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-937 — Gemini 4 Native Client (GeminiClient)
 **Spec**: `sdd/specs/gemini4-carbon-compat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5870
@@ -290,4 +290,15 @@ The feature-wide cached contract is separate from this task's own validation com
 
 ## Completion Note
 
-Written by the task finalizer after implementation and validation.
+
+- Task: TASK-5871
+- Feature: gemini4-carbon-compat
+- Implementation SHA: bd3b265f7755181495510a25223830c605eaecd9
+- Closed at (UTC): 2026-12-02T17:52:30+00:00
+- Fix commits: bd3b265f7755181495510a25223830c605eaecd9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 733.3s · Tokens: n/a · Feedback: coder-feedback:28871511de62f062c3ba5020, coder-feedback:030bd4534d8634e8c1d398e8 (fixed in bd3b265f7755, 15 tests passed). Repo lesson: client redaction is opt-in per enable_redaction (self._maybe_scrub). |
