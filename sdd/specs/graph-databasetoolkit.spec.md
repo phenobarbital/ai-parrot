@@ -48,7 +48,7 @@ La autoridad será el catálogo SQLite existente de SchemaPlaneService/SchemaSto
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:d976abbb951ec5e3c209762cea720b41ae9e8dbb9f75ab1cae17f6145e6e5c79 evaluation_digest=sha256:d08192fa421d4e19756c48754aed0e56b6b43323d72ae4e069f335747b53b069 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:426d2f60d75a0d1d5d6f5814080eb57362c8638e6b51be3d4b4cf7ae7efdb20e evaluation_digest=sha256:3c3602741ddabef578c50408764f15e070d334283c2dff355006aee8fe291e3a rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -514,9 +514,9 @@ tests:
 - packages/ai-parrot/tests/knowledge/wiki/schema/test_service.py
 markers: none
 
-Los doce paths graph/sql_analysis son archivos nuevos declarados en §6; no se ejecutan durante la autoría del spec. Los cinco restantes son regresiones existentes verificadas. El task que crea cada módulo crea también sus tests; el contrato completo se exige antes de integración final. No hay operandos de LLM real ni descubrimiento de suites por directorio. Usar venv compartido y PYTHONPATH con core/tools/semantic en worktree; logs en artifacts/logs.
-
 ### Test Data / Fixtures
+
+Los doce paths graph/sql_analysis son archivos nuevos declarados en §6; no se ejecutan durante la autoría del spec. Los cinco restantes son regresiones existentes verificadas. El task que crea cada módulo crea también sus tests; el contrato completo se exige antes de integración final. No hay operandos de LLM real ni descubrimiento de suites por directorio. Usar venv compartido y PYTHONPATH con core/tools/semantic en worktree; logs en artifacts/logs.
 
 - SQLite temporal real; sin servicios externos para tests de catálogo/seguridad.
 - PG de fixture reproducible para comprobar SQL real, locks y parámetros; sin acceso a Navigator productivo. Reutilizar el servicio del job `test-ontology-pg` de `.github/workflows/ci.yml:353`, con fixture bajo el archivo de integración declarado y variable `GRAPH_DATABASE_TEST_PG_DSN`; no crear una dependencia nueva para ello.
@@ -754,7 +754,7 @@ Los skeletons de M3/M5/M7 deben llevar docstring y comentario `# shortcut:` con 
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:d976abbb951ec5e3c209762cea720b41ae9e8dbb9f75ab1cae17f6145e6e5c79 evaluation_digest=sha256:d08192fa421d4e19756c48754aed0e56b6b43323d72ae4e069f335747b53b069 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:426d2f60d75a0d1d5d6f5814080eb57362c8638e6b51be3d4b4cf7ae7efdb20e evaluation_digest=sha256:3c3602741ddabef578c50408764f15e070d334283c2dff355006aee8fe291e3a rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -809,10 +809,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/graph-databasetoolkit.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:d08192fa421d4e19756c48754aed0e56b6b43323d72ae4e069f335747b53b069",
+  "evaluation_digest": "sha256:3c3602741ddabef578c50408764f15e070d334283c2dff355006aee8fe291e3a",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:d976abbb951ec5e3c209762cea720b41ae9e8dbb9f75ab1cae17f6145e6e5c79",
+  "input_digest": "sha256:426d2f60d75a0d1d5d6f5814080eb57362c8638e6b51be3d4b4cf7ae7efdb20e",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
