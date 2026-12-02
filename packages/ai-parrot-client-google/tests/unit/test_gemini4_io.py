@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from google.genai.interactions import ArgumentsDelta, FunctionCallStep, StepDelta, StepStart
 
 from parrot.clients.google.gemini4_io import (
     EnvironmentConfig,
@@ -335,6 +336,22 @@ def test_parse_sse_event_continuation_vs_terminal() -> None:
     assert unknown.event_type == "unrecognized.event"
     assert unknown.usage is None
     assert not unknown.is_terminal
+
+
+def test_parse_sse_event_streamed_function_arguments() -> None:
+    """Keep SDK-typed function-call starts and their argument fragments correlated by step index."""
+    start = parse_sse_event(
+        StepStart(index=1, step=FunctionCallStep(id="call-3", name="lookup", arguments={}), event_id="event-2")
+    )
+    fragments = [
+        parse_sse_event(StepDelta(index=1, delta=ArgumentsDelta(arguments=fragment))) for fragment in ('{"id":', " 3}")
+    ]
+
+    assert start.function_calls == [{"call_id": "call-3", "name": "lookup", "arguments": {}, "index": 1}]
+    assert [event.function_calls for event in fragments] == [
+        [{"index": 1, "arguments_delta": '{"id":'}],
+        [{"index": 1, "arguments_delta": " 3}"}],
+    ]
 
 
 def test_interaction_to_handle_snapshot() -> None:

@@ -16,7 +16,6 @@ from parrot.tools.manager import ToolDefinition
 
 from .models import Gemini4Model, ManagedAgent
 
-
 GEMINI4_THINKING_LEVELS: Dict[str, Tuple[str, ...]] = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
@@ -521,7 +520,13 @@ def interaction_to_handle(interaction: Any) -> InteractionHandle:
 
 
 def parse_sse_event(event: Any) -> ParsedSSEEvent:
-    """Normalize a v3.6.1 ``InteractionSSEEvent`` into a ``ParsedSSEEvent``."""
+    """Normalize a v3.6.1 ``InteractionSSEEvent`` into a ``ParsedSSEEvent``.
+
+    Streamed function calls arrive in pieces. A ``step.start`` entry in ``function_calls`` carries
+    ``call_id``, ``name``, the initial ``arguments`` and the step ``index``. Each following
+    ``arguments_delta`` yields ``{"index": ..., "arguments_delta": <JSON fragment>}``; the consumer
+    concatenates the fragments of one ``index`` and decodes them as that call's arguments.
+    """
     event_type = str(_value(event, "event_type", "type", "event", default=""))
     interaction = _value(event, "interaction")
     step = _value(event, "step")
@@ -537,8 +542,14 @@ def parse_sse_event(event: Any) -> ParsedSSEEvent:
             thought = _value(_value(delta, "content"), "text")
         text_delta = text if isinstance(text, str) else None
         thought_delta = thought if isinstance(thought, str) else None
+    index = _value(event, "index")
     if _value(step, "type", "step_type") == "function_call":
-        function_calls.append(_function_call(_value(step, "function_call", default=step)))
+        call = _function_call(_value(step, "function_call", default=step))
+        if index is not None:
+            call["index"] = index
+        function_calls.append(call)
+    if event_type == "step.delta" and _value(delta, "type") == "arguments_delta":
+        function_calls.append({"index": index, "arguments_delta": _value(delta, "arguments", default="") or ""})
     usage_obj = _value(interaction, "usage") or _value(event, "usage")
     error = _value(event, "error")
     error_message = _value(error, "message") if error is not None else _value(event, "error_message", "message")
