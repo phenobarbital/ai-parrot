@@ -127,7 +127,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "critical",
       "effort": "S",
       "depends_on": [
@@ -137,7 +137,8 @@
       "parallelism_notes": "After TASK-5897: uses _split_command_words; same files.",
       "assigned_to": "agent:sdd-fix:d668a899",
       "file": "sdd/tasks/active/TASK-5898-sanitizer-assignment-allowlist.md",
-      "discovered_from": "issue:cb66794dbfa5"
+      "discovered_from": "issue:cb66794dbfa5",
+      "started_at": "2026-12-02T19:23:17+00:00"
     },
     {
       "id": "TASK-5899",
