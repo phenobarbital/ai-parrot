@@ -17,7 +17,7 @@ defaults to it, logging a visible warning naming the auto-selected spec.
 Set ``PARROT_NO_AUTO_LLM`` to disable this auto-detection.
 
 When no coding-agent CLI is detected, the module defaults to
-``google:<GoogleModel.GEMINI_3_5_FLASH>`` (resolved from the enum so the
+``google:<GoogleModel.GEMINI_3_8_FLASH>`` (resolved from the enum so the
 value tracks model renames). Set ``PARROT_NO_AUTO_LLM=1`` to skip both
 auto-detection and this default and run degraded.
 
@@ -45,7 +45,7 @@ ENV_LLM_LIGHT = "PARROT_BOOKSTORE_LLM_LIGHT"
 def _default_llm_spec() -> str:
     from parrot.clients.google.models import GoogleModel
 
-    return f"google:{GoogleModel.GEMINI_3_5_FLASH.value}"
+    return f"google:{GoogleModel.GEMINI_3_8_FLASH.value}"
 
 
 logger = logging.getLogger(__name__)

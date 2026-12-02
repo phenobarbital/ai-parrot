@@ -949,7 +949,7 @@ class GoogleAnalysis:
         detections: List[DetectionBox],
         shelf_regions: List[ShelfRegion],
         reference_images: Optional[Dict[str, Union[Path, bytes, Image.Image]]] = None,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_4_ARGON,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_4_NEON,
         temperature: float = 0.0,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -966,7 +966,7 @@ class GoogleAnalysis:
             detections: A list of `DetectionBox` objects from the initial detection step.
             shelf_regions: A list of `ShelfRegion` objects defining shelf boundaries.
             reference_images: Optional list of images showing ideal products.
-            model: The Gemini model to use, defaulting to Gemini 2.5 Pro for its advanced vision capabilities.
+            model: The Gemini model to use, defaulting to Gemini 4 Neon for its advanced vision capabilities.
             temperature: The sampling temperature for the model's response.
 
         Returns:

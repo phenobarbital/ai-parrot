@@ -18,10 +18,12 @@ class GoogleVoiceModel(str, Enum):
     See: https://ai.google.dev/gemini-api/docs/live
     """
 
-    # Live / native-audio models (FEAT-798: 2.5 previews shut down 2026-11-17)
+    # Live / native-audio models (FEAT-798; gemini-3.1-flash-tts-preview shuts down 2026-12-18)
     GEMINI_3_8_LIVE = "gemini-3.8-live"
+    GEMINI_3_8_LIVE_EXTENDED_THINKING = "gemini-3.8-live-extended-thinking"
     GEMINI_3_8_FLASH_TTS = "gemini-3.8-flash-tts"
-    GEMINI_3_FLASH_TTS = "gemini-3.1-flash-tts-preview"
+    GEMINI_3_8_FLASH_LITE_TTS = "gemini-3.8-flash-lite-tts"
+    GEMINI_3_FLASH_TTS = "gemini-3.8-flash-tts"
     # Aliases
     DEFAULT = "gemini-3.8-live"
 
@@ -462,7 +464,7 @@ class VideoReelRequest(BaseModel):
         ),
     )
     image_model: str = Field(
-        "gemini-3.1-flash-image-preview",
+        "gemini-nano-banana-2.1",
         description="Model used for both background and foreground image generation.",
     )
     video_model: Optional[str] = Field(

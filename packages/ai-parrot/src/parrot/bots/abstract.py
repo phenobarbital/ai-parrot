@@ -1114,7 +1114,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         Expected format:
             {
                 "name": "google",           # or "llm", "provider"
-                "model": "gemini-4-argon",
+                "model": "gemini-4-hydrogen",
                 "temperature": 0.1,
                 "top_k": 41,
                 "top_p": 0.9,

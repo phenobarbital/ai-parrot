@@ -128,7 +128,7 @@ class LiveBudget(_E2EBaseModel):
         timeout_s: Maximum wall-clock seconds for the whole live session.
     """
 
-    model: str = "google:gemini-2.5-flash-lite"
+    model: str = "google:gemini-3.5-flash-lite"
     max_calls: int = Field(default=4, gt=0)
     max_output_tokens: int = Field(default=512, gt=0)
     max_request_bytes: int = Field(default=16384, gt=0)

@@ -262,7 +262,7 @@ class VideoGenerationPrompt(BaseModel):
     number_of_videos: int = Field(default=1, description="The number of videos to generated per request.")
     model: Optional[str] = Field(
         default=None,
-        description="Video model id; None uses the registry default (e.g. 'gemini-omni-1.1-flash').",
+        description="Video model id; None uses the registry default (e.g. 'gemini-omni-1.2-flash').",
     )
     aspect_ratio: str = Field(default="16:9", description="The desired aspect ratio (e.g., '16:9', '9:16').")
     duration: Optional[int] = Field(None, description="Optional duration in seconds for the video.")
