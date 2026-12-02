@@ -88,7 +88,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -96,8 +96,9 @@
       "parallelism_notes": "No dependencies: touches only parrot/human/actions/notify.py and creates tests/human/actions/test_notify_config.py.",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5922-hitl-notify-config.md"
+      "completed_at": "2026-12-02T22:51:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5922-hitl-notify-config.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5923",
