@@ -36,11 +36,12 @@ import contextlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from aiohttp import web
 from navconfig.logging import logging
 from navigator_auth.decorators import is_authenticated, user_session
+from pydantic import BaseModel
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 
 from .agent import AgentTalk
@@ -80,6 +81,116 @@ _STT_BACKEND_ALIASES: Dict[str, str] = {
 
 # A BCP-47-style language tag ("es", "es-ES", "zh-Hant-TW").
 _LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8}){0,3}$")
+
+#: Gemini models accepted as ``stt_model`` (FEAT-941).
+GEMINI_STT_MODELS: frozenset = frozenset({"gemini-3.6-flash", "gemini-3.8-flash"})
+#: Used for ``stt_backend=gemini`` without ``stt_model``: ~2.5x lower time-to-first-token than 3.8.
+DEFAULT_GEMINI_STT_MODEL: str = "gemini-3.6-flash"
+
+
+class VoiceOptionError(ValueError):
+    """A client-supplied voice option is invalid (HTTP 400 / WS error ``BAD_REQUEST``).
+
+    Attributes:
+        field: The offending option (``stt_backend``, ``stt_model``, ``language``, ``tts_backend``, ``voice``…).
+        valid: Sorted accepted values when the option is an enumeration, else an empty tuple.
+    """
+
+    def __init__(self, field: str, message: str, valid: Sequence[str] = ()) -> None:
+        """Store the field, message and accepted values."""
+        super().__init__(message)
+        self.field = field
+        self.valid = tuple(valid)
+
+
+class VoiceBackendUnavailable(RuntimeError):
+    """The selected backend is not installed or not configured (HTTP 503 / WS ``STT_UNAVAILABLE``)."""
+
+
+class STTOptions(BaseModel):
+    """Validated speech-to-text options shared by the HTTP and WebSocket transcribers."""
+
+    backend: Optional[str] = None
+    model: Optional[str] = None
+    language: Optional[str] = None
+
+
+def resolve_stt_options(stt_backend: Optional[str], stt_model: Optional[str], language: Optional[str]) -> STTOptions:
+    """Validate STT options at the trust boundary (see spec §3 Module 1 for the full contract).
+
+    Raises:
+        VoiceOptionError: unknown backend (``valid`` = backend values + aliases), unknown model (``valid`` =
+            models), ``stt_model`` with a non-gemini or absent backend, invalid language, non-string value.
+        ImportError: the voice stack is not installed.
+    """
+    from parrot.voice.transcriber.models import TranscriberBackend
+
+    valid_backends = sorted({member.value for member in TranscriberBackend} | set(_STT_BACKEND_ALIASES))
+    if stt_backend is None or (isinstance(stt_backend, str) and not stt_backend.strip()):
+        backend: Optional[str] = None
+    elif not isinstance(stt_backend, str):
+        raise VoiceOptionError("stt_backend", "Invalid 'stt_backend': expected a string.", valid_backends)
+    else:
+        raw = stt_backend.strip()
+        name = _STT_BACKEND_ALIASES.get(raw.lower(), raw.lower())
+        try:
+            backend = TranscriberBackend(name).value
+        except ValueError:
+            raise VoiceOptionError(
+                "stt_backend",
+                f"Unknown stt_backend '{raw[:64]}'.",
+                valid_backends,
+            ) from None
+
+    valid_models = sorted(GEMINI_STT_MODELS)
+    if stt_model is None or (isinstance(stt_model, str) and not stt_model.strip()):
+        model = DEFAULT_GEMINI_STT_MODEL if backend == TranscriberBackend.GEMINI.value else None
+    elif not isinstance(stt_model, str):
+        raise VoiceOptionError("stt_model", "Invalid 'stt_model': expected a string.", valid_models)
+    else:
+        model = stt_model.strip().lower()
+        if backend != TranscriberBackend.GEMINI.value:
+            raise VoiceOptionError("stt_model", "stt_model requires stt_backend=gemini.", valid_models)
+        if model not in GEMINI_STT_MODELS:
+            raise VoiceOptionError("stt_model", f"Unknown stt_model '{model[:64]}'.", valid_models)
+
+    if language is None or (isinstance(language, str) and not language.strip()):
+        lang: Optional[str] = None
+    elif not isinstance(language, str) or not _LANGUAGE_TAG_RE.match(language.strip()):
+        raise VoiceOptionError(
+            "language",
+            "Invalid 'language': expected a language tag such as 'es' or 'en-US'.",
+        )
+    else:
+        lang = language.strip()
+
+    return STTOptions(backend=backend, model=model, language=lang)
+
+
+def build_transcriber_config(options: STTOptions) -> "VoiceTranscriberConfig":
+    """Build the ``VoiceTranscriberConfig`` (backend, model, OpenAI key for ``openai_whisper``).
+
+    Raises:
+        VoiceBackendUnavailable: ``openai_whisper`` without ``OPENAI_API_KEY``.
+        ImportError: the voice stack is not installed.
+    """
+    from parrot.voice.transcriber.models import TranscriberBackend, VoiceTranscriberConfig
+
+    kwargs: Dict[str, Any] = {}
+    if options.backend is not None:
+        backend = TranscriberBackend(options.backend)
+        kwargs["backend"] = backend
+        if backend == TranscriberBackend.OPENAI_WHISPER:
+            from parrot.conf import OPENAI_API_KEY
+
+            if not OPENAI_API_KEY:
+                raise VoiceBackendUnavailable(
+                    "The openai_whisper backend is not configured on this server (OPENAI_API_KEY)."
+                )
+            kwargs["openai_api_key"] = OPENAI_API_KEY
+    if options.model is not None:
+        kwargs["model"] = options.model
+    return VoiceTranscriberConfig(**kwargs)
 
 
 def _json_error(exc_class: type, message: str, **extra: Any) -> web.HTTPException:
@@ -123,6 +234,8 @@ class AgentVoiceTalk(AgentTalk):
         # STT backend and language hint, optionally set per request body.
         self._stt_backend: Optional[str] = None
         self._stt_language: Optional[str] = None
+        # Gemini STT model, optionally set per request body (FEAT-941); validated at transcription time.
+        self._stt_model: Optional[str] = None
         # ── Avatar mode flag (FEAT-242 Phase A — TASK-007) ─────────────────
         # Set to True when the request body carries ``"avatar": true``.
         # When True the turn triggers avatar speech via the active LITE/FULL
@@ -183,7 +296,7 @@ class AgentVoiceTalk(AgentTalk):
         """Read optional per-request voice backend selectors from the body.
 
         Args:
-            data: The parsed form fields. ``stt_backend``, ``tts_backend`` and
+            data: The parsed form fields. ``stt_backend``, ``stt_model``, ``tts_backend`` and
                 ``audio_format`` are consumed (popped) when present.
                 ``language`` is read but left in place, since the agent may use
                 it too; it is validated when the audio is transcribed.
@@ -191,6 +304,10 @@ class AgentVoiceTalk(AgentTalk):
         stt = data.pop("stt_backend", None)
         if isinstance(stt, str) and stt.strip():
             self._stt_backend = stt.strip()
+        model = data.pop("stt_model", None)
+        if model is not None and (not isinstance(model, str) or model.strip()):
+            # A non-string value is kept (stringified) so validation rejects it instead of silently defaulting.
+            self._stt_model = model.strip() if isinstance(model, str) else str(model)
         language = data.get("language")
         if isinstance(language, str) and language.strip():
             self._stt_language = language.strip()
@@ -265,10 +382,6 @@ class AgentVoiceTalk(AgentTalk):
         try:
             try:
                 from parrot.voice.transcriber.transcriber import VoiceTranscriber
-                from parrot.voice.transcriber.models import (
-                    TranscriberBackend,
-                    VoiceTranscriberConfig,
-                )
             except ImportError as exc:
                 self.logger.warning("Voice transcriber stack unavailable: %s", exc)
                 raise _json_error(
@@ -276,20 +389,20 @@ class AgentVoiceTalk(AgentTalk):
                     "Voice transcription is unavailable; install ai-parrot-integrations[voice].",
                 ) from exc
 
-            language = self._stt_language
-            if language is not None and not _LANGUAGE_TAG_RE.match(language):
-                raise _json_error(
-                    web.HTTPBadRequest,
-                    "Invalid 'language': expected a language tag such as 'es' or 'en-US'.",
-                )
-
-            config_kwargs: Dict[str, Any] = {}
-            backend = self._resolve_stt_backend(TranscriberBackend)
-            if backend is not None:
-                config_kwargs["backend"] = backend
-                if backend == TranscriberBackend.OPENAI_WHISPER:
-                    config_kwargs["openai_api_key"] = self._openai_api_key()
-            transcriber = VoiceTranscriber(VoiceTranscriberConfig(**config_kwargs))
+            try:
+                options = resolve_stt_options(self._stt_backend, self._stt_model, self._stt_language)
+                config = build_transcriber_config(options)
+            except VoiceOptionError as exc:
+                extra: Dict[str, Any] = {"field": exc.field}
+                if exc.field == "stt_backend":
+                    extra["valid_backends"] = list(exc.valid)
+                elif exc.field == "stt_model":
+                    extra["valid_models"] = list(exc.valid)
+                raise _json_error(web.HTTPBadRequest, str(exc), **extra) from None
+            except VoiceBackendUnavailable as exc:
+                raise _json_error(web.HTTPServiceUnavailable, str(exc)) from None
+            language = options.language
+            transcriber = VoiceTranscriber(config)
 
             self._ensure_audio_suffix(file_info)
             audio_path: Path = file_info["file_path"]
@@ -571,6 +684,9 @@ class AgentTranscribeOnly(AgentVoiceTalk):
             ``google``; uses the server's Google credentials). Case-insensitive.
             An unknown value is rejected with HTTP 400; it never falls back to
             the default silently.
+        ``stt_model`` (optional, ``gemini`` only): ``gemini-3.6-flash`` (the default for
+            ``gemini``) or ``gemini-3.8-flash``. Any other value, or a model with another
+            backend, is rejected with HTTP 400 and ``valid_models``.
         ``language`` (optional): language hint as an ISO 639-1 code (``es``)
             or a BCP-47 tag (``es-ES``). Whisper backends use the primary
             subtag; Gemini gets the full tag. Omit it to auto-detect.
