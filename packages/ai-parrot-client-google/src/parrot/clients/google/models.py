@@ -71,7 +71,12 @@ class GoogleModel(Enum):
     VEO_3_1_LITE = "gemini-omni-1.2-flash"
     LYRIA_3_5 = "lyria-3.5"
     LYRIA = "lyria-3.5"
+    LYRIA_3_PRO = "lyria-3-pro-preview"
+    LYRIA_3_PRO_PREVIEW = "lyria-3-pro-preview"
+    LYRIA_3_CLIP = "lyria-3-clip-preview"
     LYRIA_CLIP = "lyria-3-clip-preview"
+    LYRIA_REALTIME = "lyria-realtime-exp"
+    LYRIA_002 = "lyria-002"
     GEMINI_EMBEDDING_2 = "gemini-embedding-2"
     # Legacy Imagen IDs (shut down on Gemini Developer API; Vertex AI only)
     IMAGEN_3 = "imagen-3.0-generate-002"
