@@ -192,7 +192,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "critical",
       "effort": "M",
       "depends_on": [
@@ -201,8 +201,10 @@
       "parallel": true,
       "parallelism_notes": "After TASK-5900: same file (command_sanitizer.py) and test file.",
       "assigned_to": "agent:sdd-fix:d668a899",
-      "file": "sdd/tasks/active/TASK-5901-sanitizer-sed-awk-programs.md",
-      "discovered_from": "issue:41eebc05bb80"
+      "file": "sdd/tasks/completed/TASK-5901-sanitizer-sed-awk-programs.md",
+      "discovered_from": "issue:41eebc05bb80",
+      "completed_at": "2026-12-02T19:48:38+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5902",

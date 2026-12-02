@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.5, Module 8)
 **Discovered-from**: `issue:41eebc05bb80`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5900
@@ -119,4 +119,36 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:d668a899`)
 
 ## Completion Note
 
-*(filled in at close)*
+**Completed**: 2026-12-02 by `agent:sdd-fix:d668a899` — code commit `601771e90f`.
+
+- `_sed_problem(args)` / `_sed_script_problem(script, brackets)` and `_awk_problem(args)` /
+  `_awk_program_problem(program, brackets)`, wired into `_check_simple_command` under a `sandbox_dir`
+  (so `env awk …` is covered too). `-e` scripts are joined by newlines (as GNU and BSD sed do); an
+  operand before the first `-e` is also read as a script (BSD stops option parsing there).
+- Beyond the blueprint (all fail-closed):
+  - three readings instead of two (no bracket protection, POSIX brackets, brackets in which `\`
+    escapes), for sed and for awk regex literals. A mis-read regex end would otherwise read later
+    regex text as a string and hide real code (`awk '$0 ~ /[/"]/ {print > "x"} /"/'`).
+    GNU sed 4.9 turned out bracket-aware too.
+  - `sed -i`/`-I`/`-l` refused: GNU and BSD disagree on which word is the script.
+  - a script/program word with an unquoted `*?[` or an expansion is refused: `sed t* f` runs
+    `t;e id` when a file of that name exists (checked with GNU sed).
+  - awk: every `@` refused (covers `@include`, `@load` and indirect calls `@f()`); every `|` but
+    `||` refused (`"cmd" | getline` was already denied by the rule); the names `system`, `getline`
+    and `ARGV` refused after joining backslash-newline. mawk ran `system\<newline>("…")`, and
+    `ARGV[1]=sprintf("%cetc%chostname",47,47)` read the outside file. Only `-F`/`-v` and harmless
+    flags are accepted, so `-d`/`-o`/`-p` (write files), `-W` and unknown options are refused.
+  - a `print`/`printf` statement runs to `;`, `{` or `}`, not to a newline, since its arguments
+    continue after `,` (mawk wrote the file for `print "a",<newline>"b" > "o"`).
+- Spec/task discrepancy: the checklist's control `sed '/re/d' f` was already DENIED on `305dfe0c67`
+  (Layer 5 reads a word starting with `/` as an absolute path), so it cannot "stay ALLOWED". The
+  tests use `sed '1,/re/d' f` and `sed '\%re%d' f`; the false positive is `issue:7cde092900f9`.
+  The spec's own control list (§4) has no `/`-leading pattern. MODERATE's raw-string checks
+  (`;`, `&&`, `$VAR`, `|`) refuse some controls, so the full control list runs at PERMISSIVE and a
+  subset at MODERATE.
+- Tests: `TestSandboxSedAwk` (96 cases). Every deny case was ALLOWED on `305dfe0c67`.
+  Validation: core 505 passed, `test_command_sanitizer.py` 87 passed (1001 in the wider set);
+  `ruff`/`black` clean.
+- Filed: `issue:bdef9404cd5a` (critical; no sandbox: RESTRICTIVE with `awk` allowlisted allows
+  `system()`, MODERATE misses `system\<newline>(` and `print | "sh"`), `issue:7cde092900f9`
+  (minor; the Layer 5 false positive above).
