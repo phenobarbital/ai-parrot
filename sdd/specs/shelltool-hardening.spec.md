@@ -11,7 +11,7 @@ base_branch: dev
 **Feature ID**: FEAT-380
 **Date**: 2026-07-27
 **Author**: Jesus Lara (with Claude)
-**Status**: approved (rev 0.2, 2026-12-02)
+**Status**: approved (rev 0.3, 2026-12-02)
 **Target version**: next minor
 **Brainstorm**: `sdd/proposals/shelltool-hardening.brainstorm.md` (Recommended Option: B)
 
@@ -79,6 +79,11 @@ command.
   exit ≠ 0 the agent receives rtk's failure output **plus the tee-file
   pointer** to the complete unfiltered output
   (`~/.local/share/rtk/tee/...`), which the agent can read on demand.
+  *Rev 0.3 (verified against rtk 0.48.0)*: under a `sandbox_dir` policy
+  the tee file is written inside the sandbox (`RTK_TEE_DIR`, §8) so the
+  agent can read it; and when rtk drops all output of a failing command
+  (seen with `rtk pytest` / `rtk ruff` on usage errors), `ShellTool` says
+  so explicitly instead of returning an empty result.
 - **G6 (S6)** — `rtk` is rejected as input: it never enters any default
   allowlist and the core sanitizer **denies** it explicitly as an
   agent/user-written command. Only the tool adds the prefix, after
@@ -111,8 +116,8 @@ command.
   commands, not arbitrary stdout.
 - Switching the SDD flow's own rtk consumers
   (`parrot/sdd/scripts/worktree_environment.py` `rtk_rewrite`,
-  `shell_prefix.py`) from PATH lookup to the shared resolver — open
-  question in §8 (rev 0.2); default: follow-up.
+  `shell_prefix.py`) from PATH lookup to the shared resolver — **owner
+  decision 2026-12-02: they keep resolving `rtk` on PATH** (§8).
 - Native Python reimplementation of per-command filtering was rejected in
   brainstorm (Option A — buys permanent parser maintenance upstream
   already does; builds on a frozen pipeline). A PATH shim directory was
@@ -158,6 +163,19 @@ Key resolved behaviors (see §8 for the decision trail):
   pointer). `ShellTool` does NOT parse or re-read the tee file; the agent
   reads it on demand (`cat` is in `_MODERATE_SAFE_DEFAULTS`). No parsing
   fragility, no double execution.
+- **Rev 0.3 failure-path rules (verified against rtk 0.48.0, §8)**:
+  - *Tee location*: under a `sandbox_dir` policy, wrapped commands run with
+    `RTK_TEE_DIR=<sandbox_dir>/.rtk/tee`, forced over any agent-supplied
+    `CommandObject.env` value; rtk then prints an absolute pointer inside
+    the sandbox. Without `sandbox_dir`, rtk's default location is kept.
+  - *rtk's own failure*: when the wrapped binary cannot be spawned, rtk
+    exits 1 with `rtk: Failed to run <cmd>: …` (an unwrapped run exits
+    127). `ShellTool` maps that case to exit code 127 and sets
+    `rtk_error: true`, so it no longer looks like "tests failed".
+  - *Lost output*: exit ≠ 0 with empty stdout/stderr and no tee pointer
+    (rtk 0.48.0 does this for `pytest` / `ruff` usage errors) →
+    `ShellTool` appends an explicit notice ("rtk discarded all output of
+    this command; exit code N") and sets `rtk_output_lost: true`. No re-run.
 - **Wrappability rules**: only `RunCommand` candidates without shell
   operators (no `|`, `;`, `&&`) are wrappable — a wrapped pipe would break
   the prefix-pure guarantee about which process receives what. `ExecFile`
@@ -236,14 +254,20 @@ class RtkResolution(BaseModel):
 # Maintained map: base command → rtk subcommand prefix.
 # Initial contents (user decision 2026-07-27). Exact rtk subcommand per
 # entry MUST be verified against the pinned release at implementation time.
+# Rev 0.3 — observed with rtk 0.48.0 (re-verify against the pin): rtk has a
+# same-named subcommand for all six bases, so the prefix is just `<rtk> ` and
+# the raw command follows unchanged (still prefix-pure). "" = same-named.
 RTK_COMMAND_MAP: dict[str, str] = {
-    "pytest": "test",     # rtk test pytest ...
-    "npm":    ...,        # npm test/install — verify subcommand routing
-    "git":    ...,        # git status/log/diff — verify
-    "cargo":  ...,        # cargo test/build/clippy — verify
-    "ruff":   "lint",     # verify
-    "uv":     ...,        # uv run support landed in rtk v0.44.0 — verify
+    "pytest": "",         # → <rtk> pytest ...   (dedicated `rtk pytest`; NOT `rtk test`)
+    "ruff":   "",         # → <rtk> ruff ...     (`rtk lint` is ESLint — the 0.1 guess was wrong)
+    "git":    "",         # → <rtk> git ...
+    "cargo":  "",         # → <rtk> cargo ...
+    "uv":     "",         # → <rtk> uv ...       (`rtk uv` = "uv run"; verify other uv subcommands)
+    "npm":    "",         # → <rtk> npm run ...  ONLY: `rtk npm` covers `npm run`; `npm test` and
+                          #   `npm install` have no rtk equivalent → wrap only `npm run …` or drop
 }
+# The value type may grow an optional first-argument restriction (npm → {"run"});
+# unmapped or restricted-out commands run unwrapped.
 ```
 
 ```python
@@ -251,6 +275,8 @@ RTK_COMMAND_MAP: dict[str, str] = {
 {
     "rtk_wrapped": bool,           # always present for RunCommand results
     "rtk_original_cmd": str,       # only when rtk_wrapped is True
+    "rtk_error": bool,             # rev 0.3 — rtk could not spawn the wrapped binary (exit mapped to 127)
+    "rtk_output_lost": bool,       # rev 0.3 — exit ≠ 0, no output, no tee pointer (notice appended)
 }
 ```
 
@@ -328,7 +354,10 @@ def _wrap_with_rtk(self, raw: str) -> tuple[str, bool]: ...  # (possibly-prefixe
   `_make_action_from_cmdobj` only for the `RunCommand` branch
   (`:197-198`), only when the command contains no shell operators
   (`|`, `;`, `&&`). The prefix is the resolver's absolute path (rev 0.2).
-  Sets metadata `rtk_wrapped` / `rtk_original_cmd`.
+  Sets metadata `rtk_wrapped` / `rtk_original_cmd`. Rev 0.3 failure-path
+  rules (§2 Overview): force `RTK_TEE_DIR` under `sandbox_dir`; map rtk's
+  spawn failure to 127 + `rtk_error`; flag lost output with a notice +
+  `rtk_output_lost`.
   Plan mode gets the same treatment for free (validation at `:254`
   precedes `_make_action_from_cmdobj`; note `:258` forces
   `action.type_name = step.type` — metadata must survive that).
@@ -399,6 +428,10 @@ def _wrap_with_rtk(self, raw: str) -> tuple[str, bool]: ...  # (possibly-prefixe
 | `test_plan_mode_wrapped` | 3 | plan step `run_command` with mapped base gets wrapped; validation still on real command |
 | `test_sanitizer_sees_real_command` | 3 | spy on `assert_command_safe`: receives the original, never the prefixed string |
 | `test_result_contract_unchanged` | 3 | `_result_to_dict()` keys identical to today + metadata additions only |
+| `test_tee_dir_forced_under_sandbox` | 3 | `sandbox_dir` policy → wrapped action env carries `RTK_TEE_DIR=<sandbox_dir>/.rtk/tee`; no `sandbox_dir` → not set |
+| `test_agent_cannot_override_tee_dir` | 3 | `CommandObject.env={"RTK_TEE_DIR": "/elsewhere"}` under `sandbox_dir` → the forced value wins |
+| `test_rtk_spawn_failure_maps_to_127` | 3 | wrapped exit 1 + `rtk: Failed to run …` → exit 127, `rtk_error=True`; a genuine exit 1 (tests failed) is untouched |
+| `test_lost_output_flagged` | 3 | wrapped exit ≠ 0, empty output, no tee pointer → notice in stdout + `rtk_output_lost=True`; exit code unchanged; no re-run |
 | `test_rtk_savings_parses_json` | 4 | mocked `rtk gain` output → parsed dict |
 | `test_resolve_rtk_prefers_managed` | 5 | managed `libexec/rtk` in range wins over a PATH rtk |
 | `test_resolve_rtk_recorded_then_path` | 5 | `rtk-path` record used before PATH; PATH lookup skips `$PARROT_HOME/{bin,libexec}` |
@@ -416,6 +449,9 @@ def _wrap_with_rtk(self, raw: str) -> tuple[str, bool]: ...  # (possibly-prefixe
 | `test_wrapped_failure_emits_tee_pointer` | (`skipif` rtk missing) failing wrapped command → exit code preserved, stdout contains the tee-file pointer line, tee file exists and holds full output |
 | `test_wrapped_success_reduced_output` | (`skipif` rtk missing) successful `rtk test pytest` output smaller than raw run |
 | `test_exit_code_passthrough` | (`skipif` rtk missing) wrapped command exit code equals unwrapped exit code (success and failure) |
+| `test_usage_error_not_silent` | (`skipif` rtk missing) `pytest --bogus-flag` and `ruff check --bogus-flag` through `ShellTool` → exit code preserved and the agent gets rtk's error text or the `rtk_output_lost` notice — never an empty result |
+| `test_pinned_rtk_keeps_usage_errors` | (`skipif` rtk missing) pin gate: the pinned rtk itself prints the usage error of `rtk pytest --bogus-flag` / `rtk ruff check --bogus-flag` (0.48.0 prints nothing). §8 says what to do if no release passes |
+| `test_tee_pointer_inside_sandbox` | (`skipif` rtk missing) failing wrapped command under a `sandbox_dir` policy → the pointer is an absolute path inside `<sandbox_dir>/.rtk/tee` and `cat <pointer>` passes the sanitizer |
 | `test_bootstrap_rtk_policy` | extends `packages/ai-parrot/tests/docs/test_install_posix.py` / `test_install_powershell.py`: in-range system rtk → recorded, no download; none → pinned rtk in `libexec`, not on PATH; re-run → no change |
 
 ### Test Data / Fixtures
@@ -468,8 +504,19 @@ def mock_rtk_probe(monkeypatch):
       carries rtk's failure summary plus the tee-file pointer to the full
       unfiltered output (G5, refined). ShellTool does not parse or inline
       the tee file.
+- [ ] Under a `sandbox_dir` policy the tee file lands in
+      `<sandbox_dir>/.rtk/tee` (forced `RTK_TEE_DIR`, not overridable by
+      the agent) and the absolute pointer passes the sanitizer (rev 0.3).
+- [ ] When rtk cannot spawn the wrapped binary, the result has exit code
+      127 and `rtk_error: true` (rev 0.3).
+- [ ] A wrapped failure that leaves no output and no tee pointer carries
+      an explicit notice and `rtk_output_lost: true`; it is never returned
+      empty and never re-run (rev 0.3).
+- [ ] The pinned rtk passes `test_pinned_rtk_keeps_usage_errors`, or the
+      owner has explicitly accepted pinning without it (§8, rev 0.3).
 - [ ] `_result_to_dict()` output shape is unchanged except for the new
-      metadata keys `rtk_wrapped` (+ `rtk_original_cmd` when wrapped) (G8).
+      metadata keys `rtk_wrapped` (+ `rtk_original_cmd` when wrapped, and
+      `rtk_error` / `rtk_output_lost` when they apply — rev 0.3) (G8).
 - [ ] `ShellTool.rtk_savings()` returns the parsed `rtk gain` JSON report.
 - [ ] Plan mode (`_run_plan`) wraps mapped commands identically to
       command mode.
@@ -636,7 +683,7 @@ UV_MIN="0.11.28"; UV_MAX="0.12"                     # :49
 uv_pinned_sha256()                                  # :251 — fail-closed pin
 uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
 
-# SDD consumers of rtk today (PATH lookup; untouched unless §8 says otherwise)
+# SDD consumers of rtk today (PATH lookup; stay untouched — owner decision, §8)
 # packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py:709  rtk_rewrite(); shutil.which("rtk") at :731
 # packages/ai-parrot/src/parrot/sdd/scripts/shell_prefix.py:208-209      rtk_payload() when policy.rtk
 ```
@@ -700,15 +747,21 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
   provisioning +
   warn-don't-fail on newer versions; the command map and gain flags are
   verified against the pin, not against "latest".
-- **Tee-file readability**: G5 relies on the agent reading
-  `~/.local/share/rtk/tee/*.log`. Under a `sandbox_dir`-confined policy,
-  path checks may deny reads outside the sandbox — verify during
-  implementation and document the interaction (worst case: the pointer is
-  still visible and the operator can read the file).
-- **Exit-code passthrough is asserted upstream but not documented
-  precisely** — distinguish "rtk itself failed" from "wrapped command
-  failed" against the pinned release; integration test
-  `test_exit_code_passthrough` covers it.
+- **Tee-file readability** *(resolved in rev 0.3, §8)*: under a
+  `sandbox_dir` policy the absolute tee path is denied, and the `~/…`
+  pointer rtk prints by default only passed because of a sanitizer hole
+  (`issue:cb0be93c74eb`) — hence the forced `RTK_TEE_DIR` inside the
+  sandbox. RESTRICTIVE has no `cat` at all: the pointer stays visible but
+  unreadable to the agent — documented, not worked around.
+- **rtk drops usage errors** *(rev 0.3)*: `rtk pytest` / `rtk ruff` 0.48.0
+  exit with the right code but print nothing and write no tee file on a
+  usage error (`--bogus-flag`); `git` and `uv` keep the message. Covered
+  by the lost-output notice and the pin gate (§8). File the upstream
+  issue in `rtk-ai/rtk` and link it from the migration doc.
+- **Exit-code passthrough** *(verified against 0.48.0 in rev 0.3)*: 0, 1,
+  4 and 128 pass through unchanged; rtk's own spawn failure exits 1 with
+  `rtk: Failed to run …` and is mapped to 127 (§8). Re-verify against the
+  pin; `test_exit_code_passthrough` covers it.
 - **`security_policy=None` instances**: no sanitizer → guard G6 does not
   apply there (pre-existing "everything allowed" mode, documented). The
   tool-side prefix still applies.
@@ -721,8 +774,10 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
   check for other in-flight features touching it before merging Module 1.
 - **(rev 0.2) A managed rtk is invisible to the SDD flow**: `rtk rewrite`
   (`worktree_environment.py:709`) prints commands that call `rtk` by bare
-  name, and the managed binary lives in `libexec`, off PATH. Hosts with an
-  in-range system rtk are unaffected (the resolver records it). See §8.
+  name, and the managed binary lives in `libexec`, off PATH. By owner
+  decision (§8) the SDD flow keeps using the rtk on PATH; on a host whose
+  only rtk is the managed one, the SDD hook runs commands unrewritten (its
+  existing fallback).
 - **(rev 0.2) Platform assets**: verify which platforms the pinned release
   publishes (Linux x86_64/aarch64, macOS, Windows) and pin a SHA-256 for
   each; a platform without an asset gets a bootstrap notice, not a failure.
@@ -794,23 +849,44 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
 - [x] Savings telemetry in v1? — *Resolved 2026-07-27 (spec session)*:
       **Yes — `rtk_wrapped`/`rtk_original_cmd` result metadata plus
       `ShellTool.rtk_savings()` (`rtk gain` JSON) in v1.**
-- [ ] Verify tee-file readability under `sandbox_dir`-confined policies
-      (does a confined MODERATE policy allow `cat
-      ~/.local/share/rtk/tee/...`?) — during implementation, with the
-      pinned binary. — *Owner: implementing agent*
-- [ ] Confirm rtk's exit-code passthrough semantics and how to
-      distinguish rtk's own failures from the wrapped command's — during
-      implementation, against the pinned release. — *Owner: implementing
-      agent*
-- [ ] *(rev 0.2, non-blocking)* Should the SDD flow's rtk consumers
-      (`worktree_environment.rtk_rewrite`, `shell_prefix`) switch from
-      PATH lookup to `resolve_rtk()`? A managed rtk lives in `libexec`
-      (off PATH) and `rtk rewrite` emits bare `rtk …` commands, so the
-      switch would also need a PATH entry for an rtk-only directory in the
-      sandboxed command environment (never `libexec` itself, which holds
-      uv). **Default: out of scope, follow-up** — the SDD hook already
-      falls back to the unrewritten command when rtk is missing. —
-      *Owner: Jesus Lara*
+- [x] Tee-file readability under `sandbox_dir`-confined policies? —
+      *Resolved 2026-12-02 (rev 0.3), verified against rtk 0.48.0*:
+      MODERATE + `sandbox_dir` denies `cat <absolute tee path>`; the
+      `~/.local/share/rtk/tee/…` pointer rtk prints by default passed only
+      through a sanitizer hole (unexpanded `~`, filed as
+      `issue:cb0be93c74eb`); RESTRICTIVE has no `cat`. `RTK_TEE_DIR` moves
+      the tee file and makes the pointer absolute. **Decision: under a
+      `sandbox_dir` policy `ShellTool` forces
+      `RTK_TEE_DIR=<sandbox_dir>/.rtk/tee` on wrapped commands, overriding
+      any agent-supplied value; without `sandbox_dir` rtk's default stays.
+      RESTRICTIVE: pointer visible, file unreadable — documented.**
+- [x] rtk's exit-code semantics? — *Resolved 2026-12-02 (rev 0.3, owner),
+      verified against rtk 0.48.0*: exit codes pass through (0/1/4/128
+      identical to the unwrapped run). rtk's own spawn failure (wrapped
+      binary missing) exits 1 with `rtk: Failed to run <cmd>: …`, where an
+      unwrapped run exits 127. **Decision: map that case to 127 and set
+      `rtk_error: true`.**
+- [x] *(new in rev 0.3)* rtk discards all output of some failures — what
+      does `ShellTool` do? — *Resolved 2026-12-02 (owner, option 1)*:
+      `rtk pytest` / `rtk ruff` 0.48.0 exit 4 / 2 on a usage error but
+      print nothing and write no tee file. **Decision: detect exit ≠ 0 +
+      empty output + no tee pointer → explicit notice + `rtk_output_lost:
+      true`, no re-run; file the upstream issue; pin gate
+      `test_pinned_rtk_keeps_usage_errors`. If no rtk release passes the
+      gate at implementation time, STOP and escalate to the owner — do not
+      pin silently.** Rejected: re-run unwrapped (double execution),
+      dropping `pytest` / `ruff` from the map (loses most of the savings).
+- [x] *(rev 0.2)* Should the SDD flow's rtk consumers
+      (`worktree_environment.rtk_rewrite`, `shell_prefix`) switch to
+      `resolve_rtk()`? — *Resolved 2026-12-02 (rev 0.3, owner)*: **No.
+      They keep resolving `rtk` on PATH.** The resolver serves the parrot
+      runtime (`ShellTool`); a host whose only rtk is the managed one runs
+      SDD commands unrewritten (the hook's existing fallback).
+- [x] *(rev 0.3)* rtk 0.48.0 command surface vs the 0.1 map — *Observed
+      2026-12-02, re-verify against the pin*: same-named subcommands
+      `rtk pytest`, `rtk ruff`, `rtk git`, `rtk cargo`, `rtk uv` (uv run);
+      `rtk lint` is ESLint (the 0.1 `ruff → lint` guess was wrong);
+      `rtk npm` covers only `npm run …`. Folded into §2 Data Models.
 
 ---
 
@@ -829,7 +905,9 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
 - **Cross-feature dependencies**: none blocking. Watch
   `packages/ai-parrot/src/parrot/security/command_sanitizer.py` for
   concurrent in-flight edits (core, shared since FEAT-252), and
-  `scripts/install/` + `parrot/self_/` for installer work (rev 0.2). Fully
+  `scripts/install/` + `parrot/self_/` for installer work (rev 0.2), and
+  the fix for `issue:cb0be93c74eb` (same file, `_check_path_sandbox`) —
+  land it before Module 1 or coordinate (rev 0.3). Fully
   independent of the REPL sandbox worker and the frozen ToolResult
   compression pipeline.
 
@@ -841,3 +919,4 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
 |---|---|---|---|
 | 0.1 | 2026-07-27 | Jesus Lara (with Claude) | Initial draft from shelltool-hardening brainstorm (Option B) + spec-session resolutions (tee behavior, version pin policy, command map, v1 scope) |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | rtk provisioning moved into the parrot environment (owner decision): `--global` bootstrap with the uv policy + `parrot self add rtk` + doctor check, shared `resolve_rtk()`; prefix uses the resolved absolute path; `scripts/install-rtk.sh` dropped; migration doc moved to `wiki/migration/`; Codebase Contract re-verified; SDD-consumer wiring left as a non-blocking open question |
+| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | §8 closed against rtk 0.48.0: forced `RTK_TEE_DIR` under `sandbox_dir`; rtk spawn failure → 127 + `rtk_error`; lost-output notice + `rtk_output_lost` + pin gate (escalate if no release passes); SDD consumers keep the rtk on PATH (owner); 0.48.0 command surface folded into the map; sanitizer `~` bypass filed as `issue:cb0be93c74eb` |
