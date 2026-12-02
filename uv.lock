@@ -1149,7 +1149,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-amazon"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-amazon" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1164,7 +1164,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-anthropic"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-anthropic" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1181,7 +1181,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-gemma4"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-gemma4" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1196,7 +1196,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-google"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-google" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1211,7 +1211,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-grok"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-grok" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1226,7 +1226,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-groq"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-groq" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1241,7 +1241,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-hf"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-hf" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1256,7 +1256,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-jev"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-jev" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1267,7 +1267,7 @@ requires-dist = [{ name = "ai-parrot", editable = "packages/ai-parrot" }]
 
 [[package]]
 name = "ai-parrot-client-local"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-local" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1278,7 +1278,7 @@ requires-dist = [{ name = "ai-parrot", editable = "packages/ai-parrot" }]
 
 [[package]]
 name = "ai-parrot-client-meta"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-meta" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1289,7 +1289,7 @@ requires-dist = [{ name = "ai-parrot", editable = "packages/ai-parrot" }]
 
 [[package]]
 name = "ai-parrot-client-moonshot"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-moonshot" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1300,7 +1300,7 @@ requires-dist = [{ name = "ai-parrot", editable = "packages/ai-parrot" }]
 
 [[package]]
 name = "ai-parrot-client-nvidia"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-nvidia" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1311,7 +1311,7 @@ requires-dist = [{ name = "ai-parrot", editable = "packages/ai-parrot" }]
 
 [[package]]
 name = "ai-parrot-client-openai"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-openai" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1337,7 +1337,7 @@ provides-extras = ["bridge"]
 
 [[package]]
 name = "ai-parrot-client-openrouter"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-openrouter" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1348,7 +1348,7 @@ requires-dist = [{ name = "ai-parrot", editable = "packages/ai-parrot" }]
 
 [[package]]
 name = "ai-parrot-client-vllm"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-vllm" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1363,7 +1363,7 @@ requires-dist = [
 
 [[package]]
 name = "ai-parrot-client-zai"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-client-zai" }
 dependencies = [
     { name = "ai-parrot" },
@@ -1827,7 +1827,7 @@ provides-extras = ["youtube", "audio", "pdf", "images", "web", "ebook", "documen
 
 [[package]]
 name = "ai-parrot-openlit-bridge"
-version = "1.1.3"
+version = "1.2.0"
 source = { editable = "packages/ai-parrot-openlit-bridge" }
 dependencies = [
     { name = "aiohttp" },
@@ -9990,7 +9990,7 @@ wheels = [
 
 [[package]]
 name = "navrules"
-version = "2.1.3"
+version = "2.2.0"
 source = { editable = "packages/navrules" }
 
 [package.optional-dependencies]
