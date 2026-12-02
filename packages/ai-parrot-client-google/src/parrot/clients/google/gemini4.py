@@ -640,9 +640,7 @@ class GeminiClient(GoogleGenAIClient):
                         raw_response=interaction,
                     )
                 if tool_round >= self._invoke_max_tool_rounds:
-                    raise InvokeError(
-                        f"Gemini invoke tool loop exceeded {self._invoke_max_tool_rounds} iterations"
-                    )
+                    raise InvokeError(f"Gemini invoke tool loop exceeded {self._invoke_max_tool_rounds} iterations")
 
                 interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
                 tool_calls, function_results = await self._execute_interaction_tool_calls(
@@ -736,9 +734,7 @@ class GeminiClient(GoogleGenAIClient):
                         output_config=None,
                     )
                 if tool_round >= self._invoke_max_tool_rounds:
-                    raise InvokeError(
-                        f"Gemini resume tool loop exceeded {self._invoke_max_tool_rounds} iterations"
-                    )
+                    raise InvokeError(f"Gemini resume tool loop exceeded {self._invoke_max_tool_rounds} iterations")
 
                 next_interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
                 tool_calls, function_results = await self._execute_interaction_tool_calls(

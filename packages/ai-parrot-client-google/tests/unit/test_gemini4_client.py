@@ -13,7 +13,6 @@ from parrot.exceptions import InvokeError
 from parrot.models import StructuredOutputConfig
 from parrot.models.responses import InvokeResult
 
-
 class Answer(BaseModel):
     """Nested structured answer used to retain JSON Schema references."""
 
