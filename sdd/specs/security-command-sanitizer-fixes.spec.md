@@ -70,7 +70,7 @@ can read or copy anything the service user can read under its home (SSH keys, cl
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:ce4255704ac9f5bb2468956a4eeb7659118423393785e2fe1bc39a688ed5211e evaluation_digest=sha256:0f27719ccb2fee0b788b74992d8a0becf714e6863b89efecdb8829d0ce7369a0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b0fe8e55bc770a10f5af0143150c5f60d817f2c0c1b9be4a09f0a7a2b2285d35 evaluation_digest=sha256:5cd68f55c6290845f0b938256b39245af025a7be74af165eee6b55038aaf6555 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -179,8 +179,6 @@ tests:
 - packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py
 markers: none
 
----
-
 ## 5. Acceptance Criteria
 
 - [ ] Every command in the issue's repro list (`cat ~/.bashrc`, `cat ~/.ssh/known_hosts`, `cat ~`,
@@ -260,7 +258,7 @@ Verified against: `021ec3ff57bb6c761638805f1eab00b8b81ebe07`
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:ce4255704ac9f5bb2468956a4eeb7659118423393785e2fe1bc39a688ed5211e evaluation_digest=sha256:0f27719ccb2fee0b788b74992d8a0becf714e6863b89efecdb8829d0ce7369a0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b0fe8e55bc770a10f5af0143150c5f60d817f2c0c1b9be4a09f0a7a2b2285d35 evaluation_digest=sha256:5cd68f55c6290845f0b938256b39245af025a7be74af165eee6b55038aaf6555 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -300,10 +298,10 @@ Coverage:
       "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/26985d6f-22e7-4440-8a8e-4a4bedbacc75/scratchpad/dev-clone/sdd/specs/security-command-sanitizer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:0f27719ccb2fee0b788b74992d8a0becf714e6863b89efecdb8829d0ce7369a0",
+  "evaluation_digest": "sha256:5cd68f55c6290845f0b938256b39245af025a7be74af165eee6b55038aaf6555",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:ce4255704ac9f5bb2468956a4eeb7659118423393785e2fe1bc39a688ed5211e",
+  "input_digest": "sha256:b0fe8e55bc770a10f5af0143150c5f60d817f2c0c1b9be4a09f0a7a2b2285d35",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",

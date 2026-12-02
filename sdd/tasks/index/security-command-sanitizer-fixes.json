@@ -1,0 +1,52 @@
+{
+  "feature": "security-command-sanitizer-fixes",
+  "feature_id": "FEAT-939",
+  "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-02T17:30:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/security/test_command_sanitizer_tilde.py",
+          "packages/ai-parrot/tests/test_command_sanitizer_core.py",
+          "packages/ai-parrot-tools/tests/shell_tool/test_sandbox.py",
+          "packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:202fd9fa9d6ce4e597c0b4292412b75aa8ce5fce295c018d61db1eb871471311"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5878",
+      "slug": "sanitizer-tilde-sandbox-expansion",
+      "title": "Expand ~ before the CommandSanitizer sandbox check",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single task with no dependencies; modifies only command_sanitizer.py and adds one test file.",
+      "assigned_to": null,
+      "file": "sdd/tasks/active/TASK-5878-sanitizer-tilde-sandbox-expansion.md"
+    }
+  ]
+}
