@@ -7,16 +7,20 @@ every manager. ``ToolManager.clone()`` dropped the policy (FEAT-593 override
 toolkits ran in-process despite the bot's sandbox rules), and the policy path
 never applied the tenant-bound gate the constructor path enforces.
 
-These tests pin the per-dispatch contract: each dispatch uses its own manager's
-policy, nothing is written onto the instance's public routing attributes,
+These tests pin the per-dispatch contract: a dispatch through a manager whose
+policy matches uses that manager's route, a manager with no policy or no
+matching rule keeps the tool's registration route (fail-safe: never moved
+in-process), nothing is written onto the instance's public routing attributes,
 clones share the bot's policy without closing it, a constructor ``executor=``
-wins, a direct ``execute()`` keeps the registration route, and tenant-bound
-tools are never routed. New names are imported inside the tests that need them,
-so the module still collects against the pre-FEAT-933 code.
+wins, a direct ``execute()`` — also from a task that outlived its dispatch —
+keeps the registration route, session clones carry it, and tenant-bound tools
+are never routed. New names are imported inside the tests that need them, so
+the module still collects against the pre-FEAT-933 code.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 
@@ -162,16 +166,29 @@ async def test_dispatch_uses_dispatching_managers_policy():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_through_manager_without_matching_rule_runs_in_process():
-    x = _Recorder("X")
+async def test_dispatch_through_manager_without_matching_rule_keeps_registration_route():
+    """A manager with no policy, or no rule for the tool, never moves a sandboxed tool in-process."""
+    x, y = _Recorder("X"), _Recorder("Y")
     tool = _EchoTool()
     manager_a = _manager(_policy({"echo_tool": x}))
     manager_b = _manager()
-    manager_a.register_tool(tool)
-    manager_b.register_tool(tool)
+    manager_c = _manager(_policy({"other_tool": y}))
+    for manager in (manager_a, manager_b, manager_c):
+        manager.register_tool(tool)
 
-    assert await manager_b.execute_tool("echo_tool", {"msg": "b"}) == "echo:b"
-    assert x.envelopes == []
+    assert await manager_b.execute_tool("echo_tool", {"msg": "b"}) == "X"
+    assert await manager_c.execute_tool("echo_tool", {"msg": "c"}) == "X"
+    assert len(x.envelopes) == 2
+    assert y.envelopes == []
+
+
+@pytest.mark.asyncio
+async def test_unregistered_tool_through_policyless_manager_runs_in_process():
+    tool = _EchoTool()
+    tm = _manager()
+    tm.register_tool(tool)
+
+    assert await tm.execute_tool("echo_tool", {"msg": "a"}) == "echo:a"
 
 
 @pytest.mark.asyncio
@@ -233,16 +250,16 @@ async def test_route_scope_is_bound_to_the_dispatched_instance():
 async def test_route_scope_is_reset_after_dispatch():
     from parrot.tools.abstract import _TOOL_EXECUTION_ROUTE_VAR
 
-    x = _Recorder("X")
+    x, y = _Recorder("X"), _Recorder("Y")
     tool = _EchoTool()
     manager_a = _manager(_policy({"echo_tool": x}))
-    manager_b = _manager()
+    manager_b = _manager(_policy({"*": y}))
     manager_a.register_tool(tool)
     manager_b.register_tool(tool)
 
-    assert await manager_b.execute_tool("echo_tool", {"msg": "b"}) == "echo:b"
+    assert await manager_b.execute_tool("echo_tool", {"msg": "b"}) == "Y"
     assert _TOOL_EXECUTION_ROUTE_VAR.get() is None
-    # B's "in-process" decision is gone: a direct call uses A's registration route again.
+    # B's decision is gone: a direct call uses A's registration route again.
     direct = await tool.execute(msg="direct")
     assert direct.result == "X"
 
@@ -251,6 +268,75 @@ async def test_route_scope_is_reset_after_dispatch():
     with contextlib.suppress(Exception):
         await manager_b.execute_tool("exploding_tool", {"msg": "x"})
     assert _TOOL_EXECUTION_ROUTE_VAR.get() is None
+
+
+class _SpawningEchoTool(_EchoTool):
+    """Echo tool whose in-process body spawns a task that calls the same instance after a gate opens."""
+
+    name = "spawning_tool"
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.gate = asyncio.Event()
+        self.children: list = []
+
+    async def _execute(self, **kwargs) -> ToolResult:
+        if kwargs.get("msg") == "parent":
+            self.children.append(asyncio.create_task(self._later()))
+        return await super()._execute(**kwargs)
+
+    async def _later(self) -> ToolResult:
+        await self.gate.wait()
+        return await self.execute(msg="child")
+
+
+@pytest.mark.asyncio
+async def test_spawned_task_after_dispatch_uses_registration_route():
+    """A task copies the dispatch's context; once the dispatch returned it must not keep using that decision."""
+    x, local = _Recorder("X"), _Recorder("local")
+    tool = _SpawningEchoTool()
+    manager_a = _manager(_policy({"spawning_tool": x}))
+    manager_a.register_tool(tool)
+    # B's rule routes this tool to an executor that runs the body in-process, so the spawned task starts here.
+    manager_b = _manager(_policy({"spawning_tool": local}))
+    manager_b.register_tool(tool)
+
+    async def _run_in_process(envelope) -> ToolResult:
+        local.envelopes.append(envelope)
+        return await tool._execute(**envelope.arguments)
+
+    local.execute = _run_in_process
+
+    assert await manager_b.execute_tool("spawning_tool", {"msg": "parent"}) == "echo:parent"
+    tool.gate.set()
+    child = await tool.children[0]
+
+    assert child.result == "X"
+    assert len(x.envelopes) == 1
+    assert len(local.envelopes) == 1
+
+
+# ── session clones ───────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_pandas_session_clone_carries_policy_route():
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    x = _Recorder("X")
+    base = PythonPandasTool(dataframes={})
+    owner = _manager(_policy({base.name: x}))
+    owner.register_tool(base)
+    clone = base.create_session_clone()
+
+    assert clone is not base
+    assert clone._policy_route is base._policy_route
+    assert clone._policy_route is not None
+    # The handler swaps the clone into a session manager without registering it there.
+    session = _manager()
+    session._tools[clone.name] = clone
+    assert await session.execute_tool(clone.name, {"code": "1 + 1"}) == "X"
+    assert len(x.envelopes) == 1
 
 
 # ── tenant-bound tools ───────────────────────────────────────────────

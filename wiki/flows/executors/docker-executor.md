@@ -112,16 +112,21 @@ Each rule instantiates its executor **once** — every tool matching the
 rule shares it (one warm container, not N). A `ToolManager` resolves the
 route **per dispatch** from its own policy (`ExecutionPolicy.route_for`),
 so a tool instance shared by several managers runs where the dispatching
-manager's policy says, and in-process when that policy has no matching
-rule. Registration still applies the policy (`apply_to_tool`), but only
-as the fallback for a direct `tool.execute()` call outside any
-`ToolManager` dispatch: it is stored privately, and `tool.executor`
-keeps the constructor value. A tool or toolkit constructed with an
-explicit `executor=` is never overridden. `ToolManager.clone()` (per-user
+manager's policy says when that policy has a rule for it. Registration
+still applies the policy (`apply_to_tool`) and stores the route privately
+as the tool's fallback: a direct `tool.execute()` call outside any
+`ToolManager` dispatch uses it, and so does a dispatch through a manager
+with no policy or no matching rule — a session manager built from a PATCH
+tool configuration, say — so a sandboxed tool is never moved in-process
+just because that manager has no rule for it. `tool.executor` keeps the
+constructor value, and a tool or toolkit constructed with an explicit
+`executor=` is never overridden. `ToolManager.clone()` (per-user
 sessions, FEAT-593 toolkit overrides) shares the bot's policy, so a
-toolkit registered into a session follows the same rules; only the bot's
-own manager closes the executors the policy built, on bot `cleanup()`
-(live instances you passed in stay yours to close). The policy never
+toolkit registered into a session follows the same rules; an override
+registered into an existing session manager without a policy gets the
+bot's route as its fallback. Only the bot's own manager closes the
+executors the policy built, on bot `cleanup()` (live instances you
+passed in stay yours to close). The policy never
 routes a tenant-bound tool: the matched rule is skipped (with a warning
 at registration) and the tool runs in-process, because its tool scope
 lives in this process only.

@@ -9,6 +9,8 @@ import pytest
 import parrot.handlers.agent as agent_module
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.toolkit_persistence import UserToolkitOverride
+from parrot.tools.abstract import ToolResult
+from parrot.tools.executors.abstract import AbstractToolExecutor
 from parrot.tools.manager import ToolManager, get_toolkit_owner
 from parrot.tools.spec import ToolkitSpec
 from parrot.tools.toolkit import AbstractToolkit
@@ -152,3 +154,48 @@ async def test_secret_refs_do_not_rebind_the_tooling_ref(agent, talk, monkeypatc
     assert session["a1_tool_manager"] is tool_manager
     assert "vault-name_tool_manager" not in session
     assert _kit_owner(tool_manager).prefix == "secret"
+
+
+class _Recorder(AbstractToolExecutor):
+    """Executor double that records envelopes and answers ``routed`` (FEAT-933)."""
+
+    def __init__(self) -> None:
+        self.envelopes: list = []
+
+    async def execute(self, envelope) -> ToolResult:
+        self.envelopes.append(envelope)
+        return ToolResult(status="success", result="routed")
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_override_in_existing_session_manager_follows_bot_policy(agent, talk, monkeypatch):
+    """FEAT-933: an override registered into a policy-less session manager (PATCH/OAuth) keeps the bot's routing."""
+    recorder = _Recorder()
+    agent.tool_manager.set_execution_policy({"rules": {"_Kit": recorder}})
+    service = _service([UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"})])
+    monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
+    existing = ToolManager()
+
+    tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), existing)
+
+    assert tool_manager is existing
+    assert tool_manager.execution_policy is None
+    assert _kit_owner(tool_manager).prefix == "user"
+    assert await tool_manager.execute_tool("echo", {"text": "hello"}) == "routed"
+    assert recorder.envelopes[0].method_name == "echo"
+
+
+@pytest.mark.asyncio
+async def test_override_in_existing_session_manager_without_bot_policy_runs_in_process(agent, talk, monkeypatch):
+    """Without a bot policy the override in an existing session manager stays in-process."""
+    service = _service([UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"})])
+    monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
+    existing = ToolManager()
+
+    tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), existing)
+
+    assert tool_manager is existing
+    assert await tool_manager.execute_tool("echo", {"text": "hello"}) == "userhello"

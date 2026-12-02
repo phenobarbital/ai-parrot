@@ -167,11 +167,35 @@ class ToolExecutionRoute(NamedTuple):
     webhook_callback_url: Optional[str]
 
 
-# FEAT-933: per-dispatch execution routing. A ToolManager dispatch resolves the route from ITS
-# execution policy and binds ``(tool, route)`` here around one ``tool.execute()``; a ``None``
-# route means in-process. The binding names the dispatched instance, so a nested direct
-# ``execute()`` of another tool inside the body does not inherit a route chosen for this one.
-_TOOL_EXECUTION_ROUTE_VAR: ContextVar[Optional[tuple["AbstractTool", Optional[ToolExecutionRoute]]]] = ContextVar(
+class _ToolRouteBinding:
+    """One dispatch's route decision for one tool instance (FEAT-933).
+
+    ``active`` is cleared when the dispatch ends. A task the tool body spawns
+    copies the context, and so this binding; clearing the flag (rather than
+    relying on the token reset, which only touches the dispatching task's
+    context) makes such a task fall back to the registration route once the
+    dispatch has returned.
+
+    Attributes:
+        tool: The dispatched tool instance; only it reads the binding.
+        route: The dispatch's route, or ``None`` to run in-process.
+        active: ``True`` while the dispatch runs.
+    """
+
+    __slots__ = ("tool", "route", "active")
+
+    def __init__(self, tool: "AbstractTool", route: Optional[ToolExecutionRoute]) -> None:
+        self.tool = tool
+        self.route = route
+        self.active = True
+
+
+# FEAT-933: per-dispatch execution routing. A ToolManager dispatch resolves the route for the tool
+# (its own policy's route when that policy matches, otherwise the tool's registration fallback) and
+# binds it here around one ``tool.execute()``; a ``None`` route means in-process. The binding names
+# the dispatched instance, so a nested direct ``execute()`` of another tool inside the body does not
+# inherit a route chosen for this one.
+_TOOL_EXECUTION_ROUTE_VAR: ContextVar[Optional[_ToolRouteBinding]] = ContextVar(
     "_parrot_tool_execution_route", default=None
 )
 
@@ -186,7 +210,9 @@ def tool_execution_route_scope(
     the awaited ``tool.execute()``); the previous binding is restored with the
     ``set()`` token, so a nested dispatch through another manager restores the
     outer one on exit. Only ``tool`` itself reads the binding
-    (:meth:`AbstractTool._execution_route`).
+    (:meth:`AbstractTool._execution_route`), and only while the dispatch runs:
+    on exit the binding is deactivated, so a task spawned inside the dispatch
+    that calls ``tool`` afterwards uses its registration route.
 
     Args:
         tool: The tool instance this dispatch runs.
@@ -195,10 +221,12 @@ def tool_execution_route_scope(
     Yields:
         ``route``, unchanged.
     """
-    token = _TOOL_EXECUTION_ROUTE_VAR.set((tool, route))
+    binding = _ToolRouteBinding(tool, route)
+    token = _TOOL_EXECUTION_ROUTE_VAR.set(binding)
     try:
         yield route
     finally:
+        binding.active = False
         _TOOL_EXECUTION_ROUTE_VAR.reset(token)
 
 
@@ -428,9 +456,11 @@ class AbstractTool(EventEmitterMixin, ABC):
     # like enable_redaction, a ToolManager dispatch uses its own pipeline
     # per call; this value applies to direct ``execute()`` calls.
     _tool_output_pipeline: Optional[Any] = None
-    # FEAT-933: the route ExecutionPolicy.apply_to_tool chose at registration. Only a direct
-    # ``execute()`` outside any ToolManager dispatch reads it; a dispatch uses its own manager's
-    # route. Never an explicit executor: ``self.executor`` holds only the constructor's ``executor=``.
+    # FEAT-933: the route ExecutionPolicy.apply_to_tool chose at registration. A direct
+    # ``execute()`` outside any ToolManager dispatch uses it, and so does a dispatch through a
+    # manager whose policy has no rule for this tool (the fail-safe fallback); a manager whose
+    # policy matches uses its own route. Never an explicit executor: ``self.executor`` holds only
+    # the constructor's ``executor=``.
     _policy_route: Optional["ToolExecutionRoute"] = None
     # FEAT-391: opt-in lazy resource lifecycle. When True, execute() calls
     # _ensure_open() (which calls _open() at most once) before the first
@@ -1014,9 +1044,10 @@ class AbstractTool(EventEmitterMixin, ABC):
         """The route the current call takes (FEAT-933).
 
         In order: the constructor's ``executor=`` (explicit configuration always
-        wins); inside a ``ToolManager`` dispatch of THIS instance, the dispatching
-        manager's decision (bound by :func:`tool_execution_route_scope`, ``None``
-        meaning in-process); otherwise — a direct ``execute()`` call — the
+        wins); inside an active ``ToolManager`` dispatch of THIS instance, the
+        dispatch's decision (bound by :func:`tool_execution_route_scope`, ``None``
+        meaning in-process); otherwise — a direct ``execute()`` call, including one
+        from a task that outlived the dispatch that spawned it — the
         registration-time ``_policy_route``.
 
         Returns:
@@ -1025,8 +1056,8 @@ class AbstractTool(EventEmitterMixin, ABC):
         if self.executor is not None:
             return ToolExecutionRoute(self.executor, int(self.remote_timeout_seconds), self.webhook_callback_url)
         bound = _TOOL_EXECUTION_ROUTE_VAR.get()
-        if bound is not None and bound[0] is self:
-            return bound[1]
+        if bound is not None and bound.active and bound.tool is self:
+            return bound.route
         return self._policy_route
 
     def _output_guards(self) -> ToolOutputGuards:

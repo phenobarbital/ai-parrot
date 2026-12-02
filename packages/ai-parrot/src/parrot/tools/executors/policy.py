@@ -41,10 +41,13 @@ skipped and the tool runs in-process.
 
 A ``ToolManager`` resolves the route **per dispatch** from its own policy
 (:meth:`ExecutionPolicy.route_for`), so a tool instance shared by several
-managers runs where the dispatching manager's policy says. Registration
-(:meth:`ExecutionPolicy.apply_to_tool`) only stores the route as the
-fallback for a direct ``tool.execute()`` outside any dispatch; nothing is
-written to the tool's public ``executor`` / ``remote_timeout_seconds`` /
+managers runs where the dispatching manager's policy says when that policy
+has a rule for it. Registration (:meth:`ExecutionPolicy.apply_to_tool`)
+stores the route privately as the tool's fallback: a direct
+``tool.execute()`` outside any dispatch uses it, and so does a dispatch
+through a manager with no policy or no matching rule, so a manager's lack of
+a rule never moves a sandboxed tool in-process. Nothing is written to the
+tool's public ``executor`` / ``remote_timeout_seconds`` /
 ``webhook_callback_url`` attributes (FEAT-933).
 """
 from __future__ import annotations
@@ -161,7 +164,7 @@ class ExecutionPolicy(BaseModel):
 
     See the module docstring for rule syntax and precedence. ``ToolManager``
     resolves a route per dispatch with :meth:`route_for` and stores the
-    direct-call fallback at registration with :meth:`apply_to_tool`; release
+    fallback route at registration with :meth:`apply_to_tool`; release
     pooled resources with :meth:`close` when the owning bot shuts down.
     """
 
@@ -272,12 +275,13 @@ class ExecutionPolicy(BaseModel):
         return ToolExecutionRoute(self._executor_for(rule_key, spec), int(timeout), webhook)
 
     def apply_to_tool(self, tool: Any) -> bool:
-        """Store the policy's route for *tool* as its direct-call fallback (FEAT-933).
+        """Store the policy's route for *tool* as its fallback route (FEAT-933).
 
         ``ToolManager`` calls this at registration. The route lands in the
-        private ``tool._policy_route``, which only a direct ``tool.execute()``
-        outside any ``ToolManager`` dispatch reads; a dispatch resolves its own
-        manager's route per call (:meth:`route_for`). The tool's ``executor``,
+        private ``tool._policy_route``, which a direct ``tool.execute()``
+        outside any ``ToolManager`` dispatch uses, and so does a dispatch
+        through a manager with no rule for the tool; a manager whose policy
+        matches resolves its own route per call (:meth:`route_for`). The tool's ``executor``,
         ``remote_timeout_seconds`` and ``webhook_callback_url`` are never
         written. Explicit per-tool configuration always wins (a constructor
         ``executor=`` is left alone), and the first matching policy keeps the

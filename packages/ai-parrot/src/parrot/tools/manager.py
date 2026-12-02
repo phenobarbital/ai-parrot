@@ -479,10 +479,11 @@ class ToolManager(MCPToolManagerMixin):
     def set_execution_policy(self, policy: Any) -> None:
         """Set the execution policy; this manager owns it from now on.
 
-        Every dispatch resolves its route from this policy
+        Every dispatch of a tool this policy matches resolves its route from it
         (:meth:`_execution_route_for`, FEAT-933). Already-registered tools get
         the registration-time fallback route that direct ``tool.execute()``
-        calls use (:meth:`_apply_execution_policy`). :meth:`close_executors`
+        calls, and dispatches through managers without a matching rule, use
+        (:meth:`_apply_execution_policy`). :meth:`close_executors`
         closes the policy's executors only on the manager that set it.
 
         Args:
@@ -503,12 +504,14 @@ class ToolManager(MCPToolManagerMixin):
         self.logger.debug("Execution policy set with %d rule(s)", len(policy.rules))
 
     def _apply_execution_policy(self, tool: Any) -> None:
-        """Store the policy's direct-call fallback route on *tool*, if a rule matches.
+        """Store the policy's fallback route on *tool*, if a rule matches.
 
-        The route (``ExecutionPolicy.apply_to_tool``) is read only by a direct
-        ``tool.execute()`` outside any ``ToolManager`` dispatch; a dispatch
-        resolves this manager's route per call (:meth:`_execution_route_for`,
-        FEAT-933). Only :class:`AbstractTool` instances participate — plain
+        The route (``ExecutionPolicy.apply_to_tool``) is used by a direct
+        ``tool.execute()`` outside any ``ToolManager`` dispatch and by a dispatch
+        through a manager whose policy has no rule for the tool; a manager whose
+        policy matches resolves its own route per call
+        (:meth:`_execution_route_for`, FEAT-933). Only :class:`AbstractTool`
+        instances participate — plain
         ``ToolDefinition`` functions have no remote-execution seam.
         Failures are logged, never raised: a broken rule must not stop
         tool registration.
@@ -564,29 +567,38 @@ class ToolManager(MCPToolManagerMixin):
     def _execution_route_for(self, tool: Any) -> Optional[ToolExecutionRoute]:
         """This manager's execution route for one dispatch of *tool* (FEAT-933).
 
-        Resolved per call from this manager's policy, never read from the
-        shared instance, so the dispatching manager decides where its call runs.
+        Resolved per call. When this manager's policy has a rule for *tool*, that
+        rule decides where this call runs (``None`` — in-process — for a
+        tenant-bound tool), whatever another manager's policy chose. Otherwise
+        the call is fail-safe: it keeps the route registration gave the tool
+        (``tool._policy_route``), so a manager without a policy or without a
+        matching rule — a session manager built from a PATCH tool configuration,
+        say — never moves a sandboxed tool in-process.
 
         Args:
             tool: The tool about to be dispatched.
 
         Returns:
-            The route, or ``None`` (in-process): no policy, a non-``AbstractTool``,
-            a tool with a constructor ``executor=`` (``AbstractTool`` uses that one
-            itself), no matching rule, a tenant-bound tool, or a rule whose
-            executor cannot be built — logged, never raised, as at registration.
+            The route, or ``None`` (in-process). ``None`` for a non-``AbstractTool``
+            and for a tool with a constructor ``executor=`` (``AbstractTool`` uses
+            that one itself). A rule that raises is logged, never raised, and the
+            registration fallback is used, as for a rule that failed at
+            registration.
         """
-        if self._execution_policy is None or not isinstance(tool, AbstractTool) or tool.executor is not None:
+        if not isinstance(tool, AbstractTool) or tool.executor is not None:
             return None
-        try:
-            return self._execution_policy.route_for(tool)
-        except Exception as e:  # noqa: BLE001
-            self.logger.error(
-                "Error resolving execution policy for tool %r: %s",
-                getattr(tool, "name", tool),
-                e,
-            )
-            return None
+        policy = self._execution_policy
+        if policy is not None:
+            try:
+                if policy.match(tool) is not None:
+                    return policy.route_for(tool)
+            except Exception as e:  # noqa: BLE001
+                self.logger.error(
+                    "Error resolving execution policy for tool %r: %s",
+                    getattr(tool, "name", tool),
+                    e,
+                )
+        return tool._policy_route
 
     async def close_executors(self) -> None:
         """Close every executor the execution policy instantiated.
@@ -1856,9 +1868,9 @@ class ToolManager(MCPToolManagerMixin):
             parameters: The (possibly confirmed and edited) tool parameters.
             approved: Whether a confirmation guard approved this call.
             guards: The dispatching manager's TOOL_OUTPUT guards, or ``None``.
-            route: The dispatching manager's execution route for ``tool``;
-                ``None`` runs it in-process (unless it has a constructor
-                ``executor=``).
+            route: This dispatch's execution route for ``tool``
+                (:meth:`_execution_route_for`); ``None`` runs it in-process
+                (unless it has a constructor ``executor=``).
 
         Returns:
             Whatever ``tool.execute()`` returned.
@@ -2311,8 +2323,9 @@ class ToolManager(MCPToolManagerMixin):
                 # shared instance, so a concurrent dispatch through another
                 # manager can neither replace nor inherit them.
                 output_guards = self._output_guards_for(tool)
-                # FEAT-933: likewise this manager's execution-policy route, resolved per call and bound to this
-                # instance around `tool.execute()`; `None` runs it in-process, whatever another manager chose.
+                # FEAT-933: likewise this dispatch's execution route — this manager's own when its policy matches,
+                # else the tool's registration fallback — resolved per call and bound to this instance around
+                # `tool.execute()`; `None` runs it in-process.
                 execution_route = self._execution_route_for(tool)
 
                 # === Grant guard check (FEAT-211) ===
