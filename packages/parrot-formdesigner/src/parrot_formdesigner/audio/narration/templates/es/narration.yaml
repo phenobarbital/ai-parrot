@@ -23,7 +23,7 @@ templates:
   review_edit_ack: "Cambiemos {{ label }}."
   plausibility_flag: "Tu respuesta a {{ label }} podría no corresponder a la pregunta. Di cambiar para corregirla, o sí para mantenerla."
   plausibility_keep: "Mantengo tu respuesta."
-  submitted: "Gracias. Tu formulario fue enviado."
+  submitted: "Tu formulario se envió correctamente."
   resume_welcome: "Bienvenido de nuevo. Continuemos donde lo dejaste."
   command_ack_repeat: "Repito."
   command_ack_back: "Regresando."

@@ -1332,6 +1332,7 @@ class AudioFormSession:
                         if fid in self._fields and a.value is not None
                     },
                     plausibility_summary=None,
+                    audio_keys=["sys:submitted"],  # NAV-10726: say it out loud (synthesised at start)
                 )
             ]
         normalised: dict[str, list[str]] = {

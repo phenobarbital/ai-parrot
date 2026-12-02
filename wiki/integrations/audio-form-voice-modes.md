@@ -789,6 +789,8 @@ NAV-10726 (v2): a `NO_MATCH` rejection is spoken. `audio_keys` lists the segment
 
 All questions answered. The form has been submitted to storage (when configured).
 
+NAV-10726 (v2): `audio_keys` is `["sys:submitted"]`, the spoken success line "Your form has been submitted successfully." (synthesised at `start_session`). A client plays it after it closes the session. v1 clients never see `audio_keys`.
+
 ```json
 {
   "type": "form_complete",

@@ -452,6 +452,7 @@ class FormComplete(_Wire):
     answers: dict[str, Any] = Field(default_factory=dict)  # v1; sensitive values masked (S8)
     stored_in: str | None = None
     plausibility_summary: dict[str, Any] | None = None
+    audio_keys: list[str] | None = None  # NAV-10726: the spoken success line (sys:submitted), v2 only
 
 
 class AnswersReady(_Wire):

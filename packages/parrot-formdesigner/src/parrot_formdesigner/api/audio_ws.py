@@ -933,6 +933,7 @@ class AudioFormWSHandler:
             wire.pop("audio_keys", None)  # NAV-10726: v1 has no audio_segment frames to name
         elif mtype == "form_complete":
             wire.pop("stored_in", None)
+            wire.pop("audio_keys", None)  # NAV-10726: v1 has no audio_segment frames to name
             wire.pop("plausibility_summary", None)
             answers = ctx.engine.state.answers if ctx.engine is not None else {}
             wire["answers"] = {

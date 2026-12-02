@@ -353,3 +353,78 @@ class TestRejectionAndReviewOverTheSocket:
         assert prompt["audio_keys"][0] == "review:intro" and prompt["audio_keys"][-1] == "review:close"
         assert set(prompt["audio_keys"]) <= set(announced)
         await ws.close()
+
+
+# ---- 5. "change 4" in the review, and the spoken success line ----------------------------------
+from parrot_formdesigner.audio.events import FormComplete, ReviewStart, SubmitDone  # noqa: E402
+
+
+def _to_review(form: FormSchema) -> tuple[AudioFormSession, list]:
+    s, log = _session(form)
+    log += _advance(s)
+    for fid, text in (
+        ("field_10853", "Maria Lopez"),
+        ("field_10854", "yes"),
+        ("field_10855", "yes"),
+        ("field_10857", "yes"),
+    ):
+        _say(s, fid, text, log)
+    return s, log
+
+
+def test_change_four_in_the_review_re_asks_q4_then_the_follow_up_then_reviews_again() -> None:
+    form = _real_form()
+    s, log = _to_review(form)
+    out = _say(s, "_review", "Change four.", log)
+    assert [o.field_id for o in out if isinstance(o, Question)] == ["field_10857"]
+    _say(s, "field_10857", "no", log)  # the "0" rule now shows the follow-up
+    assert [o.field_id for o in log if isinstance(o, Question)][-1] == "field_10858"
+    _say(s, "field_10858", "The card reader won't read cards.", log)
+    review = [o for o in log if isinstance(o, ReviewStart)][-1]
+    assert [it.field_id for it in review.items][-2:] == ["field_10857", "field_10858"]
+    assert next(it for it in review.items if it.field_id == "field_10857").answer_text == "no"
+
+
+def test_form_complete_names_the_spoken_success_line() -> None:
+    form = _real_form()
+    s, log = _session(form)
+    log += _advance(s)  # sys:* phrases are synthesised with the first plan
+    assert _synth_texts(log)["sys:submitted"] == "Your form has been submitted successfully."
+    out = s.handle(SubmitDone(type="_submit_done", outcome={"submission_id": "sub-1"}))
+    done = next(o for o in out if isinstance(o, FormComplete))
+    assert done.audio_keys == ["sys:submitted"]
+    assert done.to_wire()["audio_keys"] == ["sys:submitted"]
+
+
+def test_spanish_success_line() -> None:
+    assert Narrator("es").render("submitted") == "Tu formulario se envió correctamente."
+
+
+class TestSuccessLineOverTheSocket:
+    async def test_v2_form_complete_names_sys_submitted_and_its_audio_came_first(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        frames = await start(ws, env)
+        assert "sys:submitted" in {m["key"] for m in jsons(frames, "audio_segment")}
+        await _fill(ws, env)
+        await until(ws, "review_prompt")
+        await ws.send_json({"type": "review_confirm", "confirmed": True})
+        done = (await until(ws, "form_complete", "error", "validation_errors"))[-1]
+        assert done["type"] == "form_complete" and done["audio_keys"] == ["sys:submitted"]
+        await ws.close()
+
+    async def test_v1_form_complete_never_names_audio_keys(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        await ws.send_json({"type": "start_session", "form_uid": str(env.form.form_uid)})
+        await until(ws, "question", "error")
+        for value, field in (("Ann", "name"), ("red", "color"), ("yes", "agree"), ("hunter2", "secret")):
+            await ws.send_json({"type": "answer_text", "field_id": field, "value": value})
+            fr = await until(ws, "question", "form_complete", "error", "validation_errors")
+            if fr[-1]["type"] != "question":
+                break
+        while fr[-1]["type"] == "question":  # the optional dependent "comment"
+            await ws.send_json({"type": "skip_question", "field_id": fr[-1]["field_id"]})
+            fr = await until(ws, "question", "form_complete", "error", "validation_errors")
+        assert fr[-1]["type"] == "form_complete" and "audio_keys" not in fr[-1]
+        await ws.close()

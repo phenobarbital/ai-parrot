@@ -23,7 +23,7 @@ templates:
   review_edit_ack: "Let's change {{ label }}."
   plausibility_flag: "Your answer to {{ label }} may not fit the question. Say change to fix it, or yes to keep it."
   plausibility_keep: "Keeping your answer."
-  submitted: "Thank you. Your form has been sent."
+  submitted: "Your form has been submitted successfully."
   resume_welcome: "Welcome back. Let's continue where you left off."
   command_ack_repeat: "Repeating."
   command_ack_back: "Going back."
