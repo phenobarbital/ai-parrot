@@ -107,7 +107,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -115,8 +115,9 @@
       "parallelism_notes": "No dependencies: touches only parrot/auth/session_identity.py and creates tests/auth/test_session_email.py.",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5923-session-email-resolver.md"
+      "completed_at": "2026-12-02T22:51:30+00:00",
+      "file": "sdd/tasks/completed/TASK-5923-session-email-resolver.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5924",
