@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T17:30:00+00:00",
-  "completed_at": "2026-12-02T22:44:43+00:00",
+  "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -16,6 +16,8 @@
         "targets": [
           "packages/ai-parrot/tests/security/test_command_sanitizer_tilde.py",
           "packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py",
+          "packages/ai-parrot/tests/security/test_command_sanitizer_code_runners.py",
+          "packages/ai-parrot/tests/security/test_command_sanitizer_git_preflight.py",
           "packages/ai-parrot/tests/test_command_sanitizer_core.py",
           "packages/ai-parrot-tools/tests/shell_tool/test_sandbox.py",
           "packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py",
@@ -33,7 +35,7 @@
         ]
       }
     ],
-    "digest": "sha256:e2c09ba9e9d2ab9cac7d8a2e9c1e447668523ef8d084e2b3ede54cdaf190ae9b"
+    "digest": "sha256:96494bd4775ab0146f790e8f418b88c9e880259140dee2fcc7d58ab403b2f481"
   },
   "tasks": [
     {
@@ -442,6 +444,44 @@
       "started_at": "2026-12-02T22:28:37+00:00",
       "completed_at": "2026-12-02T22:44:43+00:00",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-5933",
+      "slug": "sandbox-permissive-code-runners",
+      "title": "PERMISSIVE under a sandbox_dir denies code runners; their command options refused at every level",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5912"
+      ],
+      "parallelism_notes": "After TASK-5912: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/active/TASK-5933-sandbox-permissive-code-runners.md",
+      "discovered_from": "issue:96ae06853ba1"
+    },
+    {
+      "id": "TASK-5934",
+      "slug": "sandbox-git-repository-preflight",
+      "title": "Check git's repository and config right before git runs under a sandbox_dir; one action at a time per sandbox",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5933"
+      ],
+      "parallelism_notes": "After TASK-5933: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/active/TASK-5934-sandbox-git-repository-preflight.md",
+      "discovered_from": "issue:27b2917b3493"
     }
   ]
 }

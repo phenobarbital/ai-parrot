@@ -198,6 +198,12 @@ all only when the policy sets `sandbox_dir`:
   `textconv` selected by `.gitattributes` or `info/attributes`, `core.worktree` outside the sandbox). Also out: a config file the agent writes
   without a `sandbox_dir` (`~/.wgetrc`), `PATH` assignments without a `sandbox_dir`, and OS-level
   containment.
+- Rev 0.8 folds in `issue:96ae06853ba1` (Module 19) and `issue:27b2917b3493` (Module 20). Still out: a
+  writer outside ShellTool (another tool, another process) that changes a `.git` between the preflight and
+  git's own read of its config; a program that puts itself in the background (a daemon) and writes a
+  `.git` later; a program other than git that runs git (the preflight runs only for a line whose
+  programs include git); at PERMISSIVE, programs that run commands and are not in
+  `_SANDBOX_PERMISSIVE_DENIED` (a denylist is never complete). OS-level containment stays out.
 - Rev 0.3 accepts these over-denials under a `sandbox_dir` (fail closed): any unquoted `$NAME`
   (`echo $HOME`), bracket globs (`ls [a-z]*`) and brace expansion (`echo {a,b}`). Without a
   `sandbox_dir` they are unchanged.
@@ -207,7 +213,8 @@ all only when the policy sets `sandbox_dir`:
   command (Module 17).
 - Any change to RESTRICTIVE's allowlist or the dangerous-pattern table. Rev 0.5 changes `SecurityPolicy`
   only in `moderate()` under a `sandbox_dir` (Module 6). Rev 0.6 changes `restrictive()` only when the
-  caller passes no `command_rules`: it carries the default rules of the allowed commands (Module 11).
+  caller passes no `command_rules`: it carries the default rules of the allowed commands (Module 11). Rev 0.8
+  changes `permissive()` only under a `sandbox_dir` (Module 19).
 
 ---
 
@@ -450,6 +457,60 @@ sandbox confines files stays sandbox-only.
      `git://` remotes; `git commit` without `-m` fails instead of opening an editor; `/etc/gitconfig` is
      not read.
 
+### Overview — rev 0.8 (PERMISSIVE under a sandbox, git's repository config checked before git runs)
+
+Folded in by `/sdd-fix issue:27b2917b3493` (2026-12-03, actor `agent:sdd-fix:821158fb`), which claimed its
+planner group: `issue:27b2917b3493` and `issue:96ae06853ba1`. Decisions taken with the user (2026-12-03):
+fold into FEAT-939 / PR #2230 as rev 0.8; for `issue:27b2917b3493`, check the repository's config right
+before each command that runs git (no OS containment); for `issue:96ae06853ba1`, tighten PERMISSIVE under a
+`sandbox_dir` with a longer denylist.
+
+1. **PERMISSIVE under a `sandbox_dir`** (Module 19). Checked on `f5fe016825`: PERMISSIVE with a
+   `sandbox_dir` allowed `node -e '…execSync(…)'`, `python3 x.py`, `make`, and the issue's `rg --pre`,
+   `fd -x`, `man -P`, `ag`/`ack --pager` and `vim -c`; through ShellTool a bare `x.sh` passed the check as a
+   program name and ran as a script (`ExecFile` runs `/bin/sh x.sh`).
+   - `SecurityPolicy.permissive(sandbox_dir=...)` adds `_SANDBOX_PERMISSIVE_DENIED` to the denied
+     commands, a custom `denied_commands` set included: the Python and JavaScript interpreters and package
+     runners (`python`, `python2`, `python2.7`, `python3`, `python3.0`–`python3.19`, `pypy`, `pypy3`, `pip`,
+     `pip2`, `pip3`, `pip3.0`–`pip3.19`, `pipx`, `uv`, `uvx`, `node`, `nodejs`, `npm`, `npx`, `pnpm`, `yarn`,
+     `deno`, `bun`), build runners (`make`, `gmake`, `cmake`, `ninja`) and the issue's programs (`rg`, `fd`,
+     `fdfind`, `man`, `ag`, `ack`, `ack-grep`, the vi family, `ed`). A caller that needs one of them under a
+     sandbox builds its `SecurityPolicy` itself.
+   - At every level (the rev 0.6 rule), options that run a command: `rg --pre` and `--hostname-bin`,
+     `fd`/`fdfind` `-x`/`-X`/`--exec`/`--exec-batch`, `man -P`/`--pager`, `-H`/`--html` and
+     `-C`/`--config-file` (a man-db config names the programs man runs), `ag --pager`,
+     `ack`/`ack-grep --pager`. The vi family (`vi`, `vim`, `nvim`, `ex`, `view`, `vimdiff`, `rvim`,
+     `rview`, `gvim`, `gview`, `evim`, `eview`, `gvimdiff`, `vim.basic`, `vim.tiny`, `vim.nox`, `vim.gtk3`)
+     and `ed` are refused outright: they read editor commands, `!cmd` included, from their arguments and
+     their input. `RIPGREP_CONFIG_PATH`, `ACK_OPTIONS`, `ACKRC`, `ACK_PAGER`, `ACK_PAGER_COLOR`,
+     `MANROFFOPT`, `GROFF_BIN_PATH` and `GROFF_COMMAND_PREFIX` join `_EXEC_VARIABLES`.
+   - ShellTool: under a `sandbox_dir` a command is never built as `ExecFile`. `x.sh` runs as
+     `/bin/sh -c x.sh` (a `PATH` lookup) and `/usr/bin/git log` runs as written.
+2. **git's repository config, checked right before git runs** (Module 20). Checked with git 2.43: every
+   route of `issue:27b2917b3493` needs a key in the repository's config (`.gitattributes` only names a
+   driver), and `git config --list --show-scope --includes -z` reads it without running anything.
+   - ShellTool, under a `sandbox_dir`, for a command whose programs include `git` (`command_programs`,
+     launchers looked through): right before it runs, with the command's own environment and `LC_ALL=C`,
+     `git rev-parse --absolute-git-dir --show-toplevel` must report a git directory and a work tree inside
+     the sandbox (this catches `core.worktree`, a `.git` file or symlink to another repository, and a
+     parent repository found above the sandbox; "not a git repository" passes), and
+     `git config --list --show-scope --includes -z` must hold, outside the `command` scope (the executor's
+     own pins), none of `diff.external`, `diff.<driver>.command`/`textconv`,
+     `filter.<driver>.clean`/`smudge`/`process`, `merge.<driver>.driver`, or a `submodule.<name>.update`
+     starting with `!` (`git pull --recurse-submodules` runs it). Any other failure of either command, or
+     a timeout (`GIT_PREFLIGHT_TIMEOUT`, 10 s), refuses the command too (`CommandSecurityError`).
+   - ShellTool runs one action at a time per sandbox root (an `asyncio.Lock` per event loop and resolved
+     root, taken in `BaseAction.run`), so no other ShellTool action writes between the check and git.
+   - Sanitizer, under a `sandbox_dir`: a line that runs git may hold, besides git, only
+     `_GIT_LINE_COMPANIONS` (output filters that write only files named on the line: `cat`, `head`,
+     `tail`, `grep`, `wc`, `sort`, `sed`, `awk`, `tee`, `jq`, ...), so `tar -xf a.tar | git diff` and
+     `cp -r d/. . && git status` are refused. A background `&` (any `&` that is not part of `&&` or of a
+     `>&`/`<&` duplication; `/bin/sh` reads `&>` as `&` then `>`) and `setsid` are refused on every line:
+     the process would outlive the lock.
+   - Over-denials accepted under a `sandbox_dir`: every git command in a repository whose config sets a
+     driver (a `git lfs install --local` repository, a textconv for images), git on a line with other
+     programs (`git log | less`), background jobs and `setsid`.
+
 ### Integration Points
 
 | Existing Component | Integration Type | Notes |
@@ -461,6 +522,10 @@ sandbox confines files stays sandbox-only.
 | `parrot_tools.shell_tool.models.ShellToolArgs` | modified | `work_dir` validator no longer resolves; field descriptions mention the sandbox |
 | `parrot_tools.shell_tool.actions` file actions | unchanged | still call `_check_path(work_dir / target)`; `work_dir` is now absolute under a sandbox |
 | `parrot_tools.shell_tool.models.BaseAction._run_subprocess` | modified | under a `sandbox_dir`, adds `sandbox_git_environment()` after `HOME` (rev 0.7) |
+| `parrot.security.command_sanitizer.SecurityPolicy.permissive` | modified | under a `sandbox_dir`, adds `_SANDBOX_PERMISSIVE_DENIED` (rev 0.8) |
+| `parrot_tools.shell_tool.models.BaseAction.run` | modified | under a `sandbox_dir`, one action at a time per sandbox root (rev 0.8) |
+| `parrot_tools.shell_tool.actions.RunCommand._run_impl` | modified | under a `sandbox_dir`, the git repository preflight before a command that runs git (rev 0.8) |
+| `parrot_tools.shell_tool.tool.ShellTool._make_action_from_cmdobj` | modified | under a `sandbox_dir`, never builds `ExecFile` (rev 0.8) |
 
 ### New Public Interfaces
 
@@ -472,6 +537,9 @@ sandbox confines files stays sandbox-only.
 - `CommandSanitizer.sandbox_root -> Optional[Path]`
 - `SecureShellMixin.allowed_env_keys: frozenset[str]`, `allowed_env_prefixes: Tuple[str, ...]`
 - `parrot.security.command_sanitizer.sandbox_git_environment() -> Dict[str, str]` (rev 0.7)
+- `parrot.security.command_sanitizer.command_programs(command: str) -> FrozenSet[str]` (rev 0.8)
+- `parrot.security.command_sanitizer.git_config_problem(listing: bytes) -> Optional[str]` (rev 0.8)
+- `parrot_tools.shell_tool.models.GIT_PREFLIGHT_TIMEOUT` (rev 0.8)
 
 Verdicts change only under a `sandbox_dir` policy: for tokens that start with `~` (rev 0.1), and for
 ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
@@ -489,6 +557,7 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 | M3: shell-word sandbox check (glued paths, globs, redirections) + regression tests | no | — | Security fix in one function; implemented directly in the `/sdd-fix` SDD lane |
 | M4–M9: rev 0.5 sanitizer and ShellTool fixes + regression tests | no | — | Security fixes on one shared code path; implemented directly in the `/sdd-fix` SDD lane |
 | M16–M18: rev 0.7 wget, exec variables, git hardening + regression tests | no | — | Security fixes on the same shared code path; implemented directly in the `/sdd-fix` SDD lane |
+| M19–M20: rev 0.8 PERMISSIVE code runners, git repository preflight + regression tests | no | — | Security fixes on the same shared code path; implemented directly in the `/sdd-fix` SDD lane |
 
 ### Module 1: `~` expansion in `_check_path_sandbox`
 
@@ -736,6 +805,39 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
   def _git_sandbox_subcommand_problem(args: List[str]) -> Optional[str]: ...
   ```
 
+### Module 19: PERMISSIVE under a `sandbox_dir`; options that run commands (rev 0.8, TASK-5933)
+
+- **Path**: `command_sanitizer.py`, `parrot_tools/shell_tool/tool.py` (MODIFY),
+  `tests/security/test_command_sanitizer_code_runners.py` (CREATE),
+  `tests/shell_tool/test_shell_tool_confinement.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, `permissive()` denies `_SANDBOX_PERMISSIVE_DENIED`; at every
+  level, refuse the `rg`/`fd`/`man`/`ag`/`ack` options that run a command, the vi family and `ed`, and the
+  variables that set those options; ShellTool builds no `ExecFile` under a `sandbox_dir`. Resolves
+  `issue:96ae06853ba1`.
+- **Interface Skeleton**:
+  ```python
+  _SANDBOX_PERMISSIVE_DENIED: FrozenSet[str]
+  _EXEC_OPTIONS: Dict[str, _OptionTable]  # + rg, fd, fdfind, man, ag, ack, ack-grep, the vi family, ed
+  ```
+
+### Module 20: git's repository config checked before git runs (rev 0.8, TASK-5934)
+
+- **Path**: `command_sanitizer.py`, `parrot_tools/shell_tool/models.py`, `parrot_tools/shell_tool/actions.py`
+  (MODIFY), `tests/security/test_command_sanitizer_git_preflight.py` (CREATE),
+  `tests/shell_tool/test_shell_tool_confinement.py` (MODIFY)
+- **Responsibility**: under a `sandbox_dir`, refuse git lines with programs outside `_GIT_LINE_COMPANIONS`,
+  a background `&` and `setsid`; ShellTool runs one action at a time per sandbox and, before a command that
+  runs git, refuses a repository outside the sandbox or a config that sets a driver. Resolves
+  `issue:27b2917b3493`.
+- **Interface Skeleton**:
+  ```python
+  def command_programs(command: str) -> FrozenSet[str]: ...
+  def git_config_problem(listing: bytes) -> Optional[str]: ...
+  _GIT_LINE_COMPANIONS: FrozenSet[str]
+  GIT_PREFLIGHT_TIMEOUT = 10  # parrot_tools.shell_tool.models
+  async def _git_preflight_problem(self) -> Optional[str]: ...  # BaseAction
+  ```
+
 ---
 
 ## 4. Test Specification
@@ -832,11 +934,30 @@ ShellTool. Every deny case fails on `6fdf16340d` (the FEAT-939 tip before rev 0.
 `git commit -m m`, `git --version`, `git log -h`, `env -u LC_ALL git log`. Without a `sandbox_dir`,
 `git x`, `git help log` and `env -i git log` keep their verdict.
 
+### Rev 0.8 tests
+
+`packages/ai-parrot/tests/security/test_command_sanitizer_code_runners.py` (TASK-5933) and
+`packages/ai-parrot/tests/security/test_command_sanitizer_git_preflight.py` (TASK-5934) hold the sanitizer
+cases; `test_shell_tool_confinement.py` gains `TestSandboxExecFile` (TASK-5933) and
+`TestSandboxGitPreflight` / `TestSandboxActionLock` (TASK-5934). `TestSandboxGitPreflight` writes a
+repository config directly (what `tar -x` of a crafted archive does) and asserts that git does not run:
+`diff.external`, a `filter` clean driver, a `diff` textconv, a `merge` driver, a driver in an included
+file, `core.worktree` outside the sandbox, a `.git` file pointing outside, a parent repository above the
+sandbox. Mutation check: with the preflight patched out, the planted `diff.external` runs. Every deny case
+fails on `f5fe016825` (the FEAT-939 tip before rev 0.8). ALLOWED controls: under a `sandbox_dir`,
+`git status`, `git diff`, `git log | head -5`, `git add f && git commit -m m`, `a && b`, `cmd 2>&1`,
+`cmd >&2`; through ShellTool `git init` outside a repository and `git status`, `git diff`, `git add`,
+`git commit -m m` in a clean one; at PERMISSIVE without a `sandbox_dir`, `python3 x.py`, `node -v`, `make`,
+`rg foo`; with the program allowlisted, `rg --pre-glob '*.gz' foo`, `fd -e py`, `fd -tx`, `man ls`,
+`ag --nopager foo`.
+
 ### Validation Contract
 
 tests:
 - packages/ai-parrot/tests/security/test_command_sanitizer_tilde.py
 - packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py
+- packages/ai-parrot/tests/security/test_command_sanitizer_code_runners.py
+- packages/ai-parrot/tests/security/test_command_sanitizer_git_preflight.py
 - packages/ai-parrot/tests/test_command_sanitizer_core.py
 - packages/ai-parrot-tools/tests/shell_tool/test_sandbox.py
 - packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py
@@ -918,6 +1039,26 @@ Rev 0.7:
 - [ ] All eight files of the Validation Contract pass, and so do the other `shell_tool` test files.
 - [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py` and the new
       test file.
+
+Rev 0.8:
+
+- [ ] Every repro of `issue:96ae06853ba1` is DENIED at PERMISSIVE with a `sandbox_dir`, and so are
+      `node -e …`, `python3 x.py`, `python3.12 x.py`, `make` and `npx x`; the `rg`/`fd`/`man`/`ag`/`ack`
+      options and the vi family are DENIED at every level with the program allowlisted; each deny case
+      fails on `f5fe016825`.
+- [ ] Through ShellTool at PERMISSIVE with a `sandbox_dir`, `x.sh` does not run the script `x.sh`.
+- [ ] Through ShellTool under a `sandbox_dir`, git does not run when the repository's config sets
+      `diff.external` or a `filter`, `diff` (`command`/`textconv`) or `merge` driver (directly or through
+      `include.path`), when `core.worktree` or a `.git` file points outside the sandbox, or when the
+      repository is a parent of the sandbox: the command is refused with `CommandSecurityError`, and the
+      planted `diff.external` runs when the preflight is patched out (mutation check).
+- [ ] Under a `sandbox_dir`, `tar -xf a.tar | git diff`, `cp -r d/. . && git status`, `tar -xf a.tar &`,
+      `ls &> f` and `setsid tar -xf a.tar` are DENIED; without a `sandbox_dir` they keep their verdict.
+- [ ] Two concurrent ShellTool calls on one sandbox run one after the other.
+- [ ] The §4 "Rev 0.8 tests" controls stay ALLOWED and run.
+- [ ] All ten files of the Validation Contract pass, and so do the other `shell_tool` test files.
+- [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py` and the new
+      test files.
 
 ---
 
@@ -1115,6 +1256,38 @@ Does not exist before rev 0.7: `_wget_exec_problem`, `_EXEC_VARIABLES`, `_EXEC_V
 `_SANDBOX_GIT_VARIABLES`, `_Launcher.clear_options` / `_Launcher.unset_options`, `_LaunchedCommand.cleared` /
 `_LaunchedCommand.unset`.
 
+### Rev 0.8 contract
+
+Verified against `f5fe016825` (FEAT-939 tip after rev 0.7, 2026-12-03). `command_sanitizer.py` imports `os`
+(`:30`), `re` (`:31`) and `Callable, Dict, FrozenSet, List, Optional, Set, Tuple` (`:36`); `models.py`
+imports `asyncio` (`:4`), `os` (`:5`), `Path` (`:10`) and `sandbox_git_environment` (`:12`).
+
+| File | Symbol | Verified at |
+|---|---|---|
+| `command_sanitizer.py` | `class CommandSecurityError(Exception):` / `def __init__(self, message: str, result: ValidationResult) -> None:` | `:142` / `:156` |
+| `command_sanitizer.py` | `def permissive(` | `:644` |
+| `command_sanitizer.py` | `_SANDBOX_INTERPRETERS: FrozenSet[str] = frozenset({"python", "python3", "pip", "node", "npm"})` | `:781` |
+| `command_sanitizer.py` | `_MAX_LAUNCH_DEPTH = 8` / `_LAUNCHERS: Dict[str, _Launcher] = {` | `:783` / `:819` |
+| `command_sanitizer.py` | `def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) -> _LaunchedCommand:` | `:910` |
+| `command_sanitizer.py` | `class _OptionTable:` / `def _refused_option(args: List[str], table: _OptionTable) -> Optional[str]:` | `:1036` / `:1091` |
+| `command_sanitizer.py` | `_EXEC_VARIABLES = frozenset(` / `_EXEC_OPTIONS: Dict[str, _OptionTable] = {` | `:1273` / `:1423` |
+| `command_sanitizer.py` | `def _exec_option_problem(name: str, args: List[str]) -> Optional[str]:` | `:1690` |
+| `command_sanitizer.py` | `def sandbox_git_environment() -> Dict[str, str]:` | `:1915` |
+| `command_sanitizer.py` | `def _shell_words(command: str, skip_comments: bool = False, for_commands: bool = False) -> List[_ShellWord]:` | `:2918` |
+| `command_sanitizer.py` | `def _simple_commands(command: str) -> List[List[_ShellWord]]:` | `:3188` |
+| `command_sanitizer.py` | `def _split_command_words(words: List[_ShellWord]) -> Tuple[List[_ShellWord], List[_ShellWord]]:` | `:3232` |
+| `command_sanitizer.py` | `def _check_simple_commands(self, command: str, base: Optional[Path] = None) -> Tuple[List[str], float]:` | `:3831` |
+| `command_sanitizer.py` | `def _check_simple_command(` | `:3859` |
+| `models.py` | `class BaseAction:` / `async def run(self) -> ActionResult:` / `async def _run_subprocess(self, argv: Sequence[str]) -> ActionResult:` | `:175` / `:222` / `:228` |
+| `models.py` | `env.update(sandbox_git_environment())` | `:244` |
+| `actions.py` | `class RunCommand(BaseAction):` / `argv = ["/bin/sh", "-c" if self.sandboxed else "-lc", self.cmd]` | `:10` / `:18` |
+| `tool.py` | `def _make_action_from_cmdobj(` / `elif raw.endswith(".sh") or raw.startswith(("./", "/")):` | `:193` / `:231` |
+| `security.py` | `def _sandbox_root(self) -> Optional[Path]:` | `:169` |
+
+Does not exist before rev 0.8: `_SANDBOX_PERMISSIVE_DENIED`, `_GIT_LINE_COMPANIONS`, `command_programs`,
+`git_config_problem`, `_shell_words(..., operator_runs=...)`, `GIT_PREFLIGHT_TIMEOUT`,
+`BaseAction._git_preflight_problem`, `BaseAction._command_env`, a ShellTool per-sandbox lock.
+
 ---
 
 ## 7. Implementation Notes & Constraints
@@ -1222,7 +1395,8 @@ Rev 0.6 folds in `issue:16bd7cc9020d`, `issue:5182993c8f59`, `issue:bdef9404cd5a
 `issue:ecec1c099eb7`, `issue:5a16bd2cd057` and `issue:7cde092900f9`. Still open after rev 0.6:
 `issue:a06075fae131` (git routes the word checks cannot see) and `issue:11d7e1d85efa` (`wget`
 askpass). Rev 0.7 folds in `issue:11d7e1d85efa`, `issue:855b5230e161` and the hardening part of
-`issue:a06075fae131`; the rest of that issue is re-filed.
+`issue:a06075fae131`; the rest of that issue is re-filed. Rev 0.8 folds in that re-filed issue, `issue:27b2917b3493`, and
+`issue:96ae06853ba1`, with the decisions the user took on 2026-12-03.
 
 ---
 
@@ -1250,3 +1424,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | 0.5 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 4–9 (TASK-5897–5902) resolving `issue:41a3a446883b` (Layers 3/4 on every simple command), `issue:cb66794dbfa5` (assignments), `issue:d0afd898c480` (launchers and interpreters), `issue:289c322ea84c` (directory changes), `issue:41eebc05bb80` (`sed`/`awk`) and `issue:679a24dbdb4f` (command lists); files `issue:16bd7cc9020d` for what stays out |
 | 0.6 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 10–15 (TASK-5903–5908) resolving `issue:5a16bd2cd057` (`source`/`.`), `issue:bdef9404cd5a` (awk at every level, RESTRICTIVE default rules), `issue:ecec1c099eb7` (sed at every level), `issue:7cde092900f9` (pattern words), `issue:5182993c8f59` (name lists) and `issue:16bd7cc9020d` (options that run commands, git config, builtins); re-files `issue:a06075fae131`, files `issue:11d7e1d85efa` |
 | 0.7 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 16–18 (TASK-5910–5912) resolving `issue:11d7e1d85efa` (`wget` askpass and wgetrc commands), `issue:855b5230e161` (variables that make a program run a command, at every level) and the hardening part of `issue:a06075fae131` (git's environment and built-in subcommands under a `sandbox_dir`); re-files the rest |
+| 0.8 | 2026-12-03 | Jesus Lara (with Claude) | Adds Modules 19–20 (TASK-5933–5934) resolving `issue:96ae06853ba1` (under a `sandbox_dir` PERMISSIVE denies interpreters, build runners and the issue's programs; their command options and the vi family are refused at every level; no `ExecFile` under a sandbox) and `issue:27b2917b3493` (ShellTool checks where git's repository is and what its config runs before a command that runs git, one action at a time per sandbox; git lines hold only output filters; background `&` and `setsid` refused under a sandbox) |
