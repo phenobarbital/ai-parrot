@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-941 — Voice Speak & Transcribe Endpoints (HTTP + WebSocket)
 **Spec**: `sdd/specs/voice-speak-transcribe-endpoints.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5913
@@ -436,9 +436,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-**Deviations from spec**: none | describe if any
+- Task: TASK-5915
+- Feature: voice-speak-transcribe-endpoints
+- Implementation SHA: b932619fc7007e118c1cb7794dfb19a7f7880515
+- Closed at (UTC): 2026-12-02T23:03:02+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Narration core and AgentSpeak delivered as specified. Worker lint fix: TYPE_CHECKING import of TTSConfig (F821, b932619fc7). Merge-tier: 5 passed. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 485.6s · Tokens: n/a |
