@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-941 — Voice Speak & Transcribe Endpoints (HTTP + WebSocket)
 **Spec**: `sdd/specs/voice-speak-transcribe-endpoints.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5913, TASK-5914
@@ -366,9 +366,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-**Deviations from spec**: none | describe if any
+- Task: TASK-5916
+- Feature: voice-speak-transcribe-endpoints
+- Implementation SHA: c89cc7686b3195f9f4e5a5471a4e1c9913530bee
+- Closed at (UTC): 2026-12-02T23:35:31+00:00
+- Fix commits: c89cc7686b3195f9f4e5a5471a4e1c9913530bee
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| notes | Delivered per blueprint. Review fix c89cc7686b: backend errors outside RuntimeError/ValueError no longer kill the worker or hang end_session (blueprint gap, not a model lesson; no feedback recorded). Residual ASYNC240 left for sdd-done. Merge-tier: 5 passed. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 509.5s · Tokens: n/a |

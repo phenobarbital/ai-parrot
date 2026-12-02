@@ -101,7 +101,7 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "imports resolve_stt_options/build_transcriber_config/STTOptions from TASK-5913 (handlers/agent_voice.py) and subclasses AuthenticatedVoiceWS from TASK-5914 (handlers/voice_ws.py)",
       "assigned_to": null,
       "started_at": "2026-12-02T22:40:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5916-transcribe-websocket.md"
+      "completed_at": "2026-12-02T23:35:31+00:00",
+      "file": "sdd/tasks/completed/TASK-5916-transcribe-websocket.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5917",
