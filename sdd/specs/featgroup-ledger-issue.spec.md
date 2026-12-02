@@ -45,7 +45,7 @@ fix them as one coordinated unit of work instead of selecting each issue separat
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:417e8229b2950b90e73d0ecfb523938fb69d4e8332b13589f798ddcbe0c54335 evaluation_digest=sha256:2268a2f3253a69d9b1bc95743035f85b723476677f4594022bcc877f713edc10 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:3801c81846c13ecc617930b3744ae93c9398b04c5bb2c542bf7064881d214e31 evaluation_digest=sha256:ed04ccd73fa732ed606bf23fd8e8c3e7726f03d95932b34328e58af0afafee35 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -369,6 +369,8 @@ tests:
 - tests/knowledge/wiki/test_ledger_fix_lifecycle.py
 markers: none
 
+### Additional Validation
+
 New test files above are created by M1/M3/M4; existing operands were verified.
 Additional gates: `black --check` and `ruff check` on changed Python files,
 `python scripts/sdd/check_asset_sync.py --check`, and the repository techwiki check
@@ -496,7 +498,7 @@ No new dependency is required.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:417e8229b2950b90e73d0ecfb523938fb69d4e8332b13589f798ddcbe0c54335 evaluation_digest=sha256:2268a2f3253a69d9b1bc95743035f85b723476677f4594022bcc877f713edc10 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:3801c81846c13ecc617930b3744ae93c9398b04c5bb2c542bf7064881d214e31 evaluation_digest=sha256:ed04ccd73fa732ed606bf23fd8e8c3e7726f03d95932b34328e58af0afafee35 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -548,10 +550,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/featgroup-ledger-issue.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:2268a2f3253a69d9b1bc95743035f85b723476677f4594022bcc877f713edc10",
+  "evaluation_digest": "sha256:ed04ccd73fa732ed606bf23fd8e8c3e7726f03d95932b34328e58af0afafee35",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:417e8229b2950b90e73d0ecfb523938fb69d4e8332b13589f798ddcbe0c54335",
+  "input_digest": "sha256:3801c81846c13ecc617930b3744ae93c9398b04c5bb2c542bf7064881d214e31",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
