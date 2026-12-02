@@ -508,3 +508,47 @@ class TestSandboxGitHardening:
         markers = _plant_git_routes(layout)
         await _run_git_routes(_tool(SecurityPolicy.permissive, layout))
         assert [route for route, marker in markers.items() if not marker.exists()] == []
+
+
+class TestSandboxExecFile:
+    """Under a sandbox_dir a command is never run as a script (TASK-5933, issue:96ae06853ba1)."""
+
+    @staticmethod
+    def _plant_script(layout: SimpleNamespace) -> Path:
+        (layout.sandbox / "x.sh").write_text("echo SCRIPT-RAN > ran.txt\n")
+        return layout.sandbox / "ran.txt"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            pytest.param(
+                lambda sandbox: SecurityPolicy.moderate(allowed_commands={"x.sh"}, sandbox_dir=sandbox),
+                id="moderate-allowlisted",
+            ),
+            pytest.param(lambda sandbox: SecurityPolicy.permissive(sandbox_dir=sandbox), id="permissive"),
+        ],
+    )
+    async def test_script_word_is_not_run_as_a_script(self, policy, layout):
+        marker = self._plant_script(layout)
+        tool = ShellTool(security_policy=policy(str(layout.sandbox)))
+        res = _first(await tool._execute(command="x.sh"))
+        assert res["type"] == "run_command", res
+        assert not res["ok"], res
+        assert not marker.exists()
+
+    @pytest.mark.asyncio
+    async def test_absolute_program_runs_as_written(self, layout):
+        res = _first(await _tool(SecurityPolicy.permissive, layout)._execute(command="/bin/echo hello"))
+        assert res["type"] == "run_command", res
+        assert res["ok"], res
+        assert res["stdout"].strip() == "hello"
+
+    @pytest.mark.asyncio
+    async def test_without_sandbox_the_action_type_is_unchanged(self, layout):
+        marker = self._plant_script(layout)
+        tool = ShellTool(security_policy=SecurityPolicy.permissive())
+        res = _first(await tool._execute(command="x.sh", work_dir=str(layout.sandbox)))
+        assert res["type"] == "exec_file", res
+        assert res["ok"], res
+        assert marker.read_text() == "SCRIPT-RAN\n"

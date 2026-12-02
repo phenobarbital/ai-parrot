@@ -649,12 +649,19 @@ class SecurityPolicy:
         """Create a permissive policy — everything allowed except denied commands.
 
         Chaining and environment variable expansion are permitted. Command
-        substitution remains blocked. Use only in trusted environments.
+        substitution remains blocked. Use only in trusted environments: a
+        denylist is not a containment boundary.
 
         Args:
             denied_commands: Commands to deny. Defaults to
                 ``_DEFAULT_DENIED_COMMANDS``.
             sandbox_dir: All path arguments must resolve under this directory.
+                With one, ``_SANDBOX_PERMISSIVE_DENIED`` is denied too (the
+                Python and JavaScript interpreters and package runners, the
+                build runners, ``rg``, ``fd``, ``man``, ``ag``, ``ack``, the vi
+                family and ``ed``), a custom ``denied_commands`` set included;
+                that set is copied, never changed. A caller that needs one of
+                them under a sandbox builds its ``SecurityPolicy`` itself.
 
         Returns:
             A SecurityPolicy configured for minimal restriction.
@@ -667,6 +674,9 @@ class SecurityPolicy:
         else:
             effective_denied = _DEFAULT_DENIED_COMMANDS.copy()
             effective_denied.discard("rm")
+        # Code runners reach files the sandbox check never sees (TASK-5933).
+        if sandbox_dir:
+            effective_denied = set(effective_denied) | _SANDBOX_PERMISSIVE_DENIED
 
         # Extend command rules with the rm rule so permissive mode still
         # enforces restrictions on recursive/force flags.
@@ -779,6 +789,29 @@ _GIT_VALUE_OPTIONS = frozenset(
 # Interpreters run code the argument checks never see. Under a sandbox_dir,
 # SecurityPolicy.moderate() leaves them out unless the caller lists them.
 _SANDBOX_INTERPRETERS: FrozenSet[str] = frozenset({"python", "python3", "pip", "node", "npm"})
+# The vi family and ed read editor commands, "!cmd" included, from their
+# arguments and their input (TASK-5933): refused at every level.
+_VI_FAMILY: FrozenSet[str] = frozenset(
+    "vi vim nvim ex view vimdiff rvim rview gvim gview evim eview gvimdiff vim.basic vim.tiny vim.nox vim.gtk3".split()
+)
+# Programs that run code or commands the argument checks never see. Under a
+# sandbox_dir, SecurityPolicy.permissive() denies them, a caller's set included
+# (TASK-5933). The denylist matches the exact basename, so versioned names are
+# listed. A denylist is never complete.
+_SANDBOX_PERMISSIVE_DENIED: FrozenSet[str] = (
+    frozenset(
+        # Python and JavaScript interpreters and package runners.
+        "python python2 python2.7 python3 pypy pypy3 pip pip2 pip3 pipx uv uvx".split()
+        + [f"python3.{minor}" for minor in range(20)]
+        + [f"pip3.{minor}" for minor in range(20)]
+        + "node nodejs npm npx pnpm yarn deno bun".split()
+        # Build runners.
+        + "make gmake cmake ninja".split()
+        # Programs with options that run a command.
+        + "rg fd fdfind man ag ack ack-grep ed".split()
+    )
+    | _VI_FAMILY
+)
 # Launchers nested deeper than this are refused.
 _MAX_LAUNCH_DEPTH = 8
 
@@ -1280,6 +1313,9 @@ _EXEC_VARIABLES = frozenset(
     # Code that the C library or an interpreter loads.
     + "GCONV_PATH PERL5OPT PERL5LIB PERLLIB PERL5DB RUBYOPT RUBYLIB NODE_OPTIONS NODE_PATH".split()
     + "PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE PYTHONWARNINGS PYTHONBREAKPOINT".split()
+    # Option, pager and program variables of rg, ack and man/groff (TASK-5933).
+    + "RIPGREP_CONFIG_PATH ACK_OPTIONS ACKRC ACK_PAGER ACK_PAGER_COLOR".split()
+    + "MANROFFOPT GROFF_BIN_PATH GROFF_COMMAND_PREFIX".split()
 )
 _EXEC_VARIABLE_PREFIXES = ("GIT_", "LD_", "DYLD_", "LESS", "BASH_FUNC_")
 # git reads these as an identity, a date or a yes/no flag, never as a program or a path.
@@ -1420,6 +1456,23 @@ _TAR_EXEC_OPTIONS = _OptionTable(
     old_style=("I", "F"),
 )
 _SORT_EXEC_OPTIONS = _OptionTable(long=(("--compress-program", 3),))
+# Options with which rg, fd, man, ag and ack run a command (TASK-5933). Each
+# long option counts down to its shortest unique abbreviation; rg's "--pre" is
+# exact (rg also has --pre-glob), and so is fd's "--exec" (fd also has
+# --exec-batch). fd -t, -e, ... take the rest of the word as a value (fd -tx).
+_RG_EXEC_OPTIONS = _OptionTable(long=(("--pre", len("--pre")), ("--hostname-bin", len("--host"))))
+_FD_EXEC_OPTIONS = _OptionTable(
+    long=(("--exec", len("--exec")), ("--exec-batch", len("--exec-b"))), short=("x", "X"), short_values="dteEcjSo"
+)
+# man -P names the pager, -H a browser (glued, optional), -C a man-db config,
+# which names the programs man runs.
+_MAN_EXEC_OPTIONS = _OptionTable(
+    long=(("--pager", len("--pag")), ("--html", len("--ht")), ("--config-file", len("--conf"))),
+    short=("P", "H", "C"),
+    short_values="CMPrELmSsepRTHX",
+)
+_PAGER_EXEC_OPTIONS = _OptionTable(long=(("--pager", len("--pag")),))
+_EDITOR_REFUSED = _OptionTable(refused="reads editor commands, '!cmd' included, from its arguments and its input")
 _EXEC_OPTIONS: Dict[str, _OptionTable] = {
     "tar": _TAR_EXEC_OPTIONS,
     "gtar": _TAR_EXEC_OPTIONS,
@@ -1427,6 +1480,15 @@ _EXEC_OPTIONS: Dict[str, _OptionTable] = {
     "zip": _OptionTable(long=(("--unzip-command", 3),), short=("TT",)),
     "sort": _SORT_EXEC_OPTIONS,
     "gsort": _SORT_EXEC_OPTIONS,
+    "rg": _RG_EXEC_OPTIONS,
+    "fd": _FD_EXEC_OPTIONS,
+    "fdfind": _FD_EXEC_OPTIONS,
+    "man": _MAN_EXEC_OPTIONS,
+    "ag": _PAGER_EXEC_OPTIONS,
+    "ack": _PAGER_EXEC_OPTIONS,
+    "ack-grep": _PAGER_EXEC_OPTIONS,
+    "ed": _EDITOR_REFUSED,
+    **dict.fromkeys(_VI_FAMILY, _EDITOR_REFUSED),
 }
 
 # git global options whose value is the next word (or glued after "=").
@@ -1688,7 +1750,11 @@ def _wget_exec_problem(args: List[str]) -> Optional[str]:
 
 
 def _exec_option_problem(name: str, args: List[str]) -> Optional[str]:
-    """Tell whether an option makes ``git``, ``tar``, ``zip``, ``sort`` or ``wget`` run a command.
+    """Tell whether an option makes a program run a command, or the program is refused outright.
+
+    ``git``, ``wget`` and the ``_EXEC_OPTIONS`` programs (``tar``, ``zip``,
+    ``sort``, ``rg``, ``fd``, ``man``, ``ag``, ``ack``) are read option by
+    option; the vi family and ``ed`` are refused whatever their arguments.
 
     Args:
         name: The program's name.
@@ -1702,7 +1768,11 @@ def _exec_option_problem(name: str, args: List[str]) -> Optional[str]:
     if name == "wget":
         return _wget_exec_problem(args)
     table = _EXEC_OPTIONS.get(name)
-    word = _refused_option(args, table) if table is not None else None
+    if table is None:
+        return None
+    if table.refused:
+        return f"'{name}' {table.refused}"
+    word = _refused_option(args, table)
     if word is None:
         return None
     return f"'{name} {word}' runs a command the sanitizer does not check"

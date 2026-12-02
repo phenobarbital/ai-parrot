@@ -877,6 +877,18 @@ class TestSandboxDirectoryChanges:
             "pushd sub; cat evil",
             "ls\ncd sub",
             "builtin cd sub; cat evil",
+        ],
+    )
+    def test_permissive_only_denied(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _chdir_refused(result), result.reasons
+
+    # PERMISSIVE denies make outright under a sandbox_dir (TASK-5933); a caller that
+    # allowlists it still gets the directory check.
+    @pytest.mark.parametrize(
+        "command",
+        [
             "make -C sub",
             "make -sC sub",
             "make --directory=sub",
@@ -887,10 +899,16 @@ class TestSandboxDirectoryChanges:
             "make -- -C sub",
         ],
     )
-    def test_permissive_only_denied(self, tmp_path, command):
-        result = _policy("permissive", tmp_path).validate(command)
+    def test_allowlisted_make_denied(self, tmp_path, command):
+        sanitizer = CommandSanitizer(SecurityPolicy.moderate(allowed_commands={"make"}, sandbox_dir=str(tmp_path)))
+        result = sanitizer.validate(command)
         assert result.verdict is CommandVerdict.DENIED
         assert _chdir_refused(result), result.reasons
+
+    def test_allowlisted_make_control(self, tmp_path):
+        sanitizer = CommandSanitizer(SecurityPolicy.moderate(allowed_commands={"make"}, sandbox_dir=str(tmp_path)))
+        result = sanitizer.validate("make")
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
 
     @pytest.mark.parametrize("level", ["moderate", "permissive"])
     @pytest.mark.parametrize(
@@ -925,7 +943,6 @@ class TestSandboxDirectoryChanges:
             "git status",
             "tar xf a.tar",
             "tar -xf a.tar",
-            "make",
         ],
     )
     def test_allowed_controls(self, tmp_path, command):

@@ -228,7 +228,10 @@ class ShellTool(SecureShellMixin, AbstractTool):
         )
         if raw.startswith("ls"):
             return ListFiles(type_name="list_files", **common)
-        elif raw.endswith(".sh") or raw.startswith(("./", "/")):
+        # ExecFile runs "/bin/sh <command>": the check read the first word as a
+        # program name, sh reads it as a script. Under a sandbox_dir the
+        # command runs as written instead (TASK-5933).
+        elif self._sandbox_root() is None and (raw.endswith(".sh") or raw.startswith(("./", "/"))):
             return ExecFile(type_name="exec_file", **common)
         else:
             return RunCommand(type_name="run_command", **common)
