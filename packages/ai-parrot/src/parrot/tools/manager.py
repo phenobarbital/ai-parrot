@@ -10,9 +10,11 @@ import aiohttp
 import pandas as pd
 from .abstract import (
     AbstractTool,
+    ToolExecutionRoute,
     ToolOutputGuards,
     ToolResult,
     _run_tool_output_guardrails,
+    tool_execution_route_scope,
     tool_output_guards_scope,
 )
 from .compression import CompressionStage, CompressorRegistry
@@ -411,6 +413,8 @@ class ToolManager(MCPToolManagerMixin):
 
         # Execution policy: declarative tool → remote-executor routing.
         self._execution_policy = None
+        # FEAT-933: only the manager that set the policy closes its executors (a clone shares it by reference)
+        self._owns_execution_policy = False
         if execution_policy is not None:
             self.set_execution_policy(execution_policy)
 
@@ -473,7 +477,13 @@ class ToolManager(MCPToolManagerMixin):
         return self._execution_policy
 
     def set_execution_policy(self, policy: Any) -> None:
-        """Set the execution policy and apply it to already-registered tools.
+        """Set the execution policy; this manager owns it from now on.
+
+        Every dispatch resolves its route from this policy
+        (:meth:`_execution_route_for`, FEAT-933). Already-registered tools get
+        the registration-time fallback route that direct ``tool.execute()``
+        calls use (:meth:`_apply_execution_policy`). :meth:`close_executors`
+        closes the policy's executors only on the manager that set it.
 
         Args:
             policy: An :class:`~parrot.tools.executors.ExecutionPolicy`
@@ -487,14 +497,18 @@ class ToolManager(MCPToolManagerMixin):
         if not isinstance(policy, ExecutionPolicy):
             raise TypeError(f"execution_policy must be an ExecutionPolicy or dict, " f"got {type(policy).__name__}")
         self._execution_policy = policy
+        self._owns_execution_policy = True
         for tool in self._tools.values():
             self._apply_execution_policy(tool)
         self.logger.debug("Execution policy set with %d rule(s)", len(policy.rules))
 
     def _apply_execution_policy(self, tool: Any) -> None:
-        """Route *tool* through the policy, if one is set and it matches.
+        """Store the policy's direct-call fallback route on *tool*, if a rule matches.
 
-        Only :class:`AbstractTool` instances participate — plain
+        The route (``ExecutionPolicy.apply_to_tool``) is read only by a direct
+        ``tool.execute()`` outside any ``ToolManager`` dispatch; a dispatch
+        resolves this manager's route per call (:meth:`_execution_route_for`,
+        FEAT-933). Only :class:`AbstractTool` instances participate — plain
         ``ToolDefinition`` functions have no remote-execution seam.
         Failures are logged, never raised: a broken rule must not stop
         tool registration.
@@ -547,12 +561,41 @@ class ToolManager(MCPToolManagerMixin):
             self._warn_if_inert_grant(tool)
         self._apply_execution_policy(tool)
 
+    def _execution_route_for(self, tool: Any) -> Optional[ToolExecutionRoute]:
+        """This manager's execution route for one dispatch of *tool* (FEAT-933).
+
+        Resolved per call from this manager's policy, never read from the
+        shared instance, so the dispatching manager decides where its call runs.
+
+        Args:
+            tool: The tool about to be dispatched.
+
+        Returns:
+            The route, or ``None`` (in-process): no policy, a non-``AbstractTool``,
+            a tool with a constructor ``executor=`` (``AbstractTool`` uses that one
+            itself), no matching rule, a tenant-bound tool, or a rule whose
+            executor cannot be built — logged, never raised, as at registration.
+        """
+        if self._execution_policy is None or not isinstance(tool, AbstractTool) or tool.executor is not None:
+            return None
+        try:
+            return self._execution_policy.route_for(tool)
+        except Exception as e:  # noqa: BLE001
+            self.logger.error(
+                "Error resolving execution policy for tool %r: %s",
+                getattr(tool, "name", tool),
+                e,
+            )
+            return None
+
     async def close_executors(self) -> None:
         """Close every executor the execution policy instantiated.
 
-        Called from the owning bot's shutdown path. Idempotent.
+        Called from the owning bot's shutdown path. Idempotent. A no-op on a
+        :meth:`clone`: the policy is shared by reference and only the manager
+        that set it (:meth:`set_execution_policy`) closes its executors (FEAT-933).
         """
-        if self._execution_policy is not None:
+        if self._execution_policy is not None and self._owns_execution_policy:
             await self._execution_policy.close()
 
     # ── Credential Broker Methods (FEAT-264) ─────────────────────────────────────
@@ -1795,14 +1838,17 @@ class ToolManager(MCPToolManagerMixin):
         approved: bool,
         *,
         guards: Optional[ToolOutputGuards] = None,
+        route: Optional[ToolExecutionRoute] = None,
     ) -> Any:
-        """``tool.execute(**exec_kwargs)`` under this dispatch's guards.
+        """``tool.execute(**exec_kwargs)`` under this dispatch's guards and route.
 
         Runs under the approval token only when a guard confirmed the call,
-        and inside :func:`tool_output_guards_scope` when ``guards`` is given
-        (FEAT-932) — entered and exited in this task, around the awaited
+        inside :func:`tool_output_guards_scope` when ``guards`` is given
+        (FEAT-932), and always inside :func:`tool_execution_route_scope`
+        (FEAT-933) — entered and exited in this task, around the awaited
         ``execute()``, so a concurrent dispatch of the same shared instance
-        through another manager cannot change the guards this call applies.
+        through another manager cannot change the guards or the route this
+        call uses.
 
         Args:
             tool: The tool to execute.
@@ -1810,17 +1856,21 @@ class ToolManager(MCPToolManagerMixin):
             parameters: The (possibly confirmed and edited) tool parameters.
             approved: Whether a confirmation guard approved this call.
             guards: The dispatching manager's TOOL_OUTPUT guards, or ``None``.
+            route: The dispatching manager's execution route for ``tool``;
+                ``None`` runs it in-process (unless it has a constructor
+                ``executor=``).
 
         Returns:
             Whatever ``tool.execute()`` returned.
         """
-        with tool_output_guards_scope(guards) if guards is not None else nullcontext():
-            if not approved:
-                return await tool.execute(**exec_kwargs)
-            from ..auth.confirmation import _approved_call  # pylint: disable=import-outside-toplevel
+        with tool_execution_route_scope(tool, route):
+            with tool_output_guards_scope(guards) if guards is not None else nullcontext():
+                if not approved:
+                    return await tool.execute(**exec_kwargs)
+                from ..auth.confirmation import _approved_call  # pylint: disable=import-outside-toplevel
 
-            with _approved_call(tool, parameters):
-                return await tool.execute(**exec_kwargs)
+                with _approved_call(tool, parameters):
+                    return await tool.execute(**exec_kwargs)
 
     async def _observed(
         self,
@@ -2261,6 +2311,9 @@ class ToolManager(MCPToolManagerMixin):
                 # shared instance, so a concurrent dispatch through another
                 # manager can neither replace nor inherit them.
                 output_guards = self._output_guards_for(tool)
+                # FEAT-933: likewise this manager's execution-policy route, resolved per call and bound to this
+                # instance around `tool.execute()`; `None` runs it in-process, whatever another manager chose.
+                execution_route = self._execution_route_for(tool)
 
                 # === Grant guard check (FEAT-211) ===
                 # If a GrantGuard is configured and the tool requires a grant,
@@ -2315,7 +2368,9 @@ class ToolManager(MCPToolManagerMixin):
                 result = await self._observed(
                     observation,
                     tool_name,
-                    lambda: self._call_tool_execute(tool, exec_kwargs, parameters, approved, guards=output_guards),
+                    lambda: self._call_tool_execute(
+                        tool, exec_kwargs, parameters, approved, guards=output_guards, route=execution_route
+                    ),
                     gated=True,
                 )
 
@@ -2993,6 +3048,9 @@ class ToolManager(MCPToolManagerMixin):
             - ``enable_redaction`` and ``_tool_output_pipeline`` (FEAT-932,
               TOOL_OUTPUT guards; applied per dispatch, never stamped onto
               the shared tool instances)
+            - ``_execution_policy`` (FEAT-933, executor routing; resolved per
+              dispatch, not owned by the clone, so its ``close_executors()``
+              leaves the bot's executors open)
 
         Args:
             include_search_tool: Whether the clone should auto-register the
@@ -3024,6 +3082,9 @@ class ToolManager(MCPToolManagerMixin):
         # output guardrails
         new_tm.enable_redaction = self.enable_redaction
         new_tm._tool_output_pipeline = self._tool_output_pipeline
+        # FEAT-933: and for the execution policy — toolkits registered into the clone (FEAT-593 overrides) and every
+        # dispatch through it follow the bot's routing; shared by reference, not owned (close_executors is a no-op here)
+        new_tm._execution_policy = self._execution_policy
         # Share tool references. Tools that respect the per-invocation
         # CredentialResolver contract are safe; stateful toolkits caching
         # tokens on ``self`` should implement their own per-user clone.

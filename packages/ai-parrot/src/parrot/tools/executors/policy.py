@@ -35,7 +35,17 @@ once per rule, so every tool sharing a rule shares one executor (one
 warm container, not N).
 
 The policy never overrides a tool that already carries an explicit
-``executor=`` from its constructor.
+``executor=`` from its constructor, and never routes a tenant-bound
+tool: its tool scope lives in this process only, so the matched rule is
+skipped and the tool runs in-process.
+
+A ``ToolManager`` resolves the route **per dispatch** from its own policy
+(:meth:`ExecutionPolicy.route_for`), so a tool instance shared by several
+managers runs where the dispatching manager's policy says. Registration
+(:meth:`ExecutionPolicy.apply_to_tool`) only stores the route as the
+fallback for a direct ``tool.execute()`` outside any dispatch; nothing is
+written to the tool's public ``executor`` / ``remote_timeout_seconds`` /
+``webhook_callback_url`` attributes (FEAT-933).
 """
 from __future__ import annotations
 
@@ -48,6 +58,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from .abstract import AbstractToolExecutor
+from ..abstract import ToolExecutionRoute
+from ..scope import is_tenant_bound
 
 logger = logging.getLogger(__name__)
 
@@ -147,10 +159,10 @@ def build_executor(spec: "ExecutorSpec | str") -> AbstractToolExecutor:
 class ExecutionPolicy(BaseModel):
     """Declarative mapping of tool/toolkit names to executors.
 
-    See the module docstring for rule syntax and precedence. Apply with
-    :meth:`apply_to_tool` (done automatically by ``ToolManager`` at
-    registration time) and release pooled resources with :meth:`close`
-    when the owning bot shuts down.
+    See the module docstring for rule syntax and precedence. ``ToolManager``
+    resolves a route per dispatch with :meth:`route_for` and stores the
+    direct-call fallback at registration with :meth:`apply_to_tool`; release
+    pooled resources with :meth:`close` when the owning bot shuts down.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -211,7 +223,10 @@ class ExecutionPolicy(BaseModel):
         matched = self.match(tool)
         if matched is None:
             return None
-        rule_key, spec = matched
+        return self._executor_for(*matched)
+
+    def _executor_for(self, rule_key: str, spec: ExecutorSpec) -> AbstractToolExecutor:
+        """The executor of one matched rule: its live instance, or the one built (once) and cached for the rule."""
         if spec.instance is not None:
             return spec.instance
         executor = self._instances.get(rule_key)
@@ -220,31 +235,84 @@ class ExecutionPolicy(BaseModel):
             self._instances[rule_key] = executor
         return executor
 
-    def apply_to_tool(self, tool: Any) -> bool:
-        """Assign an executor to *tool* if a rule matches.
+    def route_for(self, tool: Any) -> Optional[ToolExecutionRoute]:
+        """Return the route for *tool*, or ``None`` when no rule applies to it (FEAT-933).
 
-        Explicit per-tool configuration always wins: a tool whose
-        constructor already received ``executor=`` is left untouched.
+        Nothing is written onto *tool*. A matched rule is skipped for a
+        tenant-bound tool — its tool scope lives in this process only, the
+        predicate behind ``execution_gates.refuse_remote_executor`` — so the
+        tool runs in-process. The rule's ``remote_timeout_seconds`` /
+        ``webhook_callback_url`` override the tool's own values when set.
+        The matched rule's executor is instantiated (and cached) on first use.
+
+        Args:
+            tool: The tool about to run, or being registered.
 
         Returns:
-            True when the policy attached an executor to the tool.
+            The :class:`~parrot.tools.abstract.ToolExecutionRoute`, or ``None``
+            when no rule matches or the tool is tenant-bound.
         """
-        if getattr(tool, "executor", None) is not None:
+        matched = self.match(tool)
+        if matched is None:
+            return None
+        rule_key, spec = matched
+        if is_tenant_bound(tool):
+            logger.debug(
+                "ExecutionPolicy: rule %r skipped for tenant-bound tool %r (runs in-process)",
+                rule_key,
+                getattr(tool, "name", tool),
+            )
+            return None
+        timeout = spec.remote_timeout_seconds
+        if timeout is None:
+            timeout = getattr(tool, "remote_timeout_seconds", 300)
+        webhook = spec.webhook_callback_url
+        if webhook is None:
+            webhook = getattr(tool, "webhook_callback_url", None)
+        return ToolExecutionRoute(self._executor_for(rule_key, spec), int(timeout), webhook)
+
+    def apply_to_tool(self, tool: Any) -> bool:
+        """Store the policy's route for *tool* as its direct-call fallback (FEAT-933).
+
+        ``ToolManager`` calls this at registration. The route lands in the
+        private ``tool._policy_route``, which only a direct ``tool.execute()``
+        outside any ``ToolManager`` dispatch reads; a dispatch resolves its own
+        manager's route per call (:meth:`route_for`). The tool's ``executor``,
+        ``remote_timeout_seconds`` and ``webhook_callback_url`` are never
+        written. Explicit per-tool configuration always wins (a constructor
+        ``executor=`` is left alone), and the first matching policy keeps the
+        fallback.
+
+        Args:
+            tool: The tool being registered.
+
+        Returns:
+            True when a route was stored; False for a constructor executor, an
+            already-stored route, no matching rule, or a tenant-bound tool (the
+            skipped rule is logged as a warning).
+        """
+        if getattr(tool, "executor", None) is not None or getattr(tool, "_policy_route", None) is not None:
             return False
         matched = self.match(tool)
         if matched is None:
             return False
-        rule_key, spec = matched
-        tool.executor = self.resolve(tool)
-        if spec.remote_timeout_seconds is not None:
-            tool.remote_timeout_seconds = int(spec.remote_timeout_seconds)
-        if spec.webhook_callback_url is not None:
-            tool.webhook_callback_url = spec.webhook_callback_url
+        if is_tenant_bound(tool):
+            logger.warning(
+                "ExecutionPolicy: rule %r not applied to tenant-bound tool %r: a tenant-bound tool never runs on a "
+                "remote executor, it runs in-process",
+                matched[0],
+                getattr(tool, "name", tool),
+            )
+            return False
+        route = self.route_for(tool)
+        if route is None:
+            return False
+        tool._policy_route = route
         logger.debug(
             "ExecutionPolicy: tool %r routed via rule %r → %s",
             getattr(tool, "name", tool),
-            rule_key,
-            type(tool.executor).__name__,
+            matched[0],
+            type(route.executor).__name__,
         )
         return True
 

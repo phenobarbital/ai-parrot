@@ -153,6 +153,55 @@ def tool_output_guards_scope(guards: ToolOutputGuards) -> Generator[ToolOutputGu
         _TOOL_OUTPUT_GUARDS_VAR.reset(token)
 
 
+class ToolExecutionRoute(NamedTuple):
+    """Where one tool call runs: the remote executor and the envelope settings it receives.
+
+    Attributes:
+        executor: The executor the call is handed to.
+        remote_timeout_seconds: The envelope's ``timeout_seconds``.
+        webhook_callback_url: The envelope's ``webhook_callback_url``, or ``None``.
+    """
+
+    executor: "AbstractToolExecutor"
+    remote_timeout_seconds: int
+    webhook_callback_url: Optional[str]
+
+
+# FEAT-933: per-dispatch execution routing. A ToolManager dispatch resolves the route from ITS
+# execution policy and binds ``(tool, route)`` here around one ``tool.execute()``; a ``None``
+# route means in-process. The binding names the dispatched instance, so a nested direct
+# ``execute()`` of another tool inside the body does not inherit a route chosen for this one.
+_TOOL_EXECUTION_ROUTE_VAR: ContextVar[Optional[tuple["AbstractTool", Optional[ToolExecutionRoute]]]] = ContextVar(
+    "_parrot_tool_execution_route", default=None
+)
+
+
+@contextmanager
+def tool_execution_route_scope(
+    tool: "AbstractTool", route: Optional[ToolExecutionRoute]
+) -> Generator[Optional[ToolExecutionRoute], None, None]:
+    """Bind a dispatch's route decision for ``tool`` around the enclosed ``tool.execute()``.
+
+    Enter and exit in the same task (``ToolManager._call_tool_execute()`` wraps
+    the awaited ``tool.execute()``); the previous binding is restored with the
+    ``set()`` token, so a nested dispatch through another manager restores the
+    outer one on exit. Only ``tool`` itself reads the binding
+    (:meth:`AbstractTool._execution_route`).
+
+    Args:
+        tool: The tool instance this dispatch runs.
+        route: The dispatching manager's route, or ``None`` to run in-process.
+
+    Yields:
+        ``route``, unchanged.
+    """
+    token = _TOOL_EXECUTION_ROUTE_VAR.set((tool, route))
+    try:
+        yield route
+    finally:
+        _TOOL_EXECUTION_ROUTE_VAR.reset(token)
+
+
 # FEAT-252 (TASK-1612) — lazy import to avoid circular deps at module level
 def _get_output_scrubber():
     """Lazy import of OutputScrubber (avoids circular import at import-time)."""
@@ -379,6 +428,10 @@ class AbstractTool(EventEmitterMixin, ABC):
     # like enable_redaction, a ToolManager dispatch uses its own pipeline
     # per call; this value applies to direct ``execute()`` calls.
     _tool_output_pipeline: Optional[Any] = None
+    # FEAT-933: the route ExecutionPolicy.apply_to_tool chose at registration. Only a direct
+    # ``execute()`` outside any ToolManager dispatch reads it; a dispatch uses its own manager's
+    # route. Never an explicit executor: ``self.executor`` holds only the constructor's ``executor=``.
+    _policy_route: Optional["ToolExecutionRoute"] = None
     # FEAT-391: opt-in lazy resource lifecycle. When True, execute() calls
     # _ensure_open() (which calls _open() at most once) before the first
     # _execute(). Tools that don't manage external resources leave this
@@ -957,6 +1010,25 @@ class AbstractTool(EventEmitterMixin, ABC):
         except Exception:
             return 0
 
+    def _execution_route(self) -> Optional[ToolExecutionRoute]:
+        """The route the current call takes (FEAT-933).
+
+        In order: the constructor's ``executor=`` (explicit configuration always
+        wins); inside a ``ToolManager`` dispatch of THIS instance, the dispatching
+        manager's decision (bound by :func:`tool_execution_route_scope`, ``None``
+        meaning in-process); otherwise — a direct ``execute()`` call — the
+        registration-time ``_policy_route``.
+
+        Returns:
+            The effective :class:`ToolExecutionRoute`, or ``None`` to run in-process.
+        """
+        if self.executor is not None:
+            return ToolExecutionRoute(self.executor, int(self.remote_timeout_seconds), self.webhook_callback_url)
+        bound = _TOOL_EXECUTION_ROUTE_VAR.get()
+        if bound is not None and bound[0] is self:
+            return bound[1]
+        return self._policy_route
+
     def _output_guards(self) -> ToolOutputGuards:
         """The TOOL_OUTPUT guards that apply to the current call.
 
@@ -1074,17 +1146,21 @@ class AbstractTool(EventEmitterMixin, ABC):
         # nothing is read back from `self` after the await.
         _guards = self._output_guards()
         _guards_active = _guards.enable_redaction or (_guards.pipeline is not None and _guards.pipeline.has_guardrails)
+        # FEAT-933: resolve the execution route ONCE as well — the constructor
+        # executor, the dispatching manager's decision for this instance, or the
+        # registration fallback of a direct call (see `_execution_route`).
+        _route = self._execution_route()
 
         # ── Normal execution ─────────────────────────────────────────────────
         try:
             # FEAT-391: lazy resource acquisition (opt-in via auto_open).
-            # Skipped when a remote executor is configured — _execute()
+            # Skipped when the call is routed to a remote executor — _execute()
             # runs inside the worker process in that case (see the
-            # `self.executor is not None` branch below), so opening
+            # `_route is not None` branch below), so opening
             # resources here (the caller/local process) would be both
             # pointless and wrong. The worker opens its own resources via
             # run_envelope_inprocess() (executors/runner.py) instead.
-            if self.auto_open and self.executor is None:
+            if self.auto_open and _route is None:
                 await self._ensure_open()
 
             self.logger.info("Executing tool: %s", self.name)
@@ -1144,12 +1220,12 @@ class AbstractTool(EventEmitterMixin, ABC):
                 if _turn is not None:
                     _turn.mark_body_started()
 
-                # ── Remote execution dispatch (executor=) ─────────────────────
-                # When an executor is configured we package the call as an
+                # ── Remote execution dispatch (executor= or policy route) ─────
+                # When the call is routed to an executor we package it as an
                 # envelope and hand it off; permission checks, lifecycle
                 # events and result normalisation continue to run here so
                 # remote and local tools look identical to the agent loop.
-                if self.executor is not None and not args:
+                if _route is not None and not args:
                     from .executors.abstract import build_envelope_from_tool
 
                     envelope = build_envelope_from_tool(
@@ -1157,10 +1233,10 @@ class AbstractTool(EventEmitterMixin, ABC):
                         arguments=resolved_kwargs,
                         permission_context=pctx,
                         trace_context=tool_tc,
-                        timeout_seconds=self.remote_timeout_seconds,
-                        webhook_callback_url=self.webhook_callback_url,
+                        timeout_seconds=_route.remote_timeout_seconds,
+                        webhook_callback_url=_route.webhook_callback_url,
                     )
-                    raw_result = await self.executor.execute(envelope)
+                    raw_result = await _route.executor.execute(envelope)
                 elif hasattr(validated_args, "model_dump"):
                     raw_result = await self._execute(*args, **resolved_kwargs)
                 else:

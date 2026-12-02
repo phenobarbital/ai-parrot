@@ -131,7 +131,9 @@ def test_spec_instances_are_cached_per_rule(monkeypatch):
     assert len(resolved) == 1  # one executor shared by every match
 
 
-def test_apply_to_tool_sets_executor_and_overrides(monkeypatch):
+def test_apply_to_tool_stores_fallback_route_and_overrides(monkeypatch):
+    """FEAT-933: the route (with the rule's overrides) lands in the private
+    direct-call fallback; the tool's public routing attributes stay as built."""
     monkeypatch.setitem(EXECUTOR_REGISTRY, "closable", _CLOSABLE_PATH)
     policy = _policy(
         {
@@ -144,9 +146,12 @@ def test_apply_to_tool_sets_executor_and_overrides(monkeypatch):
     )
     tool = EchoTool()
     assert policy.apply_to_tool(tool) is True
-    assert type(tool.executor).__name__ == "ClosableExecutor"
-    assert tool.remote_timeout_seconds == 42
-    assert tool.webhook_callback_url == "https://cb.example/hook"
+    assert type(tool._policy_route.executor).__name__ == "ClosableExecutor"
+    assert tool._policy_route.remote_timeout_seconds == 42
+    assert tool._policy_route.webhook_callback_url == "https://cb.example/hook"
+    assert tool.executor is None
+    assert tool.remote_timeout_seconds == 300
+    assert tool.webhook_callback_url is None
 
 
 def test_explicit_executor_wins_over_policy():
@@ -156,6 +161,7 @@ def test_explicit_executor_wins_over_policy():
     tool = EchoTool(executor=mine)
     assert policy.apply_to_tool(tool) is False
     assert tool.executor is mine
+    assert tool._policy_route is None
 
 
 @pytest.mark.asyncio
@@ -186,15 +192,17 @@ async def test_tool_manager_applies_policy_at_registration(monkeypatch):
     )
     tool = EchoTool()
     tm.register_tool(tool)
-    assert type(tool.executor).__name__ == "ClosableExecutor"
+    assert tool.executor is None  # FEAT-933: registration never sets the public attribute
+    executor = tool._policy_route.executor
+    assert type(executor).__name__ == "ClosableExecutor"
 
-    # The routed tool actually dispatches through the executor.
+    # A direct call (outside any ToolManager dispatch) uses the registration route.
     result = await tool.execute(msg="hi")
     assert result.result == "from-closable"
-    assert len(tool.executor.envelopes) == 1
+    assert len(executor.envelopes) == 1
 
     await tm.close_executors()
-    assert tool.executor.closed is True
+    assert executor.closed is True
 
 
 def test_tool_manager_set_policy_applies_to_registered_tools(monkeypatch):
@@ -204,10 +212,11 @@ def test_tool_manager_set_policy_applies_to_registered_tools(monkeypatch):
     tm = ToolManager()
     tool = EchoTool()
     tm.register_tool(tool)
-    assert tool.executor is None
+    assert tool._policy_route is None
 
     tm.set_execution_policy({"rules": {"echo_*": "closable"}})
-    assert type(tool.executor).__name__ == "ClosableExecutor"
+    assert type(tool._policy_route.executor).__name__ == "ClosableExecutor"
+    assert tool.executor is None
 
 
 def test_tool_manager_applies_policy_to_toolkits(monkeypatch):
@@ -219,9 +228,10 @@ def test_tool_manager_applies_policy_to_toolkits(monkeypatch):
     )
     registered = tm.register_toolkit(GreetingToolkit())
     assert registered
-    executors = {id(t.executor) for t in registered}
+    executors = {id(t._policy_route.executor) for t in registered}
     assert len(executors) == 1  # shared instance across the toolkit
-    assert all(type(t.executor).__name__ == "ClosableExecutor" for t in registered)
+    assert all(type(t._policy_route.executor).__name__ == "ClosableExecutor" for t in registered)
+    assert all(t.executor is None for t in registered)
 
 
 def test_tool_manager_rejects_bad_policy_type():
