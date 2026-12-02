@@ -2,12 +2,19 @@ from __future__ import annotations
 from typing import Dict, List, Any, Optional, Set, Union, Callable, TYPE_CHECKING
 from collections.abc import Generator
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import logging
 from enum import Enum
 import aiohttp
 import pandas as pd
-from .abstract import AbstractTool, ToolResult, _run_tool_output_guardrails
+from .abstract import (
+    AbstractTool,
+    ToolOutputGuards,
+    ToolResult,
+    _run_tool_output_guardrails,
+    tool_output_guards_scope,
+)
 from .compression import CompressionStage, CompressorRegistry
 from .compression import (
     codecs as _compression_codecs,  # noqa: F401
@@ -1723,17 +1730,60 @@ class ToolManager(MCPToolManagerMixin):
             parameters = decision.parameters
         return None, parameters, decision.status == "confirmed"
 
+    def _output_guards_for(self, tool: AbstractTool) -> ToolOutputGuards:
+        """The TOOL_OUTPUT guards THIS manager applies to ``tool``'s results (FEAT-932).
+
+        Redaction is this manager's flag OR the tool's own (a tool that opted
+        in itself, or was stamped at registration, is never scrubbed less
+        than before). The pipeline is exactly this manager's —
+        ``None`` falls back to the default ``SecretsGuardrail`` — which is
+        what the former dispatch-time stamp wrote onto the instance.
+
+        Args:
+            tool: The tool being dispatched.
+
+        Returns:
+            The guards bound for this dispatch; nothing is written onto ``tool``.
+        """
+        return ToolOutputGuards(
+            enable_redaction=bool(self.enable_redaction or tool.enable_redaction),
+            pipeline=self._tool_output_pipeline,
+        )
+
     @staticmethod
     async def _call_tool_execute(
-        tool: Any, exec_kwargs: Dict[str, Any], parameters: Dict[str, Any], approved: bool
+        tool: Any,
+        exec_kwargs: Dict[str, Any],
+        parameters: Dict[str, Any],
+        approved: bool,
+        *,
+        guards: Optional[ToolOutputGuards] = None,
     ) -> Any:
-        """``tool.execute(**exec_kwargs)``, under the approval token only when a guard confirmed the call."""
-        if not approved:
-            return await tool.execute(**exec_kwargs)
-        from ..auth.confirmation import _approved_call  # pylint: disable=import-outside-toplevel
+        """``tool.execute(**exec_kwargs)`` under this dispatch's guards.
 
-        with _approved_call(tool, parameters):
-            return await tool.execute(**exec_kwargs)
+        Runs under the approval token only when a guard confirmed the call,
+        and inside :func:`tool_output_guards_scope` when ``guards`` is given
+        (FEAT-932) — entered and exited in this task, around the awaited
+        ``execute()``, so a concurrent dispatch of the same shared instance
+        through another manager cannot change the guards this call applies.
+
+        Args:
+            tool: The tool to execute.
+            exec_kwargs: Keyword arguments for ``tool.execute()``.
+            parameters: The (possibly confirmed and edited) tool parameters.
+            approved: Whether a confirmation guard approved this call.
+            guards: The dispatching manager's TOOL_OUTPUT guards, or ``None``.
+
+        Returns:
+            Whatever ``tool.execute()`` returned.
+        """
+        with tool_output_guards_scope(guards) if guards is not None else nullcontext():
+            if not approved:
+                return await tool.execute(**exec_kwargs)
+            from ..auth.confirmation import _approved_call  # pylint: disable=import-outside-toplevel
+
+            with _approved_call(tool, parameters):
+                return await tool.execute(**exec_kwargs)
 
     async def _observed(
         self,
@@ -2137,8 +2187,8 @@ class ToolManager(MCPToolManagerMixin):
             elif isinstance(tool, AbstractTool):
                 if return_tool_result:
                     # FEAT-536 TASK-2938: serialize complete-result calls to
-                    # THIS instance — from pipeline stamping (right below)
-                    # through `tool.execute()` through result copying in
+                    # THIS instance — through `tool.execute()` (which sets
+                    # the shared `_current_pctx`) through result copying in
                     # `_finish_abstract_tool_full_result()` — because a
                     # `ToolManager.clone()` shares tool *instances* by
                     # reference across managers. Different tool instances
@@ -2149,15 +2199,12 @@ class ToolManager(MCPToolManagerMixin):
                     _fr_lock = tool._get_full_result_lock()
                     await _fr_lock.acquire()
                     full_result_lock = _fr_lock
-                # Redaction opt-in: stamp the owning agent's flag onto the tool
-                # so AbstractTool.execute() scrubs only for flagged agents.
-                if self.enable_redaction and not tool.enable_redaction:
-                    tool.enable_redaction = True
-                # FEAT-396: keep the per-bot TOOL_OUTPUT pipeline reference
-                # in sync too (defensive re-stamp, mirrors enable_redaction
-                # above — see add_tool()/register_tool()).
-                if getattr(tool, "_tool_output_pipeline", None) is not self._tool_output_pipeline:
-                    tool._tool_output_pipeline = self._tool_output_pipeline
+                # FEAT-932: this manager's redaction flag and TOOL_OUTPUT
+                # pipeline travel with THIS call (`_call_tool_execute` binds
+                # them around `tool.execute()`); nothing is stamped onto the
+                # shared instance, so a concurrent dispatch through another
+                # manager can neither replace nor inherit them.
+                output_guards = self._output_guards_for(tool)
 
                 # === Grant guard check (FEAT-211) ===
                 # If a GrantGuard is configured and the tool requires a grant,
@@ -2212,7 +2259,7 @@ class ToolManager(MCPToolManagerMixin):
                 result = await self._observed(
                     observation,
                     tool_name,
-                    lambda: self._call_tool_execute(tool, exec_kwargs, parameters, approved),
+                    lambda: self._call_tool_execute(tool, exec_kwargs, parameters, approved, guards=output_guards),
                     gated=True,
                 )
 
@@ -2473,8 +2520,8 @@ class ToolManager(MCPToolManagerMixin):
         Shared by every ``return_tool_result=True`` code path in this
         module: the success and non-success branches of
         :meth:`_finish_abstract_tool_full_result` (``AbstractTool``/
-        ``ToolkitTool``, passing that tool's own
-        ``enable_redaction``/``_tool_output_pipeline``) — so a non-success
+        ``ToolkitTool``, passing this manager's guards for that tool —
+        :meth:`_output_guards_for`, FEAT-932) — so a non-success
         envelope that happens to carry these fields is never returned
         unguarded just because today's in-tree consumers
         (``_map_tool_result_to_nova``, ``LiveToolAdapter.execute_tool``)
@@ -2599,10 +2646,10 @@ class ToolManager(MCPToolManagerMixin):
           dict so the tool-owned envelope's ``metadata`` is never
           mutated. Compression runs on ``result`` only;
           ``voice_text``/``display_data`` are never compressed but DO
-          run through the tool's configured TOOL_OUTPUT guard/redaction
-          helper (FEAT-536 TASK-2938) when
-          ``tool.enable_redaction or tool._has_tool_output_guardrails()``
-          — the same gate ``AbstractTool.execute()`` already uses for
+          run through THIS manager's TOOL_OUTPUT guard/redaction helper
+          (FEAT-536 TASK-2938) with ``self._output_guards_for(tool)`` —
+          the same guards (FEAT-932) ``AbstractTool.execute()`` already
+          applied inside this dispatch to
           ``result``/``error``/``metadata`` (never processed twice here;
           only the two newly-exposed fields are handled in this method).
           A ``display_data`` value that no longer has dict shape after
@@ -2663,9 +2710,10 @@ class ToolManager(MCPToolManagerMixin):
             # relying on every future caller to re-derive that gate.
             if result.voice_text is not None or result.display_data is not None:
                 non_success_meta: Dict[str, Any] = dict(result.metadata) if result.metadata else {}
+                non_success_guards = self._output_guards_for(tool)
                 guarded_voice, guarded_display = await self._apply_output_guards(
-                    tool.enable_redaction,
-                    tool._tool_output_pipeline,
+                    non_success_guards.enable_redaction,
+                    non_success_guards.pipeline,
                     tool_name,
                     result.voice_text,
                     result.display_data,
@@ -2707,9 +2755,12 @@ class ToolManager(MCPToolManagerMixin):
         # (already handled once inside `tool.execute()` above, before this
         # method ran). `_apply_output_guards()` is shared with the
         # non-success branch above and the plain-``ToolDefinition`` full-
-        # result path in ``execute_tool()`` (code-review finding).
+        # result path in ``execute_tool()`` (code-review finding). The guards
+        # are this manager's (FEAT-932), not whatever the shared instance
+        # was last stamped with.
+        guards = self._output_guards_for(tool)
         voice_text, display_data = await self._apply_output_guards(
-            tool.enable_redaction, tool._tool_output_pipeline, tool_name, result.voice_text, result.display_data, meta
+            guards.enable_redaction, guards.pipeline, tool_name, result.voice_text, result.display_data, meta
         )
 
         return result.model_copy(
@@ -2880,6 +2931,13 @@ class ToolManager(MCPToolManagerMixin):
               registered — a shared tee would let one session's teed
               payloads evict another's.
 
+        Carried by reference (the owning bot's guardrail configuration —
+        a clone must never be a way around it):
+            - ``_tool_call_pipeline`` (PA-10, TOOL_CALL guardrails)
+            - ``enable_redaction`` and ``_tool_output_pipeline`` (FEAT-932,
+              TOOL_OUTPUT guards; applied per dispatch, never stamped onto
+              the shared tool instances)
+
         Args:
             include_search_tool: Whether the clone should auto-register the
                 ``search_tools`` meta-tool. Defaults to ``False`` so the
@@ -2905,6 +2963,11 @@ class ToolManager(MCPToolManagerMixin):
         # PA-10: a per-session clone (user toolkit overrides) must keep the bot's TOOL_CALL guardrails: the pipeline is
         # the bot's, shared by reference, so a clone can never be the way around a host guardrail
         new_tm._tool_call_pipeline = self._tool_call_pipeline
+        # FEAT-932: the same holds for TOOL_OUTPUT — a clone applies the bot's redaction flag and TOOL_OUTPUT pipeline
+        # (shared by reference) to every result it dispatches; without them a session's tool results skipped the bot's
+        # output guardrails
+        new_tm.enable_redaction = self.enable_redaction
+        new_tm._tool_output_pipeline = self._tool_output_pipeline
         # Share tool references. Tools that respect the per-invocation
         # CredentialResolver contract are safe; stateful toolkits caching
         # tokens on ``self`` should implement their own per-user clone.
