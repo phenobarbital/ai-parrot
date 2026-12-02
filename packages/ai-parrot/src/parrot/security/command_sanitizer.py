@@ -935,6 +935,12 @@ class CommandSanitizer:
     def _check_path_sandbox(self, tokens: List[str]) -> Tuple[List[str], float]:
         """Layer 5: verify all path-like arguments resolve inside sandbox_dir.
 
+        A token that starts with ``~`` is expanded with ``os.path.expanduser``
+        first, because the executing shell expands it before the command runs.
+        A ``~`` form that cannot be expanded here (unknown user, ``~+``, ``~-``,
+        ``~N``) is denied. ``shlex`` has already removed quotes, so a quoted
+        ``'~/x'`` is checked the same way (fail-closed).
+
         Args:
             tokens: All shell tokens (index 0 is the command; 1+ are arguments).
 
@@ -955,19 +961,31 @@ class CommandSanitizer:
             if token in (".", ".."):
                 continue  # Relative refs — validated at execution time
 
-            # Only check tokens that look like filesystem paths
-            if "/" not in token and not token.startswith(".."):
+            path_token = token
+            if token.startswith("~"):
+                # /bin/sh expands a leading "~" ("~", "~/x", "~user/x") before the
+                # command runs: check the path the shell will actually use.
+                path_token = os.path.expanduser(token)
+                if path_token.startswith("~"):
+                    # Unknown user, or a form only some shells expand ("~+", "~-",
+                    # "~N"): the target cannot be known here, so fail closed.
+                    reasons.append(f"cannot expand home-relative path '{token}'")
+                    risk = max(risk, 0.8)
+                    continue
+            elif "/" not in token and not token.startswith(".."):
+                # Only check tokens that look like filesystem paths
                 continue
 
             try:
-                if not Path(token).is_absolute():
-                    resolved = (self._sandbox_resolved / token).resolve()
+                if not Path(path_token).is_absolute():
+                    resolved = (self._sandbox_resolved / path_token).resolve()
                 else:
-                    resolved = Path(token).resolve()
+                    resolved = Path(path_token).resolve()
                 resolved.relative_to(self._sandbox_resolved)
             except ValueError:
+                expansion = f" (expands to '{path_token}')" if path_token != token else ""
                 reasons.append(
-                    f"path '{token}' resolves outside sandbox "
+                    f"path '{token}'{expansion} resolves outside sandbox "
                     f"'{self._sandbox_resolved}'"
                 )
                 risk = max(risk, 0.8)
