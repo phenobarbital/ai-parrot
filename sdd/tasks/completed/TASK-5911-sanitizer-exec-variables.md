@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.7, Module 17)
 **Discovered-from**: `issue:855b5230e161`
-**Status**: pending
+**Status**: done
 **Priority**: major
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5910
@@ -136,4 +136,25 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:8334684d`)
 
 ## Completion Note
 
-_Pending._
+**Completed by**: Claude Opus 5.5 (/sdd-fix session, actor agent:sdd-fix:8334684d)
+**Date**: 2026-12-02
+**Implementing commit**: 6b55c46e84
+**Resolves**: issue:855b5230e161
+
+- `_EXEC_VARIABLES`, `_EXEC_VARIABLE_PREFIXES`, `_GIT_SAFE_VARIABLES`, `_is_exec_variable`,
+  `_exec_assignment_problem(text)` (the name is what precedes `=`, without bash's `+`/`[i]`, so an `env`
+  operand such as `BASH_FUNC_ls%%=…` counts) and `_exec_variable_problem(name, args)` (declaration
+  commands and setter builtins through `_variable_targets`).
+- Call sites, outside the `sandboxed` branches: leading/standalone assignments and a bash
+  `NAME+=`/`NAME[i]=` command name in `_check_simple_command`, declarations and setters next to
+  `_exec_option_problem`, `env` operands in `_check_launched`.
+- Checked first under `/bin/sh` (dash) with an exported `LESSOPEN`: a plain assignment, `for` and `read`
+  change what the next command sees; under bash `printf -v` and `declare -n` too.
+- RESTRICTIVE refuses a line that starts with an assignment in Layer 3 (hard deny, before Layer 4b), so
+  the tests assert only DENIED there for the leading forms; every other form carries the new reason at
+  RESTRICTIVE with the programs allowlisted.
+- Old-tip check: all 34 deny cases were ALLOWED on `6fdf16340d` at PERMISSIVE without a `sandbox_dir`;
+  under one, 23 were already DENIED by the env allowlist or the rev 0.6 setter check (the tests assert the
+  new reason, so they fail on that commit either way).
+- Validation: 2320 tests pass (the core sanitizer files, the new file and every `shell_tool` test);
+  ruff and black clean.
