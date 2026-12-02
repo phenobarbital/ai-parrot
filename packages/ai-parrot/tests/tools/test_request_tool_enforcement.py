@@ -20,7 +20,7 @@ from parrot.bots.guardrails.base import (
 )
 from parrot.bots.guardrails.pipeline import GuardrailPipeline
 from parrot.clients.base import AbstractClient
-from parrot.tools.abstract import AbstractTool, ToolResult
+from parrot.tools.abstract import AbstractTool, ToolOutputGuards, ToolResult, current_tool_output_guards
 from parrot.tools.manager import ToolDefinition, ToolManager
 
 class _RecordingTool(AbstractTool):
@@ -33,9 +33,11 @@ class _RecordingTool(AbstractTool):
         super().__init__(routing_meta={"requires_confirmation": requires_confirmation})
         self.calls = 0
         self.result = result
+        self.seen_guards: list[ToolOutputGuards | None] = []
 
     async def _execute(self, **kwargs: Any) -> ToolResult:
         self.calls += 1
+        self.seen_guards.append(current_tool_output_guards())
         return ToolResult(success=True, status="success", result=self.result)
 
 
@@ -140,7 +142,7 @@ async def test_approved_call_executes_once_with_same_envelope(placement: str) ->
 
 @pytest.mark.asyncio
 async def test_request_tools_do_not_mutate_registry() -> None:
-    """Request dispatch stamps policy without registering the tool."""
+    """Request dispatch applies the manager's guards without registering or stamping the tool (FEAT-932)."""
     manager = ToolManager()
     manager.enable_redaction = True
     pipeline = object()
@@ -152,8 +154,9 @@ async def test_request_tools_do_not_mutate_registry() -> None:
 
     assert result == "executed"
     assert dict(manager._tools) == registry_before
-    assert tool.enable_redaction is True
-    assert tool._tool_output_pipeline is pipeline
+    assert tool.seen_guards == [ToolOutputGuards(True, pipeline)]
+    assert tool.enable_redaction is False
+    assert tool._tool_output_pipeline is None
 
 
 @pytest.mark.asyncio
@@ -193,7 +196,7 @@ async def test_mismatched_request_tool_key_is_rejected(return_tool_result: bool)
 
 @pytest.mark.asyncio
 async def test_request_tool_resolution_does_not_stamp_the_instance() -> None:
-    """Resolving a request tool leaves it untouched; executing it applies the manager's redaction and pipeline."""
+    """Resolving or executing a request tool leaves it untouched; the call applies the manager's guards (FEAT-932)."""
     manager = ToolManager()
     manager.enable_redaction = True
     pipeline = object()
@@ -206,8 +209,9 @@ async def test_request_tool_resolution_does_not_stamp_the_instance() -> None:
     assert tool._tool_output_pipeline is None
 
     assert await manager.execute_tool(tool.name, {}, request_tools=overlay) == "executed"
-    assert tool.enable_redaction is True
-    assert tool._tool_output_pipeline is pipeline
+    assert tool.seen_guards == [ToolOutputGuards(True, pipeline)]
+    assert tool.enable_redaction is False
+    assert tool._tool_output_pipeline is None
 
 
 @pytest.mark.asyncio

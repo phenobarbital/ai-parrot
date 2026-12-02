@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-932 — tools-abstract tech debt
 **Spec**: `sdd/specs/tools-abstract-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -70,6 +70,8 @@ default), executor routing (`_apply_execution_policy`, `ExecutionPolicy`), the F
 |---|---|
 | `packages/ai-parrot/src/parrot/tools/abstract.py` | MODIFY |
 | `packages/ai-parrot/src/parrot/tools/manager.py` | MODIFY |
+| `packages/ai-parrot/src/parrot/tools/pythonrepl.py` | MODIFY |
+| `packages/ai-parrot/tests/tools/test_request_tool_enforcement.py` | MODIFY |
 | `packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py` | CREATE |
 
 ---
@@ -128,6 +130,9 @@ class ToolManager(MCPToolManagerMixin):
 - [ ] `return_tool_result=True` voice/display guards use the dispatching manager's guards.
 - [ ] Direct `tool.execute()` outside a dispatch is unchanged.
 - [ ] `current_tool_output_guards()` is `None` after every dispatch, including one whose tool raises.
+- [ ] No tool body reads the guard attributes off the instance during a dispatch: `PythonREPLTool`'s own
+      redaction follows the dispatching manager's flag.
+- [ ] FEAT-931's request-tool tests (merged after this task was filed) assert the per-call guards, not a stamp.
 - [ ] The new tests marked "fails on old code" fail against the pre-change `abstract.py` / `manager.py`.
 - [ ] Executor remainder filed as a ledger issue discovered from `spec:FEAT-932`.
 - [ ] `ruff check` reports nothing new on the changed files.
@@ -136,8 +141,8 @@ class ToolManager(MCPToolManagerMixin):
 
 ## Validation Commands
 
-- `pytest packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py`
-- `pytest packages/ai-parrot/tests/tools/test_toolmanager_full_result.py packages/ai-parrot/tests/integration/test_guardrails_output.py packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py packages/ai-parrot/tests/test_feat252_containment.py packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py`
+- `pytest packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py packages/ai-parrot/tests/tools/test_request_tool_enforcement.py`
+- `pytest packages/ai-parrot/tests/tools/test_toolmanager_full_result.py packages/ai-parrot/tests/integration/test_guardrails_output.py packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py packages/ai-parrot/tests/test_feat252_containment.py::TestLayer2OutputScrubber::test_scrubber_seam_in_execute packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py`
 - `pytest packages/ai-parrot/tests/tools/working_memory/task_memory/test_manager_observer.py packages/ai-parrot/tests/unit/test_tool_credential_seam.py packages/ai-parrot-server/tests/test_agenttalk_toolkit_overrides.py`
 
 Run from the worktree with `PYTHONPATH=<wt>/packages/ai-parrot/src:<wt>/packages/ai-parrot-server/src`.
@@ -157,6 +162,7 @@ Run from the worktree with `PYTHONPATH=<wt>/packages/ai-parrot/src:<wt>/packages
 | `test_full_result_mode_uses_dispatching_managers_guards` | no (guards the finisher change) | `voice_text` guarded by the dispatcher's pipeline, not the registration stamp |
 | `test_direct_execute_uses_instance_defaults` | no (G3 guard) | direct `tool.execute()` applies the registration-stamped pipeline |
 | `test_guards_scope_is_reset_after_dispatch` | n/a (new API) | `current_tool_output_guards()` is `None` after success and after a raising tool |
+| `test_python_repl_redacts_per_dispatching_manager` | yes (old code: the base manager's output comes back redacted; first FEAT-932 commit: the clone's REPL output leaks) | REPL redaction follows the dispatching manager under a custom pipeline without `SecretsGuardrail` |
 
 Import new names (`current_tool_output_guards`) inside the test that needs them, so the other tests
 still collect against the old code for the mutation check.
@@ -177,4 +183,50 @@ still collect against the old code for the mutation check.
 
 ## Completion Note
 
-*(filled in on completion)*
+**Status**: done (verified) — 2026-12-02. Resolves `issue:63f442de9162` (output-guard part; executor part filed separately).
+
+**Commits** (branch `feat-FEAT-932-tools-abstract-tech-debt`):
+- `b863ea6cc6` — per-dispatch TOOL_OUTPUT guards.
+- `efb25c94b5` — merge of `origin/dev` after FEAT-931 landed (PR #2217).
+- `fdf4cad85d` — FEAT-931's two request-tool tests pinned the dispatch stamp; they now assert the guards the
+  call saw (`current_tool_output_guards()`) and that the instance stays untouched.
+- `6e4b56e0f0` — `PythonREPLTool._redact_execution_output` reads `self._output_guards()` instead of
+  `self.enable_redaction` (codex review finding, see below).
+
+**What changed**
+- `abstract.py`: `ToolOutputGuards(enable_redaction, pipeline)`, the `_TOOL_OUTPUT_GUARDS_VAR` ContextVar,
+  `tool_output_guards_scope()` and `current_tool_output_guards()`. `AbstractTool._output_guards()` returns the
+  bound guards inside a dispatch and the instance's own attributes otherwise. `execute()` captures the guards
+  once, before the tool body, and uses that capture on the success and error paths;
+  `_has_tool_output_guardrails()` checks the effective pipeline.
+- `manager.py`: `_call_tool_execute` binds `_output_guards_for(tool)` around `tool.execute()`; the dispatch-time
+  stamp of `enable_redaction` / `_tool_output_pipeline` is gone; the `return_tool_result=True` finisher guards
+  `voice_text` / `display_data` with the dispatching manager's guards; `clone()` copies both settings by
+  reference. Registration-time stamping (`add_tool` / `register_tool`) is kept as the direct-call default.
+- `pythonrepl.py`: the REPL's own scrub follows the dispatching manager. In-process mode runs `_execute_code`
+  on a thread (`run_in_executor` does not carry the ContextVar), so its inner scrub still reads the instance
+  flag; its success string comes back through the host-side `_execute`, which scrubs it with the bound guards.
+
+**Validation**
+- Cached contract (11 operands): 162 passed. Merged tree plus the FEAT-931 dataset-router / AgentTalk suites:
+  209 passed.
+- Mutation check of `test_tool_output_guards_dispatch.py` against `origin/dev`'s `abstract.py` / `manager.py`
+  / `pythonrepl.py`: 7 failed, 1 passed. The pass is `test_direct_execute_uses_instance_defaults`, the G3
+  guard, which must pass on both. `test_full_result_mode_uses_dispatching_managers_guards` (marked "no") also
+  fails on the old code. `test_python_repl_redacts_per_dispatching_manager` fails on `b863ea6cc6` with the
+  exact leak codex reported (`API_KEY=sk-1234abcdefghij|custom`).
+- Pre-existing, identical on the main checkout's code: `test_feat252_containment.py` 3 failed + 3 errors and
+  `test_pythonrepl_security.py` 1 failed + 10 errors, all `output_dir escapes allowed directories` (those files
+  build the REPL without patching `STATIC_DIR`).
+- `ruff check`: nothing new (the four findings in `pythonrepl.py` exist at `origin/dev`). `black --check`: no
+  hunks beyond those at `origin/dev`.
+
+**Review (codex 0.172.0, on `b863ea6cc6`)**
+- P1 "Python REPL still reads the instance redaction flag" — CONFIRM. Verified at `pythonrepl.py:558`; fixed in
+  `6e4b56e0f0` with a regression test. No other findings.
+
+**Follow-ups**
+- `issue:3c281eae1bbd` (major bug): execution-policy routing (`_executor`) is still stamped onto shared
+  instances and dropped by `clone()`, so FEAT-593 override clones skip the bot's sandbox rules.
+- `issue:b84eabb5dc40` (group sibling) released: a DuplicateSlugRule false positive, not an `abstract.py` defect.
+

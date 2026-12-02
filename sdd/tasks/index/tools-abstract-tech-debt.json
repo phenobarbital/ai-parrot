@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T00:54:41+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-02T01:14:34+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -15,11 +15,12 @@
         "kind": "pytest",
         "targets": [
           "packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py",
+          "packages/ai-parrot/tests/tools/test_request_tool_enforcement.py",
           "packages/ai-parrot/tests/tools/test_toolmanager_full_result.py",
           "packages/ai-parrot/tests/integration/test_guardrails_output.py",
           "packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py",
           "packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py",
-          "packages/ai-parrot/tests/test_feat252_containment.py",
+          "packages/ai-parrot/tests/test_feat252_containment.py::TestLayer2OutputScrubber::test_scrubber_seam_in_execute",
           "packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py",
           "packages/ai-parrot/tests/tools/working_memory/task_memory/test_manager_observer.py",
           "packages/ai-parrot/tests/unit/test_tool_credential_seam.py",
@@ -35,7 +36,7 @@
         ]
       }
     ],
-    "digest": "sha256:e75b4646344215a6a31f1986a1ce7b5694ae90767c9c534fc9d63f27860ee927"
+    "digest": "sha256:6bbe2c5cc20da891218b1e7d8479e8722fa0ef0442810b3976077745dc663b47"
   },
   "tasks": [
     {
@@ -47,13 +48,16 @@
       "parallel": false,
       "parallelism_notes": "single task; touches tools/abstract.py and tools/manager.py",
       "discovered_from": "issue:63f442de9162",
-      "file": "sdd/tasks/active/TASK-5856-per-dispatch-tool-output-guards.md",
+      "file": "sdd/tasks/completed/TASK-5856-per-dispatch-tool-output-guards.md",
       "feature_id": "FEAT-932",
       "feature": "tools-abstract-tech-debt",
       "spec": "sdd/specs/tools-abstract-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "effort": "M",
-      "assigned_to": "claude-code:sdd-fix"
+      "assigned_to": "claude-code:sdd-fix",
+      "started_at": "2026-12-02T00:55:14+00:00",
+      "completed_at": "2026-12-02T01:14:34+00:00",
+      "verification": "verified"
     }
   ]
 }
