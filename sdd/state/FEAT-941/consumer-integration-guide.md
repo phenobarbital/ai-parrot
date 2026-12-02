@@ -67,6 +67,8 @@ const ws = new WebSocket(`${WS_BASE}/ws/transcribe/${agent}`, ['jwt', token]);
   `{"type":"auth","token":"<jwt>"}` en menos de 10 s.
 - El servidor carga la **sesión de navigator** del usuario a partir del token. Si no hay sesión
   (expirada, logout), cierra el socket. Hace falta una sesión viva, no solo un JWT bien firmado.
+- Con el socket abierto, el servidor vuelve a comprobar la sesión cada 30 s: si el usuario hace
+  logout o la sesión expira, cierra con `4401` (motivo `session_expired`).
 - Después aplica el mismo PBAC que en HTTP sobre `{agent}`.
 
 **Códigos de cierre:**
@@ -74,7 +76,7 @@ const ws = new WebSocket(`${WS_BASE}/ws/transcribe/${agent}`, ['jwt', token]);
 | Código | Significado | Qué hacer en el front |
 |---|---|---|
 | `4400` | handshake mal formado | bug del cliente |
-| `4401` | token inválido, sin sesión o sin `auth` a tiempo | renovar sesión / re-login |
+| `4401` | token inválido, sin sesión, sin `auth` a tiempo, o sesión terminada con el socket abierto (`session_expired`) | renovar sesión / re-login |
 | `4403` | el usuario no tiene acceso a ese agente (PBAC) | ocultar la función de voz |
 | `4404` | el agente no existe | revisar `{agent}` |
 | `4503` | stack de voz no instalado en el servidor | degradar a texto |
@@ -120,8 +122,8 @@ faster-whisper; Gemini usa las credenciales de Google del servidor).
 | `faster_whisper` | local | **es el valor por defecto si no mandas `stt_backend`** |
 | `openai_whisper` (alias `openai`) | OpenAI | requiere `OPENAI_API_KEY` en el servidor |
 
-`stt_model` **(nuevo)** se acepta solo con `gemini`. Valores: `gemini-3.6-flash` (defecto),
-`gemini-3.8-flash` (~2,5× más lento en llegar al primer token) y `gemini-3.5-flash-lite`.
+`stt_model` **(nuevo)** se acepta solo con `gemini`. Valores: `gemini-3.6-flash` (defecto)
+y `gemini-3.8-flash` (~2,5× más lento en llegar al primer token).
 Cualquier otro valor devuelve error, nunca un fallback silencioso.
 
 `language`: `es`, `es-ES`, `en-US`… Mándalo siempre; mejora precisión y latencia.
