@@ -61,7 +61,7 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -69,8 +69,9 @@
       "parallelism_notes": "no dependencies: new voice_ws.py uses only existing TokenValidator, navigator_session, BotManager.get_bot; runs concurrently with TASK-5913",
       "assigned_to": null,
       "started_at": "2026-12-02T22:40:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5914-authenticated-voice-ws-base.md"
+      "completed_at": "2026-12-02T23:01:57+00:00",
+      "file": "sdd/tasks/completed/TASK-5914-authenticated-voice-ws-base.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5915",
