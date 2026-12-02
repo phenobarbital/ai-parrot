@@ -319,5 +319,9 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
             await self.send_error(ctx.ws, "STT_UNAVAILABLE", str(exc), utterance_id=utterance_id)
         except (RuntimeError, ValueError) as exc:
             await self.send_error(ctx.ws, "STT_FAILED", str(exc), utterance_id=utterance_id)
+        except Exception as exc:  # noqa: BLE001 - a dead worker would stall the queue and hang end_session
+            # Provider SDK errors may echo request data: report and log the type only.
+            self.logger.warning("Transcription of utterance %s failed (%s)", utterance_id, type(exc).__name__)
+            await self.send_error(ctx.ws, "STT_FAILED", "Transcription failed.", utterance_id=utterance_id)
         finally:
             path.unlink(missing_ok=True)

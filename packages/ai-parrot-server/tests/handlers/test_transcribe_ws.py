@@ -268,6 +268,38 @@ async def test_transcribe_ws_order_and_no_transcript_logs(
     await serve_task
 
 
+async def test_transcribe_ws_survives_unexpected_backend_error(voice_stack: Any, pcm_one_second: bytes) -> None:
+    """A provider-specific error fails one utterance; the worker keeps draining and the session still ends."""
+    voice_stack()
+    transcriber_cls = sys.modules["parrot.voice.transcriber.transcriber"].VoiceTranscriber
+    original = transcriber_cls.transcribe_file
+    attempts: list[Path] = []
+
+    class _ProviderError(Exception):
+        """Stand-in for an SDK error deriving only from ``Exception``."""
+
+    async def _fail_once(self: Any, path: Path, language: str | None = None) -> _FakeResult:
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise _ProviderError("provider detail")
+        return await original(self, path, language)
+
+    transcriber_cls.transcribe_file = _fail_once
+    ws, serve_task = await _connect()
+    assert (await _start_session(ws))["type"] == "session_started"
+    for _ in range(2):
+        await ws.send_client_bytes(pcm_one_second)
+        await ws.send_client_json({"type": "stop_recording"})
+    await ws.send_client_json({"type": "end_session"})
+
+    failed = await ws.receive_json()
+    assert failed == {"type": "error", "code": "STT_FAILED", "message": "Transcription failed.", "utterance_id": 1}
+    assert (await ws.receive_json())["utterance_id"] == 2
+    assert await ws.receive_json() == {"type": "session_ended"}
+    await serve_task
+    assert not any(path.exists() for path in attempts)
+
+
 async def test_ws_end_to_end(voice_stack: Any, pcm_one_second: bytes) -> None:
     """Ending a session waits for its last queued utterance before acknowledging completion."""
     voice_stack()
