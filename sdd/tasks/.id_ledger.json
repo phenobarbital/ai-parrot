@@ -1,6 +1,6 @@
 {
   "next_task_id": 5903,
-  "next_feature_id": 940,
-  "updated_at": "2026-12-02T19:08:56+00:00",
-  "updated_by": "security-command-sanitizer-fixes"
+  "next_feature_id": 941,
+  "updated_at": "2026-12-02T19:24:50+00:00",
+  "updated_by": "hitl-interaction-actions-callbacks"
 }
