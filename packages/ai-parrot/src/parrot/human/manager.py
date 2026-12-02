@@ -5,12 +5,12 @@ import asyncio
 import json
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
-from uuid import uuid4
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, Tuple
+from uuid import UUID, uuid4
 
 from navconfig.logging import logging
 
-from .actions.notify import NotifyAction
+from .actions.notify import NotifyAction, NotifyConfig
 from .actions.ticket import TicketAction
 from .channels.base import ESCALATE_OPTION_KEY, HumanChannel
 from .escalation_intent import RejectIntentDetector
@@ -20,6 +20,8 @@ from .events import (
     HitlTierActionFailedEvent,
     HitlTierAdvancedEvent,
     HitlTierEnteredEvent,
+    HitlTierEvent,
+    TierCallback,
 )
 from .models import (
     ConsensusMode,
@@ -91,14 +93,48 @@ class HumanInteractionManager:
         self._policies: Dict[str, EscalationPolicy] = {}
         self._reject_detector: Optional[RejectIntentDetector] = reject_detector
         self._on_event: Optional[Callable[[str, Any], Awaitable[None]]] = on_event
+        self._tier_callbacks: Dict[Tuple[str, int], TierCallback] = {}
+        self._policy_callbacks: Dict[str, TierCallback] = {}
+        self._policy_actions: Dict[str, NotifyAction] = {}
+        self._callback_tasks: Set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------
     # Public registration API
     # ------------------------------------------------------------------
 
-    def register_policy(self, policy: EscalationPolicy) -> None:
-        """Register an escalation policy by its ``policy_id``."""
-        self._policies[policy.policy_id] = policy
+    def register_policy(self, policy: EscalationPolicy, *, notify: Optional[NotifyConfig] = None) -> None:
+        """Register a policy and its runtime-only callbacks and notify action.
+
+        Re-registering a policy replaces its existing tier callbacks, policy
+        callback, and policy-specific notify action.
+        """
+        policy_id = policy.policy_id
+        self._policies[policy_id] = policy
+        for key in [key for key in self._tier_callbacks if key[0] == policy_id]:
+            del self._tier_callbacks[key]
+        self._policy_callbacks.pop(policy_id, None)
+        self._policy_actions.pop(policy_id, None)
+
+        has_callback = False
+        for tier in policy.tiers:
+            if tier.on_event is not None:
+                self._tier_callbacks[(policy_id, tier.level)] = tier.on_event
+                has_callback = True
+        if policy.on_event is not None:
+            self._policy_callbacks[policy_id] = policy.on_event
+            has_callback = True
+        if notify is not None:
+            self._policy_actions[policy_id] = NotifyAction(notify_cfg=notify)
+        if has_callback:
+            try:
+                UUID(policy_id)
+            except ValueError:
+                pass
+            else:
+                self.logger.warning(
+                    "Policy %s has callbacks but uses a UUID policy_id; callbacks " "are local to each worker.",
+                    policy_id,
+                )
 
     def set_action(
         self, action_type: EscalationActionType, action: Any
@@ -110,23 +146,112 @@ class HumanInteractionManager:
     # Event emission helpers
     # ------------------------------------------------------------------
 
-    async def _emit(self, event_name: str, payload: Any) -> None:
-        """Emit a structured event to the registered subscriber.
+    async def _emit(
+        self,
+        event_name: str,
+        payload: Any,
+        interaction: Optional[HumanInteraction] = None,
+    ) -> None:
+        """Emit to the manager-wide subscriber and schedule a tier callback.
 
-        Emission is best-effort: subscriber exceptions are caught and
-        logged so the manager's control flow is never interrupted.
-
-        Args:
-            event_name: Dot-namespaced event identifier (e.g. ``"hitl.tier.entered"``).
-            payload: A Pydantic event model from :mod:`parrot.human.events`.
+        The manager-wide subscriber retains its existing await semantics. A
+        resolved tier callback runs separately, so a failed or slow callback
+        never interrupts the interaction lifecycle.
         """
-        if self._on_event is None:
+        if self._on_event is not None:
+            try:
+                await self._on_event(event_name, payload)
+            except Exception:
+                self.logger.exception("HITL event subscriber raised for event %r", event_name)
+        if interaction is None:
             return
         try:
-            await self._on_event(event_name, payload)
+            event = self._to_tier_event(event_name, payload, interaction)
+            callback = (
+                self._resolve_tier_callback(interaction.policy_id, event.tier_level) if event is not None else None
+            )
+            if callback is not None:
+                task = asyncio.create_task(self._run_tier_callback(callback, event))
+                self._callback_tasks.add(task)
+                task.add_done_callback(self._callback_tasks.discard)
+        except Exception:
+            self.logger.exception("HITL tier callback dispatch failed for event %r", event_name)
+
+    def _resolve_tier_callback(self, policy_id: Optional[str], level: int) -> Optional[TierCallback]:
+        """Return the tier callback, policy fallback, or ``None``."""
+        if not policy_id:
+            return None
+        return self._tier_callbacks.get((policy_id, level)) or self._policy_callbacks.get(policy_id)
+
+    def _to_tier_event(
+        self,
+        event_name: str,
+        payload: Any,
+        interaction: HumanInteraction,
+    ) -> Optional[HitlTierEvent]:
+        """Map a manager emission to a callback event, when supported."""
+        if isinstance(payload, HitlTierEvent):
+            return payload
+
+        tier_level: int
+        kind: str
+        cause: Optional[str] = None
+        action_metadata: Dict[str, Any] = {}
+        if event_name == "hitl.tier.entered":
+            kind = "entered"
+            tier_level = payload.tier_level
+            cause = payload.cause
+        elif event_name == "hitl.tier.advanced":
+            tier_level = payload.from_level
+            cause = payload.cause
+            kind = {
+                "reject": "escalated",
+                "timeout": "timeout",
+            }.get(cause, "advanced")
+        elif event_name == "hitl.tier.action_executed":
+            kind = "action_executed"
+            tier_level = payload.tier_level
+            action_metadata = payload.action_metadata
+        elif event_name == "hitl.tier.action_failed":
+            kind = "action_failed"
+            tier_level = payload.tier_level
+            action_metadata = {"reason": payload.reason}
+        elif event_name == "hitl.chain.exhausted":
+            kind = "exhausted"
+            tier_level = interaction.current_tier_level
+        else:
+            return None
+
+        return HitlTierEvent(
+            kind=kind,
+            interaction_id=interaction.interaction_id,
+            policy_id=interaction.policy_id,
+            tier_level=tier_level,
+            tier_name=self._tier_name(interaction, tier_level),
+            cause=cause,
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            question=interaction.question,
+            action_metadata=action_metadata,
+        )
+
+    @staticmethod
+    def _tier_name(interaction: HumanInteraction, level: int) -> Optional[str]:
+        """Return the policy tier name for *level*, if one exists."""
+        policy = interaction.policy
+        if policy is None:
+            return None
+        return next((tier.name for tier in policy.tiers if tier.level == level), None)
+
+    async def _run_tier_callback(self, callback: TierCallback, event: HitlTierEvent) -> None:
+        """Run a callback without allowing its exceptions to escape."""
+        try:
+            await callback(event)
         except Exception:
             self.logger.exception(
-                "HITL event subscriber raised for event %r", event_name
+                "HITL tier callback failed (interaction=%s, kind=%s)",
+                event.interaction_id,
+                event.kind,
             )
 
     # ------------------------------------------------------------------
@@ -309,6 +434,7 @@ class HumanInteractionManager:
                 interaction_id=interaction.interaction_id,
                 policy_id=interaction.policy_id or "",
             ),
+            interaction=interaction,
         )
         result = InteractionResult(
             interaction_id=interaction.interaction_id,
@@ -418,6 +544,16 @@ class HumanInteractionManager:
                 starting_tier.target_humans or interaction.target_humans
             )
             interaction.timeout = starting_tier.timeout
+            await self._emit(
+                "hitl.tier.entered",
+                HitlTierEnteredEvent(
+                    interaction_id=interaction.interaction_id,
+                    policy_id=interaction.policy_id,
+                    tier_level=starting_tier.level,
+                    cause="start",
+                ),
+                interaction=interaction,
+            )
 
     async def _dispatch_to_channel(
         self, interaction: HumanInteraction, channel: str
@@ -938,6 +1074,7 @@ class HumanInteractionManager:
                         to_level=interaction.current_tier_level + 1,
                         cause="timeout",
                     ),
+                    interaction=interaction,
                 )
                 await self._escalate_to_next_tier(interaction, channel)
             else:
@@ -1017,6 +1154,7 @@ class HumanInteractionManager:
                     interaction_id=interaction.interaction_id,
                     policy_id=interaction.policy_id,
                 ),
+                interaction=interaction,
             )
             await self._finish_with_timeout(interaction)
             return
@@ -1042,6 +1180,7 @@ class HumanInteractionManager:
                     to_level=next_level,
                     cause=cause,
                 ),
+                interaction=interaction,
             )
             await self._escalate_to_next_tier(
                 interaction, channel,
@@ -1068,6 +1207,7 @@ class HumanInteractionManager:
                     tier_level=next_level,
                     cause=cause,
                 ),
+                interaction=interaction,
             )
         self.logger.info(
             "Interaction %s entering tier %d (%s), cause=%s",
@@ -1093,6 +1233,8 @@ class HumanInteractionManager:
 
         if next_tier.action_type in self._actions:
             action = self._actions[next_tier.action_type]
+            if next_tier.action_type == EscalationActionType.NOTIFY and interaction.policy_id in self._policy_actions:
+                action = self._policy_actions[interaction.policy_id]
             try:
                 action_metadata = await action.execute(interaction, next_tier)
                 # Check if the action itself reported an error
@@ -1112,6 +1254,7 @@ class HumanInteractionManager:
                             kind=action_metadata.get("kind", str(next_tier.action_type.value)),
                             reason=str(action_metadata.get("message", "error=True")),
                         ),
+                        interaction=interaction,
                     )
                 else:
                     await self._emit(
@@ -1123,6 +1266,7 @@ class HumanInteractionManager:
                             kind=action_metadata.get("kind", str(next_tier.action_type.value)),
                             action_metadata=action_metadata,
                         ),
+                        interaction=interaction,
                     )
             except Exception as exc:
                 action_failed = True
@@ -1140,6 +1284,7 @@ class HumanInteractionManager:
                         kind=str(next_tier.action_type.value),
                         reason=str(exc),
                     ),
+                    interaction=interaction,
                 )
 
         # 3a. Action failed → advance to next tier instead of resolving with empty metadata
@@ -1153,6 +1298,7 @@ class HumanInteractionManager:
                     to_level=next_level + 1,
                     cause="action_failed",
                 ),
+                interaction=interaction,
             )
             await self._escalate_to_next_tier(
                 interaction, channel,
