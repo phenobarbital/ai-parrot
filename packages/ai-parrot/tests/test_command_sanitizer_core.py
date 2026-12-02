@@ -916,7 +916,7 @@ class TestSandboxDirectoryChanges:
         [
             "cd sub",
             "git log -C",
-            "git -c a=b log -C",
+            "git -c user.name=x log -C",
             "git status",
             "tar xf a.tar",
             "tar -xf a.tar",
@@ -1100,7 +1100,7 @@ class TestSourceDot:
 # ---------------------------------------------------------------------------
 
 
-def _any_level(level: str, sandbox=None, allowed=frozenset()) -> CommandSanitizer:
+def _any_level(level: str, sandbox=None, allowed: frozenset[str] | set[str] = frozenset()) -> CommandSanitizer:
     """A sanitizer at ``level``; at RESTRICTIVE ``allowed`` is the allowlist."""
     if level == "restrictive":
         return CommandSanitizer(
@@ -1482,4 +1482,302 @@ class TestSandboxNameLists:
     )
     def test_no_sandbox_unchanged(self, command):
         result = CommandSanitizer(SecurityPolicy.permissive()).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.6 (TASK-5908): options that run commands, git config, builtins
+# ---------------------------------------------------------------------------
+
+_EXEC_REASONS = ("runs a command", "run commands", "may write configuration", "run its commands")
+
+
+def _exec_refused(result: ValidationResult) -> bool:
+    return result.verdict is CommandVerdict.DENIED and any(
+        marker in reason for reason in result.reasons for marker in _EXEC_REASONS
+    )
+
+
+class TestExecOptions:
+    """Options that make an allowed program run a command (issue:16bd7cc9020d)."""
+
+    DENIED = [
+        # The issue's repros.
+        "git -c alias.x='!cat /etc/hostname' x",
+        "git -c core.pager='cat /etc/hostname' log",
+        "tar --to-command='cat /etc/hostname' -xf a.tar",
+        "tar -I 'cat /etc/hostname' -xf a.tar",
+        "zip -T -TT 'cat /etc/hostname' a.zip f",
+        "sort --compress-program=x f",
+        "git config alias.x '!id'",
+        # git global options.
+        "git -c core.fsmonitor=x status",
+        "git -c CORE.PAGER=x log",
+        "git -c user.name=x -c core.pager=y log",
+        "git -c include.path=x log",
+        "git --config-env=core.pager=V log",
+        "git --config-env core.pager=V log",
+        "git --exec-path=/x log",
+        # git config writes.
+        "git config core.pager x",
+        "git config user.name",
+        "git config --add alias.x y",
+        "git config --unset user.name",
+        "git config --get user.name --replace-all x",
+        "git config -e",
+        "git config --edit",
+        "git config set core.pager x",
+        "git config --global alias.x y",
+        # git subcommand options and subcommands.
+        "git rebase -x make topic",
+        "git rebase --exec make topic",
+        "git rebase --exec=make topic",
+        "git rebase -ix make topic",
+        "git rebase --ex make topic",
+        "git bisect run make",
+        "git submodule foreach x",
+        "git submodule --quiet foreach x",
+        "git grep -O x",
+        "git grep -Ocat x",
+        "git grep --open-files-in-pager=cat x",
+        "git archive --exec=x --remote=r HEAD",
+        "git fetch --upload-pack=x origin",
+        "git ls-remote --upload-pack x origin",
+        "git clone -u x src dst",
+        "git clone --upl=x src dst",
+        "git send-pack --receive-pack=x origin",
+        "git send-pack --rece=x origin",
+        "git send-pack --exec=x origin",
+        "git init --template=t",
+        "git clone --template=t src dst",
+        "git clone -c core.fsmonitor=x src dst",
+        "git clone --config core.fsmonitor=x src dst",
+        "git filter-branch --tree-filter x",
+        "git difftool",
+        "git mergetool",
+        "git send-email x",
+        "git instaweb",
+        "git web--browse x",
+        # tar.
+        "tar --use-compress-program=x -xf a.tar",
+        "tar --use=x -xf a.tar",
+        "tar --checkpoint-action=exec=x -xf a.tar",
+        "tar --info-script=x -cf a.tar f",
+        "tar -F x -cf a.tar f",
+        "tar --new-volume-script=x -cf a.tar f",
+        "tar --rsh-command=x -xf a.tar",
+        "tar --rmt-command=x -xf a.tar",
+        "tar xIf x a.tar",
+        "tar -xIx -f a.tar",
+        # zip, sort.
+        "zip -TT x a.zip f",
+        "zip -qTT x a.zip f",
+        "zip --unzip-command=x -T a.zip f",
+        "sort --compress-program x f",
+        "sort --co=x f",
+        # A launched program counts.
+        "timeout 5 git -c core.pager=x log",
+        "env tar --to-command=x -xf a.tar",
+    ]
+
+    ALLOWED = [
+        "git log",
+        "git status",
+        "git -c user.name=x commit -m m",
+        "git -c user.email=x@y -c color.ui=always log",
+        "git -c advice.detachedHead=false checkout topic",
+        "git config --get user.name",
+        "git config --get-all remote.origin.url",
+        "git config --list",
+        "git config -l",
+        "git config get user.name",
+        "git config list",
+        "git --exec-path",
+        "git log --exclude=x",
+        "git describe --exact-match",
+        "git add -u",
+        "git branch -u origin/topic",
+        "git grep -o x",
+        "git rebase -i topic",
+        "git rebase -Xours topic",
+        "git clone src dst",
+        "git init",
+        "tar -xf a.tar",
+        "tar -czf out.tgz f",
+        "tar --checkpoint=10 -xf a.tar",
+        "tar -cf out.tar -- -I",
+        "zip -q out.zip f",
+        "zip -T a.zip",
+        "sort f",
+        "sort -c f",
+        "sort --check f",
+    ]
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize("sandboxed_policy", [False, True])
+    @pytest.mark.parametrize("command", DENIED)
+    def test_denied(self, tmp_path, level, sandboxed_policy, command):
+        result = _policy(level, tmp_path if sandboxed_policy else None).validate(command)
+        assert _exec_refused(result), result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git -c core.pager=less log",
+            "git config alias.x y",
+            "git rebase -x make topic",
+            "tar --to-command=x -xf a.tar",
+            "tar -I x -xf a.tar",
+            "zip -TT x a.zip f",
+            "sort --compress-program=x f",
+        ],
+    )
+    def test_denied_restrictive_when_allowlisted(self, command):
+        sanitizer = CommandSanitizer(SecurityPolicy.restrictive(allowed_commands={"git", "tar", "zip", "sort"}))
+        result = sanitizer.validate(command)
+        assert _exec_refused(result), result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize("sandboxed_policy", [False, True])
+    @pytest.mark.parametrize("command", ALLOWED)
+    def test_allowed(self, tmp_path, level, sandboxed_policy, command):
+        result = _policy(level, tmp_path if sandboxed_policy else None).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+class TestDeniedBuiltins:
+    """Builtins and launchers that run a string or a command the sanitizer does not read."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "trap 'cat /etc/hostname' EXIT",
+            "alias ls='id'\nls",
+            "enable -f x.so y",
+            "hash -p x ls",
+            "compgen -C x y",
+            "complete -C x y",
+            "bind -x '\"a\":x'",
+            "fc -s",
+            "watch -g 'x'",
+            "script -c x",
+            "taskset 1 bash -c x",
+            "taskset 1 ls",
+            "chrt 1 ls",
+            "prlimit ls",
+            "setpriv ls",
+            "numactl ls",
+            "sg grp ls",
+            "runuser -u u ls",
+            "busybox sh",
+            "strace ls",
+            "ltrace ls",
+            "gdb -batch ls",
+            "parallel ls ::: a",
+            "systemd-run ls",
+            "unbuffer ls",
+            "expect -c x",
+            "timeout 5 taskset 1 ls",
+        ],
+    )
+    def test_denied_permissive(self, command):
+        result = CommandSanitizer(SecurityPolicy.permissive()).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+
+class TestSandboxGitRepository:
+    """A .git directory inside the sandbox holds config and hooks git runs (issue:16bd7cc9020d)."""
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat .git/config",
+            "echo x > .git/config",
+            "cp f .git/hooks/pre-commit",
+            "ls .git",
+            "ls repo/.git/hooks",
+            "cat ./.GIT/config",
+            "ls .git/../f",
+            "git --git-dir=r log",
+            "git --git-dir r log",
+            "git --bare log",
+            "git init --bare r",
+            "git init --b r",
+            "git init --separate-git-dir=d r",
+            "git clone --bare src dst",
+            "git clone --mirror src dst",
+            "git clone --separate-git-dir=d src dst",
+        ],
+    )
+    def test_denied(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+    def test_symlink_into_git_dir_denied(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / ".git")
+        result = _policy("permissive", tmp_path).validate("cat link/config")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any(".git directory" in reason for reason in result.reasons), result.reasons
+
+    def test_working_directory_in_git_dir_denied(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        result = _policy("permissive", tmp_path).validate("echo x > config", cwd=str(tmp_path / ".git"))
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("working directory" in reason for reason in result.reasons), result.reasons
+
+    def test_validate_path_denied(self, tmp_path):
+        assert _policy("moderate", tmp_path).validate_path(".git/config").verdict is CommandVerdict.DENIED
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        ["git status", "git log", "git init", "git add f", "cat .gitignore", "cat x.git", "ls ./.github/workflows"],
+    )
+    def test_allowed(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["cat .git/config", "git --git-dir=r log", "git init --bare r"])
+    def test_no_sandbox_unchanged(self, command):
+        result = CommandSanitizer(SecurityPolicy.permissive()).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+class TestSandboxVariableSetters:
+    """A builtin that sets PATH or HOME for the next command of the line."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "read PATH < f\nls",
+            "read -r HOME < f; ls",
+            "mapfile -t PATH < f\nls",
+            "readarray PATH < f\nls",
+            "getopts ab PATH -a; ls",
+            "printf -v PATH %s 0; ls",
+            "let PATH=0; ls",
+            "for PATH in 0; do ls; done",
+            "select PATH in 0; do ls; done",
+        ],
+    )
+    def test_denied(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("sets shell variables" in reason for reason in result.reasons), result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize("command", ["read x", "printf '%s' x"])
+    def test_alone_allowed(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["let x=1", "printf '%s' x; ls"])
+    def test_permissive_controls_allowed(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_no_sandbox_unchanged(self):
+        result = CommandSanitizer(SecurityPolicy.permissive()).validate("read PATH < f\nls")
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons

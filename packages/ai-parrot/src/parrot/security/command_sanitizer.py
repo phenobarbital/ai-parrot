@@ -217,6 +217,34 @@ _DEFAULT_DENIED_COMMANDS: Set[str] = {
     # the quoted names ("source" x.sh, '.' x.sh, \. x.sh); Layer 4b does not.
     "source",
     ".",
+    # Builtins and launchers that run a string or a command the sanitizer does
+    # not read, or change which program a name runs (TASK-5908).
+    "trap",
+    "alias",
+    "enable",
+    "hash",
+    "coproc",
+    "compgen",
+    "complete",
+    "bind",
+    "fc",
+    "watch",
+    "script",
+    "taskset",
+    "chrt",
+    "prlimit",
+    "setpriv",
+    "numactl",
+    "sg",
+    "runuser",
+    "busybox",
+    "strace",
+    "ltrace",
+    "gdb",
+    "parallel",
+    "systemd-run",
+    "unbuffer",
+    "expect",
     # System management
     "systemctl",
     "service",
@@ -981,17 +1009,12 @@ def _chdir_option_problem(name: str, args: List[str]) -> Optional[str]:
     return None
 
 
-# --- Options that read file names from a file or stdin (TASK-5907) -----------
-# Layer 5 checks the words of the command line. These options make a program
-# open the paths listed in a file or on stdin, which never appear as a word (a
-# printf octal escape writes such a list without a "/" in the line). Under a
-# sandbox_dir they are refused, a list file inside the sandbox included: the
-# list is read when the command runs, after validation.
+# --- Option tables (TASK-5907, TASK-5908) -------------------------------------
 
 
 @dataclass(frozen=True)
-class _NameLists:
-    """The options with which one program reads file names from a file or stdin.
+class _OptionTable:
+    """Options of one program that the sanitizer refuses, read the way getopt reads them.
 
     Every check stops at ``--``.
 
@@ -1000,9 +1023,10 @@ class _NameLists:
             abbreviation that counts (getopt accepts a unique prefix; an
             ambiguous one fails, so refusing it costs nothing).
         exceptions: Real long options of the program that are prefixes of a
-            refused one (``tar --file``).
-        short: Letters refused anywhere in a short-option word (``-cT``,
-            ``-T-``); a glued value holding the letter is refused too.
+            refused one (``tar --file``, ``tar --checkpoint``).
+        short: Letters (or letter runs) refused anywhere in a short-option word
+            (``-cT``, ``-T-``, zip ``-TT``); a glued value holding one is refused
+            too, fail-closed.
         old_style: Letters refused in an old-style first argument (``tar cT``).
         single_dash: Single-dash words refused (``find -files0-from``).
         at_sign: Refuse a word starting with ``@``, a short option holding it
@@ -1013,26 +1037,67 @@ class _NameLists:
 
     long: Tuple[Tuple[str, int], ...] = ()
     exceptions: FrozenSet[str] = frozenset()
-    short: str = ""
-    old_style: str = ""
+    short: Tuple[str, ...] = ()
+    old_style: Tuple[str, ...] = ()
     single_dash: Tuple[str, ...] = ()
     at_sign: bool = False
     refused: str = ""
 
 
-_FILES0_FROM = _NameLists(long=(("--files0-from", 3),))
-_TAR_NAME_LISTS = _NameLists(
+def _refused_option(args: List[str], table: _OptionTable) -> Optional[str]:
+    """Return the first argument (a long option without its value) that ``table`` refuses.
+
+    Args:
+        args: The program's arguments, after quote removal.
+        table: What to refuse.
+
+    Returns:
+        The refused word, or ``None``.
+    """
+    for position, arg in enumerate(args):
+        if arg == "--":
+            return None
+        if table.at_sign and arg.startswith("@"):
+            return arg
+        if arg.startswith("--"):
+            option, _, value = arg.partition("=")
+            if option in table.exceptions:
+                continue
+            if any(len(option) >= shortest and refused.startswith(option) for refused, shortest in table.long):
+                return option
+            if table.at_sign and value.startswith("@"):
+                return arg
+        elif arg.startswith("-") and arg != "-":
+            if any(arg.startswith(word) for word in table.single_dash):
+                return arg
+            if table.at_sign and "@" in arg:
+                return arg
+            if any(letters in arg[1:] for letters in table.short):
+                return arg
+        elif position == 0 and any(letter in arg for letter in table.old_style):
+            return arg
+    return None
+
+
+# Options with which a program opens file names read from a file, stdin or an
+# archive (TASK-5907). Layer 5 checks the words of the command line; these
+# names never appear as a word (a printf octal escape writes such a list
+# without a "/" in the line). Under a sandbox_dir they are refused, a list file
+# inside the sandbox included: the list is read when the command runs, after
+# validation.
+_FILES0_FROM = _OptionTable(long=(("--files0-from", 3),))
+_TAR_NAME_LISTS = _OptionTable(
     long=(("--files-from", 3), ("--absolute-names", 3), ("--absolute-paths", 3)),
     exceptions=frozenset({"--file"}),
-    short="TP",
-    old_style="TP",
+    short=("T", "P"),
+    old_style=("T", "P"),
     at_sign=True,
 )
-_CHECKSUM_LISTS = _NameLists(long=(("--check", 3),), short="c")
-_SEVEN_ZIP_LISTS = _NameLists(
+_CHECKSUM_LISTS = _OptionTable(long=(("--check", 3),), short=("c",))
+_SEVEN_ZIP_LISTS = _OptionTable(
     refused="reads file names from @listfiles and from paths glued to its switches ('-i!PATH')"
 )
-_NAME_LIST_OPTIONS: Dict[str, _NameLists] = {
+_NAME_LIST_OPTIONS: Dict[str, _OptionTable] = {
     "sort": _FILES0_FROM,
     "gsort": _FILES0_FROM,
     "wc": _FILES0_FROM,
@@ -1040,19 +1105,19 @@ _NAME_LIST_OPTIONS: Dict[str, _NameLists] = {
     "tar": _TAR_NAME_LISTS,
     "gtar": _TAR_NAME_LISTS,
     "bsdtar": _TAR_NAME_LISTS,
-    "zip": _NameLists(long=(("--names-stdin", 3),), at_sign=True),
-    "file": _NameLists(long=(("--files-from", 3),), short="f"),
+    "zip": _OptionTable(long=(("--names-stdin", 3),), at_sign=True),
+    "file": _OptionTable(long=(("--files-from", 3),), short=("f",)),
     **dict.fromkeys(
         ("md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "shasum"),
         _CHECKSUM_LISTS,
     ),
-    "find": _NameLists(single_dash=("-files0-from",)),
-    "rsync": _NameLists(long=(("--files-from", 3),)),
+    "find": _OptionTable(single_dash=("-files0-from",)),
+    "rsync": _OptionTable(long=(("--files-from", 3),)),
     # "--pathspec-f" is the shortest prefix that is not also "--pathspec-file-nul",
     # "--stdin-" the shortest that is not the harmless "--stdin".
-    "git": _NameLists(long=(("--pathspec-from-file", len("--pathspec-f")), ("--stdin-paths", len("--stdin-")))),
-    "cpio": _NameLists(refused="reads file names from stdin"),
-    "pax": _NameLists(refused="reads file names from stdin"),
+    "git": _OptionTable(long=(("--pathspec-from-file", len("--pathspec-f")), ("--stdin-paths", len("--stdin-")))),
+    "cpio": _OptionTable(refused="reads file names from stdin"),
+    "pax": _OptionTable(refused="reads file names from stdin"),
     "7z": _SEVEN_ZIP_LISTS,
     "7za": _SEVEN_ZIP_LISTS,
     "7zr": _SEVEN_ZIP_LISTS,
@@ -1069,36 +1134,293 @@ def _name_list_problem(name: str, args: List[str]) -> Optional[str]:
     Returns:
         The reason string, or ``None``.
     """
-    lists = _NAME_LIST_OPTIONS.get(name)
-    if lists is None:
+    table = _NAME_LIST_OPTIONS.get(name)
+    if table is None:
         return None
-    if lists.refused:
-        return f"'{name}' {lists.refused}, which the sandbox check cannot see"
-    reason = f"'{{}}' makes '{name}' open file names read from a file, stdin or an archive, which the sandbox check cannot see"
-    for position, arg in enumerate(args):
-        if arg == "--":
-            return None
-        if lists.at_sign and arg.startswith("@"):
-            return reason.format(f"{name} {arg}")
-        if arg.startswith("--"):
-            option, _, value = arg.partition("=")
-            if option in lists.exceptions:
-                continue
-            for refused, shortest in lists.long:
-                if len(option) >= shortest and refused.startswith(option):
-                    return reason.format(f"{name} {option}")
-            if lists.at_sign and value.startswith("@"):
-                return reason.format(f"{name} {arg}")
-        elif arg.startswith("-") and arg != "-":
-            if any(arg.startswith(word) for word in lists.single_dash):
-                return reason.format(f"{name} {arg}")
-            if lists.at_sign and "@" in arg:
-                return reason.format(f"{name} {arg}")
-            if any(letter in arg[1:] for letter in lists.short):
-                return reason.format(f"{name} {arg}")
-        elif position == 0 and any(letter in arg for letter in lists.old_style):
-            return reason.format(f"{name} {arg}")
+    if table.refused:
+        return f"'{name}' {table.refused}, which the sandbox check cannot see"
+    word = _refused_option(args, table)
+    if word is None:
+        return None
+    return (
+        f"'{name} {word}' makes '{name}' open file names read from a file, stdin or an archive, "
+        "which the sandbox check cannot see"
+    )
+
+
+# A ".git" directory inside the sandbox holds the config and hooks git runs
+# commands from (TASK-5908): Layer 5 refuses every word that names one.
+_GIT_DIRECTORY_RISK = "writing there can make git run commands"
+
+
+def _has_git_component(parts: Tuple[str, ...]) -> bool:
+    """Tell whether a path's components include a ``.git`` directory (any case)."""
+    return any(part.casefold() == ".git" for part in parts)
+
+
+def _parts_below(path: Path, root: Path) -> Tuple[str, ...]:
+    """Return the components of ``path`` below ``root``, or all of them when it does not start there.
+
+    The path is not normalized, so ``.git/..`` keeps its ``.git``.
+    """
+    parts, root_parts = path.parts, root.parts
+    if parts[: len(root_parts)] == root_parts:
+        return parts[len(root_parts) :]
+    return parts
+
+
+# Builtins that set shell variables. Next to another command of the line they
+# can rewrite PATH, HOME or IFS for it (``read PATH < f; ls``, ``let PATH=0``,
+# ``for PATH in 0; do ls; done``: the parser reads "for"/"select" as command
+# names). A useful loop expands its variable, which the sandbox check refuses
+# anyway.
+_VARIABLE_SETTERS = frozenset({"read", "mapfile", "readarray", "getopts", "let", "for", "select"})
+
+
+def _variable_setter_problem(name: str, args: List[str], total: int) -> Optional[str]:
+    """Tell whether a builtin sets shell variables that another command of the line uses (``sandbox_dir`` only).
+
+    Args:
+        name: The program's name.
+        args: Its arguments, after quote removal.
+        total: How many simple commands the line holds.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    if total < 2:
+        return None
+    if name in _VARIABLE_SETTERS or (name == "printf" and args and args[0].startswith("-v")):
+        shown = f"{name} {args[0]}" if name == "printf" else name
+        return f"'{shown}' sets shell variables (PATH, HOME, ...) that the other commands of the line use"
     return None
+
+
+# --- Options that run commands (TASK-5908) -------------------------------------
+# Refused at every level: the command string such an option carries never
+# reaches the command checks. Routes through files these checks cannot see (a
+# .git/config or hook written by another program) are issue:a06075fae131.
+_TAR_EXEC_OPTIONS = _OptionTable(
+    long=(
+        ("--to-command", 3),
+        ("--use-compress-program", 3),
+        ("--checkpoint-action", 3),
+        ("--info-script", 3),
+        ("--new-volume-script", 3),
+        ("--rsh-command", 3),
+        ("--rmt-command", 3),
+    ),
+    exceptions=frozenset({"--checkpoint"}),
+    short=("I", "F"),
+    old_style=("I", "F"),
+)
+_SORT_EXEC_OPTIONS = _OptionTable(long=(("--compress-program", 3),))
+_EXEC_OPTIONS: Dict[str, _OptionTable] = {
+    "tar": _TAR_EXEC_OPTIONS,
+    "gtar": _TAR_EXEC_OPTIONS,
+    "bsdtar": _TAR_EXEC_OPTIONS,
+    "zip": _OptionTable(long=(("--unzip-command", 3),), short=("TT",)),
+    "sort": _SORT_EXEC_OPTIONS,
+    "gsort": _SORT_EXEC_OPTIONS,
+}
+
+# git global options whose value is the next word (or glued after "=").
+_GIT_GLOBAL_VALUE_OPTIONS = _GIT_VALUE_OPTIONS | {"-C"}
+# The only keys "git -c" may set: none of them names a program or a path git runs.
+_GIT_SAFE_CONFIG_KEYS = frozenset(
+    {"user.name", "user.email", "core.quotepath", "init.defaultbranch", "commit.gpgsign", "tag.gpgsign"}
+)
+_GIT_SAFE_CONFIG_PREFIXES = ("color.", "advice.")
+_GIT_REFUSED_SUBCOMMANDS = frozenset(
+    {"filter-branch", "difftool", "mergetool", "send-email", "instaweb", "web--browse"}
+)
+# Subcommands whose first operand runs the rest of the line as a command.
+_GIT_EXEC_OPERANDS = {"bisect": "run", "submodule": "foreach"}
+# "--upl" and "--rece" are the shortest prefixes that are not also
+# "--update-*" or "--recurse-submodules"; "--ex" is not also "--exclude".
+_GIT_ANY_EXEC_OPTIONS = _OptionTable(
+    long=(("--upload-pack", len("--upl")), ("--receive-pack", len("--rece")), ("--exec", len("--ex")))
+)
+_GIT_EXEC_OPTIONS: Dict[str, _OptionTable] = {
+    "rebase": _OptionTable(short=("x",)),
+    "grep": _OptionTable(long=(("--open-files-in-pager", 3),), short=("O",)),
+    "clone": _OptionTable(long=(("--template", 3), ("--config", 3)), short=("u", "c")),
+    "init": _OptionTable(long=(("--template", 3),)),
+}
+_GIT_CONFIG_READS = _OptionTable(
+    long=(
+        ("--get", 3),
+        ("--get-all", 3),
+        ("--get-regexp", 3),
+        ("--get-urlmatch", 3),
+        ("--get-color", 3),
+        ("--get-colorbool", 3),
+        ("--list", 3),
+    ),
+    short=("l",),
+)
+_GIT_CONFIG_WRITES = _OptionTable(
+    long=(
+        ("--add", 3),
+        ("--unset", 3),
+        ("--unset-all", 3),
+        ("--replace-all", 3),
+        ("--rename-section", 3),
+        ("--remove-section", 3),
+        ("--edit", 3),
+    ),
+    short=("e",),
+)
+_GIT_CONFIG_READ_WORDS = frozenset({"get", "list"})
+# Under a sandbox_dir: options that make git use a repository whose config and
+# hooks need not lie in a ".git" directory, which Layer 5 refuses.
+_GIT_REPOSITORY_OPTIONS: Dict[str, _OptionTable] = {
+    "init": _OptionTable(long=(("--bare", 3), ("--separate-git-dir", 3))),
+    "clone": _OptionTable(long=(("--bare", 3), ("--mirror", 3), ("--separate-git-dir", 3))),
+}
+
+
+def _split_git_arguments(args: List[str]) -> Tuple[List[str], Optional[str], List[str]]:
+    """Split git's arguments into its global options, the subcommand and the subcommand's arguments.
+
+    Args:
+        args: git's arguments, after quote removal.
+
+    Returns:
+        Tuple of (global option words, subcommand or ``None``, subcommand arguments).
+    """
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            index += 1
+            break
+        if not arg.startswith("-"):
+            break
+        index += 2 if arg in _GIT_GLOBAL_VALUE_OPTIONS else 1
+    if index >= len(args):
+        return list(args), None, []
+    return list(args[:index]), args[index], list(args[index + 1 :])
+
+
+def _git_config_key_allowed(setting: str) -> bool:
+    """Tell whether ``git -c KEY[=VALUE]`` sets a key that cannot make git run anything."""
+    key = setting.partition("=")[0].lower()
+    return key in _GIT_SAFE_CONFIG_KEYS or key.startswith(_GIT_SAFE_CONFIG_PREFIXES)
+
+
+def _git_config_problem(args: List[str]) -> Optional[str]:
+    """Tell whether ``git config`` may write the configuration.
+
+    Only an explicit read form is allowed: ``--get``, ``--get-all``,
+    ``--get-regexp``, ``--get-urlmatch``, ``--get-color(bool)``, ``--list``/``-l``,
+    or the ``get``/``list`` subcommands, with no write form beside it.
+
+    Args:
+        args: The arguments after ``config``.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    operands = [arg for arg in args if not arg.startswith("-")]
+    first = operands[0] if operands else None
+    write = _refused_option(args, _GIT_CONFIG_WRITES)
+    if write is None and (first in _GIT_CONFIG_READ_WORDS or _refused_option(args, _GIT_CONFIG_READS) is not None):
+        return None
+    shown = f" {write}" if write else ""
+    return (
+        f"'git config{shown}' may write configuration that makes git run commands; "
+        "only its read forms (--get, --list, get, list) are allowed"
+    )
+
+
+def _git_exec_problem(args: List[str]) -> Optional[str]:
+    """Tell whether a git command line carries a command for git to run.
+
+    Args:
+        args: git's arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    options, subcommand, rest = _split_git_arguments(args)
+    index = 0
+    while index < len(options):
+        arg = options[index]
+        if arg == "-c" or (arg.startswith("-c") and not arg.startswith("--")):
+            setting = arg[2:] or (options[index + 1] if index + 1 < len(options) else "")
+            if not _git_config_key_allowed(setting):
+                key = setting.partition("=")[0]
+                return (
+                    f"'git -c {key}' can make git run commands; -c may only set "
+                    f"{', '.join(sorted(_GIT_SAFE_CONFIG_KEYS))}, color.* and advice.*"
+                )
+        elif arg.partition("=")[0] == "--config-env":
+            return "'git --config-env' sets configuration that can make git run commands"
+        elif arg.startswith("--exec-path="):
+            return f"'git {arg}' makes git run its commands from another directory"
+        index += 2 if arg in _GIT_GLOBAL_VALUE_OPTIONS else 1
+    if subcommand is None:
+        return None
+    if subcommand in _GIT_REFUSED_SUBCOMMANDS:
+        return f"'git {subcommand}' runs a command the sanitizer does not check (a tool, filter or browser)"
+    if subcommand == "config":
+        return _git_config_problem(rest)
+    operand = _GIT_EXEC_OPERANDS.get(subcommand)
+    if operand is not None:
+        operands = [arg for arg in rest if not arg.startswith("-")]
+        if operands and operands[0] == operand:
+            return f"'git {subcommand} {operand}' runs a command the sanitizer does not check"
+    for table in (_GIT_ANY_EXEC_OPTIONS, _GIT_EXEC_OPTIONS.get(subcommand)):
+        word = _refused_option(rest, table) if table is not None else None
+        if word is not None:
+            return f"'git {subcommand} {word}' runs a command the sanitizer does not check"
+    return None
+
+
+def _exec_option_problem(name: str, args: List[str]) -> Optional[str]:
+    """Tell whether an option makes ``git``, ``tar``, ``zip`` or ``sort`` run a command.
+
+    Args:
+        name: The program's name.
+        args: Its arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    if name == "git":
+        return _git_exec_problem(args)
+    table = _EXEC_OPTIONS.get(name)
+    word = _refused_option(args, table) if table is not None else None
+    if word is None:
+        return None
+    return f"'{name} {word}' runs a command the sanitizer does not check"
+
+
+def _git_repository_problem(args: List[str]) -> Optional[str]:
+    """Tell whether git is pointed at a repository outside a ``.git`` directory (``sandbox_dir`` only).
+
+    Layer 5 refuses words in a ``.git`` directory of the sandbox, where a
+    config or hook would make git run commands. ``--git-dir``, a global
+    ``--bare`` and bare or separate repositories (``init --bare``,
+    ``--separate-git-dir``, ``clone --bare``/``--mirror``) put that config
+    elsewhere.
+
+    Args:
+        args: git's arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    options, subcommand, rest = _split_git_arguments(args)
+    for arg in options:
+        if arg.partition("=")[0] in ("--git-dir", "--bare"):
+            return f"'git {arg}' uses a repository whose configuration the sandbox check cannot see"
+    table = _GIT_REPOSITORY_OPTIONS.get(subcommand or "")
+    word = _refused_option(rest, table) if table is not None else None
+    if word is None:
+        return None
+    return f"'git {subcommand} {word}' creates a repository whose configuration the sandbox check cannot see"
 
 
 class _UnclearCommandLine(ValueError):
@@ -2952,15 +3274,25 @@ class CommandSanitizer:
                     if problem:
                         reasons.append(problem)
                         risk = max(risk, 0.8)
+        arg_texts = [word.text for word in command_words[1:]]
         if sandboxed:
             if name in _DIRECTORY_CHANGERS and total > 1:
                 reasons.append(f"'{name}' changes the directory the other commands of the line resolve paths in")
                 risk = max(risk, 0.8)
-            arg_texts = [word.text for word in command_words[1:]]
-            for problem in (_chdir_option_problem(name, arg_texts), _name_list_problem(name, arg_texts)):
+            for problem in (
+                _chdir_option_problem(name, arg_texts),
+                _name_list_problem(name, arg_texts),
+                _git_repository_problem(arg_texts) if name == "git" else None,
+                _variable_setter_problem(name, arg_texts, total),
+            ):
                 if problem:
                     reasons.append(problem)
                     risk = max(risk, 0.8)
+        # Options that make a program run a command: refused at every level.
+        problem = _exec_option_problem(name, arg_texts)
+        if problem:
+            reasons.append(problem)
+            risk = max(risk, 0.8)
         # sed and awk: what runs a command is refused at every level, what opens
         # a file only under a sandbox_dir.
         problem = None
@@ -3150,6 +3482,10 @@ class CommandSanitizer:
         budget = _ScanBudget(_GLOB_SCAN_LIMIT)
         reasons: List[str] = []
         risk = 0.0
+        if _has_git_component(_parts_below(base, self._sandbox_resolved)):
+            # Bare names there are not path candidates ("> config").
+            reasons.append(f"working directory '{base}' lies in a .git directory of the sandbox; {_GIT_DIRECTORY_RISK}")
+            risk = 0.8
 
         for word in words:
             problem = self._word_sandbox_problem(word, base, budget)
@@ -3282,15 +3618,18 @@ class CommandSanitizer:
         """
         try:
             path = Path(path_text)
-            resolved = (path if path.is_absolute() else base / path).resolve()
+            typed = path if path.is_absolute() else base / path
+            resolved = typed.resolve()
             if resolved == _DEV_NULL:
                 return None
-            resolved.relative_to(self._sandbox_resolved)
+            inside = resolved.relative_to(self._sandbox_resolved)
         except ValueError:
             expansion = f" (expands to '{path_text}')" if path_text != shown else ""
             return (f"path '{shown}'{expansion} resolves outside sandbox '{self._sandbox_resolved}'", 0.8)
         except (OSError, RuntimeError):
             return (f"cannot resolve path '{shown}'", 0.5)
+        if _has_git_component(inside.parts) or _has_git_component(_parts_below(typed, self._sandbox_resolved)):
+            return (f"path '{shown}' lies in a .git directory of the sandbox; {_GIT_DIRECTORY_RISK}", 0.8)
         return None
 
     # ------------------------------------------------------------------
