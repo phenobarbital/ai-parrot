@@ -1091,3 +1091,121 @@ class TestSourceDot:
     def test_allowed_controls(self, command):
         result = _policy("permissive").validate(command)
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.6 (TASK-5904): awk at every level; RESTRICTIVE carries the default rules
+# ---------------------------------------------------------------------------
+
+
+def _any_level(level: str, sandbox=None, allowed=frozenset()) -> CommandSanitizer:
+    """A sanitizer at ``level``; at RESTRICTIVE ``allowed`` is the allowlist."""
+    if level == "restrictive":
+        return CommandSanitizer(
+            SecurityPolicy.restrictive(allowed_commands=set(allowed), sandbox_dir=str(sandbox) if sandbox else None)
+        )
+    return _policy(level, sandbox)
+
+
+class TestAwkEveryLevel:
+    """The awk reader's command checks run without a sandbox_dir too (issue:bdef9404cd5a)."""
+
+    @pytest.mark.parametrize("level", ["restrictive", "moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command, reason",
+        [
+            ("awk 'BEGIN{system(\"id\")}'", "uses 'system'"),
+            ("awk 'BEGIN{system\\\n(\"id\")}'", "uses 'system'"),  # awk joins the continuation
+            ('awk \'BEGIN{print "id" | "sh"}\'', "pipes to or from a command"),
+            ("awk 'BEGIN{\"id\" | getline x}'", "pipes to or from a command"),
+            ("awk '{print |& \"sh\"}' f", "pipes to or from a command"),
+            ("awk '@include \"x\"'", "uses '@'"),
+            ("awk -f prog.awk f", "option '-f' is not allowed"),
+            ("awk --source='BEGIN{}' f", "option '--source' is not allowed"),
+            ("awk -E prog.awk f", "option '-E' is not allowed"),
+            ("gawk 'BEGIN{system(\"id\")}'", "uses 'system'"),
+            ("env awk 'BEGIN{system(\"id\")}'", "uses 'system'"),
+        ],
+    )
+    def test_denied_without_sandbox(self, level, command, reason):
+        result = _any_level(level, allowed={"awk", "gawk", "env"}).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+        assert any(reason in r for r in result.reasons), result.reasons
+
+    _ALLOWED = [
+        "awk '{print $1}' f",
+        "awk -F: '{print $1}' f",
+        "awk -v x=1 '{print x}' f",
+        "gawk -o '{print}' f",
+        "gawk --profile=prof.out '{print}' f",
+        "gawk -dvars.out '{print}' f",
+    ]
+
+    @pytest.mark.parametrize("level", ["restrictive", "permissive"])
+    @pytest.mark.parametrize("command", _ALLOWED)
+    def test_allowed_without_sandbox(self, level, command):
+        result = _any_level(level, allowed={"awk", "gawk"}).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "awk '{print > \"o\"}' f",  # a file write: sandbox-only
+            "awk 'BEGIN{ARGV[1]=\"x\"; ARGC=2} {print}' f",
+            "awk 'NR > 1 || $1 ~ /x/' f",
+        ],
+    )
+    def test_file_parts_allowed_without_sandbox(self, command):
+        # RESTRICTIVE's raw-string Layer 2 refuses ">", ";" and "||" on its own.
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["gawk -o '{print}' f", "gawk --profile=p '{print}' f", "awk -dv '{print}' f"])
+    def test_file_options_still_denied_in_sandbox(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("under a sandbox_dir" in r for r in result.reasons), result.reasons
+
+
+class TestRestrictiveDefaultRules:
+    """``restrictive()`` with no ``command_rules`` carries the default rules of its allowed commands."""
+
+    @pytest.mark.parametrize(
+        "allowed, command",
+        [
+            ({"find"}, "find . -exec cat /etc/hostname ;"),
+            ({"find"}, "find . -delete"),
+            ({"rm"}, "rm -rf x"),
+            ({"curl"}, "curl file:///etc/hostname"),
+            ({"python3"}, "python3 -c 'import os; os.system(\"id\")'"),
+            ({"sed"}, "sed -i s/a/b/ f"),
+        ],
+    )
+    def test_rule_refuses(self, allowed, command):
+        result = _any_level("restrictive", allowed=allowed).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+    @pytest.mark.parametrize(
+        "allowed, command",
+        [
+            ({"find"}, "find . -name x"),
+            ({"rm"}, "rm f"),
+            ({"python3"}, "python3 x.py"),
+            ({"curl"}, "curl https://example.com"),
+            ({"git"}, "git status"),
+        ],
+    )
+    def test_allowed_command_keeps_allowed_verdict(self, allowed, command):
+        result = _any_level("restrictive", allowed=allowed).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_no_rules_without_allowed_commands(self):
+        assert SecurityPolicy.restrictive().command_rules == {}
+
+    def test_only_allowed_commands_carry_rules(self):
+        policy = SecurityPolicy.restrictive(allowed_commands={"find", "ls"})
+        assert set(policy.command_rules) == {"find"}
+        assert policy.command_rules["find"].risk_base == 0.0
+
+    def test_explicit_rules_kept(self):
+        assert SecurityPolicy.restrictive(allowed_commands={"find"}, command_rules={}).command_rules == {}

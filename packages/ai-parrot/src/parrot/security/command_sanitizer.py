@@ -30,7 +30,7 @@ import logging
 import os
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Dict, FrozenSet, List, Optional, Set, Tuple
@@ -537,17 +537,26 @@ class SecurityPolicy:
         Args:
             allowed_commands: Exact set of commands the agent may execute.
             sandbox_dir: All path arguments must resolve under this directory.
-            command_rules: Per-command argument rules (defaults to empty dict
-                in restrictive mode to avoid unexpected complexity).
+            command_rules: Per-command argument rules, used as given. ``None``
+                carries the default rule (``_default_command_rules``) of each
+                allowed command, without its ``risk_base``: the allowlist already
+                decides that the command may run, while the rule still refuses
+                the arguments that make it run something else (``find -exec``,
+                ``rm -rf``).
 
         Returns:
             A SecurityPolicy configured for maximum restriction.
         """
+        allowed = allowed_commands or set()
+        if command_rules is None:
+            command_rules = {
+                name: replace(rule, risk_base=0.0) for name, rule in _default_command_rules().items() if name in allowed
+            }
         return cls(
             level=SecurityLevel.RESTRICTIVE,
-            allowed_commands=allowed_commands or set(),
+            allowed_commands=allowed,
             denied_commands=set(),  # Denylist is irrelevant; allowlist wins
-            command_rules=command_rules or {},
+            command_rules=command_rules,
             sandbox_dir=sandbox_dir,
             max_command_length=2048,
             allow_shell_operators=False,
@@ -1020,6 +1029,9 @@ _SED_S_FLAGS = frozenset("gpiImM0123456789")
 _AWK_SHORT_FLAGS = frozenset("bcnNOPrsStM")
 _AWK_SHORT_VALUE_OPTIONS = frozenset("Fv")
 _AWK_LONG_VALUE_OPTIONS = frozenset({"--field-separator", "--assign"})
+# gawk options that write a file (an optional value, glued): refused only under a sandbox_dir.
+_AWK_SHORT_FILE_OPTIONS = frozenset("dop")
+_AWK_LONG_FILE_OPTIONS = frozenset({"--dump-variables", "--pretty-print", "--profile"})
 _AWK_LONG_FLAGS = frozenset(
     {
         "--posix",
@@ -1038,6 +1050,8 @@ _AWK_LONG_FLAGS = frozenset(
 # system() and getline run commands or open files; assigning ARGV makes awk
 # read the files it names.
 _AWK_DENIED_NAMES = frozenset({"system", "getline", "ARGV"})
+# The denied names that only open files: refused only under a sandbox_dir.
+_AWK_FILE_NAMES = frozenset({"ARGV"})
 # After these words a "/" starts a regular expression, not a division.
 _AWK_OPERAND_KEYWORDS = frozenset({"print", "printf", "return", "case", "do", "else", "in"})
 
@@ -1367,8 +1381,8 @@ def _awk_string_end(text: str, start: int) -> int:
     return -1
 
 
-def _awk_program_problem(program: str, brackets: str = "") -> Optional[str]:
-    """Tell why an awk program may not run under a ``sandbox_dir``.
+def _awk_program_problem(program: str, brackets: str = "", files: bool = True) -> Optional[str]:
+    """Tell why an awk program may not run.
 
     Strings, comments and regex literals are skipped; a ``/`` starts a regex
     only where an operand is expected, and is read as a division elsewhere, so
@@ -1379,9 +1393,14 @@ def _awk_program_problem(program: str, brackets: str = "") -> Optional[str]:
     ``@load``, indirect calls), and the names ``system``, ``getline`` and
     ``ARGV``. Backslash-newline continuations are joined first.
 
+    The checks for what runs a command (``system``, ``getline``, pipes, ``@``)
+    apply at every level. The checks for what opens a file (``>``/``>>``,
+    ``ARGV``) apply only with ``files``, i.e. under a ``sandbox_dir``.
+
     Args:
         program: The awk program text.
         brackets: How regex literals treat ``[`` (a ``_BRACKET_READINGS`` value).
+        files: Also refuse what reads or writes a file the words do not name.
 
     Returns:
         The reason string, or ``None``.
@@ -1420,7 +1439,7 @@ def _awk_program_problem(program: str, brackets: str = "") -> Optional[str]:
             while index < end and (text[index].isalnum() or text[index] == "_"):
                 index += 1
             name = text[start:index]
-            if name in _AWK_DENIED_NAMES:
+            if name in _AWK_DENIED_NAMES and (files or name not in _AWK_FILE_NAMES):
                 return f"awk program uses '{name}', which runs a command or opens a file the sandbox check cannot see"
             if name in ("print", "printf"):
                 print_depth = depth
@@ -1440,7 +1459,7 @@ def _awk_program_problem(program: str, brackets: str = "") -> Optional[str]:
                 operand = True
                 continue
             return "awk program pipes to or from a command ('|' or '|&')"
-        if ch == ">" and print_depth is not None and depth == print_depth:
+        if files and ch == ">" and print_depth is not None and depth == print_depth:
             return "awk program redirects print/printf output to a file ('>' or '>>')"
         if ch in "([":
             depth += 1
@@ -1461,21 +1480,30 @@ def _awk_program_problem(program: str, brackets: str = "") -> Optional[str]:
     return None
 
 
-def _awk_problem(args: List["_ShellWord"]) -> Optional[str]:
-    """Tell why an ``awk`` invocation may not run under a ``sandbox_dir``.
+def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
+    """Tell why an ``awk`` invocation may not run.
 
     Only ``-F``, ``-v`` (and their long forms) and a few flags that neither
     load code nor write files are accepted: ``-f``, ``-e``, ``-E``, ``-i``,
-    ``-l``, ``--file``, ``--exec``, ``--include``, ``--load``, ``--source``, the
-    file-writing ``-d``/``-o``/``-p`` and any unknown option are refused. The
-    program is the first operand and is read with ``_awk_program_problem``.
+    ``-l``, ``--file``, ``--exec``, ``--include``, ``--load``, ``--source`` and
+    any unknown option are refused at every level, since the program they load
+    is never read. The file-writing ``-d``/``-o``/``-p`` (and
+    ``--dump-variables``, ``--pretty-print``, ``--profile``) are refused only
+    with ``files``. The program is the first operand and is read with
+    ``_awk_program_problem``.
 
     Args:
         args: The words after ``awk``.
+        files: Also refuse what reads or writes a file the words do not name
+            (under a ``sandbox_dir``).
 
     Returns:
         The reason string, or ``None``.
     """
+    if files:
+        where = " under a sandbox_dir (it may load a program or write a file)"
+    else:
+        where = " (it may load a program the sanitizer cannot check)"
     index = 0
     while index < len(args):
         text = args[index].text
@@ -1492,15 +1520,18 @@ def _awk_problem(args: List["_ShellWord"]) -> Optional[str]:
             if option in _AWK_LONG_FLAGS and not glued:
                 index += 1
                 continue
-            return f"awk option '{option}' is not allowed under a sandbox_dir (it may load a program or write a file)"
+            if option in _AWK_LONG_FILE_OPTIONS and not files:
+                index += 1  # the optional value is glued ("--profile=x")
+                continue
+            return f"awk option '{option}' is not allowed{where}"
         if text[1] in _AWK_SHORT_VALUE_OPTIONS:
             index += 1 if len(text) > 2 else 2
             continue
         for letter in text[1:]:
+            if letter in _AWK_SHORT_FILE_OPTIONS and not files:
+                break  # the rest of the cluster is its optional value
             if letter not in _AWK_SHORT_FLAGS:
-                return (
-                    f"awk option '-{letter}' is not allowed under a sandbox_dir (it may load a program or write a file)"
-                )
+                return f"awk option '-{letter}' is not allowed{where}"
         index += 1
     if index >= len(args):
         return None
@@ -1508,7 +1539,7 @@ def _awk_problem(args: List["_ShellWord"]) -> Optional[str]:
     if word.expands or _has_active_pattern(word):
         return f"awk program '{word.text}' holds an expansion or pattern the sanitizer cannot check"
     for brackets in _BRACKET_READINGS:
-        problem = _awk_program_problem(word.text, brackets)
+        problem = _awk_program_problem(word.text, brackets, files)
         if problem:
             return problem
     return None
@@ -2535,8 +2566,13 @@ class CommandSanitizer:
             problem = _chdir_option_problem(name, [word.text for word in command_words[1:]])
             if name in _SED_NAMES:
                 problem = problem or _sed_problem(command_words[1:])
-            elif name in _AWK_NAMES:
-                problem = problem or _awk_problem(command_words[1:])
+            if problem:
+                reasons.append(problem)
+                risk = max(risk, 0.8)
+        if name in _AWK_NAMES:
+            # What runs a command is refused at every level; what opens a file
+            # only under a sandbox_dir.
+            problem = _awk_problem(command_words[1:], files=sandboxed)
             if problem:
                 reasons.append(problem)
                 risk = max(risk, 0.8)
