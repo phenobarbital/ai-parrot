@@ -159,6 +159,53 @@ class TestEnvConfinement:
         assert res["ok"], res
         assert res["stdout"].strip() == "on"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "env",
+        [
+            {"TZ": ":/etc/passwd"},
+            {"TZ": "/etc/passwd"},
+            {"TZ": "../../../etc/passwd"},
+            {"CI": "/etc/passwd"},
+            {"LANG": "../x"},
+            {"TERM": ".."},
+        ],
+        ids=["tz-colon-abs", "tz-abs", "tz-dotdot", "ci-abs-path", "lang-rel-path", "term-dotdot"],
+    )
+    async def test_env_allowlisted_key_with_path_value_denied(self, level, layout, env):
+        # libc reads TZ=:/path and TZ=/path as a zone file; other values must not carry a path.
+        with pytest.raises(CommandSecurityError) as excinfo:
+            await _tool(level, layout)._execute(command="date", env=env)
+        assert next(iter(env)) in str(excinfo.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tz", ["UTC", "Etc/GMT+7", ":Etc/GMT+7", "EST5EDT,M3.2.0/2,M11.1.0/2"])
+    async def test_env_tz_zone_names_pass(self, level, layout, tz):
+        out = await _tool(level, layout)._execute(command="printenv TZ", env={"TZ": tz})
+        res = _first(out)
+        assert res["ok"], res
+        assert res["stdout"].strip() == tz
+
+    @pytest.mark.asyncio
+    async def test_env_value_cannot_carry_outside_path_into_expansion(self, level, layout):
+        # PERMISSIVE expands "$CI"; the path check never sees the expanded value.
+        secret = str(layout.outside / "secret.txt")
+        with pytest.raises(CommandSecurityError) as excinfo:
+            await _tool(level, layout)._execute(command='cat "$CI"', env={"CI": secret})
+        assert "Environment override denied: CI" in str(excinfo.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("shape", ["step-env", "tool-env"])
+    async def test_env_refused_for_file_only_plans(self, level, layout, shape):
+        tool = _tool(level, layout)
+        with pytest.raises(CommandSecurityError):
+            if shape == "step-env":
+                await tool._execute(plan=[{"type": "read_file", "path": "notes.txt", "env": {"HOME": "/x"}}])
+            else:
+                await tool._execute(
+                    env={"PATH": str(layout.outside)}, plan=[{"type": "read_file", "path": "notes.txt"}]
+                )
+
 
 class TestNoSandboxUnchanged:
     @pytest.mark.asyncio
@@ -174,6 +221,20 @@ class TestNoSandboxUnchanged:
     async def test_no_sandbox_default_work_dir_is_process_cwd(self, layout):
         out = await ShellTool(security_policy=SecurityPolicy.moderate())._execute(command="pwd")
         assert _first(out)["work_dir"] == os.getcwd()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("policy", [SecurityPolicy.moderate(), None], ids=["moderate-no-sandbox", "no-policy"])
+    @pytest.mark.parametrize("as_relative", [False, True], ids=["absolute", "relative"])
+    async def test_no_sandbox_tool_work_dir_with_dotdot_still_resolved(self, layout, policy, as_relative, monkeypatch):
+        # ShellToolArgs used to resolve work_dir; file actions refuse an unresolved "../".
+        monkeypatch.chdir(layout.root)
+        work_dir = "outside/../srv/work" if as_relative else f"{layout.sandbox}/../work"
+        out = await ShellTool(security_policy=policy).execute(
+            command="", work_dir=work_dir, plan=[{"type": "read_file", "path": "notes.txt"}]
+        )
+        res = out.result["results"][0]
+        assert res["ok"], res
+        assert res["stdout"].strip() == "INSIDE-NOTES"
 
 
 @pytest.mark.parametrize("level", LEVELS)

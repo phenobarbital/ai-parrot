@@ -86,6 +86,8 @@ class ShellTool(SecureShellMixin, AbstractTool):
         # Without a sandbox this is ``work_dir or os.getcwd()``; with one, the
         # sandbox root by default, and any other directory must lie inside it.
         base_work_dir = self.confine_work_dir(work_dir)
+        # Checked here too so a plan of file steps cannot carry a refused env.
+        self.assert_env_safe(env)
         if plan:
             return await self._run_plan(
                 plan=plan,
@@ -243,6 +245,8 @@ class ShellTool(SecureShellMixin, AbstractTool):
             step_env = dict(env)
             if step.env:
                 step_env.update(step.env)
+            # Every step type, not only run_command: the same refusal applies everywhere.
+            self.assert_env_safe(step_env)
             step_pty = pty if step.pty is None else bool(step.pty)
             step_non_interactive = non_interactive if step.non_interactive is None else bool(step.non_interactive)
             step_ignore = ignore_errors if step.ignore_errors is None else bool(step.ignore_errors)

@@ -39,6 +39,31 @@ __all__ = [
 ]
 
 
+def _env_value_names_path(key: str, value: object) -> bool:
+    """Tell whether the value of an allowlisted environment variable could name a file.
+
+    ``TZ`` may hold a zone name such as ``Europe/Madrid`` or a POSIX rule such
+    as ``EST5EDT,M3.2.0/2,M11.1.0/2``, with or without a leading ``:``: libc
+    looks a name up below the system zoneinfo directory, so only an absolute
+    path or a ``..`` component lets it read another file. Every other
+    allowlisted value is a locale, terminal name, number or flag, so it may
+    not contain ``/`` and may not be ``..``.
+
+    Args:
+        key: The environment variable name (already on the allowlist).
+        value: The value the caller wants to set.
+
+    Returns:
+        ``True`` when the value could select a file outside what the key's
+        program reads by default, so it must be refused under a sandbox.
+    """
+    text = str(value)
+    if key == "TZ":
+        name = text[1:] if text.startswith(":") else text
+        return name.startswith("/") or ".." in name.split("/")
+    return "/" in text or text == ".."
+
+
 # =============================================================================
 # SecureShellMixin  (shell-specific — stays in shell_tool)
 # =============================================================================
@@ -68,8 +93,13 @@ class SecureShellMixin:
     load code or read configuration from a caller-chosen path. ``HOME`` (the
     ``/bin/sh -lc`` login shell sources ``$HOME/.profile``), ``PATH``, ``LD_*``,
     ``BASH_ENV``, ``PYTHONPATH``, ``GIT_*`` and similar would let the caller run
-    code the sanitizer never sees. Extend the allowlist on a subclass when a
-    deployment needs more keys.
+    code the sanitizer never sees. The value of an allowed key may not name a
+    file either: libc reads ``TZ=:/path`` and ``TZ=/path`` as a zone file, and
+    under PERMISSIVE a value such as ``CI=/etc/passwd`` reaches a ``"$CI"``
+    argument the path check never expands. So ``TZ`` must stay below the
+    system zoneinfo directory (no absolute path, no ``..``) and every other
+    value must contain no ``/`` and not be ``..``. Extend the allowlist on a
+    subclass when a deployment needs more keys.
 
     Example:
         >>> class MyShell(SecureShellMixin):
@@ -149,8 +179,11 @@ class SecureShellMixin:
     def confine_work_dir(self, work_dir: Optional[str], base: Optional[str] = None) -> str:
         """Return the working directory a command must run in.
 
-        Without a ``sandbox_dir`` this keeps the historical rule:
-        ``work_dir or base or os.getcwd()``, unresolved. With one, a relative
+        Without a ``sandbox_dir`` this keeps the historical behaviour: the
+        tool-level directory (``base is None``) is resolved against the process
+        working directory, as ``ShellToolArgs`` used to do, and a per-command or
+        per-step directory is ``work_dir or base`` unresolved; with neither, the
+        process working directory. With a ``sandbox_dir``, a relative
         ``work_dir`` is joined to ``base`` (or to the sandbox when ``base`` is
         ``None``), the result is checked with ``CommandSanitizer.validate_path``
         and returned resolved, so the check and the subprocess use the same
@@ -170,6 +203,11 @@ class SecureShellMixin:
         """
         sandbox = self._sandbox_root()
         if sandbox is None or self._sanitizer is None:
+            if work_dir and base is None:
+                # ShellToolArgs no longer resolves work_dir (under a sandbox it is
+                # relative to the sandbox), so resolve the tool-level one here:
+                # file actions reject an unresolved path that still holds "../".
+                return str(Path(work_dir).resolve())
             return work_dir or base or os.getcwd()
         start = Path(base) if base else sandbox
         target = Path(work_dir) if work_dir else start
@@ -193,21 +231,26 @@ class SecureShellMixin:
 
         Raises:
             CommandSecurityError: If any key is neither in ``allowed_env_keys``
-                nor starts with one of ``allowed_env_prefixes``.
+                nor starts with one of ``allowed_env_prefixes``, or if the value
+                of an allowed key could name a file (see ``_env_value_names_path``).
         """
         if not env or self._sandbox_root() is None:
             return
-        rejected = sorted(
-            key for key in env if key not in self.allowed_env_keys and not key.startswith(self.allowed_env_prefixes)
-        )
+        reasons = []
+        rejected = []
+        for key in sorted(env):
+            if key not in self.allowed_env_keys and not key.startswith(self.allowed_env_prefixes):
+                rejected.append(key)
+                reasons.append(f"environment variable '{key}' may not be set under a sandbox_dir policy")
+            elif _env_value_names_path(key, env[key]):
+                rejected.append(key)
+                reasons.append(f"value of environment variable '{key}' may not name a path under a sandbox_dir policy")
         if not rejected:
             return
         result = ValidationResult(
             verdict=CommandVerdict.DENIED,
             command="env " + " ".join(rejected),
-            reasons=tuple(
-                f"environment variable '{key}' may not be set under a sandbox_dir policy" for key in rejected
-            ),
+            reasons=tuple(reasons),
             risk_score=0.9,
         )
         raise CommandSecurityError(
