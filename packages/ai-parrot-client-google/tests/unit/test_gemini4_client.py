@@ -6,10 +6,19 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from google.genai import errors as genai_errors
-from google.genai.interactions import FunctionResultStep, TextResponseFormat
+from google.genai.interactions import (
+    AntigravityAgentConfig,
+    CreateAgentInteraction,
+    DeepResearchAgentConfig,
+    Environment,
+    FunctionResultStep,
+    TextResponseFormat,
+)
 from pydantic import BaseModel
 
 from parrot.clients.google.gemini4 import GeminiClient
+from parrot.clients.google.gemini4_io import EnvironmentConfig, ManagedAgentConfig, MediaInput
+from parrot.clients.google.models import Gemini4Model, ManagedAgent
 from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.exceptions import InvokeError
 from parrot.models import StructuredOutputConfig
@@ -676,3 +685,265 @@ async def test_gemini_client_background_lifecycle_terminal_and_timeout_states() 
     sdk.aio.interactions.get = stalled_get
     with pytest.raises(TimeoutError, match="did not finish"):
         await client.wait_for_interaction("background-2", timeout=0.01)
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_managed_agent_antigravity_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send typed managed-agent and environment settings through public wire shapes."""
+    completed = SimpleNamespace(
+        id="managed-1",
+        status="queued",
+        output_text="secret result",
+        usage=SimpleNamespace(input_tokens=2, output_tokens=3),
+    )
+    create = AsyncMock(return_value=completed)
+    client = _client_with_interactions(create)
+    client.enable_redaction = True
+    monkeypatch.setattr(
+        client._scrubber,
+        "scrub",
+        lambda value, tool_name=None: value.replace("secret", "[redacted]") if isinstance(value, str) else value,
+    )
+    budget = SimpleNamespace(max_output_tokens=2048, reserve=AsyncMock())
+    client.generation_budget = budget
+    config = ManagedAgentConfig(
+        agent=ManagedAgent.ANTIGRAVITY,
+        agent_type="antigravity",
+        model=Gemini4Model.GEMINI_4_CARBON,
+        max_total_tokens=512,
+        thinking_summaries="auto",
+    )
+    environment = EnvironmentConfig(environment_id="embedded-env", system_instruction="Keep the sandbox tidy")
+
+    message = await client.run_managed_agent(
+        "Research",
+        agent_config=config,
+        environment=environment,
+        environment_id="persistent-env",
+        previous_interaction_id="managed-0",
+        system_instruction="Use primary sources",
+        media=[MediaInput(uri="https://example.test/report.pdf", mime_type="application/pdf")],
+        tools=[{"type": "code_execution"}],
+        background=True,
+        max_total_tokens=1024,
+        timeout=30.0,
+    )
+
+    payload = create.await_args.kwargs
+    assert payload["agent"] == ManagedAgent.ANTIGRAVITY.value
+    assert payload["agent_config"] == {
+        "type": "antigravity",
+        "model": Gemini4Model.GEMINI_4_CARBON.value,
+        "max_total_tokens": 1024,
+        "thinking_summaries": "auto",
+    }
+    assert "model" not in payload
+    assert payload["environment"]["environment_id"] == "persistent-env"
+    assert payload["environment"]["system_instruction"] == "Keep the sandbox tidy"
+    assert payload["previous_interaction_id"] == "managed-0"
+    assert payload["system_instruction"] == "Use primary sources"
+    assert payload["background"] is True
+    assert payload["store"] is True
+    assert payload["automatic_continuation"] is True
+    assert payload["tools"] == [{"type": "code_execution"}]
+    assert payload["timeout"] == 30.0
+    AntigravityAgentConfig.model_validate(payload["agent_config"])
+    Environment.model_validate(payload["environment"])
+    CreateAgentInteraction.model_validate({key: value for key, value in payload.items() if key != "timeout"})
+    budget.reserve.assert_awaited_once()
+    assert message.response == "[redacted] result"
+    assert message.metadata == {
+        "interaction_id": "managed-1",
+        "status": "queued",
+        "agent": ManagedAgent.ANTIGRAVITY.value,
+        "environment_id": "persistent-env",
+    }
+    assert client._request_tools_contextvar().get() is None
+
+    create.reset_mock()
+    client.get_client.reset_mock()
+    await client.run_managed_agent(
+        "Typed limit",
+        agent_config=ManagedAgentConfig(max_total_tokens=512),
+    )
+    assert create.await_args.kwargs["agent_config"]["max_total_tokens"] == 512
+
+    create.reset_mock()
+    client.get_client.reset_mock()
+    with pytest.raises(ValueError, match="Unsupported Gemini 4 model"):
+        await client.run_managed_agent(
+            "Invalid",
+            agent_config=ManagedAgentConfig(model="gemini-4-argon"),
+        )
+    with pytest.raises(ValueError, match="Unsupported Gemini 4 model"):
+        await client.run_managed_agent("Invalid", agent_config={"type": "antigravity", "model": "gemini-4-argon"})
+    with pytest.raises(ValueError, match="Unsupported Gemini 4 model"):
+        await client.run_managed_agent("Invalid", model="gemini-3.8-flash")
+    create.assert_not_awaited()
+    client.get_client.assert_not_awaited()
+    assert client._request_tools_contextvar().get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "expected_type"),
+    [
+        (ManagedAgent.ANTIGRAVITY, "antigravity"),
+        (ManagedAgent.DEEP_RESEARCH, "deep-research"),
+        (ManagedAgent.DEEP_RESEARCH_MAX, "deep-research"),
+        ("company-managed-agent", "dynamic"),
+    ],
+)
+async def test_gemini_client_managed_agent_variants(
+    agent: str | ManagedAgent,
+    expected_type: str,
+) -> None:
+    """Preserve every managed-agent enum and raw provider identifiers."""
+    completed = SimpleNamespace(id="managed", status="completed", output_text="done", usage=SimpleNamespace())
+    create = AsyncMock(return_value=completed)
+    client = _client_with_interactions(create)
+
+    await client.run_managed_agent("Run", agent=agent)
+
+    payload = create.await_args.kwargs
+    expected_agent = agent.value if isinstance(agent, ManagedAgent) else agent
+    assert payload["agent"] == expected_agent
+    assert payload["agent_config"] == {"type": expected_type}
+    if expected_type == "deep-research":
+        DeepResearchAgentConfig.model_validate(payload["agent_config"])
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_managed_agent_dict_config_is_preserved() -> None:
+    """Keep provider-native Deep Research options while validating model overrides."""
+    completed = SimpleNamespace(id="research", status="completed", output_text="done", usage=SimpleNamespace())
+    create = AsyncMock(return_value=completed)
+    client = _client_with_interactions(create)
+
+    await client.run_managed_agent(
+        "Research",
+        agent=ManagedAgent.DEEP_RESEARCH,
+        agent_config={
+            "type": "deep-research",
+            "collaborative_planning": True,
+            "enable_bigquery_tool": True,
+            "thinking_summaries": "auto",
+        },
+    )
+
+    payload = create.await_args.kwargs
+    assert payload["agent_config"] == {
+        "type": "deep-research",
+        "collaborative_planning": True,
+        "enable_bigquery_tool": True,
+        "thinking_summaries": "auto",
+    }
+    DeepResearchAgentConfig.model_validate(payload["agent_config"])
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_stream_managed_agent_continuation_and_metadata() -> None:
+    """Stream continuation hops and emit one terminal message with sandbox metadata."""
+    stream = _SdkLikeStream(
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="first ")),
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(
+                id="managed-hop-1",
+                status="requires_continuation",
+                usage=SimpleNamespace(input_tokens=1, output_tokens=2),
+            ),
+        ),
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="second")),
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(
+                id="managed-final",
+                status="completed",
+                agent=ManagedAgent.ANTIGRAVITY.value,
+                environment_id="persistent-env",
+                usage=SimpleNamespace(input_tokens=3, output_tokens=4),
+            ),
+        ),
+    )
+    create = AsyncMock(return_value=stream)
+    client = _client_with_interactions(create)
+
+    streamed = [
+        item
+        async for item in client.stream_managed_agent(
+            "Build",
+            model=Gemini4Model.GEMINI_4_CARBON,
+            environment_id="persistent-env",
+            previous_interaction_id="managed-previous",
+            system_instruction="Be precise",
+            max_total_tokens=4096,
+        )
+    ]
+
+    assert stream.closed
+    assert streamed[:2] == ["first ", "second"]
+    assert len([item for item in streamed if not isinstance(item, str)]) == 1
+    message = streamed[-1]
+    assert message.response == "first second"
+    assert message.usage.total_tokens == 10
+    assert message.metadata == {
+        "interaction_id": "managed-final",
+        "status": "completed",
+        "agent": ManagedAgent.ANTIGRAVITY.value,
+        "environment_id": "persistent-env",
+    }
+    payload = create.await_args.kwargs
+    assert payload["stream"] is True
+    assert "model" not in payload
+    assert payload["agent_config"]["model"] == Gemini4Model.GEMINI_4_CARBON.value
+    assert payload["agent_config"]["max_total_tokens"] == 4096
+    assert payload["environment"] == {"type": "remote", "environment_id": "persistent-env"}
+    assert payload["previous_interaction_id"] == "managed-previous"
+    assert payload["system_instruction"] == "Be precise"
+    assert client._request_tools_contextvar().get() is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_stream_managed_agent_interrupt_and_early_close() -> None:
+    """Preserve continuation state and close managed streams when consumers cancel."""
+    interrupted = genai_errors.ContinuationInterruptedError(
+        "cut",
+        continuation_token="managed-token",
+        interaction_id="managed-interaction",
+        continuation_ids=["managed-hop"],
+    )
+    interrupted_stream = _SdkLikeStream(
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="partial ")),
+        interrupted,
+    )
+    create = AsyncMock(return_value=interrupted_stream)
+    client = _client_with_interactions(create)
+
+    with pytest.raises(genai_errors.ContinuationInterruptedError) as caught:
+        [item async for item in client.stream_managed_agent("Continue")]
+
+    assert interrupted_stream.closed
+    assert caught.value.state["interaction_id"] == "managed-interaction"
+    assert caught.value.state["continuation_token"] == "managed-token"
+    assert caught.value.state["continuation_ids"] == ["managed-hop"]
+    assert caught.value.state["partial_text"] == "partial "
+    assert client._request_tools_contextvar().get() is None
+
+    closed = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def pending_events():
+        try:
+            yield SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="waiting "))
+            await gate.wait()
+        finally:
+            closed.set()
+
+    create.side_effect = None
+    create.return_value = pending_events()
+    managed_stream = client.stream_managed_agent("Cancel")
+    assert await anext(managed_stream) == "waiting "
+    await asyncio.wait_for(managed_stream.aclose(), timeout=0.5)
+    await asyncio.wait_for(closed.wait(), timeout=0.5)
+    assert client._request_tools_contextvar().get() is None
