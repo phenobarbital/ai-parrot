@@ -86,6 +86,7 @@ def _wire_escalate(mgr, interaction, *, action_result=None, action_raises=None):
     persisted = []
     async def fake_persist_result(result):
         persisted.append(result)
+        return True
     mgr._persist_result = fake_persist_result
 
     if action_raises:

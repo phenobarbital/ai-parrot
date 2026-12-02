@@ -520,6 +520,17 @@ class TestTerminalClaims:
         assert cancellation_future.result() == cancellation_winner
         manager._persist_result.assert_not_awaited()
 
+        timeout_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = timeout_future
+        manager._timeout_tasks[interaction.interaction_id] = asyncio.current_task()
+        manager.get_result = AsyncMock(return_value=winner)
+
+        with patch("parrot.human.manager.asyncio.sleep", new=AsyncMock()):
+            await manager._handle_timeout(interaction, "test")
+
+        assert timeout_future.result() == winner
+        manager._persist_result.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_cancel_already_completed_or_unknown(self, manager):
         """Cancellation neither overwrites nor emits for completed or unknown work."""
@@ -580,6 +591,69 @@ class TestTerminalClaims:
         manager.get_result = AsyncMock(return_value=winner)
         assert await manager._terminate_no_applicable_tier(no_tier) == winner
         manager._emit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_timeout_finish_and_legacy_escalation_respect_claim(self, manager):
+        """Timeout and legacy escalation only resolve the terminal-claim winner."""
+        interaction = HumanInteraction(question="Approve?", target_humans=["first"])
+        manager._persist_result = AsyncMock(return_value=True)
+        manager._emit = AsyncMock()
+        manager._notify_originator = AsyncMock()
+        timeout_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = timeout_future
+
+        await manager._finish_with_timeout(interaction, emit_exhausted=True)
+        await asyncio.sleep(0)
+
+        assert timeout_future.result().timed_out is True
+        manager._emit.assert_awaited_once()
+        manager._notify_originator.assert_awaited_once()
+
+        winner = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=InteractionStatus.COMPLETED,
+            consolidated_value=True,
+        )
+        losing_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = losing_future
+        manager._persist_result = AsyncMock(return_value=False)
+        manager.get_result = AsyncMock(return_value=winner)
+        manager._emit.reset_mock()
+        manager._notify_originator.reset_mock()
+
+        await manager._finish_with_timeout(interaction, emit_exhausted=True)
+
+        assert losing_future.result() == winner
+        manager._emit.assert_not_awaited()
+        manager._notify_originator.assert_not_awaited()
+
+        no_target_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = no_target_future
+        await manager._escalate(interaction, "test")
+        assert no_target_future.result() == winner
+
+        parent = HumanInteraction(
+            question="Approve?",
+            target_humans=["first"],
+            escalation_targets=["second"],
+        )
+        original_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[parent.interaction_id] = original_future
+        child_result = InteractionResult(
+            interaction_id="child",
+            status=InteractionStatus.COMPLETED,
+            consolidated_value=True,
+        )
+        manager._persist_result = AsyncMock(return_value=True)
+        manager._update_status = AsyncMock()
+        manager.request_human_input = AsyncMock(return_value=child_result)
+
+        await manager._escalate(parent, "test")
+
+        forwarded_result = manager._persist_result.await_args.args[0]
+        assert forwarded_result.interaction_id == parent.interaction_id
+        assert forwarded_result.escalated is True
+        assert original_future.result() is child_result
 
 
 # ---------------------------------------------------------------------------
@@ -980,6 +1054,7 @@ class TestActionFailureAdvances:
         persisted = []
         async def fake_persist_result(result):
             persisted.append(result)
+            return True
         mgr._persist_result = fake_persist_result
         mgr._persist_interaction = AsyncMock()
         mgr._update_status = AsyncMock()
@@ -1017,6 +1092,7 @@ class TestActionFailureAdvances:
         persisted = []
         async def fake_persist_result(result):
             persisted.append(result)
+            return True
         mgr._persist_result = fake_persist_result
         mgr._persist_interaction = AsyncMock()
         mgr._update_status = AsyncMock()

@@ -38,7 +38,7 @@ def _gate_claims(*managers: HumanInteractionManager) -> None:
 
 @pytest.mark.asyncio
 async def test_concurrent_terminal_claims(isolated_redis) -> None:
-    """AC31: response/response and response/cancel keep exactly one terminal outcome."""
+    """AC31: response, cancellation, and timeout contenders keep one outcome."""
     emissions: list[tuple[str, object]] = []
 
     async def record_emission(name: str, payload: object) -> None:
@@ -108,6 +108,29 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
         else:
             assert cancellation_won is False
             assert emissions == []
+
+        timeout_race = _interaction()
+        timeout_race.timeout = 0.01
+        isolated_redis.track(timeout_race.interaction_id)
+        await first._persist_interaction(timeout_race)
+        first._trigger_rehydration.reset_mock()
+        second._trigger_rehydration.reset_mock()
+
+        await asyncio.gather(
+            first.receive_response(
+                HumanResponse(
+                    interaction_id=timeout_race.interaction_id,
+                    respondent="first",
+                    response_type=InteractionType.APPROVAL,
+                    value=True,
+                )
+            ),
+            second._handle_timeout(timeout_race, "test"),
+        )
+        timeout_result = await first.get_result(timeout_race.interaction_id)
+        assert timeout_result is not None
+        assert timeout_result.status in {InteractionStatus.COMPLETED, InteractionStatus.TIMEOUT}
+        assert first._trigger_rehydration.await_count + second._trigger_rehydration.await_count == 1
     finally:
         await first.close()
         await second.close()

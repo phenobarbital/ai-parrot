@@ -7,7 +7,7 @@ the user-facing status messages emitted while a case is escalated tier to tier.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -190,7 +190,7 @@ class TestEscalationNotifiesUser:
         mgr = HumanInteractionManager(channels={"web": channel})
         mgr._redis = _mock_redis()
         mgr._update_status = AsyncMock()
-        mgr._persist_result = AsyncMock()
+        mgr._persist_result = AsyncMock(return_value=True)
         mgr._trigger_rehydration = AsyncMock()
 
         policy = EscalationPolicy(policy_id="p", name="P", tiers=[
@@ -215,3 +215,42 @@ class TestEscalationNotifiesUser:
         # The NOTIFY email actually went out to the manager, CC'ing the user.
         email_sends = [s for s in notify_log if s["provider"] == "email"]
         assert email_sends
+
+    async def test_notify_notice_is_scheduled_after_winning_claim(self, monkeypatch):
+        """A NOTIFY hand-off schedules its notice only after it owns the claim."""
+        manager = HumanInteractionManager()
+        manager._redis = _mock_redis()
+        manager._update_status = AsyncMock()
+        ordering: list[str] = []
+
+        async def persist_result(result):
+            ordering.append("claim")
+            return True
+
+        manager._persist_result = persist_result
+        manager._trigger_rehydration = AsyncMock()
+        manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(return_value={"status": "sent"})
+        interaction = HumanInteraction(
+            interaction_id="winner",
+            question="q",
+            policy=EscalationPolicy(
+                policy_id="p",
+                name="P",
+                tiers=[EscalationTier(level=1, name="Finance", action_type=EscalationActionType.NOTIFY)],
+            ),
+            policy_id="p",
+        )
+        scheduled: list[str] = []
+
+        def capture_task(coroutine):
+            scheduled.append("notice")
+            ordering.append("notice")
+            coroutine.close()
+            return MagicMock()
+
+        monkeypatch.setattr("parrot.human.manager.asyncio.create_task", capture_task)
+
+        await manager._escalate_to_next_tier(interaction, "test")
+
+        assert scheduled == ["notice"]
+        assert ordering == ["claim", "notice"]
