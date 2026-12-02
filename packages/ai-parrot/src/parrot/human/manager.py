@@ -1227,6 +1227,21 @@ class HumanInteractionManager:
             await self._finish_with_timeout(interaction)
             return
 
+        source_level = interaction.current_tier_level
+        manual_step = cause == "reject" and _depth == 0
+        if manual_step:
+            await self._emit(
+                "hitl.tier.advanced",
+                HitlTierAdvancedEvent(
+                    interaction_id=interaction.interaction_id,
+                    policy_id=interaction.policy_id,
+                    from_level=source_level,
+                    to_level=source_level + 1,
+                    cause="reject",
+                ),
+                interaction=interaction,
+            )
+
         next_level = interaction.current_tier_level + 1
         next_tier = next(
             (t for t in interaction.policy.tiers if t.level == next_level), None
@@ -1253,17 +1268,18 @@ class HumanInteractionManager:
             # Advance the cursor and recurse to skip this tier
             interaction.current_tier_level = next_level
             await self._update_status(interaction)
-            await self._emit(
-                "hitl.tier.advanced",
-                HitlTierAdvancedEvent(
-                    interaction_id=interaction.interaction_id,
-                    policy_id=interaction.policy_id,
-                    from_level=next_level - 1,
-                    to_level=next_level,
-                    cause=cause,
-                ),
-                interaction=interaction,
-            )
+            if not manual_step:
+                await self._emit(
+                    "hitl.tier.advanced",
+                    HitlTierAdvancedEvent(
+                        interaction_id=interaction.interaction_id,
+                        policy_id=interaction.policy_id,
+                        from_level=next_level - 1,
+                        to_level=next_level,
+                        cause=cause,
+                    ),
+                    interaction=interaction,
+                )
             await self._escalate_to_next_tier(
                 interaction, channel,
                 cause="business_hours_off",

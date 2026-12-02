@@ -8,6 +8,9 @@ from uuid import uuid4
 
 import pytest
 
+from parrot.human.actions.notify import NotifyConfig
+from parrot.human.channels.base import ESCALATE_OPTION_KEY
+from parrot.human.events import HitlTierEvent
 from parrot.human.manager import HumanInteractionManager
 from parrot.human.models import (
     ConsensusMode,
@@ -15,8 +18,10 @@ from parrot.human.models import (
     EscalationTier,
     HumanInteraction,
     HumanResponse,
+    InteractionResult,
     InteractionStatus,
     InteractionType,
+    TimeoutAction,
 )
 
 def _interaction() -> HumanInteraction:
@@ -204,6 +209,16 @@ async def _drain() -> None:
         await asyncio.sleep(0)
 
 
+async def _wait_for_result(manager: HumanInteractionManager, interaction_id: str) -> InteractionResult:
+    """Poll a short-lived integration chain until it writes its terminal result."""
+    for _ in range(50):
+        result = await manager.get_result(interaction_id)
+        if result is not None:
+            return result
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"interaction {interaction_id} did not finish")
+
+
 @pytest.mark.asyncio
 async def test_final_notice_on_approval_and_rejection(hitl_manager) -> None:
     """Winning boolean outcomes notify only after their waiters are resolved."""
@@ -312,3 +327,116 @@ async def test_no_final_notice_without_notify_channel(hitl_manager) -> None:
     assert future.done()
     await _drain()
     assert hitl_manager.channels["fake"].notifications == []
+
+
+@pytest.mark.asyncio
+async def test_three_tier_chain_end_to_end(hitl_manager, notify_log) -> None:
+    """Two timed-out reviewers lead to a notification hand-off and requester notices."""
+    events: list[HitlTierEvent] = []
+
+    async def record_event(event: HitlTierEvent) -> None:
+        events.append(event)
+
+    policy = EscalationPolicy.build(
+        "Three tier chain",
+        [
+            EscalationTier.interact("tier one", ["first"], channel="fake", timeout=0.05),
+            EscalationTier.interact("tier two", ["second"], channel="fake", timeout=0.05),
+            EscalationTier.notify("tier three", ["ops@example.test"], provider="email"),
+        ],
+        on_event=record_event,
+    )
+    hitl_manager.register_policy(policy, notify=NotifyConfig(default_provider="email"))
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        policy_id=policy.policy_id,
+        timeout_action=TimeoutAction.ESCALATE,
+        originator="requester@example.test",
+        notify_channel="fake",
+        notify_recipient="requester@example.test",
+    )
+
+    await hitl_manager.request_human_input_async(interaction, channel="fake")
+    result = await _wait_for_result(hitl_manager, interaction.interaction_id)
+    await _drain()
+
+    assert result.tier_level == 3
+    assert [(event.kind, event.tier_level) for event in events] == [
+        ("entered", 1),
+        ("timeout", 1),
+        ("entered", 2),
+        ("timeout", 2),
+        ("entered", 3),
+        ("action_executed", 3),
+    ]
+    assert len(notify_log) == 1
+    assert hitl_manager.channels["fake"].notifications == [
+        (
+            "requester@example.test",
+            "Tu solicitud fue escalada a tier two. Por favor espera un momento mientras la revisan.",
+        ),
+        (
+            "requester@example.test",
+            "Hemos notificado a los responsables (tier three). Te avisaremos en cuanto haya una decisión.",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_manual_escalation_then_approval(hitl_manager) -> None:
+    """Escalation enters tier two before its approval callback and requester confirmation."""
+    events: list[HitlTierEvent] = []
+
+    async def record_event(event: HitlTierEvent) -> None:
+        events.append(event)
+
+    second = EscalationTier.interact("tier two", ["second"], channel="fake", timeout=0.05)
+    second.action_metadata["approved_message"] = "tier two approved"
+    policy = EscalationPolicy.build(
+        "Manual approval",
+        [EscalationTier.interact("tier one", ["first"], channel="fake", timeout=0.05), second],
+        on_event=record_event,
+    )
+    hitl_manager.register_policy(policy)
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        policy_id=policy.policy_id,
+        originator="requester@example.test",
+        notify_channel="fake",
+        notify_recipient="requester@example.test",
+    )
+
+    await hitl_manager.request_human_input_async(interaction, channel="fake", schedule_timeout=False)
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=interaction.interaction_id,
+            respondent="first",
+            response_type=InteractionType.FREE_TEXT,
+            value=ESCALATE_OPTION_KEY,
+        )
+    )
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=interaction.interaction_id,
+            respondent="second",
+            response_type=InteractionType.APPROVAL,
+            value=True,
+        )
+    )
+    await _drain()
+
+    assert [(event.kind, event.tier_level) for event in events] == [
+        ("entered", 1),
+        ("escalated", 1),
+        ("entered", 2),
+        ("approved", 2),
+    ]
+    assert hitl_manager.channels["fake"].notifications == [
+        (
+            "requester@example.test",
+            "Tu solicitud fue escalada a tier two. Por favor espera un momento mientras la revisan.",
+        ),
+        ("requester@example.test", "tier two approved"),
+    ]
