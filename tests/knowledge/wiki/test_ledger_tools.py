@@ -243,12 +243,26 @@ class TestLedgerTools:
 @pytest.mark.asyncio
 async def test_op_ledger_list_all_statuses(mock_ledger_service):
     """all_statuses=True passes every IssueStatus to list_issues."""
-    issues = [{"issue_id": "issue:abc123"}]
+    # A complete list_issues row: since FEAT-934 the operation also renders the rows as text.
+    issues = [
+        {
+            "issue_id": "issue:abc123",
+            "title": "Missing validation",
+            "kind": "bug",
+            "severity": "minor",
+            "status": "closed",
+            "claimed_by": None,
+            "fix_group_id": None,
+            "feature_id": None,
+        }
+    ]
     mock_ledger_service.list_issues.return_value = issues
 
     result = await op_ledger_list(mock_ledger_service, LedgerListInput(all_statuses=True))
 
+    assert not result.is_error
     assert result.data == {"issues": issues}
+    assert result.text == "issue:abc123 [minor] closed Missing validation (bug) group=- feature=-"
     mock_ledger_service.list_issues.assert_called_once_with(
         ("open", "claimed", "closed", "superseded"), kind=None, severity=None, about_prefix=None
     )
