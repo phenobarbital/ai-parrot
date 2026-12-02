@@ -19,7 +19,6 @@ from .client import GoogleGenAIClient
 from .gemini4_io import EnvironmentConfig, ManagedAgentConfig, MediaInput
 from .models import Gemini4Model, ManagedAgent
 
-
 class GeminiClient(GoogleGenAIClient):
     """Gemini 4 native asynchronous Interactions client."""
 
@@ -1341,22 +1340,20 @@ class GeminiClient(GoogleGenAIClient):
         """Invoke a Google Managed Agent (Antigravity / Deep Research) asynchronously."""
         request_tools_token = self.bind_request_tools(tools)
         try:
-            payload, resolved_agent, resolved_model, resolved_environment_id = (
-                await self._build_managed_agent_payload(
-                    prompt,
-                    agent=agent,
-                    agent_config=agent_config,
-                    model=model,
-                    environment=environment,
-                    environment_id=environment_id,
-                    previous_interaction_id=previous_interaction_id,
-                    system_instruction=system_instruction,
-                    files=files,
-                    media=media,
-                    tools=tools,
-                    background=background,
-                    max_total_tokens=max_total_tokens,
-                )
+            payload, resolved_agent, resolved_model, resolved_environment_id = await self._build_managed_agent_payload(
+                prompt,
+                agent=agent,
+                agent_config=agent_config,
+                model=model,
+                environment=environment,
+                environment_id=environment_id,
+                previous_interaction_id=previous_interaction_id,
+                system_instruction=system_instruction,
+                files=files,
+                media=media,
+                tools=tools,
+                background=background,
+                max_total_tokens=max_total_tokens,
             )
             await self._reserve_interaction_budget(payload, max_tokens=max_total_tokens)
             client = await self.get_client(model=resolved_model)
