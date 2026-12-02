@@ -9,9 +9,11 @@ from google.genai.interactions import FunctionResultStep, TextResponseFormat
 from pydantic import BaseModel
 
 from parrot.clients.google.gemini4 import GeminiClient
+from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.exceptions import InvokeError
 from parrot.models import StructuredOutputConfig
 from parrot.models.responses import InvokeResult
+
 
 class Answer(BaseModel):
     """Nested structured answer used to retain JSON Schema references."""
@@ -321,3 +323,52 @@ async def test_gemini_client_resume_hitl(monkeypatch: pytest.MonkeyPatch) -> Non
     FunctionResultStep.model_validate(second_payload["input"][0])
     assert second_payload["input"][0]["call_id"] == "call-2"
     assert client._request_tools_contextvar().get() is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_invoke_wraps_failures_and_keeps_usage_clean() -> None:
+    """Wrap malformed provider tool arguments in ``InvokeError`` and keep tool payloads out of usage."""
+    call = SimpleNamespace(
+        id="interaction-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-1", name="lookup", arguments="not json")],
+        usage=SimpleNamespace(),
+    )
+    client = _client_with_interactions(AsyncMock(return_value=call))
+    tool = SimpleNamespace(name="lookup", description="Look up", input_schema={"type": "object"})
+    with pytest.raises(InvokeError):
+        await client.invoke("Answer", use_tools=True, tools=[tool])
+
+    call.steps[0].arguments = {"secret": "token"}
+    done = SimpleNamespace(id="interaction-2", status="completed", output_text="ok", usage=SimpleNamespace())
+    client = _client_with_interactions(AsyncMock(side_effect=[call, done]))
+    client._execute_tool = AsyncMock(return_value="found")
+    result = await client.invoke("Answer", use_tools=True, tools=[tool])
+    assert "tool_calls" not in result.usage.extra_usage
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_suspension_state_resumes_the_same_call() -> None:
+    """Carry model and tool name through suspension so ``resume()`` answers the suspended call."""
+    call = SimpleNamespace(
+        id="interaction-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-1", name="ask_owner", arguments={})],
+        usage=SimpleNamespace(),
+    )
+    done = SimpleNamespace(id="interaction-2", status="completed", output_text="ok", usage=SimpleNamespace())
+    create = AsyncMock(side_effect=[call, done])
+    client = _client_with_interactions(create)
+    client._execute_tool = AsyncMock(side_effect=HumanInteractionInterrupt("Approve?", interaction_id="human-1"))
+    tool = SimpleNamespace(name="ask_owner", description="Ask", input_schema={"type": "object"})
+
+    with pytest.raises(HumanInteractionInterrupt) as caught:
+        await client.ask("Go", tools=[tool], model="gemini-4-carbon")
+    assert caught.value.interaction_id == "human-1"
+
+    await client.resume("session", "yes", caught.value.state)
+
+    payload = create.await_args.kwargs
+    assert payload["model"] == "gemini-4-carbon"
+    assert payload["previous_interaction_id"] == "interaction-1"
+    assert (payload["input"][0]["call_id"], payload["input"][0]["name"]) == ("call-1", "ask_owner")

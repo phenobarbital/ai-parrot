@@ -224,6 +224,7 @@ class GeminiClient(GoogleGenAIClient):
         function_calls: Sequence[Dict[str, Any]],
         *,
         interaction_id: Optional[str],
+        model: str,
         tool_context: Optional[Dict[str, Any]] = None,
     ) -> tuple[List[ToolCall], List[Dict[str, Any]]]:
         """Execute native function calls and serialize their redacted results."""
@@ -243,9 +244,11 @@ class GeminiClient(GoogleGenAIClient):
             except HumanInteractionInterrupt as exc:
                 exc.state = {
                     **(getattr(exc, "state", None) or {}),
+                    "model": model,
                     "interaction_id": interaction_id,
                     "provider_interaction_id": interaction_id,
                     "tool_call_id": call_id,
+                    "tool_name": tool_name,
                 }
                 exc.tool_call_id = call_id
                 raise
@@ -490,9 +493,11 @@ class GeminiClient(GoogleGenAIClient):
                     except HumanInteractionInterrupt as exc:
                         exc.state = {
                             **(getattr(exc, "state", None) or {}),
+                            "model": resolved_model,
                             "interaction_id": interaction_id,
                             "provider_interaction_id": interaction_id,
                             "tool_call_id": call_id,
+                            "tool_name": tool_name,
                         }
                         exc.tool_call_id = call_id
                         raise
@@ -563,13 +568,13 @@ class GeminiClient(GoogleGenAIClient):
     ) -> InvokeResult:
         """Stateless Gemini 4 invocation via ``client.aio.interactions.create(store=False)``."""
         del temperature
+        requested_model = model.value if isinstance(model, Gemini4Model) else model
+        resolved_model = gemini4_io.validate_gemini4_model(
+            self._resolve_invoke_model(requested_model),
+            default=self._default_model,
+        )
         request_tools_token = self.bind_request_tools(tools if use_tools else None)
         try:
-            requested_model = model.value if isinstance(model, Gemini4Model) else model
-            resolved_model = gemini4_io.validate_gemini4_model(
-                self._resolve_invoke_model(requested_model),
-                default=self._default_model,
-            )
             resolved_max_tokens = self._resolve_invoke_max_tokens(max_tokens=max_tokens, model=resolved_model)
             output_config = self._build_invoke_structured_config(output_type, structured_output)
             effective_thinking_level = thinking_level if thinking_level is not None else self.thinking_level
@@ -643,18 +648,18 @@ class GeminiClient(GoogleGenAIClient):
                     raise InvokeError(f"Gemini invoke tool loop exceeded {self._invoke_max_tool_rounds} iterations")
 
                 interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
-                tool_calls, function_results = await self._execute_interaction_tool_calls(
+                _, function_results = await self._execute_interaction_tool_calls(
                     function_calls,
                     interaction_id=interaction_id,
+                    model=resolved_model,
                 )
                 replay_input.extend(self._interaction_steps_for_replay(interaction))
                 replay_input.extend(function_results)
                 current_payload = dict(base_payload)
                 current_payload["input"] = replay_input
                 current_payload["tools"] = active_tools
-                usage.extra_usage["tool_calls"] = [tool_call.model_dump() for tool_call in tool_calls]
             raise InvokeError(f"Gemini invoke tool loop exceeded {self._invoke_max_tool_rounds} iterations")
-        except (HumanInteractionInterrupt, InvokeError, ValueError):
+        except (HumanInteractionInterrupt, InvokeError):
             raise
         except Exception as exc:
             raise self._handle_invoke_error(exc) from exc
@@ -740,6 +745,7 @@ class GeminiClient(GoogleGenAIClient):
                 tool_calls, function_results = await self._execute_interaction_tool_calls(
                     function_calls,
                     interaction_id=next_interaction_id,
+                    model=resolved_model,
                     tool_context={"session_id": session_id},
                 )
                 all_tool_calls.extend(tool_calls)
