@@ -7,7 +7,7 @@ docs:
   policy: none
 ---
 
-# Feature Specification: CommandSanitizer — Expand `~` Before the Sandbox Check
+# Feature Specification: Sandbox Escapes — `~` in CommandSanitizer, `work_dir` and `env` in ShellTool
 
 **Feature ID**: FEAT-939
 **Date**: 2026-12-02
@@ -43,6 +43,35 @@ allowlist), but the code path is shared.
 can read or copy anything the service user can read under its home (SSH keys, cloud credentials,
 `.env` files) despite the configured policy.
 
+#### Rev 0.2 — ShellTool `work_dir` and `env` (`issue:3620bd888c1c`)
+
+Resolve `issue:3620bd888c1c` (critical vulnerability, found while fixing the issue above). ShellTool
+validates only the command string. Two LLM-facing arguments change what that string means at run
+time and are never checked against `sandbox_dir`:
+
+1. **`work_dir`** — `ShellToolArgs.work_dir`, `CommandObject.work_dir` and `PlanStep.work_dir`.
+   `ShellTool._execute` defaults it to `os.getcwd()` (`tool.py:87,98`), and a per-command or
+   per-step value overrides it unchecked (`tool.py:178,232`). The sanitizer resolves relative tokens
+   against `sandbox_dir` and skips bare names, but the subprocess runs in `work_dir`
+   (`models.py:192,275`), so `work_dir=<anywhere>` + `cat secret.txt` reads any file.
+2. **`env`** — `ShellToolArgs.env` / `CommandObject.env` / `PlanStep.env`, merged over
+   `os.environ` for the subprocess (`models.py:181-182`). `RunCommand` runs `/bin/sh -lc`, a login
+   shell that sources `$HOME/.profile`, and `ListFiles` resolves `ls` through `PATH`.
+
+Re-verified on the FEAT-939 branch (`2ab58668e8`, 2026-12-02, process `HOME` pinned to a temp dir,
+harmless scratch files only), at MODERATE and PERMISSIVE with `sandbox_dir=<tmp>/srv/work`:
+
+- `work_dir=<tmp>/outside` + `cat secret.txt` (tool-level, per-command and plan-step) → runs and
+  prints the file outside the sandbox.
+- `env={"HOME": <sandbox>}` + `echo hi`, with a `.profile` planted in the sandbox → prints
+  `PROFILE-RAN`: the login shell ran code the sanitizer never saw. A plan `write_file` step can plant
+  that file, so this is a full sanitizer bypass, not only a `~` redirect.
+- `env={"PATH": "<sandbox>/bin:..."}` + `ls` → runs a planted `<sandbox>/bin/ls`, defeating the
+  command allowlist.
+
+MODERATE also allows `python3`, `pip`, `node`, `npm` and `git`, whose `PYTHONPATH`, `NODE_OPTIONS`,
+`GIT_CONFIG_*` and `XDG_CONFIG_HOME` hooks load code the same way.
+
 ### Goals
 
 - A path argument that starts with `~` is checked against `sandbox_dir` as the path the shell will
@@ -55,22 +84,41 @@ can read or copy anything the service user can read under its home (SSH keys, cl
   `_check_path_sandbox`).
 - Regression tests at MODERATE and PERMISSIVE.
 
+Rev 0.2 (`issue:3620bd888c1c`), all only when the policy sets `sandbox_dir`:
+
+- ShellTool's working directory defaults to `sandbox_dir`, not `os.getcwd()`.
+- Every `work_dir` (tool-level, per-command, per-plan-step) is resolved and must land inside
+  `sandbox_dir`. A relative tool-level value is relative to `sandbox_dir`, and a relative per-command
+  or per-step value to the tool-level directory. A violation raises `CommandSecurityError` before
+  anything runs. The subprocess gets the resolved absolute path, so the check and the run use the
+  same directory.
+- `CommandSanitizer.validate(command, cwd=...)` resolves relative path arguments against the real
+  working directory, and denies a `cwd` outside the sandbox.
+- LLM-supplied `env` keys must be in an allowlist (locale, terminal and color flags, `CI`, and Python
+  output-only flags). Any other key (`HOME`, `PATH`, `LD_*`, `BASH_ENV`, `GIT_*`, ...) raises
+  `CommandSecurityError`. Deployers extend the list on a `SecureShellMixin` subclass.
+- Without `sandbox_dir`, `work_dir` and `env` behave exactly as today.
+- Regression tests at MODERATE and PERMISSIVE.
+
 ### Non-Goals (explicitly out of scope)
 
 - Paths glued to flags (`grep -f/abs`, `sort -o/abs`, `--file=/abs`), `key=/abs` tokens, bare `..`,
   and `$HOME`/`${HOME}` under PERMISSIVE — same function, different gaps, filed separately as
   `issue:0cbd4c82688f`.
-- ShellTool-side inputs the sanitizer never sees (the caller-supplied `env`, which can override
-  `HOME` for the subprocess, and the per-command `work_dir`). The sanitizer expands `~` with the
-  calling process's `HOME`; reconciling it with a caller-supplied `HOME` belongs to ShellTool
-  (`parrot_tools/shell_tool/`), not to this fix.
+- The same environment hijack written into the command string (`env PATH=... ls`, and a leading
+  `HOME=. git status` at PERMISSIVE), which the sanitizer allows today — filed as
+  `issue:cb66794dbfa5`. Rev 0.2 closes the ShellTool `env` argument only.
+- A bare-name argument that is an existing symlink out of the sandbox (`cat link`): the sanitizer
+  never resolves bare names — filed as `issue:303def078376`.
+- `env` and `work_dir` without a `sandbox_dir`: unchanged. Without a sandbox the policy does not
+  confine file writes, so an env allowlist would break callers without closing anything.
 - Any change to RESTRICTIVE's allowlist, the dangerous-pattern table, or `SecurityPolicy`.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:b0fe8e55bc770a10f5af0143150c5f60d817f2c0c1b9be4a09f0a7a2b2285d35 evaluation_digest=sha256:5cd68f55c6290845f0b938256b39245af025a7be74af165eee6b55038aaf6555 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0156e34e57beb472012152184e7f1e4442c799b0a47af492b3047eae326b3ad6 evaluation_digest=sha256:7721044ef2ffddd16b45b9143276a6cec40f54f38e2054f78f5e0d576d51e490 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -98,20 +146,76 @@ Tokens that do not start with `~` follow the current code path unchanged.
   stays literal. The sanitizer is shared by all callers and cannot tell them apart, so it assumes
   the shell's expansion.
 - Expansion uses the sanitizer process's `HOME` (or the password database when `HOME` is unset),
-  which is the environment ShellTool's subprocess inherits unless the caller overrides it (see
-  Non-Goals).
+  which is the environment ShellTool's subprocess inherits. Rev 0.2 makes that hold under a sandbox
+  by refusing an LLM-supplied `HOME`.
+
+### Overview — rev 0.2 (ShellTool `work_dir` / `env`)
+
+Three pieces, all inert without `sandbox_dir`:
+
+1. **Sanitizer knows the working directory.** `CommandSanitizer.validate(command, cwd=None)` gains an
+   optional `cwd`. In Layer 5, a relative `cwd` is joined to the sandbox, then resolved. If it falls
+   outside the sandbox, the command is denied (`working directory ... resolves outside sandbox`,
+   risk `0.8`). Otherwise `_check_path_sandbox(tokens, base=<cwd>)` resolves relative path arguments
+   against it instead of the sandbox root. Callers that pass no `cwd` get today's behaviour.
+2. **`SecureShellMixin` confines `work_dir` and `env`** (`parrot_tools/shell_tool/security.py`):
+   - `confine_work_dir(work_dir, base=None)` returns the directory the subprocess must use.
+     Without a sandbox it returns `work_dir or base or os.getcwd()` (today's rule). With one, it
+     joins a relative value to `base`, or to the sandbox when `base` is `None`, checks the result
+     with `validate_path`, and returns the resolved absolute path or raises `CommandSecurityError`.
+     `validate_path` also applies the dangerous-path patterns, so a `work_dir` containing `../` is
+     denied, as a `../` argument already is.
+   - `assert_env_safe(env)` raises `CommandSecurityError` listing every key that is neither in
+     `allowed_env_keys` nor starts with an `allowed_env_prefixes` entry. Both are class attributes,
+     so a deployer extends them on a subclass.
+   - `validate_command` / `assert_command_safe` forward a new optional `cwd` to the sanitizer.
+3. **ShellTool uses them at every entry point.**
+   - `_execute` replaces `work_dir or os.getcwd()` with `confine_work_dir(work_dir)`.
+   - `_make_action_from_cmdobj` resolves the per-command `work_dir` against the base, merges and
+     checks `env`, and validates the command with `cwd=<resolved work_dir>`, all before it builds the
+     action. It now owns the validation, so the separate `assert_command_safe` calls in
+     `_run_commands` and `_run_plan` go away. In command mode every action is still built (and so
+     validated) before the first one runs.
+   - `_run_plan` confines each step's `work_dir` for every step type, so file steps get it too.
+   - `ShellToolArgs._abs_or_none` keeps `expanduser()` but drops `.resolve()`. Otherwise the schema
+     would resolve a relative `work_dir` against the process cwd before ShellTool sees it. Without a
+     sandbox, a relative value is still resolved against the process cwd, now by the OS.
+
+**Default env allowlist** (`SecureShellMixin.allowed_env_keys`): `LANG`, `LANGUAGE`, `LC_ALL`, `TZ`,
+`TERM`, `COLUMNS`, `LINES`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `CI`,
+`PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`, `PYTHONIOENCODING`, `PYTHONUTF8`, `PYTHONHASHSEED`;
+prefix `LC_`. None of them makes a program load code or read config from a caller-chosen path.
+`PYTHONWARNINGS` is left out because a warning category names a module to import.
+
+**Choices recorded here (no ADR):**
+
+- An allowlist, not a denylist: the keys that hijack execution form an open set (`LD_*`, `DYLD_*`,
+  `GIT_CONFIG_*`, `XDG_CONFIG_HOME`, `CURL_HOME`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, ...).
+- A rejected key fails the whole call; it is not silently dropped, so the agent sees why.
+- Tool-owned variables a later feature injects (FEAT-935 plans `RTK_TEE_DIR`) are set after the
+  allowlist check and are not agent input.
 
 ### Integration Points
 
 | Existing Component | Integration Type | Notes |
 |---|---|---|
-| `CommandSanitizer.validate` (Layer 5) | unchanged caller | calls `_check_path_sandbox(tokens)` when `_sandbox_resolved` is set |
-| `CommandSanitizer.validate_path` | unchanged caller | calls `_check_path_sandbox(["__path_check__", path])` |
-| `parrot_tools.shell_tool.security.SecureShellMixin` | re-export consumer | gets the fix through the re-exported `CommandSanitizer`; no code change |
+| `CommandSanitizer.validate` (Layer 5) | modified | new optional `cwd`; passes `base=<cwd>` to `_check_path_sandbox` |
+| `CommandSanitizer.validate_path` | unchanged caller | calls `_check_path_sandbox(["__path_check__", path])` (no `cwd`: it gets absolute paths) |
+| `parrot_tools.shell_tool.security.SecureShellMixin` | modified | `cwd` forwarding, `confine_work_dir`, `assert_env_safe`, env allowlist attributes |
+| `parrot_tools.shell_tool.tool.ShellTool` | modified | `_execute`, `_run_commands`, `_make_action_from_cmdobj`, `_run_plan` |
+| `parrot_tools.shell_tool.models.ShellToolArgs` | modified | `work_dir` validator no longer resolves; field descriptions mention the sandbox |
+| `parrot_tools.shell_tool.actions` file actions | unchanged | still call `_check_path(work_dir / target)`; `work_dir` is now absolute under a sandbox |
 
 ### New Public Interfaces
 
-None. The verdicts change only for tokens that start with `~` under a `sandbox_dir` policy.
+- `CommandSanitizer.validate(command: str, cwd: Optional[str] = None) -> ValidationResult`
+- `SecureShellMixin.validate_command(command, cwd=None)` / `assert_command_safe(command, cwd=None)`
+- `SecureShellMixin.confine_work_dir(work_dir: Optional[str], base: Optional[str] = None) -> str`
+- `SecureShellMixin.assert_env_safe(env: Optional[Dict[str, str]]) -> None`
+- `SecureShellMixin.allowed_env_keys: frozenset[str]`, `allowed_env_prefixes: Tuple[str, ...]`
+
+Verdicts change only under a `sandbox_dir` policy: for tokens that start with `~` (rev 0.1), and for
+ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 
 ---
 
@@ -122,6 +226,7 @@ None. The verdicts change only for tokens that start with `~` under a `sandbox_d
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
 | M1: `~` expansion in the sandbox check + regression tests | no | — | Single small security fix, implemented directly in the `/sdd-fix` SDD lane |
+| M2: ShellTool `work_dir` / `env` confinement + sanitizer `cwd` + regression tests | no | — | Security fix spanning core and tools; implemented directly in the `/sdd-fix` SDD lane |
 
 ### Module 1: `~` expansion in `_check_path_sandbox`
 
@@ -150,6 +255,33 @@ None. The verdicts change only for tokens that start with `~` under a `sandbox_d
           ...  # existing resolve / relative_to block, operating on path_token
   ```
 
+### Module 2: ShellTool `work_dir` / `env` confinement (rev 0.2)
+
+- **Path**: `packages/ai-parrot/src/parrot/security/command_sanitizer.py` (MODIFY),
+  `packages/ai-parrot-tools/src/parrot_tools/shell_tool/security.py` (MODIFY),
+  `packages/ai-parrot-tools/src/parrot_tools/shell_tool/tool.py` (MODIFY),
+  `packages/ai-parrot-tools/src/parrot_tools/shell_tool/models.py` (MODIFY),
+  `packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py` (CREATE)
+- **Responsibility**: confine the subprocess working directory and environment to what the sandbox
+  check assumes, and lock it in with tests.
+- **Depends on**: Module 1 (same branch; `_check_path_sandbox` keeps its `~` handling).
+- **Interface Skeleton**:
+  ```python
+  # command_sanitizer.py
+  def validate(self, command: str, cwd: Optional[str] = None) -> ValidationResult: ...
+  def _sandbox_cwd(self, cwd: Optional[str]) -> Tuple[Path, List[str]]: ...  # (base, reasons)
+  def _check_path_sandbox(self, tokens: List[str], base: Optional[Path] = None) -> Tuple[List[str], float]: ...
+
+  # shell_tool/security.py
+  class SecureShellMixin:
+      allowed_env_keys: frozenset = frozenset({...})
+      allowed_env_prefixes: Tuple[str, ...] = ("LC_",)
+      def validate_command(self, command: str, cwd: Optional[str] = None) -> ValidationResult: ...
+      def assert_command_safe(self, command: str, cwd: Optional[str] = None) -> None: ...
+      def confine_work_dir(self, work_dir: Optional[str], base: Optional[str] = None) -> str: ...
+      def assert_env_safe(self, env: Optional[Dict[str, str]]) -> None: ...
+  ```
+
 ---
 
 ## 4. Test Specification
@@ -170,6 +302,27 @@ depend on the real home directory.
 | `test_validate_path_expands_tilde` | `validate_path("~/.ssh/id_rsa")` → DENIED; `validate_path("~/work/a.txt")` → ALLOWED |
 | `test_non_tilde_tokens_unchanged` | `cat ./ok.txt` and `cat notes.txt` stay ALLOWED; `cat /opt/x` stays DENIED |
 
+Rev 0.2 — all in `packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py`,
+parametrized over MODERATE and PERMISSIVE where a level applies. The process `HOME` is pinned to a
+temp dir (`monkeypatch.setenv`), so `/bin/sh -lc` never sources the real `~/.profile`. The sandbox is
+`<tmp>/srv/work`, with secrets planted outside it.
+
+| Test | Description |
+|---|---|
+| `test_default_work_dir_is_sandbox` | no `work_dir` → `pwd` prints the sandbox |
+| `test_work_dir_outside_sandbox_denied` | tool-level, per-command and plan-step `work_dir=<outside>` + `cat secret.txt` → `CommandSecurityError`, secret never printed |
+| `test_plan_file_step_work_dir_outside_denied` | plan `read_file` step with `work_dir=<outside>` → `CommandSecurityError` |
+| `test_relative_work_dir_is_sandbox_relative` | `work_dir="sub"` (through `execute()`, i.e. the schema) → `pwd` prints `<sandbox>/sub` |
+| `test_relative_per_command_work_dir_uses_tool_level_base` | tool-level `<sandbox>/a`, per-command `"b"` → runs in `<sandbox>/a/b` |
+| `test_work_dir_symlink_out_of_sandbox_denied` | `<sandbox>/out -> <outside>` as `work_dir` → denied |
+| `test_work_dir_dotdot_denied` | `work_dir="sub/../../outside"` → denied |
+| `test_env_hijack_keys_denied` | `HOME`, `PATH`, `LD_PRELOAD`, `BASH_ENV`, `ENV`, `PYTHONPATH`, `GIT_CONFIG_COUNT`, `XDG_CONFIG_HOME` (tool-level and per-command) → denied, nothing runs (a planted `.profile` never prints) |
+| `test_env_allowlisted_keys_pass` | `LANG=C`, `LC_ALL=C`, `CI=1`, `NO_COLOR=1` → command runs and sees the values |
+| `test_env_allowlist_extensible_by_subclass` | subclass adds `MY_FLAG` → allowed |
+| `test_no_sandbox_behaviour_unchanged` | `SecurityPolicy.moderate()` with no sandbox: `work_dir=<outside>` and `env={"MY_FLAG": "1"}` still run |
+| `test_sanitizer_cwd_outside_sandbox_denied` | `CommandSanitizer.validate("cat notes.txt", cwd=<outside>)` → DENIED |
+| `test_sanitizer_resolves_relative_tokens_against_cwd` | `<sandbox>/sub/link -> <outside>`; `validate("cat link/secret.txt", cwd=<sandbox>/sub)` → DENIED; same token with no `cwd` and no `<sandbox>/link` → ALLOWED |
+
 ### Validation Contract
 
 tests:
@@ -177,6 +330,9 @@ tests:
 - packages/ai-parrot/tests/test_command_sanitizer_core.py
 - packages/ai-parrot-tools/tests/shell_tool/test_sandbox.py
 - packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py
+- packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py
+- packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_security.py
+- packages/ai-parrot-tools/tests/shell_tool/test_secure_shell_mixin.py
 markers: none
 
 ## 5. Acceptance Criteria
@@ -189,6 +345,18 @@ markers: none
       `packages/ai-parrot/src` and `packages/ai-parrot-tools/src`.
 - [ ] `ruff check` and `black --check` (line length 120) are clean on the new test file; `ruff check`
       reports nothing new on `command_sanitizer.py`.
+
+Rev 0.2:
+
+- [ ] With `sandbox_dir`, the issue's repro is denied at MODERATE and PERMISSIVE: `work_dir` outside
+      the sandbox (tool-level, per-command, plan step), `env` `HOME` (the planted `.profile` never
+      runs) and `env` `PATH` (the planted `ls` never runs).
+- [ ] With `sandbox_dir` and no `work_dir`, commands run in the sandbox root.
+- [ ] Allowlisted env keys still reach the subprocess; a subclass can extend the allowlist.
+- [ ] Without `sandbox_dir`, `work_dir` and `env` behave as before (tests prove it).
+- [ ] All seven files of the Validation Contract pass with `PYTHONPATH` pointing at the worktree's
+      `packages/ai-parrot/src` and `packages/ai-parrot-tools/src`.
+- [ ] `ruff check` and `black --check` clean on the changed and new files.
 
 ---
 
@@ -241,6 +409,59 @@ Verified against: `021ec3ff57bb6c761638805f1eab00b8b81ebe07`
 | `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY | `                if not Path(token).is_absolute():` | `command_sanitizer.py:963` | 1 |
 | `packages/ai-parrot/tests/security/test_command_sanitizer_tilde.py` | CREATE | — | — | — |
 
+### Rev 0.2 contract
+
+Verified against `2ab58668e8e7ccb9a14895d1a07528346d6a6231` (FEAT-939 branch tip, PR #2230,
+2026-12-02).
+
+```python
+# packages/ai-parrot/src/parrot/security/command_sanitizer.py — imports os (:28), Path (:33),
+#   Dict/List/Optional/Set/Tuple (:34)
+class CommandSanitizer:
+    def validate(self, command: str) -> ValidationResult:                         # :739 — Layer 5 at :833-837
+    def _check_path_sandbox(self, tokens: List[str]) -> Tuple[List[str], float]:  # :1043 — relative join at :1093
+    def validate_path(self, path: str) -> ValidationResult:                       # :1136
+class CommandSecurityError(Exception):
+    def __init__(self, message: str, result: ValidationResult) -> None: ...
+@dataclass(frozen=True)
+class ValidationResult:  # verdict, command, reasons=(), sanitized_command=None, risk_score=0.0; .is_allowed
+
+# packages/ai-parrot-tools/src/parrot_tools/shell_tool/security.py
+#   imports: from typing import Optional (:15); re-exports CommandSanitizer, CommandSecurityError,
+#   CommandVerdict, SecurityPolicy, ValidationResult from parrot.security.command_sanitizer (:17)
+class SecureShellMixin:                                         # :45
+    _sanitizer: Optional[CommandSanitizer] = None               # :68
+    def validate_command(self, command: str) -> ValidationResult:  # :78
+    def assert_command_safe(self, command: str) -> None:           # :97
+
+# packages/ai-parrot-tools/src/parrot_tools/shell_tool/tool.py
+class ShellTool(SecureShellMixin, AbstractTool):
+    async def _execute(..., work_dir=None, ..., env=None, ...)  # :70 — `work_dir=work_dir or os.getcwd(),` at :87 and :98
+    async def _run_commands(...)                                # :131 — `self.assert_command_safe(c.command)` at :146
+    def _make_action_from_cmdobj(spec, default_timeout, base_work_dir, base_env, ...)  # :167 — work_dir/env merge :178-181
+    async def _run_plan(...)                                    # :215 — step work_dir :232, `assert_command_safe` :254
+
+# packages/ai-parrot-tools/src/parrot_tools/shell_tool/models.py
+class ShellToolArgs:  # work_dir Field :92, env Field :94, _abs_or_none :97-102 (`Path(v).expanduser().resolve()`)
+class BaseAction:     # _run_subprocess: env = os.environ + self.env (:181-182); cwd=work_dir (:192, :275)
+```
+
+Does NOT exist yet: any `cwd` parameter on `CommandSanitizer.validate` or the mixin;
+`confine_work_dir`, `assert_env_safe`, `allowed_env_keys`, `allowed_env_prefixes`;
+`packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py`.
+
+| File | Action | Verbatim anchor line | Verified at | Occurrences |
+|---|---|---|---|---|
+| `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY | `    def validate(self, command: str) -> ValidationResult:` | `:739` | 1 |
+| `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY | `            path_reasons, path_risk = self._check_path_sandbox(tokens)` | `:834` | 1 |
+| `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY | `                        resolved = (self._sandbox_resolved / path_token).resolve()` | `:1093` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/shell_tool/security.py` | MODIFY | `    def assert_command_safe(self, command: str) -> None:` | `:97` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/shell_tool/tool.py` | MODIFY | `                work_dir=work_dir or os.getcwd(),` | `:87`, `:98` | 2 |
+| `packages/ai-parrot-tools/src/parrot_tools/shell_tool/tool.py` | MODIFY | `        work_dir = spec.work_dir or base_work_dir` | `:178` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/shell_tool/tool.py` | MODIFY | `            step_work_dir = step.work_dir or work_dir` | `:232` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/shell_tool/models.py` | MODIFY | `        return str(Path(v).expanduser().resolve())` | `:102` | 1 |
+| `packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py` | CREATE | — | — | — |
+
 ---
 
 ## 7. Implementation Notes & Constraints
@@ -252,13 +473,24 @@ Verified against: `021ec3ff57bb6c761638805f1eab00b8b81ebe07`
   imports the worktree's sources.
 - Watch for concurrent edits to `command_sanitizer.py`: FEAT-935 (`shelltool-hardening`, rev 0.3)
   plans to touch the same file after this fix lands (its §7 asks for this fix first).
-- Worktree strategy: single feature worktree, single task.
+- Worktree strategy: single feature worktree, one task per issue (TASK-5878 rev 0.1, TASK-5879
+  rev 0.2), run in order.
+- **FEAT-935 interaction (rev 0.2).** FEAT-935 (not started; no index or branch on 2026-12-02) wraps
+  ShellTool commands with rtk. Two of its assumptions change:
+  - `assert_command_safe` now runs inside `_make_action_from_cmdobj` rather than at `tool.py:146` /
+    `:254`. It still sees the real, unprefixed command before the action exists, so FEAT-935's
+    `test_sanitizer_sees_real_command` still holds.
+  - Under `sandbox_dir`, an agent-supplied `RTK_TEE_DIR` is now **denied** by the env allowlist
+    instead of being overridden. FEAT-935 must inject its forced value after `assert_env_safe`, and
+    its `test_agent_cannot_override_tee_dir` should expect `CommandSecurityError`.
+- Rev 0.2 tests pin the process `HOME`: on a host whose real `~/.profile` is not POSIX-sh clean,
+  every `/bin/sh -lc` run fails with `rc=2` (seen on the author's machine), which would mask results.
 
 ---
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:b0fe8e55bc770a10f5af0143150c5f60d817f2c0c1b9be4a09f0a7a2b2285d35 evaluation_digest=sha256:5cd68f55c6290845f0b938256b39245af025a7be74af165eee6b55038aaf6555 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0156e34e57beb472012152184e7f1e4442c799b0a47af492b3047eae326b3ad6 evaluation_digest=sha256:7721044ef2ffddd16b45b9143276a6cec40f54f38e2054f78f5e0d576d51e490 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -266,7 +498,7 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/26985d6f-22e7-4440-8a8e-4a4bedbacc75/scratchpad/dev-clone/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
+- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
 
 Coverage:
 - Subsystems: not recorded
@@ -295,13 +527,13 @@ Coverage:
       "code": "SPEC_BLOCK_MISSING",
       "decision_id": null,
       "message": "no fenced yaml block under '## Decisions'",
-      "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/26985d6f-22e7-4440-8a8e-4a4bedbacc75/scratchpad/dev-clone/sdd/specs/security-command-sanitizer-fixes.spec.md"
+      "path": "/home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:5cd68f55c6290845f0b938256b39245af025a7be74af165eee6b55038aaf6555",
+  "evaluation_digest": "sha256:7721044ef2ffddd16b45b9143276a6cec40f54f38e2054f78f5e0d576d51e490",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:b0fe8e55bc770a10f5af0143150c5f60d817f2c0c1b9be4a09f0a7a2b2285d35",
+  "input_digest": "sha256:0156e34e57beb472012152184e7f1e4442c799b0a47af492b3047eae326b3ad6",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -327,7 +559,9 @@ Coverage:
 ## 8. Open Questions
 
 None. Follow-ups found while researching are filed, not folded in: `issue:0cbd4c82688f`
-(flag-attached / `key=` paths, bare `..`, PERMISSIVE `$HOME`).
+(flag-attached / `key=` paths, bare `..`, PERMISSIVE `$HOME`), `issue:5ecad43d6fe7` (globs that
+expand to `..`), `issue:cb66794dbfa5` (env assignments in the command string) and
+`issue:303def078376` (bare-name symlinks out of the sandbox).
 
 ---
 
@@ -349,3 +583,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial spec for FEAT-939 resolving `issue:6f200c0c9ee8` |
+| 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 2 (TASK-5879) resolving `issue:3620bd888c1c`: ShellTool `work_dir` / `env` confinement and `CommandSanitizer.validate(cwd=...)`; PR #2230 still open |
