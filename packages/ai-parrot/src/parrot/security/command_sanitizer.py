@@ -213,6 +213,10 @@ _DEFAULT_DENIED_COMMANDS: Set[str] = {
     "ruby",
     "lua",
     "php",
+    # Run a script in the calling shell. The raw-string Layer 2 pattern misses
+    # the quoted names ("source" x.sh, '.' x.sh, \. x.sh); Layer 4b does not.
+    "source",
+    ".",
     # System management
     "systemctl",
     "service",

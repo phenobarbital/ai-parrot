@@ -1065,3 +1065,29 @@ class TestSandboxSedAwk:
     @pytest.mark.parametrize("command", ["sed 'e id' f", "sed '1r x' f", "awk '{print > \"o\"}' f"])
     def test_no_sandbox_unchanged(self, command):
         assert _policy("permissive").validate(command).verdict is CommandVerdict.ALLOWED
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.6 (TASK-5903): "source" and "." are denylisted
+# ---------------------------------------------------------------------------
+
+
+class TestSourceDot:
+    """Quoted ``source`` / ``.`` names reach Layer 4b, which now refuses them (issue:5a16bd2cd057)."""
+
+    @pytest.mark.parametrize("sandboxed", [False, True])
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize("command", ['"source" x.sh', "'.' x.sh", "\\. x.sh", "source x.sh", ". ./x.sh"])
+    def test_denied(self, tmp_path, level, sandboxed, command):
+        result = _policy(level, tmp_path if sandboxed else None).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+    @pytest.mark.parametrize("command", ['"source" x.sh', "'.' x.sh", "\\. x.sh"])
+    def test_reason_names_the_command(self, command):
+        result = _policy("permissive").validate(command)
+        assert any("is explicitly denied" in r for r in result.reasons), result.reasons
+
+    @pytest.mark.parametrize("command", ["./x.sh", "ls .", "cat ./f", "echo source"])
+    def test_allowed_controls(self, command):
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
