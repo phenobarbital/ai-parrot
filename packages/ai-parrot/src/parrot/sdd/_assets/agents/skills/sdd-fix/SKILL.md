@@ -24,25 +24,52 @@ on Codex, or the [Antigravity adaptation contract](../../../docs/sdd/AGY.md#anti
 ## Usage
 $sdd-fix                          # interactive picker, severity-ordered
 $sdd-fix <issue-id>               # non-interactive: that issue's whole group
+$sdd-fix fixgroup:<12 lowercase hex>  # non-interactive: that exact whole open group, as `ledger list` shows it
 $sdd-fix --top N                  # non-interactive: first N groups
 $sdd-fix ... --kind K --severity S --lane fast|sdd   # --lane fast is REFUSED (exit 1) for critical or vulnerability groups
+                                  # a fixgroup: target is never combined with --kind/--severity/--top/--lane
 
 ## Steps
-1. **Plan** — `wikitoolkit ledger plan-fix --json` (pass `--kind/--severity/--lane` through). Parse stdout as a FixPlan.
+1. **Plan** — `wikitoolkit ledger plan-fix --json` (for the picker, issue-id and `--top` forms, pass
+   `--kind/--severity/--lane` through). Parse stdout as a FixPlan.
+   **Group target** — an argument that starts with `fixgroup:` is a group target, copied from the `group=` field of
+   `wikitoolkit ledger list`. Before planning, the whole argument must satisfy
+   `re.fullmatch(r"fixgroup:[0-9a-f]{12}", target)`; otherwise stop with an error and claim nothing. Combining a group
+   target with `--kind`, `--severity`, `--top` or `--lane` is refused with a non-zero exit before anything is claimed:
+   the group's full membership and computed lane are used, and a filter or override would change what the ID names.
+   Then run `wikitoolkit ledger plan-fix --json` with no filter and no lane override — a fresh unfiltered plan, never a
+   cached, earlier or filtered one. A group target is not an issue ID: never pass it through `normalize_issue_id()`,
+   and never match it by prefix, slug, `suggested_slug` or feature ID.
    Schema (exact keys — do not guess): top level `planner_version`, `generated_at`, `total_open`, `groups`, `filters`;
    each group `group_id`, `issues`, `files`, `max_severity`, `lane`, `lane_reason`, `suggested_slug`, `parents`;
    each issue `issue_id` (NOT `id`), `title`, `kind`, `severity`, `discovered_from`, `about`, `files`.
-   Stdout may start with a navconfig banner, so parse from the first `{`. Use this snippet instead of an ad-hoc one:
-   `plan = json.loads(raw[raw.index("{"):])` then
-   `hits = [(g, i) for g in plan["groups"] for i in g["issues"] if i["issue_id"] == target]`.
+   Stdout may start with a navconfig banner, so parse from the first `{`. Use these snippets instead of ad-hoc ones:
+   `plan = json.loads(raw[raw.index("{"):])`, then for an issue target
+   `hits = [(g, i) for g in plan["groups"] for i in g["issues"] if i["issue_id"] == target]`,
+   and for a group target exactly this selection expression (`group_id` equality and nothing else):
+
+   ```python
+   matches = [g for g in plan["groups"] if g["group_id"] == target]
+   ```
+
    Require a successful exit and `planner_version == "1"` before selecting or claiming anything.
    Reject missing/unsupported versions or malformed output; never re-implement ordering, grouping or lane rules.
+   For a group target, the plan is also malformed when `groups` is not a list or a group lacks a string `group_id` or
+   a non-empty `issues` list: stop with an error before evaluating the selection expression.
    `--lane fast` is refused for critical or vulnerability groups; stop on that planner error.
    The plan presents severity-ordered groups with metadata: group_id, max_severity, lane assignment with reason,
    suggested_slug, and the list of issues/files per group. In interactive mode, render a table showing each group's
    key attributes for selection.
-2. **Select** — picker, or deterministic resolution from the arguments (issue-id → its whole group; --top N → first N groups).
+2. **Select** — picker, or deterministic resolution from the arguments (issue-id → its whole group; `fixgroup:` ID →
+   the single group in `matches`; --top N → first N groups).
    Require a positive N. An empty plan or an issue absent from it is a no-op with an explanation, never a guessed selection.
+   For a group target, check `len(matches)` before selecting anything:
+   - `0`: a no-op, not an error. The ID is stale or unavailable (the group's membership changed, or its issues were
+     claimed or closed after the listing). Say so, ask the user to rerun `wikitoolkit ledger list` for a current ID,
+     and claim nothing.
+   - more than `1`: a malformed or ambiguous plan. Stop with an error and claim nothing.
+   - exactly `1`: select every issue of that group and nothing from any other group. Selection only schedules the
+     members together; the per-issue claims of step 3 still decide what this session owns.
 3. **Claim** — first mint this session's actor ONCE: `ACTOR=agent:sdd-fix:<8 hex>` from
    `python3 -c "import secrets; print(secrets.token_hex(4))"`, and reuse that literal string for every claim, close and unclaim
    below (a constant `agent:sdd-fix` cannot tell this session's claims from a parallel session's). Then one
