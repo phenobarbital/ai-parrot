@@ -80,7 +80,7 @@
       "feature_id": "FEAT-937",
       "feature": "gemini4-carbon-compat",
       "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -90,8 +90,9 @@
       "parallelism_notes": "TASK-5866 creates MediaInput/EnvironmentConfig/ManagedAgentConfig and both gemini4_io.py and test_gemini4_io.py; serialize their writers.",
       "assigned_to": null,
       "started_at": "2026-12-02T16:31:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5867-gemini4-input-builders.md"
+      "completed_at": "2026-12-02T16:54:22+00:00",
+      "file": "sdd/tasks/completed/TASK-5867-gemini4-input-builders.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5868",
