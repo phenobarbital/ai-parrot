@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-931 — PandasAgent Latency Reduction & Optional DatasetManager Router
 **Spec**: `sdd/specs/pandas-agent-latency-and-dataset-router.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5853
@@ -152,10 +152,36 @@ def _sync_session_pandas(agent, session_tool, dm): ...                          
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by `/sdd-fix issue:9f6387f6dd77` (Claude Opus 5.5, actor `agent:sdd-fix:072bd41a`) in a baseline tree
+at feature HEAD 47695a6ad6; implementation commit 56634ccc06.
 
-**Completed by**:
-**Date**:
-**Notes**:
+- `ProphetForecastTool(context_provider=...)`: `_execute` resolves `(dataframes, alias_map)` in the caller's context
+  and hands them to `_run_forecast` / `_resolve_dataframe` in the executor thread; with no provider the stored
+  frames are used as before. Class-level `context_provider = None` for subclasses that skip `__init__`.
+- `PandasAgent.dataframes` / `df_metadata` are properties over `__dict__["_agent_dataframes"]` /
+  `["_agent_df_metadata"]`; inside `session_dataset_manager_scope` they read the bound DatasetManager.
+  `_request_dataframes()` is gone (`_build_dataframe_info()` reads `self.dataframes`); `_validate_declared_variables`
+  now checks the request's own frame names too.
+- `_prophet_context()` feeds the agent's Prophet tool; `_sync_prophet_tool()` wires it into a provider-less one.
+- Bound `_sync_dataframes_from_dm()` registers only into `_session_pandas_tool_var`'s REPL; `attach_dm()` inside a
+  scope defers its sync; the scope re-syncs on exit only when the agent's own DatasetManager was replaced.
+- `AgentTalk._sync_session_pandas(session_tool, dm)` writes only the clone; the no-REPL branch's explicit
+  `_sync_dataframes_from_dm()` call (a no-op once bound) is dropped. Wiki section updated.
+- Validation: `pytest packages/ai-parrot-server/tests/test_agenttalk_dataset_router.py
+  packages/ai-parrot/tests/bots/test_pandasagent_dataset_router.py tests/auth/test_pbac.py -q` → 72 passed,
+  9 skipped (all skips in `test_pbac.py`).
+- Mutation check (behavioural failures only): pre-fix `data.py` + handler → both new tests and both router modes of
+  the concurrent AgentTalk test fail; new `data.py` + pre-fix handler → the AgentTalk test fails in both modes
+  (session frames left in Prophet's stored frames and the agent mirror).
+- `ruff check`: only the pre-existing F821 (`Prophet` annotation, prophetforecast.py, also at HEAD). `black`:
+  `prophetforecast.py` has the same 4 pre-existing hunks as at HEAD, none in changed lines; other files clean.
 
-**Deviations from spec**: none | describe if any
+**Completed by**: Claude Opus 5.5 (`/sdd-fix`)
+**Date**: 2026-12-02
+**Notes**: The handler's `_define_prompt()` call was dropped rather than scoped: the system prompt template is
+substituted once, and the per-call catalog comes from `create_system_prompt()` → `_build_dataframe_info()`; the
+toolless builder removes `dataframe_context`, so the shared `_dataframe_schemas` is never rendered for PandasAgent.
+
+**Deviations from spec**: the AgentTalk and router tests assert Prophet isolation through `_execute` (the
+missing-name error lists the frames a call resolved) instead of calling `_prophet_context()` directly, so the
+mutation check fails on behaviour, not on a missing attribute.

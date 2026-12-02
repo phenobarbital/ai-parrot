@@ -339,7 +339,7 @@
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
       "assigned_to": null,
       "parallel": false,
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -348,8 +348,9 @@
       "parallelism_notes": "Touches bots/data.py, handlers/agent.py and parrot_tools/prophetforecast.py after TASK-5853; discovered from issue:9f6387f6dd77.",
       "discovered_from": "issue:9f6387f6dd77",
       "started_at": "2026-12-02T00:16:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5854-pandas-agent-request-local-mirrors.md"
+      "completed_at": "2026-12-02T00:28:11+00:00",
+      "file": "sdd/tasks/completed/TASK-5854-pandas-agent-request-local-mirrors.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5855",
@@ -360,7 +361,7 @@
       "spec": "sdd/specs/pandas-agent-latency-and-dataset-router.spec.md",
       "assigned_to": null,
       "parallel": false,
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -368,7 +369,7 @@
       ],
       "parallelism_notes": "Shares bots/data.py with TASK-5854; discovered from issue:f3dd7d88c9b3.",
       "discovered_from": "issue:f3dd7d88c9b3",
-      "started_at": null,
+      "started_at": "2026-12-02T00:28:34+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5855-feat-931-request-tool-leftovers.md"
     }
