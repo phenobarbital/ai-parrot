@@ -452,7 +452,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "critical",
       "parallel": false,
       "assigned_to": "agent:sdd-fix:821158fb",
@@ -461,9 +461,11 @@
         "TASK-5912"
       ],
       "parallelism_notes": "After TASK-5912: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
-      "file": "sdd/tasks/active/TASK-5933-sandbox-permissive-code-runners.md",
+      "file": "sdd/tasks/completed/TASK-5933-sandbox-permissive-code-runners.md",
       "discovered_from": "issue:96ae06853ba1",
-      "started_at": "2026-12-02T23:41:28+00:00"
+      "started_at": "2026-12-02T23:41:28+00:00",
+      "completed_at": "2026-12-02T23:46:34+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5934",

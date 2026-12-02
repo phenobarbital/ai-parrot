@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.8, Module 19)
 **Discovered-from**: `issue:96ae06853ba1`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5912
@@ -50,6 +50,7 @@ never complete — the spec's Non-Goals record it); `moderate()` and `restrictiv
 | `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY |
 | `packages/ai-parrot/tests/security/test_command_sanitizer_code_runners.py` | CREATE |
 | `packages/ai-parrot-tools/src/parrot_tools/shell_tool/tool.py` | MODIFY |
+| `packages/ai-parrot/tests/test_command_sanitizer_core.py` | MODIFY (added at implementation, see Completion Note) |
 | `packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py` | MODIFY |
 
 ## Codebase Contract (Anti-Hallucination)
@@ -95,6 +96,7 @@ def _exec_option_problem(name: str, args: List[str]) -> Optional[str]: ...      
     {"path": "packages/ai-parrot/src/parrot/security/command_sanitizer.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/security/test_command_sanitizer_code_runners.py", "action": "CREATE"},
     {"path": "packages/ai-parrot-tools/src/parrot_tools/shell_tool/tool.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/test_command_sanitizer_core.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
@@ -161,4 +163,33 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:821158fb`)
 
 ## Completion Note
 
-_To be filled in when the task closes._
+**Completed by**: agent:sdd-fix:821158fb (`/sdd-fix issue:27b2917b3493`, group with `issue:96ae06853ba1`)
+**Date**: 2026-12-03
+**Code commit**: `870d6d1dc5`
+
+Implemented as specified: `_VI_FAMILY` and `_SANDBOX_PERMISSIVE_DENIED` next to `_SANDBOX_INTERPRETERS`;
+`permissive(sandbox_dir=...)` unites the latter into a new set (a caller's set is copied, never changed;
+without a `sandbox_dir` it is still used as-is); the `rg`, `fd`/`fdfind`, `man`, `ag`, `ack`/`ack-grep`
+option tables, the vi family and `ed` (`_EDITOR_REFUSED`, honoured by `_exec_option_problem`) in
+`_EXEC_OPTIONS`; the eight variables in `_EXEC_VARIABLES`; and no `ExecFile` under a `sandbox_dir` in
+`_make_action_from_cmdobj`.
+
+Deviations and findings:
+- **`test_command_sanitizer_core.py` changed (not in the original file list).** Eight existing tests
+  expected `make` to be ALLOWED at PERMISSIVE under a `sandbox_dir` (the `make -C` directory checks and the
+  `make` control). Those cases moved to a MODERATE policy with `make` allowlisted, so the directory check
+  keeps its coverage; PERMISSIVE now denies `make` outright under a sandbox.
+- **`fd --exec id` was already DENIED on `f5fe016825`** (the `exec` dangerous pattern). It stays in the
+  deny list; `fd --exec=id`, `--exec-batch` and `-x` were ALLOWED there.
+- **`./x` was already refused** under a `sandbox_dir` ("program lies inside sandbox"), so an executable
+  extracted by `tar`/`unzip` with its mode bits cannot run through ShellTool's `RunCommand`; only the
+  `ExecFile` route (`x.sh` read as a script by `/bin/sh`) was open, and it is closed here.
+- At RESTRICTIVE and at MODERATE a prefix assignment is refused as a command name before the variable
+  rule; the variable tests run at PERMISSIVE without a `sandbox_dir`, where `rg`/`ack`/`man` run.
+
+Validation: all five Validation Commands pass (`code_runners` 200, `exec_env` 505, `core` 1505,
+`test_shell_tool_confinement.py` 154, `shell_tool/test_command_sanitizer.py` 87); `ruff check` and
+`black -l 120 --check` clean on the changed files. Old-tip check: with the `f5fe016825` sanitizer loaded in
+place of the module, every new deny case of `test_command_sanitizer_code_runners.py` fails except
+`fd --exec id`; with the `f5fe016825` `tool.py`, a sandboxed `x.sh` runs as `exec_file` and writes its
+marker, with this change it is a `run_command` and nothing runs.
