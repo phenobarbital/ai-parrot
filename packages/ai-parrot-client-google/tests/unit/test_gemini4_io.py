@@ -15,7 +15,12 @@ from parrot.clients.google.models import Gemini4Model, ManagedAgent
 
 def test_media_input_validation() -> None:
     """Validate media sources, data MIME types, and permitted URI schemes."""
-    for uri in ("https://example.test/image.png", "http://example.test/image.png", "gs://bucket/image.png", "files/item"):
+    for uri in (
+        "https://example.test/image.png",
+        "http://example.test/image.png",
+        "gs://bucket/image.png",
+        "files/item",
+    ):
         assert MediaInput(uri=uri).uri == uri
 
     assert MediaInput(path=Path("image.png")).path == Path("image.png")
