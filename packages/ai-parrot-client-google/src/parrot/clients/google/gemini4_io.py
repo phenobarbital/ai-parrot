@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 from pydantic import BaseModel, Field, model_validator
 
 from parrot.memory.render import HistoryMessage
+from parrot.models.basic import CompletionUsage
 from parrot.tools.abstract import AbstractTool
 from parrot.tools.manager import ToolDefinition
 
@@ -304,3 +305,252 @@ def build_interaction_tools(
     for server in mcp_servers or ():
         tools.append({"type": "mcp_server", **dict(server)})
     return tools
+
+
+class InteractionHandle(BaseModel):
+    """Normalized snapshot of an Interactions API resource."""
+
+    id: str
+    status: str
+    model: Optional[str] = None
+    agent: Optional[str] = None
+    environment_id: Optional[str] = None
+    previous_interaction_id: Optional[str] = None
+    continuation_token: Optional[str] = None
+    continuation_ids: List[str] = Field(default_factory=list)
+    output_text: Optional[str] = None
+    usage: Optional[CompletionUsage] = None
+    errors: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ParsedSSEEvent(BaseModel):
+    """Normalized record extracted from a v3.6.1 ``InteractionSSEEvent``."""
+
+    event_type: str
+    event_id: Optional[str] = None
+    interaction_id: Optional[str] = None
+    status: Optional[str] = None
+    text_delta: Optional[str] = None
+    thought_delta: Optional[str] = None
+    function_calls: List[Dict[str, Any]] = Field(default_factory=list)
+    usage: Optional[CompletionUsage] = None
+    is_terminal: bool = False
+    error_message: Optional[str] = None
+
+
+_TERMINAL_INTERACTION_STATUSES = frozenset(
+    {"completed", "requires_action", "incomplete", "failed", "cancelled", "budget_exceeded"}
+)
+
+
+def _value(source: Any, *names: str, default: Any = None) -> Any:
+    """Read the first present field from an SDK object or mapping."""
+    for name in names:
+        if isinstance(source, dict):
+            if name in source:
+                return source[name]
+        elif hasattr(source, name):
+            value = getattr(source, name)
+            if value is not None:
+                return value
+    return default
+
+
+def _as_dict(value: Any) -> Dict[str, Any]:
+    """Convert a provider value to a detached dictionary where possible."""
+    if isinstance(value, dict):
+        return dict(value)
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        dumped = model_dump(exclude_none=True)
+        if isinstance(dumped, dict):
+            return dumped
+    values = getattr(value, "__dict__", None)
+    if isinstance(values, dict):
+        return {key: item for key, item in values.items() if not key.startswith("_") and item is not None}
+    return {}
+
+
+def _count(source: Any, *names: str) -> int:
+    """Return the first provider counter as an integer, treating absent values as zero."""
+    value = _value(source, *names)
+    try:
+        return int(value) if value is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _items(value: Any) -> List[Any]:
+    """Normalize a provider scalar or sequence into a list without splitting strings."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def _media_output(value: Any, media_type: str) -> Dict[str, Any]:
+    """Normalize an output media value while retaining provider-defined fields."""
+    result = _as_dict(value)
+    if not result:
+        result = {"data": value}
+    result.setdefault("type", media_type)
+    return result
+
+
+def _function_call(value: Any) -> Dict[str, Any]:
+    """Normalize a function-call step while preserving its provider arguments."""
+    result = _as_dict(value)
+    result.pop("type", None)
+    provider_id = result.pop("id", None)
+    call_id = _value(value, "call_id", "id", default=provider_id)
+    if call_id is not None:
+        result.setdefault("call_id", str(call_id))
+    name = _value(value, "name", "function_name")
+    if name is not None:
+        result.setdefault("name", str(name))
+    arguments = _value(value, "arguments", "args", "input")
+    if arguments is not None:
+        result.setdefault("arguments", arguments)
+    return result
+
+
+def extract_interaction_usage(usage_obj: Any, *, total_time: Optional[float] = None) -> CompletionUsage:
+    """Map ``interactions.Usage`` to ``CompletionUsage`` including cache and thought tokens."""
+    raw_usage = _as_dict(usage_obj)
+    prompt_tokens = _count(usage_obj, "input_tokens", "total_input_tokens", "prompt_tokens", "prompt_token_count")
+    completion_tokens = _count(usage_obj, "output_tokens", "total_output_tokens", "completion_tokens", "output_token_count")
+    cache_read_tokens = _count(
+        usage_obj,
+        "cache_read_tokens",
+        "cached_input_tokens",
+        "cached_content_tokens",
+        "cached_content_token_count",
+        "total_cached_tokens",
+    )
+    reasoning_output_tokens = _count(
+        usage_obj,
+        "reasoning_output_tokens",
+        "thought_tokens",
+        "thought_token_count",
+        "total_thought_tokens",
+    )
+    total_tokens = _count(usage_obj, "total_tokens", "total_token_count") or (prompt_tokens + completion_tokens)
+    provider_total_time = _value(usage_obj, "total_time")
+    return CompletionUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        total_time=total_time if total_time is not None else provider_total_time,
+        cache_read_tokens=cache_read_tokens,
+        reasoning_output_tokens=reasoning_output_tokens,
+        extra_usage=raw_usage,
+    )
+
+
+def extract_interaction_outputs(
+    interaction: Any,
+) -> Tuple[str, Optional[str], List[Dict[str, Any]], List[Dict[str, Any]], CompletionUsage]:
+    """Extract ``(text, reasoning, function_calls, media_outputs, usage)`` from an ``Interaction``."""
+    text_parts: List[str] = []
+    thought_parts: List[str] = []
+    function_calls: List[Dict[str, Any]] = []
+    media_outputs: List[Dict[str, Any]] = []
+    for step in _items(_value(interaction, "steps")):
+        step_type = _value(step, "type", "step_type")
+        content = _value(step, "content", "output", "delta")
+        if step_type == "function_call":
+            function_calls.append(_function_call(_value(step, "function_call", default=step)))
+            continue
+        if step_type == "thought":
+            thought = _value(step, "thought_summary", "summary", "text", "content")
+            if isinstance(thought, str):
+                thought_parts.append(thought)
+            else:
+                for item in _items(thought):
+                    summary_text = _value(item, "text")
+                    if isinstance(summary_text, str):
+                        thought_parts.append(summary_text)
+            continue
+        if step_type != "model_output":
+            continue
+        for item in _items(content):
+            item_type = _value(item, "type")
+            if item_type == "function_call":
+                function_calls.append(_function_call(item))
+            elif item_type in {"image", "audio", "video"}:
+                media_outputs.append(_media_output(item, item_type))
+            else:
+                output_text = _value(item, "text", "output_text")
+                if isinstance(output_text, str):
+                    text_parts.append(output_text)
+
+    if not text_parts:
+        output_text = _value(interaction, "output_text")
+        if isinstance(output_text, str):
+            text_parts.append(output_text)
+    for media_type in ("image", "audio", "video"):
+        if not any(item.get("type") == media_type for item in media_outputs):
+            for item in _items(_value(interaction, f"output_{media_type}")):
+                media_outputs.append(_media_output(item, media_type))
+
+    usage = extract_interaction_usage(_value(interaction, "usage"))
+    return "".join(text_parts), "".join(thought_parts) or None, function_calls, media_outputs, usage
+
+
+def interaction_to_handle(interaction: Any) -> InteractionHandle:
+    """Convert a raw SDK ``Interaction`` into a validated ``InteractionHandle``."""
+    output_text, _, _, _, usage = extract_interaction_outputs(interaction)
+    environment = _value(interaction, "environment")
+    raw_errors = _items(_value(interaction, "errors", "error"))
+    return InteractionHandle(
+        id=str(_value(interaction, "id", "interaction_id", default="")),
+        status=str(_value(interaction, "status", default="")),
+        model=_value(interaction, "model"),
+        agent=_value(interaction, "agent"),
+        environment_id=_value(interaction, "environment_id") or _value(environment, "id", "environment_id"),
+        previous_interaction_id=_value(interaction, "previous_interaction_id"),
+        continuation_token=_value(interaction, "continuation_token"),
+        continuation_ids=[str(item) for item in _items(_value(interaction, "continuation_ids"))],
+        output_text=output_text or None,
+        usage=usage if _value(interaction, "usage") is not None else None,
+        errors=[_as_dict(error) or {"message": str(error)} for error in raw_errors],
+    )
+
+
+def parse_sse_event(event: Any) -> ParsedSSEEvent:
+    """Normalize a v3.6.1 ``InteractionSSEEvent`` into a ``ParsedSSEEvent``."""
+    event_type = str(_value(event, "event_type", "type", "event", default=""))
+    interaction = _value(event, "interaction")
+    step = _value(event, "step")
+    delta = _value(event, "delta")
+    status = _value(interaction, "status") or _value(event, "status")
+    text_delta: Optional[str] = None
+    thought_delta: Optional[str] = None
+    function_calls: List[Dict[str, Any]] = []
+    if event_type == "step.delta":
+        text = _value(delta, "text", "output_text") or _value(step, "text", "output_text")
+        thought = _value(delta, "thought_summary", "thought") or _value(step, "thought_summary", "thought")
+        if thought is None and _value(delta, "type") == "thought_summary":
+            thought = _value(_value(delta, "content"), "text")
+        text_delta = text if isinstance(text, str) else None
+        thought_delta = thought if isinstance(thought, str) else None
+    if _value(step, "type", "step_type") == "function_call":
+        function_calls.append(_function_call(_value(step, "function_call", default=step)))
+    usage_obj = _value(interaction, "usage") or _value(event, "usage")
+    error = _value(event, "error")
+    error_message = _value(error, "message") if error is not None else _value(event, "error_message", "message")
+    return ParsedSSEEvent(
+        event_type=event_type,
+        event_id=_value(event, "event_id", "id"),
+        interaction_id=_value(interaction, "id", "interaction_id") or _value(event, "interaction_id"),
+        status=status,
+        text_delta=text_delta,
+        thought_delta=thought_delta,
+        function_calls=function_calls,
+        usage=extract_interaction_usage(usage_obj) if usage_obj is not None else None,
+        is_terminal=event_type == "error" or (
+            event_type == "interaction.completed" and status in _TERMINAL_INTERACTION_STATUSES
+        ),
+        error_message=error_message,
+    )
