@@ -39,14 +39,15 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "critical",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single task with no dependencies; modifies only command_sanitizer.py and adds one test file.",
-      "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-5878-sanitizer-tilde-sandbox-expansion.md"
+      "assigned_to": "agent:sdd-fix:ea3b0500",
+      "file": "sdd/tasks/active/TASK-5878-sanitizer-tilde-sandbox-expansion.md",
+      "started_at": "2026-12-02T17:40:00+00:00"
     }
   ]
 }
