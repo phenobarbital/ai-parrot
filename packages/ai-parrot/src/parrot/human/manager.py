@@ -1115,6 +1115,7 @@ class HumanInteractionManager:
 
         # If a result has already been persisted, nothing to do.
         if await self.get_result(interaction.interaction_id) is not None:
+            await self._reconcile_local_waiter(interaction.interaction_id)
             return
 
         action = interaction.timeout_action
@@ -1143,7 +1144,9 @@ class HumanInteractionManager:
 
         # CANCEL or DEFAULT — resolve future if present, else publish event.
         result = self._build_timeout_result(interaction)
-        await self._persist_result(result)
+        if not await self._persist_result(result):
+            await self._reconcile_local_waiter(interaction.interaction_id)
+            return
 
         future = self._pending_futures.pop(interaction.interaction_id, None)
         if future is not None and not future.done():
@@ -1204,15 +1207,7 @@ class HumanInteractionManager:
                 interaction.current_tier_level,
                 interaction.interaction_id,
             )
-            await self._emit(
-                "hitl.chain.exhausted",
-                HitlChainExhaustedEvent(
-                    interaction_id=interaction.interaction_id,
-                    policy_id=interaction.policy_id,
-                ),
-                interaction=interaction,
-            )
-            await self._finish_with_timeout(interaction)
+            await self._finish_with_timeout(interaction, emit_exhausted=True)
             return
 
         # Check business hours at tier-entry time
@@ -1394,16 +1389,6 @@ class HumanInteractionManager:
         else:
             # For non-INTERACT actions (like TICKET, NOTIFY), resume agent immediately
             # as per fire-and-forget policy.
-            # Tell the user we have handed the case off to the responsibles.
-            # Fire-and-forget so network I/O cannot delay agent resumption.
-            asyncio.create_task(
-                self._notify_originator(
-                    interaction,
-                    self._build_user_escalation_message(
-                        interaction, next_tier, "notify"
-                    ),
-                )
-            )
             self.logger.info(
                 "Escalated to Tier %d (%s) for interaction %s. "
                 "Resuming agent with action metadata.",
@@ -1418,7 +1403,9 @@ class HumanInteractionManager:
                 escalated=True,
                 action_metadata=action_metadata,
             )
-            await self._persist_result(result)
+            if not await self._persist_result(result):
+                await self._reconcile_local_waiter(interaction.interaction_id)
+                return
 
             future = self._pending_futures.pop(interaction.interaction_id, None)
             if future is not None and not future.done():
@@ -1426,6 +1413,16 @@ class HumanInteractionManager:
             else:
                 # Suspend/resume mode — publish event for Orchestrator
                 await self._trigger_rehydration(interaction, result)
+            # Tell the user we have handed the case off to the responsibles.
+            # Fire-and-forget so network I/O cannot delay agent resumption.
+            asyncio.create_task(
+                self._notify_originator(
+                    interaction,
+                    self._build_user_escalation_message(
+                        interaction, next_tier, "notify"
+                    ),
+                )
+            )
 
     # ------------------------------------------------------------------
     # Originator (requesting user) notifications
@@ -1547,10 +1544,18 @@ class HumanInteractionManager:
         async with sender as conn:
             await conn.send(recipient=recipients, message=message)
 
-    async def _finish_with_timeout(self, interaction: HumanInteraction) -> None:
-        """Resolve the interaction as timed out."""
+    async def _finish_with_timeout(
+        self, interaction: HumanInteraction, *, emit_exhausted: bool = False
+    ) -> None:
+        """Claim and resolve a timeout, optionally emitting chain exhaustion.
+
+        Losing attempts reconcile their local waiter and leave terminal side
+        effects to the worker that successfully persisted the result.
+        """
         result = self._build_timeout_result(interaction)
-        await self._persist_result(result)
+        if not await self._persist_result(result):
+            await self._reconcile_local_waiter(interaction.interaction_id)
+            return
 
         # Unblock the waiting agent FIRST — do not let notification I/O
         # (which can hang for tens of seconds on a slow SMTP server) delay
@@ -1560,6 +1565,16 @@ class HumanInteractionManager:
             future.set_result(result)
         else:
             await self._trigger_rehydration(interaction, result)
+
+        if emit_exhausted:
+            await self._emit(
+                "hitl.chain.exhausted",
+                HitlChainExhaustedEvent(
+                    interaction_id=interaction.interaction_id,
+                    policy_id=interaction.policy_id,
+                ),
+                interaction=interaction,
+            )
 
         # Final courtesy notice to the requesting user — fire-and-forget so
         # network latency cannot affect the already-resolved future.
@@ -1577,7 +1592,9 @@ class HumanInteractionManager:
         if not interaction.escalation_targets:
             # No escalation targets — treat as timeout/cancel
             result = self._build_timeout_result(interaction)
-            await self._persist_result(result)
+            if not await self._persist_result(result):
+                await self._reconcile_local_waiter(interaction.interaction_id)
+                return
             future = self._pending_futures.pop(
                 interaction.interaction_id, None
             )
@@ -1623,18 +1640,29 @@ class HumanInteractionManager:
 
         # Forward escalated result to the original caller
         escalated_result.escalated = True
+        parent_result = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=escalated_result.status,
+            responses=escalated_result.responses,
+            consolidated_value=escalated_result.consolidated_value,
+            timed_out=escalated_result.timed_out,
+            escalated=True,
+        )
+        if not await self._persist_result(parent_result):
+            stored_result = await self.get_result(interaction.interaction_id)
+            if original_future is not None and not original_future.done():
+                if stored_result is not None:
+                    original_future.set_result(stored_result)
+                else:
+                    self.logger.error(
+                        "HITL %s: terminal claim lost but no stored result (storage inconsistency)",
+                        interaction.interaction_id,
+                    )
+            return
         if original_future is not None and not original_future.done():
             original_future.set_result(escalated_result)
         else:
             # Original was in suspend mode
-            await self._persist_result(InteractionResult(
-                interaction_id=interaction.interaction_id,
-                status=escalated_result.status,
-                responses=escalated_result.responses,
-                consolidated_value=escalated_result.consolidated_value,
-                timed_out=escalated_result.timed_out,
-                escalated=True,
-            ))
             await self._trigger_rehydration(interaction, escalated_result)
 
     async def _retry(
