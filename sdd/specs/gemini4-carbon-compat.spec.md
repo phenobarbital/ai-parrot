@@ -18,7 +18,7 @@ docs:
 **Feature ID**: FEAT-937
 **Date**: 2026-12-02
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 1.3.0
 
 ---
@@ -1088,7 +1088,7 @@ Coverage:
 - [x] Where should the new Gemini 4 client live and what should it be named to avoid colliding with `GoogleClient = GoogleGenAIClient`? — *Owner: Jesus Lara*: Inside `packages/ai-parrot-client-google/src/parrot/clients/google/` alongside `GoogleGenAIClient`, named `GeminiClient` to avoid collision.
 - [x] Should `gemini-4-argon` be included in the new Gemini 4 client? — *Owner: Jesus Lara*: No — Argon is being deprecated in under 10 days; exclude it safely from `Gemini4Model` and `GeminiClient`.
 - [x] Does `google-genai` support async/await for `client.interactions.create`? — *Owner: Jesus Lara*: Verified live on installed `google-genai==3.6.1` — `client.aio.interactions.create` (plus `get`, `cancel`, `delete`, `connect` and `client.aio.environments.*`) are native `async def` methods returning `Interaction` or `AsyncStream[InteractionSSEEvent]`.
-- [ ] Confirm `_default_model` on `GeminiClient`: spec proposes `gemini-4-neon` (fast frontier interactive default) with `gemini-4-hydrogen` as `_lightweight_model`/`_fallback_model` and `gemini-4-carbon` explicitly selectable via `model=Gemini4Model.GEMINI_4_CARBON` or `"gemini:gemini-4-carbon"`; switch `_default_model` to `gemini-4-carbon` if Carbon should be the zero-arg default — *Owner: Jesus Lara*
+- [x] Confirm `_default_model` on `GeminiClient`: spec proposes `gemini-4-neon` (fast frontier interactive default) with `gemini-4-hydrogen` as `_lightweight_model`/`_fallback_model` and `gemini-4-carbon` explicitly selectable via `model=Gemini4Model.GEMINI_4_CARBON` or `"gemini:gemini-4-carbon"`; switch `_default_model` to `gemini-4-carbon` if Carbon should be the zero-arg default — *Owner: Jesus Lara*: yes, default fallback to `gemini-4-neon`
 
 ---
 
