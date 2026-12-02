@@ -194,15 +194,18 @@ def test_render_issue_listing(rows: list[dict[str, Any]]) -> None:
 def test_render_empty_and_legacy_rows() -> None:
     """Handle no matches and missing additive keys without misleading IDs."""
     assert render_issue_listing([]) == "No matching issues."
-    assert render_issue_listing(
-        [
-            {
-                "issue_id": "issue:legacy",
-                "severity": "minor",
-                "status": "claimed",
-                "title": "Legacy row",
-                "kind": "bug",
-                "claimed_by": "agent:legacy",
-            }
-        ]
-    ) == "issue:legacy [minor] claimed Legacy row (bug) — claimed by agent:legacy group=- feature=-"
+    assert (
+        render_issue_listing(
+            [
+                {
+                    "issue_id": "issue:legacy",
+                    "severity": "minor",
+                    "status": "claimed",
+                    "title": "Legacy row",
+                    "kind": "bug",
+                    "claimed_by": "agent:legacy",
+                }
+            ]
+        )
+        == "issue:legacy [minor] claimed Legacy row (bug) — claimed by agent:legacy group=- feature=-"
+    )

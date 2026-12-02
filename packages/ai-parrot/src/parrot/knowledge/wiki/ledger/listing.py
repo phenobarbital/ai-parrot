@@ -28,11 +28,7 @@ def enrich_issue_listing(
     """
     open_rows = [row for row in rows if row.get("status") == "open"]
     plan = plan_fix_batch(open_rows)
-    group_ids = {
-        issue.issue_id: group.group_id
-        for group in plan.groups
-        for issue in group.issues
-    }
+    group_ids = {issue.issue_id: group.group_id for group in plan.groups for issue in group.issues}
 
     enriched_rows: list[dict[str, Any]] = []
     for row in rows:
