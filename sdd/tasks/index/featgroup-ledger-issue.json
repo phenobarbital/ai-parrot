@@ -44,7 +44,7 @@
       "feature_id": "FEAT-934",
       "feature": "featgroup-ledger-issue",
       "spec": "sdd/specs/featgroup-ledger-issue.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -52,8 +52,9 @@
       "parallelism_notes": "Creates ledger/listing.py and its isolated tests using the existing plan_fix_batch contract; no predecessor or shared-state mutation.",
       "assigned_to": null,
       "started_at": "2026-12-02T13:49:05+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5860-ledger-listing-projection.md"
+      "completed_at": "2026-12-02T13:56:34+00:00",
+      "file": "sdd/tasks/completed/TASK-5860-ledger-listing-projection.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5861",
