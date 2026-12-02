@@ -21,6 +21,7 @@ Note: ``SecureShellMixin`` is kept in ``parrot_tools.shell_tool.security``
 because it is shell-specific.  The generic primitives here are intentionally
 stdlib-only (logging, os, re, shlex, dataclasses, enum, pathlib, typing).
 """
+
 from __future__ import annotations
 
 import logging
@@ -32,7 +33,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-
 # =============================================================================
 # Enums
 # =============================================================================
@@ -41,9 +41,9 @@ from typing import Dict, List, Optional, Set, Tuple
 class SecurityLevel(str, Enum):
     """Security policy levels."""
 
-    RESTRICTIVE = "restrictive"   # Only explicitly allowed commands
-    MODERATE = "moderate"         # Allowed commands + safe defaults
-    PERMISSIVE = "permissive"     # Everything except explicitly denied
+    RESTRICTIVE = "restrictive"  # Only explicitly allowed commands
+    MODERATE = "moderate"  # Allowed commands + safe defaults
+    PERMISSIVE = "permissive"  # Everything except explicitly denied
 
 
 class CommandVerdict(str, Enum):
@@ -169,37 +169,104 @@ class CommandSecurityError(Exception):
 
 _DEFAULT_DENIED_COMMANDS: Set[str] = {
     # Destructive / system-altering
-    "rm", "rmdir", "shred", "dd",
-    "mkfs", "fdisk", "parted", "mount", "umount", "wipefs",
+    "rm",
+    "rmdir",
+    "shred",
+    "dd",
+    "mkfs",
+    "fdisk",
+    "parted",
+    "mount",
+    "umount",
+    "wipefs",
     # Privilege escalation
-    "sudo", "su", "doas", "pkexec",
-    "chown", "chgrp", "chmod",
+    "sudo",
+    "su",
+    "doas",
+    "pkexec",
+    "chown",
+    "chgrp",
+    "chmod",
     # Network attack surface
-    "nc", "ncat", "netcat", "nmap", "socat",
-    "telnet", "ssh", "scp", "sftp", "rsync",
+    "nc",
+    "ncat",
+    "netcat",
+    "nmap",
+    "socat",
+    "telnet",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
     # Interpreters / shells (prevent shell escape)
-    "bash", "sh", "zsh", "fish", "csh", "tcsh", "ksh", "dash",
-    "perl", "ruby", "lua", "php",
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "csh",
+    "tcsh",
+    "ksh",
+    "dash",
+    "perl",
+    "ruby",
+    "lua",
+    "php",
     # System management
-    "systemctl", "service", "init",
-    "reboot", "shutdown", "halt", "poweroff",
-    "kill", "killall", "pkill",
+    "systemctl",
+    "service",
+    "init",
+    "reboot",
+    "shutdown",
+    "halt",
+    "poweroff",
+    "kill",
+    "killall",
+    "pkill",
     # Package managers (prevent installing backdoors)
-    "apt", "apt-get", "dpkg", "yum", "dnf", "pacman",
-    "snap", "flatpak", "brew",
+    "apt",
+    "apt-get",
+    "dpkg",
+    "yum",
+    "dnf",
+    "pacman",
+    "snap",
+    "flatpak",
+    "brew",
     # Credential / config access
-    "passwd", "chpasswd", "useradd", "userdel", "usermod",
-    "groupadd", "groupdel", "groupmod",
-    "visudo", "crontab", "at",
+    "passwd",
+    "chpasswd",
+    "useradd",
+    "userdel",
+    "usermod",
+    "groupadd",
+    "groupdel",
+    "groupmod",
+    "visudo",
+    "crontab",
+    "at",
     # Dangerous data exfiltration / encoding
-    "base64", "xxd", "od",
+    "base64",
+    "xxd",
+    "od",
     # Container / VM escape
-    "docker", "podman", "lxc", "lxd", "qemu", "qemu-system-x86_64",
-    "nsenter", "unshare", "chroot",
+    "docker",
+    "podman",
+    "lxc",
+    "lxd",
+    "qemu",
+    "qemu-system-x86_64",
+    "nsenter",
+    "unshare",
+    "chroot",
     # Filesystem / disk
-    "losetup", "cryptsetup", "lvm", "vgcreate", "lvcreate",
+    "losetup",
+    "cryptsetup",
+    "lvm",
+    "vgcreate",
+    "lvcreate",
     # Dangerous utilities
-    "eval", "exec",
+    "eval",
+    "exec",
     "xargs",
 }
 
@@ -208,28 +275,79 @@ _DEFAULT_DENIED_COMMANDS: Set[str] = {
 # =============================================================================
 
 _MODERATE_SAFE_DEFAULTS: Set[str] = {
-    "ls", "cat", "head", "tail", "wc", "grep", "find", "echo",
-    "date", "whoami", "pwd", "env", "printenv", "uname",
-    "sort", "uniq", "cut", "awk", "sed", "tr", "tee",
-    "diff", "md5sum", "sha256sum", "file", "stat",
-    "python3", "python", "pip", "node", "npm",
-    "git", "curl", "wget",
-    "mkdir", "cp", "mv", "touch",
-    "which", "type", "true", "false",
-    "test", "[",
-    "printf", "read",
-    "basename", "dirname", "realpath",
-    "zip", "unzip", "tar", "gzip", "gunzip",
-    "jq", "column",
-    "less", "more", "strings",
-    "ps", "top", "df", "du", "free",
-    "hostname", "id",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "find",
+    "echo",
+    "date",
+    "whoami",
+    "pwd",
+    "env",
+    "printenv",
+    "uname",
+    "sort",
+    "uniq",
+    "cut",
+    "awk",
+    "sed",
+    "tr",
+    "tee",
+    "diff",
+    "md5sum",
+    "sha256sum",
+    "file",
+    "stat",
+    "python3",
+    "python",
+    "pip",
+    "node",
+    "npm",
+    "git",
+    "curl",
+    "wget",
+    "mkdir",
+    "cp",
+    "mv",
+    "touch",
+    "which",
+    "type",
+    "true",
+    "false",
+    "test",
+    "[",
+    "printf",
+    "read",
+    "basename",
+    "dirname",
+    "realpath",
+    "zip",
+    "unzip",
+    "tar",
+    "gzip",
+    "gunzip",
+    "jq",
+    "column",
+    "less",
+    "more",
+    "strings",
+    "ps",
+    "top",
+    "df",
+    "du",
+    "free",
+    "hostname",
+    "id",
 }
 
 
 # =============================================================================
 # Default per-command rules
 # =============================================================================
+
 
 def _default_command_rules() -> Dict[str, CommandRule]:
     """Return default per-command security rules for MODERATE/PERMISSIVE policies.
@@ -242,10 +360,10 @@ def _default_command_rules() -> Dict[str, CommandRule]:
             name="curl",
             denied_args={"-o", "--output", "-O", "--remote-name"},
             denied_patterns=[
-                r"file://",       # Local file access via curl
-                r"gopher://",     # SSRF vector
-                r"dict://",       # SSRF vector
-                r"ldap://",       # SSRF vector
+                r"file://",  # Local file access via curl
+                r"gopher://",  # SSRF vector
+                r"dict://",  # SSRF vector
+                r"ldap://",  # SSRF vector
             ],
             risk_base=0.3,
         ),
@@ -299,7 +417,7 @@ def _default_command_rules() -> Dict[str, CommandRule]:
         ),
         "sed": CommandRule(
             name="sed",
-            denied_args={"-i"},   # In-place editing can be destructive
+            denied_args={"-i"},  # In-place editing can be destructive
             risk_base=0.2,
         ),
         "awk": CommandRule(
@@ -373,13 +491,13 @@ class SecurityPolicy:
 
     # Resource limits
     max_command_length: int = 4096
-    max_output_bytes: int = 1_048_576    # 1 MB
-    max_stderr_bytes: int = 262_144      # 256 KB
+    max_output_bytes: int = 1_048_576  # 1 MB
+    max_stderr_bytes: int = 262_144  # 256 KB
 
     # Shell feature toggles
-    allow_shell_operators: bool = False   # pipes and redirects
-    allow_chaining: bool = False          # ;, &&, ||
-    allow_env_expansion: bool = False     # $VAR, ${VAR}
+    allow_shell_operators: bool = False  # pipes and redirects
+    allow_chaining: bool = False  # ;, &&, ||
+    allow_env_expansion: bool = False  # $VAR, ${VAR}
     allow_command_substitution: bool = False  # $(...), `...`
     allow_glob: bool = True
 
@@ -417,7 +535,7 @@ class SecurityPolicy:
         return cls(
             level=SecurityLevel.RESTRICTIVE,
             allowed_commands=allowed_commands or set(),
-            denied_commands=set(),        # Denylist is irrelevant; allowlist wins
+            denied_commands=set(),  # Denylist is irrelevant; allowlist wins
             command_rules=command_rules or {},
             sandbox_dir=sandbox_dir,
             max_command_length=2048,
@@ -459,7 +577,7 @@ class SecurityPolicy:
             command_rules=_default_command_rules(),
             sandbox_dir=sandbox_dir,
             max_command_length=4096,
-            allow_shell_operators=True,          # pipes allowed
+            allow_shell_operators=True,  # pipes allowed
             allow_chaining=False,
             allow_env_expansion=False,
             allow_command_substitution=False,
@@ -510,7 +628,7 @@ class SecurityPolicy:
             allow_shell_operators=True,
             allow_chaining=True,
             allow_env_expansion=True,
-            allow_command_substitution=False,   # Still dangerous even in permissive
+            allow_command_substitution=False,  # Still dangerous even in permissive
             allow_glob=True,
             denied_patterns=[],
             audit_log=True,
@@ -605,13 +723,10 @@ class CommandSanitizer:
         self.policy = policy
         # Pre-compile dangerous patterns for performance
         self._compiled_patterns: List[Tuple[re.Pattern, str, float]] = [
-            (re.compile(pat), desc, score)
-            for pat, desc, score in _DANGEROUS_PATTERNS
+            (re.compile(pat), desc, score) for pat, desc, score in _DANGEROUS_PATTERNS
         ]
         # Pre-compile custom denied patterns
-        self._compiled_denied: List[re.Pattern] = [
-            re.compile(pat) for pat in self.policy.denied_patterns
-        ]
+        self._compiled_denied: List[re.Pattern] = [re.compile(pat) for pat in self.policy.denied_patterns]
         # Pre-resolve sandbox dir once
         self._sandbox_resolved: Optional[Path] = None
         if self.policy.sandbox_dir:
@@ -907,27 +1022,20 @@ class CommandSanitizer:
 
         # Max args check
         if rule.max_args is not None and len(args) > rule.max_args:
-            reasons.append(
-                f"too many arguments for '{rule.name}' "
-                f"({len(args)} > {rule.max_args})"
-            )
+            reasons.append(f"too many arguments for '{rule.name}' " f"({len(args)} > {rule.max_args})")
             risk = max(risk, 0.5)
 
         # Argument denylist
         for arg in args:
             clean_arg = arg.split("=")[0] if "=" in arg else arg
             if clean_arg in rule.denied_args:
-                reasons.append(
-                    f"denied argument '{clean_arg}' for '{rule.name}'"
-                )
+                reasons.append(f"denied argument '{clean_arg}' for '{rule.name}'")
                 risk = max(risk, 0.8)
 
         # Per-command denied patterns (applied to full raw command)
         for pattern in rule.denied_patterns:
             if re.search(pattern, raw_command):
-                reasons.append(
-                    f"matches denied pattern for '{rule.name}': {pattern}"
-                )
+                reasons.append(f"matches denied pattern for '{rule.name}': {pattern}")
                 risk = max(risk, 0.7)
 
         return reasons, risk
@@ -955,7 +1063,7 @@ class CommandSanitizer:
         reasons: List[str] = []
         risk = 0.0
 
-        for token in tokens[1:]:   # Skip the command itself
+        for token in tokens[1:]:  # Skip the command itself
             if token.startswith("~"):
                 # /bin/sh expands an unquoted leading "~" ("~", "~/x", "~user/x");
                 # a quoted one stays literal. Check both readings.
@@ -988,10 +1096,7 @@ class CommandSanitizer:
                     resolved.relative_to(self._sandbox_resolved)
                 except ValueError:
                     expansion = f" (expands to '{path_token}')" if path_token != token else ""
-                    reasons.append(
-                        f"path '{token}'{expansion} resolves outside sandbox "
-                        f"'{self._sandbox_resolved}'"
-                    )
+                    reasons.append(f"path '{token}'{expansion} resolves outside sandbox " f"'{self._sandbox_resolved}'")
                     risk = max(risk, 0.8)
                     break
                 except (OSError, RuntimeError):
@@ -1054,9 +1159,7 @@ class CommandSanitizer:
                 risk = max(risk, pat_risk)
 
         if self._sandbox_resolved:
-            sandbox_reasons, sandbox_risk = self._check_path_sandbox(
-                ["__path_check__", path]
-            )
+            sandbox_reasons, sandbox_risk = self._check_path_sandbox(["__path_check__", path])
             reasons.extend(sandbox_reasons)
             risk = max(risk, sandbox_risk)
 
