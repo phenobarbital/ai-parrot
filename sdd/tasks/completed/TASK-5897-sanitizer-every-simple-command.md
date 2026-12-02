@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.5, Module 4)
 **Discovered-from**: `issue:41a3a446883b`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5880
@@ -144,4 +144,16 @@ worktree.
 
 ## Completion Note
 
-*(filled in at close)*
+**Completed**: 2026-12-02 by `agent:sdd-fix:d668a899` — code commit `bfbaad6e4e`.
+
+- Layer 4b (`_check_simple_commands` / `_check_simple_command`) runs `_check_command_access` and the
+  command rule on every simple command; `_ShellWord.command` (compare=False) carries the command index;
+  `_shell_words(for_commands=True)` skips unquoted plain here-document bodies by lines and raises
+  `_UnclearCommandLine` for a body it cannot delimit.
+- Also denied: a command name holding an expansion (`$X -c …`) or an unquoted `* ? [ {`
+  (`/bin/ba?h`, `/bin/{bash,true}`) — the same "check the command that runs" rule.
+- Tests: `TestEveryCommandChecked` (58 cases). All 44 deny expectations are missed by the sanitizer at
+  `305dfe0c67` (validate()-only probe on a scratch copy of the module). Full sanitizer + `shell_tool`
+  suites: 763 passed. `ruff check` and `black --check` clean on both files.
+- Known over-denial (fail closed): a here-document whose `<<` line holds a comment or `((`, or whose
+  delimiter is not plain (`<<'E O F'`), denies the line.
