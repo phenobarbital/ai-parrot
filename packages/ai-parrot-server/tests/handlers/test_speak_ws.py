@@ -1,0 +1,142 @@
+"""``/ws/speak`` protocol tests (FEAT-941, AC9)."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import types
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from aiohttp import web
+
+from parrot.core.ws_auth import TokenValidator
+from parrot.handlers import voice_ws
+from parrot.handlers.speak_ws import SpeakWSHandler
+
+
+class _ProviderError(Exception):
+    """Stand-in for a TTS SDK error deriving only from ``Exception``."""
+
+
+@pytest.fixture
+def tts(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Install a fake lazy TTS stack.
+
+    Sentences starting with ``Bloquea`` wait on ``release``; ``Falla`` raises a provider error. ``closed``
+    counts the ephemeral synthesizers that were closed.
+    """
+    state = SimpleNamespace(release=asyncio.Event(), closed=0)
+
+    class _Config:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class _Synthesizer:
+        def __init__(self, config: Any) -> None:
+            self.config = config
+
+        async def synthesize(self, text: str, *, language: str | None = None) -> SimpleNamespace:
+            if text.startswith("Bloquea"):
+                await state.release.wait()
+            if text.startswith("Falla"):
+                raise _ProviderError(text)
+            return SimpleNamespace(audio=b"audio", mime_format="audio/ogg", duration_s=0.5)
+
+        async def close(self) -> None:
+            state.closed += 1
+
+    async def _shared(config: Any) -> _Synthesizer:
+        return _Synthesizer(config)
+
+    synthesizer = types.ModuleType("parrot.voice.tts.synthesizer")
+    synthesizer.VoiceSynthesizer = _Synthesizer  # type: ignore[attr-defined]
+    synthesizer.get_shared_synthesizer = _shared  # type: ignore[attr-defined]
+    models = types.ModuleType("parrot.voice.tts.models")
+    models.TTSConfig = _Config  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "parrot.voice.tts.synthesizer", synthesizer)
+    monkeypatch.setitem(sys.modules, "parrot.voice.tts.models", models)
+    return state
+
+
+@pytest.fixture
+async def ws(aiohttp_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Return an authenticated client socket connected to ``/ws/speak``."""
+
+    async def _session(request: web.Request, userdata: dict, new: bool = False) -> object:
+        return object()
+
+    class _Manager:
+        async def get_bot(self, name: str, *, request: web.Request) -> SimpleNamespace:
+            return SimpleNamespace(speech_backend="google_tts", speech_voice=None, speech_language=None)
+
+    monkeypatch.setattr(voice_ws, "get_session", _session)
+    app = web.Application()
+    app["bot_manager"] = _Manager()
+    handler = SpeakWSHandler(
+        token_validator=TokenValidator(validator_func=lambda token: {"user_id": "u1", "username": "ana"}),
+        session_recheck_interval=0,
+    )
+    app.router.add_get("/ws/speak/{agent_id}", handler.handle)
+    client = await aiohttp_client(app)
+    socket = await client.ws_connect("/ws/speak/guide", protocols=("jwt", "good"))
+    assert (await socket.receive_json(timeout=1))["type"] == "connected"
+    assert (await socket.receive_json(timeout=1))["type"] == "auth_success"
+    yield socket
+    await socket.close()
+
+
+async def _next(socket: Any) -> dict[str, Any]:
+    """Receive the next server frame."""
+    return await socket.receive_json(timeout=1)
+
+
+async def _assert_idle(socket: Any) -> None:
+    """Assert that nothing is queued: the next frame answers a fresh ping."""
+    await socket.send_json({"type": "ping"})
+    assert await _next(socket) == {"type": "pong"}
+
+
+async def test_speak_ws_streams_in_order(tts: SimpleNamespace, ws: Any) -> None:
+    """Three sentences produce three ordered segments and one completion with the client's request id."""
+    await ws.send_json({"type": "speak", "request_id": "step-1", "text": "Uno. Dos. Tres."})
+
+    frames = [await _next(ws) for _ in range(4)]
+
+    assert [frame["type"] for frame in frames] == ["speech_segment"] * 3 + ["speech_complete"]
+    assert [(frame["index"], frame["text"]) for frame in frames[:3]] == [(0, "Uno."), (1, "Dos."), (2, "Tres.")]
+    assert all(frame["audio_base64"] and frame["audio_format"] == "audio/ogg" for frame in frames[:3])
+    assert {frame["request_id"] for frame in frames} == {"step-1"}
+    assert frames[3]["segments"] == 3
+
+
+async def test_speak_ws_supersede_and_cancel(tts: SimpleNamespace, ws: Any) -> None:
+    """A new ``speak`` or a ``cancel`` ends the running narration, even when sent back to back."""
+    options = {"voice": "other"}  # an override selects the ephemeral synthesizer, which must be closed
+    await ws.send_json({"type": "speak", "request_id": "a", "text": "Bloquea uno.", **options})
+    await ws.send_json({"type": "speak", "request_id": "b", "text": "Bloquea dos.", **options})
+    assert await _next(ws) == {"type": "speech_cancelled", "request_id": "a"}
+
+    await ws.send_json({"type": "cancel"})
+    assert await _next(ws) == {"type": "speech_cancelled", "request_id": "b"}
+    assert tts.closed == 2
+
+    await ws.send_json({"type": "cancel"})
+    await _assert_idle(ws)
+
+
+async def test_ws_end_to_end(tts: SimpleNamespace, ws: Any) -> None:
+    """Errors are per request and the socket stays usable."""
+    await ws.send_json({"type": "speak", "request_id": "bad", "text": "Hola.", "voice": "not allowed!"})
+    invalid = await _next(ws)
+    assert (invalid["type"], invalid["code"]) == ("error", "BAD_REQUEST")
+    assert (invalid["request_id"], invalid["field"]) == ("bad", "voice")
+
+    await ws.send_str("[1]")
+    assert (await _next(ws))["code"] == "BAD_REQUEST"
+
+    await ws.send_json({"type": "speak", "request_id": "boom", "text": "Falla secreto."})
+    failed = await _next(ws)
+    assert failed == {"type": "error", "code": "TTS_FAILED", "message": "Narration failed.", "request_id": "boom"}
+    await _assert_idle(ws)
