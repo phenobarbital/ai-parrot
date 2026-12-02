@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-934 — Ledger Issue Group Visibility
 **Spec**: `sdd/specs/featgroup-ledger-issue.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5860, TASK-5861
@@ -316,4 +316,15 @@ test, so passing in-process transport checks alone cannot complete this task.
 
 ## Completion Note
 
-Pending. The task finalizer records completion evidence after implementation and validation.
+
+- Task: TASK-5862
+- Feature: featgroup-ledger-issue
+- Implementation SHA: 14ed60d87aa378172d7aec7fa3c3eda618e021ab
+- Closed at (UTC): 2026-12-02T14:42:13+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 1276.8s · Tokens: n/a |

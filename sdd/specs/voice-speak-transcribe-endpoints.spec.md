@@ -62,7 +62,8 @@ The agent call (`POST /api/v1/agents/chat/{agent_id}`, A2UI envelope) and the av
   `speech_segment` frame per sentence as soon as it is synthesized.
 - **G5** — Both WebSockets authenticate with the `jwt` subprotocol, load the navigator session
   from the token payload and resolve the agent through `BotManager.get_bot(..., request=...)` so
-  the same PBAC as HTTP applies; a socket without a valid session is closed (fail closed).
+  the same PBAC as HTTP applies; a socket without a valid session is closed (fail closed). The
+  session is re-checked while the socket is open: a navigator logout or expiry closes it (`4401`).
 - **G6** — The consumer chooses HTTP or WebSocket per step; both transports return the same
   data model (`SpeechSegment`, `transcription` text).
 
@@ -119,7 +120,9 @@ optional-integration guard as the existing voice routes:
    new=False)` (the same call navigator-auth's middleware makes); agent resolved with
    `BotManager.get_bot(agent_id, request=request)` so PBAC (`enforce_agent_access` →
    `build_eval_context`, which then finds the session on the request) runs as for HTTP. No
-   session → close `4401`; PBAC denial → `4403`; unknown agent → `4404`.
+   session → close `4401`; PBAC denial → `4403`; unknown agent → `4404`. While the socket is
+   open a watcher re-reads the session from the session storage every `session_recheck_interval`
+   seconds (default 30) and closes the socket with `4401` once it is gone (logout or expiry).
 3. **Transcription WebSocket (`transcribe_ws.py`).** `start_session` carries the STT options
    (validated by `resolve_stt_options`), one `VoiceTranscriber` lives for the connection,
    binary PCM16LE mono 16 kHz frames accumulate per utterance, the client closes each utterance
@@ -227,7 +230,7 @@ class SpeakResponse(BaseModel):
 | server → client | `error` | `code` (`BAD_REQUEST`, `TTS_UNAVAILABLE`, `TTS_FAILED`), `message`, `request_id?`, `field?`, `valid?` |
 
 **Close codes** (both sockets): `4400` malformed handshake, `4401` unauthenticated / no
-session / auth timeout, `4403` PBAC denied, `4404` agent not found, `4503` voice stack or
+session / auth timeout / session ended mid-connection (close reason `session_expired`), `4403` PBAC denied, `4404` agent not found, `4503` voice stack or
 `bot_manager` unavailable.
 
 ### New Public Interfaces
@@ -251,13 +254,13 @@ GET  /ws/speak/{agent_id}                       # SpeakWSHandler
 |---|---|---|---|---|---|
 | M1: STT model selection | R7 | `_STT_BACKEND_ALIASES` — verified: `agent_voice.py:76`; `_LANGUAGE_TAG_RE` — `agent_voice.py:82`; `VoiceTranscriberConfig.model` — `transcriber/models.py:53`; `GeminiTranscriberBackend(model=self.config.model)` — `transcriber/transcriber.py:108`. Nothing selects the model: Does NOT Exist `stt_model` (query: `grep -rn "stt_model" packages/ai-parrot-server/src packages/ai-parrot-integrations/src` → empty) | G1, AC1–AC3 | 1 pure function, 1 model, 2 exception classes, 2 constants, 2 call-site edits | ~90 |
 | M2: Narration core + HTTP `AgentSpeak` | R7 | `get_shared_synthesizer` — `tts/synthesizer.py:186`; `VoiceSynthesizer.synthesize` — `tts/synthesizer.py:124`; `TTSConfig` — `tts/models.py:17`; `markdown_to_plain` — `outputs/formats/text.py:115`; `BasicAgent.speech_*` — `bots/agent.py:73-78`; `_SPEECH_TO_TTS_BACKEND` — `bots/agent.py:36`; `BaseView` + auth decorators — `avatar_fullmode.py:409-411`; stdlib `wave`. Does NOT Exist: a text→speech route (query: `grep -rn "agents/speak" packages/*/src` → empty); `SpeakableFlattener` cannot be imported without the `[liveavatar]` extra (`liveavatar/__init__.py:9-24` imports the LiveKit stack eagerly) | G3, G6, AC4–AC6 | 4 models, 3 functions, 1 view | ~180 |
-| M3: Authenticated voice WS base | R7 | `TokenValidator` — `core/ws_auth.py:44`; `navigator_session.get_session` — already imported at `handlers/agent.py:24`; `BotManager.get_bot` — `manager/manager.py:857`; `AgentAccessDenied` — `auth/agent_guard.py:27`. Does NOT Exist: a shared subprotocol-token helper (query: `grep -rn "Sec-WebSocket-Protocol" packages/*/src` → only the private `VoiceChatHandler._authenticate_from_protocol` `voice/handler.py:1080` and `AudioFormWSHandler._authenticate` `audio_ws.py:440`) | G5, AC7 | 1 base class, 1 context model, close-code constants | ~130 |
+| M3: Authenticated voice WS base | R7 | `TokenValidator` — `core/ws_auth.py:44`; `navigator_session.get_session` — already imported at `handlers/agent.py:24`; `BotManager.get_bot` — `manager/manager.py:857`; `AgentAccessDenied` — `auth/agent_guard.py:27`. Does NOT Exist: a shared subprotocol-token helper (query: `grep -rn "Sec-WebSocket-Protocol" packages/*/src` → only the private `VoiceChatHandler._authenticate_from_protocol` `voice/handler.py:1080` and `AudioFormWSHandler._authenticate` `audio_ws.py:440`) | G5, AC7 | 1 base class (+ session-recheck watcher via `RedisStorage.load_session` — `navigator_session/storages/redis.py:111`), 1 context model, close-code constants | ~150 |
 | M4: Transcription WebSocket | R7 | M1 `resolve_stt_options`/`build_transcriber_config`; M3; `VoiceTranscriber.transcribe_file` — `transcriber/transcriber.py:122`; precedent `AudioFormWSHandler._do_transcribe` — `audio_ws.py:1048`; stdlib `wave`, `tempfile`. Does NOT Exist: a WS over `VoiceTranscriber` (query: `grep -rn "ws/transcribe" packages/*/src` → empty) | G2, AC8 | 1 handler class | ~170 |
 | M5: Narration WebSocket | R7 | M2 `split_speech_segments`/`resolve_tts_config`/`synthesize_segments`; M3. Does NOT Exist (query: `grep -rn "ws/speak" packages/*/src` → empty) | G4, AC9 | 1 handler class | ~110 |
 | M6: Route registration | R6 | pattern `_register_transcribe_route` — `manager/manager.py:1956`; call site `manager.py:2669`; `close_shared_synthesizers` — `tts/synthesizer.py:213` | G2–G4, AC10 | 1 method + 1 call | ~40 |
 | M7: Wiki page | R7 (docs) | — | §10 | 1 page | 0 code |
 
-Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 6 (one docs-only) · deferred 7 · est. new LOC ~720
+Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 6 (one docs-only) · deferred 7 · est. new LOC ~740
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -286,7 +289,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   # packages/ai-parrot-server/src/parrot/handlers/agent_voice.py  (modifies; insert after _LANGUAGE_TAG_RE, verified: agent_voice.py:82)
 
   #: Gemini models accepted as ``stt_model`` (FEAT-941).
-  GEMINI_STT_MODELS: frozenset = frozenset({"gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"})
+  GEMINI_STT_MODELS: frozenset = frozenset({"gemini-3.6-flash", "gemini-3.8-flash"})
   #: Used for ``stt_backend=gemini`` without ``stt_model``: ~2.5x lower time-to-first-token than 3.8.
   DEFAULT_GEMINI_STT_MODEL: str = "gemini-3.6-flash"
 
@@ -466,16 +469,23 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
         3. ``request.app["bot_manager"]`` missing → 4503; ``get_bot(agent_id, request=request)``:
            AgentAccessDenied → 4403, None → 4404.
       Then ``connected`` / ``auth_success`` frames and ``await self.serve(ctx)``.
+        4. While ``serve`` runs, a watcher task re-reads the session every ``session_recheck_interval`` seconds with
+           ``request[SESSION_STORAGE].load_session(request=request, userdata=user.raw_payload, new=False,
+           ignore_cookie=True)`` — the storage, not ``get_session``, because ``get_session`` returns the
+           per-request cached ``request[SESSION_OBJECT]`` and would never see a logout. None or any exception →
+           close 4401 with reason ``session_expired`` (fail closed). The watcher never saves the session, so it
+           does not extend the session's lifetime. ``session_recheck_interval <= 0`` disables the watcher.
       """
 
       def __init__(
           self, *, token_validator: Optional[TokenValidator] = None, auth_timeout: float = 10.0,
-          max_msg_size: int = 4 * 1024 * 1024,
+          max_msg_size: int = 4 * 1024 * 1024, session_recheck_interval: float = 30.0,
       ) -> None:
           """``token_validator`` defaults to ``TokenValidator(allow_anonymous=False)``."""
 
       async def handle(self, request: web.Request) -> web.WebSocketResponse:
-          """aiohttp GET handler: run steps 1–3, then ``serve``; always closes the socket on exit."""
+          """aiohttp GET handler: run steps 1–3, then ``serve`` alongside the step-4 watcher; always cancels the
+          watcher and closes the socket on exit."""
 
       async def serve(self, ctx: VoiceWSContext) -> None:
           """Subclass hook: the message loop. ``ping`` → ``pong`` is handled by subclasses' loops."""
@@ -579,6 +589,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_voice_ws_subprotocol_echoes_jwt_only` | M3 | handshake protocol is `jwt`; the token is never echoed |
 | `test_voice_ws_first_message_auth_and_timeout` | M3 | `auth` frame works; no auth within timeout → 4401 |
 | `test_voice_ws_fail_closed` | M3 | invalid token / no session → 4401; PBAC deny → 4403; unknown agent → 4404; no bot_manager → 4503 |
+| `test_voice_ws_session_recheck_closes_on_logout` | M3 | storage `load_session` returns None (or raises) after connect → socket closed 4401 `session_expired`; a live session keeps it open; interval `0` never re-checks |
 | `test_transcribe_ws_roundtrip` | M4 | start_session → PCM → stop_recording → one `transcription` with utterance_id |
 | `test_transcribe_ws_guards` | M4 | < 500 ms ignored; over max → AUDIO_TOO_LONG; audio before start → SESSION_NOT_STARTED; bad option → BAD_REQUEST |
 | `test_transcribe_ws_order_and_no_transcript_logs` | M4 | two utterances answered in order; caplog holds no transcript text |
@@ -627,11 +638,11 @@ No real provider is called: `VoiceTranscriber`, `VoiceSynthesizer`, `TokenValida
 
 - [ ] **AC1** `POST /api/v1/agents/transcribe/{agent_id}` with `stt_backend=gemini` and no `stt_model` builds `VoiceTranscriberConfig(model="gemini-3.6-flash")`.
 - [ ] **AC2** `stt_model` from `GEMINI_STT_MODELS` is passed through; an unknown model → 400 `{"error", "field": "stt_model", "valid_models": [...]}`; `stt_model` with a non-gemini or absent backend → 400.
-- [ ] **AC3** Existing behaviour holds: no `stt_backend` → `faster_whisper`; unknown backend → 400 with `valid_backends`; `test_transcribe_stt.py` and `test_agent_voice.py` pass unchanged.
+- [ ] **AC3** Existing behaviour holds: no `stt_backend` → `faster_whisper` (transcriber config built with no kwargs); unknown backend → 400 with `valid_backends`; `test_agent_voice.py`, `test_agent_voice_integration.py` and `test_avatar_endpoint.py` pass unchanged. In `test_transcribe_stt.py` only what AC1 forces changes: the two Gemini config assertions (`test_gemini_backend_and_aliases`, `test_post_returns_the_transcript`) gain `"model": "gemini-3.6-flash"`, and the fake handler gains `_stt_model`.
 - [ ] **AC4** `POST /api/v1/agents/speak/{agent_id}` returns `SpeakResponse`; the segments' texts, in order, are the sentences of `split_speech_segments(text)`; each `audio_base64` decodes; status map 400/403/404/502/503 as in §3 M2.
 - [ ] **AC5** Voice defaults follow request > agent `speech_*` > `TTSConfig`; an agent with `speech_backend="gemini"` narrates with `google`.
 - [ ] **AC6** The shared synthesizer is used only when the request overrides nothing; otherwise an ephemeral synthesizer is created and closed.
-- [ ] **AC7** Both sockets: the handshake echoes only `jwt`; invalid token, missing session or auth timeout → close 4401; PBAC denial → 4403; unknown agent → 4404; missing `bot_manager` → 4503.
+- [ ] **AC7** Both sockets: the handshake echoes only `jwt`; invalid token, missing session or auth timeout → close 4401; PBAC denial → 4403; unknown agent → 4404; missing `bot_manager` → 4503; an open socket whose navigator session disappears (logout or expiry) is closed with 4401 (`session_expired`) within `session_recheck_interval` (default 30 s).
 - [ ] **AC8** `/ws/transcribe` follows the §2 protocol: one `transcription` per `stop_recording`, in order; < 500 ms → `recording_ignored`; over the max duration → `AUDIO_TOO_LONG`; invalid options → `BAD_REQUEST` with `field`/`valid`; transcripts never logged; temp WAVs always unlinked.
 - [ ] **AC9** `/ws/speak` streams `speech_segment` frames in order and ends with `speech_complete`; a new `speak` or a `cancel` ends the running narration with `speech_cancelled`.
 - [ ] **AC10** `BotManager` mounts the three routes under the import guard; a missing voice stack logs a warning and boot continues; `close_shared_synthesizers` runs on app cleanup.
@@ -651,6 +662,7 @@ from parrot.handlers.agent import AgentTalk                       # agent_voice.
 from navigator.views import BaseView                              # handlers/avatar_fullmode.py:44
 from navigator_auth.decorators import is_authenticated, user_session  # handlers/agent_voice.py:43
 from navigator_session import get_session                         # handlers/agent.py:24
+from navigator_session.conf import SESSION_STORAGE                # navigator_session/conf.py:25 (request key of the storage)
 from parrot.core.ws_auth import TokenValidator, AuthenticatedUser # core/ws_auth.py:30 (__all__)
 from parrot.auth.agent_guard import AgentAccessDenied             # auth/agent_guard.py:27
 from parrot.outputs.formats.text import markdown_to_plain         # outputs/formats/text.py:115
@@ -727,6 +739,11 @@ class TokenValidator:                                                    # line 
 # navigator_session/__init__.py (site-packages)
 async def get_session(request, userdata: dict = None, new: bool = False, ignore_cookie: bool = True) -> Optional[SessionData]   # line 55
 #   caches the session in request[SESSION_OBJECT]; raises RuntimeError without session storage
+#   returns the cached request[SESSION_OBJECT] when set → cannot be used to re-check a live socket
+# navigator_session/storages/redis.py (site-packages)
+async def load_session(self, request, userdata: dict = None, response=None, new: bool = False,
+                       ignore_cookie: bool = True, merge_userdata: bool = False) -> SessionData   # line 111
+#   reads session:{request[SESSION_ID]} from Redis on every call; None once logout deleted the key; never saves
 
 # packages/ai-parrot/src/parrot/auth/eval_context.py
 async def build_eval_context(request) -> object | None   # line 23 — reads request.session, else get_session(request)
@@ -761,6 +778,9 @@ self._register_voice_chat_routes(self.app)                  # line 2669 (setup c
 - ~~Server-side VAD for batch transcribers~~ — `VoiceTranscriber` has none (faster-whisper's internal `vad_filter` is backend-private).
 - ~~`TokenValidator` revocation check~~ — it only decodes the JWT; revocation is covered by requiring an existing navigator session.
 - ~~A `SPEECH_TO_TEXT_MODEL` setting in ai-parrot~~ — that env var belongs to the consumer's code.
+- ~~A navigator_session call that re-validates an already-loaded session~~ — `get_session` returns the cached
+  `request[SESSION_OBJECT]`; the M3 watcher calls `request[SESSION_STORAGE].load_session(...)` directly.
+- ~~`gemini-3.5-flash-lite` in `GEMINI_STT_MODELS`~~ — dropped by the owner (2026-12-02).
 
 ### Edit Sites (Blueprint Anchors)
 
@@ -810,7 +830,8 @@ Verified against: 956ad11a0b
 - **`TokenValidator` fallback.** Without navigator-auth and without a secret it accepts any token "for testing";
   the mandatory session load still closes such a socket (no session storage → 4401).
 - **Token revocation.** `TokenValidator` does not check revocation; requiring a live navigator session means a
-  logged-out user's token stops opening sockets. An open socket is not re-checked mid-connection.
+  logged-out user's token stops opening sockets, and the M3 watcher closes an already-open socket within
+  `session_recheck_interval` (one Redis GET per socket per interval).
 - **Host auth exclusions.** Without `/ws/transcribe/*` and `/ws/speak/*` in the host's exclude list
   (`auth.add_exclude_list`, or navigator-auth `ROUTES_EXCLUDED`) the handshake gets 401 from the middleware.
 - **Shared-synthesizer cache growth.** `get_shared_synthesizer` caches by config with no bound; per-request
@@ -997,8 +1018,8 @@ Coverage:
 - [x] Shape of the HTTP narration response? — *Resolved by Jesus Lara (2026-12-02)*: per-sentence segments `{index, text, audio_base64, audio_format, duration_ms}`, same model as the `/ws/speak` frames.
 - [x] Default Gemini STT model? — *Resolved by Jesus Lara (2026-12-02)*: `gemini-3.6-flash` (3.8 is ~2.5x slower to first token); model selectable per request.
 - [x] HTTP or WebSocket for the consumer? — *Resolved by Jesus Lara (2026-12-02)*: both are offered; the `ProgramAnalyst` consumer chooses per step.
-- [x] Should a mid-connection navigator logout close open voice sockets (periodic session re-check)? — *Owner: Jesus Lara*: Yes
-- [x] Is `gemini-3.5-flash-lite` worth keeping in `GEMINI_STT_MODELS` after a latency/quality check on Spanish questions? — *Owner: Jesus Lara*: no, gemini-3.6-flash
+- [x] Should a mid-connection navigator logout close open voice sockets (periodic session re-check)? — *Resolved by Jesus Lara (2026-12-02)*: yes — M3 step 4, `session_recheck_interval` (default 30 s), close 4401 `session_expired`.
+- [x] Is `gemini-3.5-flash-lite` worth keeping in `GEMINI_STT_MODELS` after a latency/quality check on Spanish questions? — *Resolved by Jesus Lara (2026-12-02)*: no — the allowlist is `gemini-3.6-flash` (default) and `gemini-3.8-flash`.
 
 ---
 
@@ -1049,3 +1070,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial draft |
+| 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Fold the resolved open questions: mid-connection session re-check (M3 step 4, AC7) and `gemini-3.5-flash-lite` dropped from the allowlist; AC3 corrected — the AC1 default model changes two Gemini config assertions in `test_transcribe_stt.py` |

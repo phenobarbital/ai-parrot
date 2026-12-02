@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-934 — Ledger Issue Group Visibility
 **Spec**: `sdd/specs/featgroup-ledger-issue.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5860
@@ -330,4 +330,21 @@ Run `python scripts/sdd/check_asset_sync.py --check` from the implementation wor
 
 ## Completion Note
 
-Pending. The task finalizer records completion evidence after implementation and validation.
+
+- Task: TASK-5863
+- Feature: featgroup-ledger-issue
+- Implementation SHA: 27d7c47a9c46699516ddff07c394995df183af70
+- Closed at (UTC): 2026-12-02T21:55:54+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| asset_sync_check | exit 0 |
+| implementation_commit | 27d7c47a9c |
+| merge_tier | green (execution 9b18ace8, outcome completed) |
+| related_fix | cc7758de82 TASK-5862 follow-up: op_ledger_list test needed a complete row (merge-tier red) |
+| seat_summary | Seat: host (Claude Opus 5.5, unsandboxed) · Backend: native · Model: claude-opus-5-5 · Attempts: 1 (after 2 empty sandboxed coder deliveries) · Duration: n/a · Tokens: n/a |
+| task_tests | test_fix_group_selection_docs.py 9 passed; twin/codex/asset-sync tests 60 passed |
+| unblocked_by | host session: .claude/ and .agents/ writable outside the worker sandbox |
