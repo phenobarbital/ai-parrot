@@ -140,6 +140,7 @@ A fix-group filter option on ledger list; normalized identical local/remote JSON
 1. Wire the shared formatter into the local text tail — because filtering, JSON and busy behavior already work and must stay intact.
 2. Populate OperationResult.text beside existing data — because remote CLI text consumes the operation's human channel.
 3. Exercise both transports over identical enriched rows and an isolated service — because a mocked CLI-only assertion would miss service or remote drift.
+4. Add the spec §4 required subprocess end-to-end test in the same test file — because only the installed entry point proves the actual command's stdout meets the copyable identifier contract.
 
 ### `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py` (MODIFY)
 
@@ -188,6 +189,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -240,6 +245,17 @@ async def test_operation_error() -> None:
     """Preserve is_error and exception text when the service fails."""
     # FILL IN: mocked failure through op_ledger_list; AC4.
     raise NotImplementedError
+
+
+def test_wikitoolkit_ledger_list_end_to_end(tmp_path: Path) -> None:
+    """Run the installed command and independently parse identifiers against seeded facts."""
+    # FILL IN: real temporary project/config/ledger/indexes; spec §4 E2E fixture.
+    # FILL IN: resolve wikitoolkit; subprocess.run with cwd/env, capture_output/text,
+    # timeout=60; absolute checkout PYTHONPATH; no service/renderer/CLI mocks.
+    # FILL IN: parse every stdout row independently; compare IDs/features to seeds
+    # and groups to real plan-fix --json; exercise filters/all statuses/JSON/empty.
+    # FILL IN: persist command/results and parser diagnostics in the task log dir.
+    raise NotImplementedError
 ```
 
 **Why**: The real-service tests consume TASK-5861's additive fields; fake transport tests prohibit local fallback and verify the existing remote envelope.
@@ -249,6 +265,7 @@ async def test_operation_error() -> None:
 - [ ] CLI callback documentation without changing its flags or error branches (AC1).
 - [ ] Operation docstrings and human/data consistency (AC2).
 - [ ] Local/remote and failure regression bodies (AC3–AC5).
+- [ ] Real-command subprocess fixture, independent stdout parser and evidence (AC6).
 
 ## Acceptance Criteria
 
@@ -257,6 +274,7 @@ async def test_operation_error() -> None:
 - [ ] AC3: Local JSON is {issues: [...]} while remote JSON retains its raw MCP envelope with structuredContent.issues.
 - [ ] AC4: Remote paths do not read local ledger/index storage; local busy output and operation is_error behavior are preserved.
 - [ ] AC5: New transport tests pass, with black/ruff clean on changed Python files.
+- [ ] AC6: `test_wikitoolkit_ledger_list_end_to_end` executes the real `wikitoolkit ledger list` command against a nonempty isolated ledger and satisfies every spec §4 Required CLI End-to-End Validation assertion. Missing executable, timeout, nonzero exit, malformed/incomplete rows or mismatched identifiers fail the test; no skipped fixture or mocked command qualifies. Capture command/output/parser evidence in the task log directory.
 
 ## Validation Commands
 
@@ -265,6 +283,23 @@ async def test_operation_error() -> None:
 ## Test Specification
 
 Seed connected open issues from different features plus claimed/closed rows and unknown provenance. Assert exact identifiers and optional hint across local text and op_ledger_list. Fake both call_remote_text and call_remote, preserve the raw structuredContent envelope and exact forwarded filters, and fail if local from_root runs. Assert empty list, WikiStoreBusy local message and operation exception handling; no real remote calls.
+
+Additionally implement the required real subprocess scenario from spec §4 in this
+same file. Use `save_project_config` for a local-only temporary project and
+`LedgerService.from_root(tmp_path)` for seeding its own ledger; create task/review
+ownership indexes below that temporary root. The CLI entry point is verified at
+`packages/ai-parrot/pyproject.toml:218` (`parrot.launcher:main_wikitoolkit`), whose
+loader is at `packages/ai-parrot/src/parrot/launcher.py:391`.
+`LedgerService.from_root` at `ledger/service.py:168` resolves CWD and the effective
+project configuration; the temporary config must resolve storage inside the
+fixture. Resolve the installed executable with `shutil.which`, use stdlib
+`subprocess.run` in this synchronous test with a 60-second timeout, and set
+absolute feature-checkout source paths in the child environment. Parse stdout
+independently with `re`/`json`, not `render_issue_listing` or an expected list
+obtained from the same rendering path. Compare the seeded issue/feature map and
+fresh unfiltered plan membership; assert default, filtered, all-status, JSON and
+empty-result behavior. The full-file Validation Command above collects this
+test, so passing in-process transport checks alone cannot complete this task.
 
 
 
