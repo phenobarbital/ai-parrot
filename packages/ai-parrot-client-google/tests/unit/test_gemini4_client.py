@@ -947,3 +947,20 @@ async def test_gemini_client_stream_managed_agent_interrupt_and_early_close() ->
     await asyncio.wait_for(managed_stream.aclose(), timeout=0.5)
     await asyncio.wait_for(closed.wait(), timeout=0.5)
     assert client._request_tools_contextvar().get() is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_managed_agent_tool_gating_and_background() -> None:
+    """Leave registered tools out when disabled and keep background requests SDK-valid."""
+    completed = SimpleNamespace(id="managed", status="completed", output_text="done", usage=SimpleNamespace())
+    create = AsyncMock(return_value=completed)
+    client = _client_with_interactions(create)
+    registered = SimpleNamespace(name="registered", description="Registered", input_schema={"type": "object"})
+    client.tool_manager.all_tools = lambda: [registered]
+    client.enable_tools = False
+    client.automatic_continuation = False
+
+    await client.run_managed_agent("Run", background=True)
+
+    assert "tools" not in create.await_args.kwargs
+    assert create.await_args.kwargs["automatic_continuation"] is True

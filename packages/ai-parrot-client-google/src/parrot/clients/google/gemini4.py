@@ -19,6 +19,7 @@ from .client import GoogleGenAIClient
 from .gemini4_io import EnvironmentConfig, ManagedAgentConfig, MediaInput
 from .models import Gemini4Model, ManagedAgent
 
+
 class GeminiClient(GoogleGenAIClient):
     """Gemini 4 native asynchronous Interactions client."""
 
@@ -1260,7 +1261,7 @@ class GeminiClient(GoogleGenAIClient):
             media=media,
         )
         active_tools = self._build_tools(
-            self._resolve_function_sources(tools),
+            self._resolve_function_sources(tools) if tools or self.enable_tools else (),
             google_search=False,
             code_execution=False,
             url_context=False,
@@ -1272,7 +1273,8 @@ class GeminiClient(GoogleGenAIClient):
             "agent_config": wire_config,
             "input": interaction_input,
             "store": True if background else self.store,
-            "automatic_continuation": self.automatic_continuation,
+            # The SDK rejects a disabled continuation on background requests.
+            "automatic_continuation": True if background else self.automatic_continuation,
             "background": background,
         }
         if wire_environment is not None:
