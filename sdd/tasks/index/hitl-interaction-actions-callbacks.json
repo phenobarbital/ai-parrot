@@ -231,7 +231,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -242,8 +242,9 @@
       "parallelism_notes": "Tests build policies with EscalationTier.interact/notify and EscalationPolicy.build from TASK-5921 (models.py); _requester_email calls resolve_session_email from TASK-5923 (auth/session_identity.py).",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5929-hitl-human-approval-tool.md"
+      "completed_at": "2026-12-02T23:31:24+00:00",
+      "file": "sdd/tasks/completed/TASK-5929-hitl-human-approval-tool.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5930",
