@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-941
 **Date**: 2026-12-02
 **Author**: Jesus Lara (with Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: TBD (next minor)
 
 ---
@@ -997,8 +997,8 @@ Coverage:
 - [x] Shape of the HTTP narration response? — *Resolved by Jesus Lara (2026-12-02)*: per-sentence segments `{index, text, audio_base64, audio_format, duration_ms}`, same model as the `/ws/speak` frames.
 - [x] Default Gemini STT model? — *Resolved by Jesus Lara (2026-12-02)*: `gemini-3.6-flash` (3.8 is ~2.5x slower to first token); model selectable per request.
 - [x] HTTP or WebSocket for the consumer? — *Resolved by Jesus Lara (2026-12-02)*: both are offered; the `ProgramAnalyst` consumer chooses per step.
-- [ ] Should a mid-connection navigator logout close open voice sockets (periodic session re-check)? — *Owner: Jesus Lara*
-- [ ] Is `gemini-3.5-flash-lite` worth keeping in `GEMINI_STT_MODELS` after a latency/quality check on Spanish questions? — *Owner: Jesus Lara*
+- [x] Should a mid-connection navigator logout close open voice sockets (periodic session re-check)? — *Owner: Jesus Lara*: Yes
+- [x] Is `gemini-3.5-flash-lite` worth keeping in `GEMINI_STT_MODELS` after a latency/quality check on Spanish questions? — *Owner: Jesus Lara*: no, gemini-3.6-flash
 
 ---
 
