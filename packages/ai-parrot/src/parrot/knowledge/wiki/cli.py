@@ -136,6 +136,7 @@ from parrot.knowledge.wiki.ledger.outbox import (
 from parrot.knowledge.wiki.ledger.integration import IntegrationError, LedgerIntegrator
 from parrot.knowledge.wiki.ledger.fix_planner import FixPlan, Lane, plan_fix_batch
 from parrot.knowledge.wiki.ledger.events import IssueKind, IssueSeverity, IssueStatus
+from parrot.knowledge.wiki.ledger.listing import render_issue_listing
 from parrot.knowledge.wiki.schema.models import SchemaSourceConfig
 
 _cli_logger = logging.getLogger("wikitoolkit.cli")
@@ -3452,7 +3453,7 @@ def ledger_ready(kind: str | None) -> None:
 def ledger_list(
     statuses: tuple[str, ...], kind: str | None, severity: str | None, about_prefix: str | None, as_json: bool
 ) -> None:
-    """List ledger issues by status, kind, severity or about prefix."""
+    """List ledger issues with full issue, group, and feature identifiers."""
     want_all = "all" in statuses
     explicit = [status for status in statuses if status != "all"]
     remote = click.get_current_context().obj.get("remote")
@@ -3486,13 +3487,7 @@ def ledger_list(
     if as_json:
         click.echo(json.dumps({"issues": issues}, indent=2, default=str))
         return
-    for issue in issues:
-        claimed = f" — claimed by {issue['claimed_by']}" if issue["status"] == "claimed" else ""
-        click.echo(
-            f"{issue['issue_id']} [{issue['severity']}] {issue['status']} {issue['title']} ({issue['kind']}){claimed}"
-        )
-    if not issues:
-        click.echo("No matching issues.")
+    click.echo(render_issue_listing(issues))
 
 
 @ledger.command("show")

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-934 — Ledger Issue Group Visibility
 **Spec**: `sdd/specs/featgroup-ledger-issue.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -242,4 +242,15 @@ Use a three-member transitive chain, a singleton and claimed/closed/superseded r
 
 ## Completion Note
 
-Pending. The task finalizer records completion evidence after implementation and validation.
+
+- Task: TASK-5860
+- Feature: featgroup-ledger-issue
+- Implementation SHA: ce662df4baf7cdcbd84d405b87c3e1f2918973ab
+- Closed at (UTC): 2026-12-02T13:56:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 324.7s · Tokens: n/a |
