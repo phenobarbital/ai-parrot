@@ -72,7 +72,7 @@ harmless scratch files only), at MODERATE and PERMISSIVE with `sandbox_dir=<tmp>
 MODERATE also allows `python3`, `pip`, `node`, `npm` and `git`, whose `PYTHONPATH`, `NODE_OPTIONS`,
 `GIT_CONFIG_*` and `XDG_CONFIG_HOME` hooks load code the same way.
 
-#### Rev 0.3 — glued paths, globs and redirections (`issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`)
+#### Rev 0.3 — glued paths, globs, redirections and bare symlinks (`issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`, `issue:303def078376`)
 
 The user folded these into FEAT-939 instead of a new feature: all three are gaps in
 `_check_path_sandbox` and PR #2230 was still open. Layer 5 only checked whole `shlex` tokens that
@@ -89,9 +89,18 @@ looked like paths, so the shell could reach paths it never saw:
    so `echo x >/abs`, `echo x>/abs`, `echo x >~/.profile` and `cat </abs` reached Layer 5 as one token
    resolved inside the sandbox. MODERATE allows output redirection, and the login shell sources
    `~/.profile`, so this plants code that runs on the next ShellTool call.
+4. **Bare-name symlinks** (`issue:303def078376`, folded in after the review of the first
+   implementation). A word without `/` that does not start with `.` or `~` was never resolved, so a
+   symlink in the working directory that leaves the sandbox (`cat link`, `cp -t linkdir x`,
+   `cd linkdir` at PERMISSIVE) was followed. `git clone`, `tar x` and `cp -r` import such links.
 
 Re-verified on `fb7ae348fe` (validation only, nothing executed). With `sandbox_dir`, every form above
 is ALLOWED at MODERATE and PERMISSIVE. The one exception is `$HOME`, which MODERATE holds for review.
+
+The review of the first rev 0.3 implementation (codex and a Claude subagent) also found that its glob
+expansion (`glob.iglob`) was unbounded: `*/` × 10 over three symlinks looping back into the sandbox
+took 1.5 s and grew exponentially, and `*/` × 1000 raised `RecursionError`. It also scanned a
+here-document body as arguments, so `cat <<'EOF'` with a literal `$HOME` in the body was denied.
 
 ### Goals
 
@@ -121,8 +130,8 @@ Rev 0.2 (`issue:3620bd888c1c`), all only when the policy sets `sandbox_dir`:
 - Without `sandbox_dir`, `work_dir` and `env` behave exactly as today.
 - Regression tests at MODERATE and PERMISSIVE.
 
-Rev 0.3 (`issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`), all only when the policy
-sets `sandbox_dir`:
+Rev 0.3 (`issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`, `issue:303def078376`),
+all only when the policy sets `sandbox_dir`:
 
 - Layer 5 reads the command with `/bin/sh` word rules (`_shell_words`). Quotes and escapes are
   removed, words split on unquoted `| & ; < > ( )`, and every redirection target is checked as a path.
@@ -134,6 +143,13 @@ sets `sandbox_dir`:
   expansion, an unquoted bracket glob, or a glob component that starts with `.`. Expand any other
   unquoted `*` / `?` glob under the base directory and check every match. Quoted patterns
   (`grep '.*err'`, `awk '{print $1}'`) are literal and stay allowed.
+- Globs expand one path component at a time, without recursion, under a budget of 10,000 directory
+  entries shared by every glob of one command. A command that needs more gets a reason and is not
+  allowed (NEEDS_REVIEW), so validation stays bounded.
+- A bare name (whole word, after a run of option letters, or after `=`) that is a symlink in the
+  working directory is resolved and checked. A bare name that does not exist is not a path.
+- A `<<` delimiter and its here-document body are stdin, not arguments. A quoted body is not checked;
+  an unquoted one is denied only when it runs a command substitution (`$(…)` or a backtick).
 - Relative candidates resolve against the rev 0.2 `base` (the command's working directory), while
   containment is still checked against the sandbox root.
 - Regression tests at MODERATE and PERMISSIVE.
@@ -150,8 +166,17 @@ sets `sandbox_dir`:
 - The same environment hijack written into the command string (`env PATH=... ls`, and a leading
   `HOME=. git status` at PERMISSIVE), which the sanitizer allows today — filed as
   `issue:cb66794dbfa5`. Rev 0.2 closes the ShellTool `env` argument only.
-- A bare-name argument that is an existing symlink out of the sandbox (`cat link`): the sanitizer
-  never resolves bare names — filed as `issue:303def078376`.
+- Rev 0.3: allowed launchers and interpreters that run code Layer 5 never sees (`env sh -c`,
+  `python3 -c`, `timeout sh -c`, the login shell's `~/.profile`) — `issue:d0afd898c480` — and the
+  same class in `sed`/`awk` program text (`sed 'e …'`, `sed 'w /abs'`, `awk '{print > "/abs"}'`) —
+  `issue:41eebc05bb80`. Both pre-date this feature; no word-level check can close them.
+- Rev 0.3: directory changes inside the command (`cd; cat .ssh/x` at PERMISSIVE, `cd sub && cat
+  link`, `env -C sub`, `git -C sub`), which make the shell or the program resolve relative words
+  somewhere other than the working directory Layer 5 checks against — `issue:289c322ea84c`. The
+  bare-name rule above covers symlinks in the command's own working directory only.
+- Rev 0.3 accepts these over-denials under a `sandbox_dir` (fail closed): any unquoted `$NAME`
+  (`echo $HOME`), bracket globs (`ls [a-z]*`) and brace expansion (`echo {a,b}`). Without a
+  `sandbox_dir` they are unchanged.
 - `env` and `work_dir` without a `sandbox_dir`: unchanged. Without a sandbox the policy does not
   confine file writes, so an env allowlist would break callers without closing anything.
 - Any change to RESTRICTIVE's allowlist, the dangerous-pattern table, or `SecurityPolicy`.
@@ -160,7 +185,7 @@ sets `sandbox_dir`:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:811fc823e98f7d5285cbf9e4d7ed909453939c8de837e98c38e4871dc6917f49 evaluation_digest=sha256:ccdfa13bd6f7be72d73e5ee5f53792af04238fa30139efb7aaf8fa366cc769a5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:68492ebc098e4c78e518c6ecaf74f976a4fc7dabf58c1a7f0c68528089efb247 evaluation_digest=sha256:50680ef0491169ba8ccb89d3bb21a843da75168239f9bbfa1c4ffa0b9bfc507b rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -329,8 +354,9 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 
 - **Path**: `packages/ai-parrot/src/parrot/security/command_sanitizer.py` (MODIFY),
   `packages/ai-parrot/tests/test_command_sanitizer_core.py` (MODIFY)
-- **Responsibility**: give Layer 5 every path the shell will open (redirection targets, glued values,
-  bare `..`, glob matches), and deny what it cannot predict.
+- **Responsibility**: give Layer 5 the paths the shell words name (redirection targets, glued values,
+  bare `..`, glob matches, bare-name symlinks in the working directory), deny what it cannot
+  predict, and keep validation bounded (no recursion, a directory-entry budget for globs).
 - **Depends on**: Module 2 (keeps its `cwd` / `base` parameter).
 - **Interface Skeleton**:
   ```python
@@ -340,6 +366,9 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
       def literal_path(cls, path: str) -> "_ShellWord": ...
   def _shell_words(command: str) -> List[_ShellWord]: ...
   def _sandbox_argument_words(command: str) -> List[_ShellWord]: ...  # all words but the command name
+  def _heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool, bool]]) -> Tuple[int, List[_ShellWord]]: ...
+  def _path_candidates(word: _ShellWord, base: Optional[Path] = None) -> List[int]: ...  # + bare symlinks in base
+  def _expand_glob(pattern: str, base: Path, budget: _ScanBudget) -> Optional[List[str]]: ...  # None = budget spent
   def _check_path_sandbox(self, words: List[_ShellWord], base: Optional[Path] = None) -> Tuple[List[str], float]: ...
   ```
 
@@ -396,6 +425,9 @@ contract), parametrized over MODERATE and PERMISSIVE with the sandbox at `<tmp h
 | `TestSandboxShellExpansion` | `$HOME/x`, `${HOME}/x`, `ls $HOME`, `"$HOME"` → DENIED; quoted or escaped `$` → ALLOWED |
 | `TestSandboxGlobs` | `./.[.]/x`, `.?/x`, `.*`, `~/work/.[.]/.bashrc`, `sub/.*/x`, a bracket glob, brace expansion, and `l*/secret.txt` through a symlink out → DENIED; globs inside and quoted patterns → ALLOWED |
 | `TestSandboxRedirections` | `>/abs`, `x>/abs`, `>~/.profile`, `>>../log`, `</abs`, `tee>/abs` after a pipe, a leading `>/abs` → DENIED; `>out.txt`, `2>/dev/null`, `2> /dev/null`, `2>&1` → ALLOWED |
+| `TestSandboxBareSymlinks` | `cat evil`, `cat -- evil`, `head -n1 evil`, `sort -oevil`, `cp x evil`, `cp -t evildir x`, `ls evildir`, `grep --file=evil`, `cd evildir` → DENIED; a link inside, `echo hello` → ALLOWED; the link is looked up in `cwd`, not the sandbox root |
+| `TestSandboxGlobBudget` | `*/` × 12 over three looping symlinks → not ALLOWED, within seconds, reason names the entry budget; `*/` × 1000 → returns a verdict |
+| `TestSandboxHereDocuments` | quoted, `<<"EOF"` and `<<-EOF` bodies naming `/opt/y` → ALLOWED; a quoted `$HOME` body (PERMISSIVE) → ALLOWED; unquoted `$(…)` / backtick bodies, with or without a command → DENIED; a redirect or a path outside the body → DENIED |
 | `TestNoSandboxUnchanged` | without `sandbox_dir` the same commands stay ALLOWED (PERMISSIVE) |
 
 ### Validation Contract
@@ -435,8 +467,10 @@ Rev 0.2:
 
 Rev 0.3:
 
-- [ ] Every repro of `issue:0cbd4c82688f`, `issue:5ecad43d6fe7` and `issue:7f05aaf6b531` is DENIED at
-      MODERATE and PERMISSIVE with `sandbox_dir`.
+- [ ] Every repro of `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and
+      `issue:303def078376` is DENIED at MODERATE and PERMISSIVE with `sandbox_dir`.
+- [ ] Glob validation is bounded (looping symlinks, `*/` × 1000) and never raises.
+- [ ] Here-document bodies are not checked as arguments, except an unquoted command substitution.
 - [ ] `2>/dev/null`, `2>&1`, quoted regex and awk patterns, `cut -d/` and globs that match only inside
       the sandbox stay ALLOWED. Without `sandbox_dir` nothing changes.
 - [ ] All seven files of the Validation Contract pass.
@@ -549,7 +583,8 @@ Does NOT exist yet: any `cwd` parameter on `CommandSanitizer.validate` or the mi
 ### Rev 0.3 contract
 
 Verified against `fb7ae348fe` (FEAT-939 branch tip after TASK-5879, 2026-12-02). The module already
-imports `os`, `re`, `shlex`, `dataclass`, `Path` and `List/Optional/Tuple`; rev 0.3 adds `import glob`.
+imports `os`, `re`, `shlex`, `dataclass`, `Path` and `List/Optional/Tuple`; rev 0.3 adds `import fnmatch`
+and `import glob`.
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -589,7 +624,7 @@ import, and any `/dev/null` exemption in the sandbox check.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:811fc823e98f7d5285cbf9e4d7ed909453939c8de837e98c38e4871dc6917f49 evaluation_digest=sha256:ccdfa13bd6f7be72d73e5ee5f53792af04238fa30139efb7aaf8fa366cc769a5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:68492ebc098e4c78e518c6ecaf74f976a4fc7dabf58c1a7f0c68528089efb247 evaluation_digest=sha256:50680ef0491169ba8ccb89d3bb21a843da75168239f9bbfa1c4ffa0b9bfc507b rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -629,10 +664,10 @@ Coverage:
       "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:ccdfa13bd6f7be72d73e5ee5f53792af04238fa30139efb7aaf8fa366cc769a5",
+  "evaluation_digest": "sha256:50680ef0491169ba8ccb89d3bb21a843da75168239f9bbfa1c4ffa0b9bfc507b",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:811fc823e98f7d5285cbf9e4d7ed909453939c8de837e98c38e4871dc6917f49",
+  "input_digest": "sha256:68492ebc098e4c78e518c6ecaf74f976a4fc7dabf58c1a7f0c68528089efb247",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -658,10 +693,12 @@ Coverage:
 ## 8. Open Questions
 
 None. Rev 0.3 folds in `issue:0cbd4c82688f` (flag-attached / `key=` paths, bare `..`, PERMISSIVE
-`$HOME`), `issue:5ecad43d6fe7` (globs that expand to `..`) and `issue:7f05aaf6b531` (redirection
-targets). Still filed, not folded in: `issue:cb66794dbfa5` (env assignments in the command string),
-`issue:303def078376` (bare-name symlinks out of the sandbox) and `issue:679a24dbdb4f` (a symlink
-created by an earlier step of a command list).
+`$HOME`), `issue:5ecad43d6fe7` (globs that expand to `..`), `issue:7f05aaf6b531` (redirection
+targets) and `issue:303def078376` (bare-name symlinks in the working directory). Still filed, not
+folded in: `issue:cb66794dbfa5` (env assignments in the command string), `issue:679a24dbdb4f` (a
+symlink created by an earlier step of a command list), `issue:d0afd898c480` (launchers and
+interpreters), `issue:41eebc05bb80` (`sed`/`awk` program text) and `issue:289c322ea84c` (directory
+changes inside the command). Each needs a policy decision rather than a word-level check.
 
 ---
 
@@ -684,4 +721,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial spec for FEAT-939 resolving `issue:6f200c0c9ee8` |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 2 (TASK-5879) resolving `issue:3620bd888c1c`: ShellTool `work_dir` / `env` confinement and `CommandSanitizer.validate(cwd=...)`; PR #2230 still open |
-| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7` and `issue:7f05aaf6b531`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets and glob matches, and denies expansions it cannot predict |
+| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips here-document bodies |

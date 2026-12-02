@@ -1,8 +1,8 @@
-# TASK-5880: Check glued paths, globs and redirection targets in the sandbox layer
+# TASK-5880: Check glued paths, globs, redirection targets and bare symlinks in the sandbox layer
 
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.3, Module 3)
-**Discovered-from**: `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`
+**Discovered-from**: `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`, `issue:303def078376`
 **Status**: pending
 **Priority**: critical
 **Estimated effort**: M (2-4h)
@@ -23,6 +23,13 @@ sandbox. All are ALLOWED at MODERATE and PERMISSIVE on `fb7ae348fe`:
   globs that match a symlink leaving the sandbox.
 - `issue:7f05aaf6b531`: redirection targets glued to the operator (`>/abs`, `x>/abs`,
   `>~/.profile`, `</abs`). `shlex` does not split on `<` / `>`.
+- `issue:303def078376` (folded in after the review): a bare name that is a symlink in the working
+  directory (`cat link`, `sort -olink x`, `cp -t linkdir x`, `cd linkdir`) is never resolved.
+
+The review of the first implementation (codex and a Claude subagent) also found that glob expansion
+was unbounded (`*/*/…` over looping symlinks took 1.5 s at 10 levels, growing exponentially, and a
+1,000-level pattern raised `RecursionError`), and that a here-document body was scanned as arguments
+(`cat <<'EOF'` with `$HOME` in the body was denied).
 
 ## Scope
 
@@ -35,13 +42,22 @@ sandbox. All are ALLOWED at MODERATE and PERMISSIVE on `fb7ae348fe`:
   root.
 - Deny `$`/backtick expansions, brace expansion, bracket globs and dot-leading glob components.
   Expand other globs and check each match. Allow `/dev/null`.
+- Expand globs one component at a time without recursion (`_expand_glob`), under a budget of
+  `_GLOB_SCAN_LIMIT` directory entries shared by all globs of one command; past it the command gets
+  a reason (risk 0.5, NEEDS_REVIEW).
+- A bare name at offset 0, after a run of option letters or after `=`, that is a symlink in `base`,
+  is a path candidate (`_is_link_name`).
+- A `<<` delimiter and its here-document body are not words. A quoted body is skipped; an unquoted
+  body yields an expanding word only when it holds `$(` or a backtick (`_heredoc_bodies`).
 - `validate()` passes `_sandbox_argument_words(raw)`; `validate_path()` passes
   `[_ShellWord.literal_path(path)]`.
 - Regression tests at MODERATE and PERMISSIVE in `test_command_sanitizer_core.py`.
 
-**NOT in scope**: ordering inside command lists (`issue:679a24dbdb4f`), bare-name symlinks
-(`issue:303def078376`), env assignments in the command string (`issue:cb66794dbfa5`), and any change
-to Layers 0-4 or 6, `SecurityPolicy`, or ShellTool.
+**NOT in scope**: ordering inside command lists (`issue:679a24dbdb4f`), env assignments in the
+command string (`issue:cb66794dbfa5`), launchers and interpreters (`issue:d0afd898c480`), paths in
+`sed`/`awk` program text (`issue:41eebc05bb80`), directory changes inside the command (`cd x && …`,
+`env -C`, `git -C`: `issue:289c322ea84c`), and any change to Layers 0-4 or 6, `SecurityPolicy`, or
+ShellTool.
 
 ## Files to Create / Modify
 
@@ -111,6 +127,11 @@ class CommandSanitizer:
 - Glued values are checked as written: the shell globs whole words only, and `~` after `=` is checked
   in both readings, as rev 0.1 does for whole words.
 - A value made only of `/` is a separator (`cut -d/`, `sort -t/`), not a path.
+- Over-denials accepted as fail-closed under a `sandbox_dir` (not with it unset): any unquoted
+  `$NAME` (`echo $HOME`), bracket globs (`ls [a-z]*`) and brace expansion (`echo {a,b}`). The
+  shell would rewrite each into words this layer cannot see.
+- A bare name that does not exist is not a path, so `echo hello` and `grep token x` are unaffected;
+  only a symlink can take a bare name under a directory inside the sandbox out of it.
 - Run pytest with `PYTHONPATH=<wt>/packages/ai-parrot/src:<wt>/packages/ai-parrot-tools/src`.
 - `black` line length 120 on `command_sanitizer.py` (black-clean before this task). The test file
   was not black-clean before; only the appended block is formatted.
@@ -130,6 +151,9 @@ class CommandSanitizer:
    `base = base or self._sandbox_resolved` and containment against `self._sandbox_resolved`.
 3. Call sites: Layer 5 in `validate()` and `validate_path()`.
 4. Tests: four classes (glued paths, expansions, globs, redirections) plus a no-sandbox control.
+5. Review follow-ups: `_ScanBudget` + `_expand_glob` replace `glob.iglob`; `_heredoc_bodies`;
+   `_is_link_name` in `_path_candidates(word, base)`; three more test classes (bare symlinks, glob
+   budget, here-documents).
 
 ```python
 # validate(), Layer 5
@@ -149,7 +173,10 @@ sandbox_reasons, sandbox_risk = self._check_path_sandbox([_ShellWord.literal_pat
 
 ## Acceptance Criteria
 
-- [ ] Every repro of the three issues is DENIED at MODERATE and PERMISSIVE with `sandbox_dir`.
+- [ ] Every repro of the four issues is DENIED at MODERATE and PERMISSIVE with `sandbox_dir`.
+- [ ] `*/` × 12 over three looping symlinks returns within seconds with a not-allowed verdict;
+  `*/` × 1000 returns a verdict (no `RecursionError`).
+- [ ] A quoted here-document body is not checked; an unquoted one that runs `$(…)` is DENIED.
 - [ ] `2>/dev/null`, `2>&1`, quoted patterns, `cut -d/` and in-sandbox globs stay ALLOWED.
 - [ ] `ls ..` from a `cwd` one level inside the sandbox stays ALLOWED (rev 0.2 `base`).
 - [ ] Without `sandbox_dir` nothing changes.
@@ -170,7 +197,10 @@ sandbox_reasons, sandbox_risk = self._check_path_sandbox([_ShellWord.literal_pat
 
 See spec §4, rev 0.3 table. Each deny case must fail on `fb7ae348fe` (checked: 66 of the new
 cases fail there). The 2 allowed cases that also fail there are `ls x 2> /dev/null` at both levels,
-which the old check denied.
+which the old check denied. The review classes (`TestSandboxBareSymlinks`, `TestSandboxGlobBudget`,
+`TestSandboxHereDocuments`) were also run against the pre-review sanitizer: 30+ of their cases
+fail there, among them every bare-symlink deny case at both levels, both glob-budget cases and every
+here-document body case.
 
 ---
 
