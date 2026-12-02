@@ -539,8 +539,9 @@ class ToolManager(MCPToolManagerMixin):
     def _prepare_request_tool(self, tool: Any) -> None:
         """Apply registration-time policy to a request-only tool without registering it.
 
-        ``enable_redaction`` and ``_tool_output_pipeline`` are not stamped here: :meth:`_execute_tool_impl` stamps
-        both onto every ``AbstractTool`` it dispatches, request-only or persistent, right before the grant guard.
+        ``enable_redaction`` and ``_tool_output_pipeline`` are not stamped here, nor anywhere at dispatch: for every
+        ``AbstractTool`` it dispatches, request-only or persistent, :meth:`_execute_tool_impl` binds this manager's
+        guards to that one call (:meth:`_output_guards_for`, FEAT-932).
         """
         if isinstance(tool, ToolDefinition):
             self._warn_if_inert_grant(tool)
