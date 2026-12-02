@@ -852,3 +852,84 @@ class TestSandboxInterpreters:
 
     def test_program_without_sandbox_unchanged(self):
         assert _policy("permissive").validate("./x.py").verdict is CommandVerdict.ALLOWED
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.5 (TASK-5900): directory changes inside a sandboxed command line
+# ---------------------------------------------------------------------------
+
+
+def _chdir_refused(result: ValidationResult) -> bool:
+    return any("working directory" in r or "changes the directory" in r for r in result.reasons)
+
+
+class TestSandboxDirectoryChanges:
+    """Under a sandbox_dir, a command line cannot move its own directory (issue:289c322ea84c)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd; cat .ssh/id_rsa",
+            "cd && cat .ssh/id_rsa",
+            "cd sub && cat evil",
+            "(cd sub; cat evil)",
+            "pushd sub; cat evil",
+            "ls\ncd sub",
+            "builtin cd sub; cat evil",
+            "make -C sub",
+            "make -sC sub",
+            "make --directory=sub",
+            "make --dir sub",  # getopt takes the abbreviation
+            "make all -C sub",  # make permutes its arguments
+        ],
+    )
+    def test_permissive_only_denied(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _chdir_refused(result), result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "env -C sub cat evil",
+            "env --chdir=sub cat evil",
+            "env -iC sub cat evil",
+            "git -C sub show HEAD:evil",
+            "git -c a=b -C sub status",
+            "git --git-dir=.git -C sub status",
+            "tar -C sub -xf a.tar",
+            "tar -Csub -xf a.tar",
+            "tar -xC sub -f a.tar",
+            "tar --directory=sub -xf a.tar",
+            "tar xCf sub a.tar",  # old-style first argument
+            "tar xf a.tar -C sub",
+        ],
+    )
+    def test_denied(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _chdir_refused(result), result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd sub",
+            "git log -C",
+            "git -c a=b log -C",
+            "git status",
+            "tar xf a.tar",
+            "tar -xf a.tar",
+            "make",
+            "make -- -C",
+        ],
+    )
+    def test_allowed_controls(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command", ["cd sub && cat evil", "env -C sub cat evil", "git -C sub status", "tar -C sub -xf a.tar"]
+    )
+    def test_no_sandbox_unchanged(self, command):
+        assert _policy("permissive").validate(command).verdict is CommandVerdict.ALLOWED

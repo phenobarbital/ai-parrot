@@ -726,6 +726,13 @@ _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _NAME_PATTERN_CHARS = frozenset("*?[{")
 # Builtins whose NAME=value arguments set (and may export) shell variables.
 _DECLARATION_COMMANDS = frozenset({"export", "readonly", "declare", "typeset", "local"})
+# Builtins that move the shell, so the later commands of the line resolve
+# relative paths in another directory.
+_DIRECTORY_CHANGERS = frozenset({"cd", "pushd", "popd"})
+# git global options whose value is the next word (the subcommand comes after).
+_GIT_VALUE_OPTIONS = frozenset(
+    {"-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--list-cmds", "--attr-source"}
+)
 # Interpreters run code the argument checks never see. Under a sandbox_dir,
 # SecurityPolicy.moderate() leaves them out unless the caller lists them.
 _SANDBOX_INTERPRETERS: FrozenSet[str] = frozenset({"python", "python3", "pip", "node", "npm"})
@@ -912,6 +919,53 @@ def _launched_command(name: str, launcher: _Launcher, args: List["_ShellWord"]) 
             index += 1
     found.words = list(args[index:])
     return found
+
+
+def _chdir_option_problem(name: str, args: List[str]) -> Optional[str]:
+    """Tell whether ``git``, ``make`` or ``tar`` is told to change its working directory.
+
+    A program that changes directory resolves the relative words the sandbox
+    check resolved against the command's working directory somewhere else.
+
+    - ``git``: a ``-C`` global option, before the subcommand (``git log -C``
+      detects copies and stays allowed).
+    - ``make``, ``tar``: ``-C``, ``-C<dir>``, a short-option cluster holding
+      ``C``, ``--directory`` (or an abbreviation of it, with or without
+      ``=``), anywhere before ``--`` since both programs permute their
+      arguments; for ``tar`` also an old-style first argument holding ``C``.
+
+    Args:
+        name: The program's name.
+        args: Its arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    if name == "git":
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            if arg == "--" or not arg.startswith("-"):
+                return None  # the subcommand
+            if arg.startswith("-C"):
+                return f"'git {arg}' changes the working directory"
+            index += 2 if arg in _GIT_VALUE_OPTIONS else 1
+        return None
+    if name not in ("make", "tar"):
+        return None
+    for position, arg in enumerate(args):
+        if arg == "--":
+            return None
+        if arg.startswith("--"):
+            option = arg.partition("=")[0]
+            if len(option) > 2 and "--directory".startswith(option):
+                return f"'{name} {option}' changes the working directory"
+        elif arg.startswith("-"):
+            if "C" in arg[1:]:
+                return f"'{name} {arg}' changes the working directory"
+        elif name == "tar" and position == 0 and "C" in arg:
+            return f"'tar {arg}' changes the working directory"
+    return None
 
 
 class _UnclearCommandLine(ValueError):
@@ -1850,14 +1904,14 @@ class CommandSanitizer:
         reasons: List[str] = []
         max_risk = 0.0
         for words in simple_commands:
-            cmd_reasons, cmd_risk = self._check_simple_command(words, base=base)
+            cmd_reasons, cmd_risk = self._check_simple_command(words, base=base, total=len(simple_commands))
             if cmd_reasons:
                 reasons.extend(reason for reason in cmd_reasons if reason not in reasons)
                 max_risk = max(max_risk, cmd_risk)
         return reasons, max_risk
 
     def _check_simple_command(
-        self, words: List[_ShellWord], depth: int = 0, base: Optional[Path] = None
+        self, words: List[_ShellWord], depth: int = 0, base: Optional[Path] = None, total: int = 1
     ) -> Tuple[List[str], float]:
         """Check one simple command against the command access list and its rule.
 
@@ -1873,6 +1927,10 @@ class CommandSanitizer:
                 launcher executes, so its first word is the program.
             depth: How many launchers run this command.
             base: The command's working directory under a ``sandbox_dir``.
+            total: How many simple commands the line holds. Under a
+                ``sandbox_dir`` a ``cd``/``pushd``/``popd`` is refused when
+                another command follows or precedes it; alone it changes nothing
+                that outlives the shell.
 
         Returns:
             Tuple of (reason strings, risk score).
@@ -1928,9 +1986,17 @@ class CommandSanitizer:
                     if problem:
                         reasons.append(problem)
                         risk = max(risk, 0.8)
+        if sandboxed:
+            if name in _DIRECTORY_CHANGERS and total > 1:
+                reasons.append(f"'{name}' changes the directory the other commands of the line resolve paths in")
+                risk = max(risk, 0.8)
+            problem = _chdir_option_problem(name, [word.text for word in command_words[1:]])
+            if problem:
+                reasons.append(problem)
+                risk = max(risk, 0.8)
         launcher = _LAUNCHERS.get(name)
         if launcher is not None:
-            launch_reasons, launch_risk = self._check_launched(name, launcher, command_words[1:], depth, base)
+            launch_reasons, launch_risk = self._check_launched(name, launcher, command_words[1:], depth, base, total)
             if launch_reasons:
                 reasons.extend(reason for reason in launch_reasons if reason not in reasons)
                 risk = max(risk, launch_risk)
@@ -1943,6 +2009,7 @@ class CommandSanitizer:
         args: List[_ShellWord],
         depth: int,
         base: Optional[Path],
+        total: int = 1,
     ) -> Tuple[List[str], float]:
         """Check what a launcher runs: its options, its ``env`` assignments, its command.
 
@@ -1952,6 +2019,7 @@ class CommandSanitizer:
             args: The words after the launcher's name.
             depth: How many launchers run the launcher itself.
             base: The command's working directory under a ``sandbox_dir``.
+            total: How many simple commands the line holds.
 
         Returns:
             Tuple of (reason strings, risk score).
@@ -1962,13 +2030,16 @@ class CommandSanitizer:
         reasons = list(launched.problems)
         risk = 0.8 if reasons else 0.0
         if self._sandbox_resolved is not None:
+            if launched.chdir:
+                reasons.append(f"launcher '{name}' changes the working directory (-C/--chdir)")
+                risk = max(risk, 0.8)
             for word in launched.assignments:
                 problem = self._assignment_problem(word.text, word.expands)
                 if problem:
                     reasons.append(problem)
                     risk = max(risk, 0.8)
         if launched.words:
-            sub_reasons, sub_risk = self._check_simple_command(launched.words, depth + 1, base)
+            sub_reasons, sub_risk = self._check_simple_command(launched.words, depth + 1, base, total)
             if sub_reasons:
                 reasons.extend(sub_reasons)
                 risk = max(risk, sub_risk)
@@ -2078,9 +2149,11 @@ class CommandSanitizer:
 
         This is a check of the words the shell passes, not a containment
         boundary. It does not see paths inside program text (``sed``/``awk``
-        scripts, ``-c`` strings), paths a program takes from its environment, or
-        a directory change inside the command (``cd x && …``, ``env -C x``) that
-        moves where relative words resolve.
+        scripts, ``-c`` strings) or paths a program takes from its environment.
+        A directory change inside the command would move where relative words
+        resolve: Layer 4b refuses ``cd``/``pushd``/``popd`` next to another
+        command, ``env -C`` and ``git``/``make``/``tar`` ``-C`` under a
+        ``sandbox_dir``; other programs' directory options are not seen.
 
         Args:
             words: The words to check (``_sandbox_argument_words``, or one
