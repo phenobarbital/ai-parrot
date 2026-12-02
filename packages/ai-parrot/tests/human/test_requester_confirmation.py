@@ -110,7 +110,7 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
             assert emissions == []
 
         timeout_race = _interaction()
-        timeout_race.timeout = 0
+        timeout_race.timeout = 0.01
         isolated_redis.track(timeout_race.interaction_id)
         await first._persist_interaction(timeout_race)
         first._trigger_rehydration.reset_mock()
