@@ -1,4 +1,5 @@
 """FEAT-940 Module 4: NotifyConfig env defaults and NotifyAction acceptance."""
+
 from __future__ import annotations
 
 import pytest
@@ -42,7 +43,5 @@ def test_notify_action_accepts_config_and_dict() -> None:
         provider_options={"hostname": "h", "port": 25},
     )
 
-    assert NotifyAction(notify_cfg=cfg)._notify_cfg == NotifyAction(
-        notify_cfg=cfg.backend_kwargs()
-    )._notify_cfg
+    assert NotifyAction(notify_cfg=cfg)._notify_cfg == NotifyAction(notify_cfg=cfg.backend_kwargs())._notify_cfg
     assert NotifyAction()._notify_cfg == {}
