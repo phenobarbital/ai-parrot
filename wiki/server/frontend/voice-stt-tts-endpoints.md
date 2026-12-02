@@ -30,7 +30,7 @@ Both **HTTP** and **WebSocket** transports are available for each operation. The
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `stt_backend` | string | Backend: `gemini` (alias `google`), `moonshine`, `faster_whisper`, `openai_whisper` (alias `openai`). Default: `faster_whisper` if not specified. |
-| `stt_model` | string | **Gemini only**. Values: `gemini-3.6-flash` (default, ~2.5x faster), `gemini-3.8-flash`. Ignored for other backends. |
+| `stt_model` | string | **Gemini only**. Values: `gemini-3.6-flash` (default, ~2.5x faster), `gemini-3.8-flash`. Rejected (HTTP `400` / WS `BAD_REQUEST`) with any other or no backend. |
 | `language` | string | BCP-47 language tag (e.g., `es`, `en-US`). Recommended for better accuracy and latency. |
 
 **Backend notes:**
@@ -69,11 +69,11 @@ The server validates the JWT, loads the **navigator session** from the token pay
 
 | Code | Meaning | Client action |
 |------|---------|---------------|
-| `4400` | Malformed handshake | Fix client bug |
+| `4400` | Reserved for a malformed handshake; not emitted today (a malformed first frame closes with `4401`) | Fix client bug |
 | `4401` | Invalid token, no session, auth timeout, or session ended (`session_expired`) | Re-authenticate / re-login |
 | `4403` | PBAC denied (user cannot access this agent) | Hide voice feature |
 | `4404` | Agent not found | Check `{agent_id}` |
-| `4503` | Voice stack or bot manager unavailable | Degrade to text |
+| `4503` | Bot manager unavailable (a missing voice backend is an `error` frame: `STT_UNAVAILABLE` / `TTS_UNAVAILABLE`) | Degrade to text |
 
 ### Host Auth-Middleware Exclusions
 
