@@ -227,7 +227,7 @@
       "feature_id": "FEAT-937",
       "feature": "gemini4-carbon-compat",
       "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -237,8 +237,9 @@
       "parallelism_notes": "TASK-5873 modifies gemini4.py and test_gemini4_client.py; serialize the final client-method additions after managed agents.",
       "assigned_to": null,
       "started_at": "2026-12-02T16:31:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5874-gemini4-environment-helpers.md"
+      "completed_at": "2026-12-02T18:29:01+00:00",
+      "file": "sdd/tasks/completed/TASK-5874-gemini4-environment-helpers.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5875",
