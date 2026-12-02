@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-941 — Voice Speak & Transcribe Endpoints (HTTP + WebSocket)
 **Spec**: `sdd/specs/voice-speak-transcribe-endpoints.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5913, TASK-5914, TASK-5915, TASK-5916, TASK-5917, TASK-5918
@@ -190,9 +190,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-**Deviations from spec**: none | describe if any
+- Task: TASK-5919
+- Feature: voice-speak-transcribe-endpoints
+- Implementation SHA: 714d91c3a3cc246effd8c25e9b7889c24b2918a4
+- Closed at (UTC): 2026-12-02T23:49:55+00:00
+- Fix commits: 714d91c3a3cc246effd8c25e9b7889c24b2918a4
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| notes | Wiki page delivered; review fix 714d91c3a3 corrected stt_model, 4400 and 4503 claims. techwiki check ok. Feedback id: coder-feedback:45f0bbd0285812ea5159d30f. |
+| seat_summary | Seat: glm5 · Backend: nova · Model: zai.glm-5 · Attempts: 1 · Duration: 164.3s · Tokens: 447k in / 4.3k out |
