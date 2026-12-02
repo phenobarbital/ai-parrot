@@ -750,7 +750,7 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
 - **Tee-file readability** *(resolved in rev 0.3, §8)*: under a
   `sandbox_dir` policy the absolute tee path is denied, and the `~/…`
   pointer rtk prints by default only passed because of a sanitizer hole
-  (`issue:cb0be93c74eb`) — hence the forced `RTK_TEE_DIR` inside the
+  (`issue:6f200c0c9ee8`) — hence the forced `RTK_TEE_DIR` inside the
   sandbox. RESTRICTIVE has no `cat` at all: the pointer stays visible but
   unreadable to the agent — documented, not worked around.
 - **rtk drops usage errors** *(rev 0.3)*: `rtk pytest` / `rtk ruff` 0.48.0
@@ -854,7 +854,7 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
       MODERATE + `sandbox_dir` denies `cat <absolute tee path>`; the
       `~/.local/share/rtk/tee/…` pointer rtk prints by default passed only
       through a sanitizer hole (unexpanded `~`, filed as
-      `issue:cb0be93c74eb`); RESTRICTIVE has no `cat`. `RTK_TEE_DIR` moves
+      `issue:6f200c0c9ee8`); RESTRICTIVE has no `cat`. `RTK_TEE_DIR` moves
       the tee file and makes the pointer absolute. **Decision: under a
       `sandbox_dir` policy `ShellTool` forces
       `RTK_TEE_DIR=<sandbox_dir>/.rtk/tee` on wrapped commands, overriding
@@ -906,7 +906,7 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
   `packages/ai-parrot/src/parrot/security/command_sanitizer.py` for
   concurrent in-flight edits (core, shared since FEAT-252), and
   `scripts/install/` + `parrot/self_/` for installer work (rev 0.2), and
-  the fix for `issue:cb0be93c74eb` (same file, `_check_path_sandbox`) —
+  the fix for `issue:6f200c0c9ee8` (same file, `_check_path_sandbox`) —
   land it before Module 1 or coordinate (rev 0.3). Fully
   independent of the REPL sandbox worker and the frozen ToolResult
   compression pipeline.
@@ -919,4 +919,4 @@ uv_in_range() / find_system_uv() / record_uv_path() # :288 / :292 / :313
 |---|---|---|---|
 | 0.1 | 2026-07-27 | Jesus Lara (with Claude) | Initial draft from shelltool-hardening brainstorm (Option B) + spec-session resolutions (tee behavior, version pin policy, command map, v1 scope) |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | rtk provisioning moved into the parrot environment (owner decision): `--global` bootstrap with the uv policy + `parrot self add rtk` + doctor check, shared `resolve_rtk()`; prefix uses the resolved absolute path; `scripts/install-rtk.sh` dropped; migration doc moved to `wiki/migration/`; Codebase Contract re-verified; SDD-consumer wiring left as a non-blocking open question |
-| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | §8 closed against rtk 0.48.0: forced `RTK_TEE_DIR` under `sandbox_dir`; rtk spawn failure → 127 + `rtk_error`; lost-output notice + `rtk_output_lost` + pin gate (escalate if no release passes); SDD consumers keep the rtk on PATH (owner); 0.48.0 command surface folded into the map; sanitizer `~` bypass filed as `issue:cb0be93c74eb` |
+| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | §8 closed against rtk 0.48.0: forced `RTK_TEE_DIR` under `sandbox_dir`; rtk spawn failure → 127 + `rtk_error`; lost-output notice + `rtk_output_lost` + pin gate (escalate if no release passes); SDD consumers keep the rtk on PATH (owner); 0.48.0 command surface folded into the map; sanitizer `~` bypass filed as `issue:cb0be93c74eb` (re-filed as critical `issue:6f200c0c9ee8`) |
