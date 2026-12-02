@@ -267,7 +267,9 @@ def test_extract_interaction_outputs_and_usage() -> None:
     assert usage.extra_usage["provider_counter"] == 9
 
     fallback = SimpleNamespace(output_text="Fallback text", output_image={"uri": "https://example.test/image.png"})
-    fallback_text, fallback_reasoning, fallback_calls, fallback_media, fallback_usage = extract_interaction_outputs(fallback)
+    fallback_text, fallback_reasoning, fallback_calls, fallback_media, fallback_usage = extract_interaction_outputs(
+        fallback
+    )
     assert fallback_text == "Fallback text"
     assert fallback_reasoning is None
     assert fallback_calls == []
@@ -278,10 +280,14 @@ def test_extract_interaction_outputs_and_usage() -> None:
 def test_parse_sse_event_continuation_vs_terminal() -> None:
     """Normalize all v3.6.1 event names and distinguish continuation from terminal completion."""
     created = parse_sse_event(
-        SimpleNamespace(event_type="interaction.created", id="event-1", interaction=SimpleNamespace(id="int-1", status="pending"))
+        SimpleNamespace(
+            event_type="interaction.created", id="event-1", interaction=SimpleNamespace(id="int-1", status="pending")
+        )
     )
     status_update = parse_sse_event(
-        SimpleNamespace(event_type="interaction.status_update", interaction=SimpleNamespace(id="int-1", status="running"))
+        SimpleNamespace(
+            event_type="interaction.status_update", interaction=SimpleNamespace(id="int-1", status="running")
+        )
     )
     continuation = parse_sse_event(
         SimpleNamespace(
@@ -306,9 +312,7 @@ def test_parse_sse_event_continuation_vs_terminal() -> None:
         )
     )
     step_stop = parse_sse_event(SimpleNamespace(event_type="step.stop", step=SimpleNamespace(type="model_output")))
-    error = parse_sse_event(
-        SimpleNamespace(event_type="error", error=SimpleNamespace(message="provider failed"))
-    )
+    error = parse_sse_event(SimpleNamespace(event_type="error", error=SimpleNamespace(message="provider failed")))
 
     assert created.event_id == "event-1"
     assert created.interaction_id == "int-1"

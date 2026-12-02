@@ -419,7 +419,9 @@ def extract_interaction_usage(usage_obj: Any, *, total_time: Optional[float] = N
     """Map ``interactions.Usage`` to ``CompletionUsage`` including cache and thought tokens."""
     raw_usage = _as_dict(usage_obj)
     prompt_tokens = _count(usage_obj, "input_tokens", "total_input_tokens", "prompt_tokens", "prompt_token_count")
-    completion_tokens = _count(usage_obj, "output_tokens", "total_output_tokens", "completion_tokens", "output_token_count")
+    completion_tokens = _count(
+        usage_obj, "output_tokens", "total_output_tokens", "completion_tokens", "output_token_count"
+    )
     cache_read_tokens = _count(
         usage_obj,
         "cache_read_tokens",
@@ -549,8 +551,7 @@ def parse_sse_event(event: Any) -> ParsedSSEEvent:
         thought_delta=thought_delta,
         function_calls=function_calls,
         usage=extract_interaction_usage(usage_obj) if usage_obj is not None else None,
-        is_terminal=event_type == "error" or (
-            event_type == "interaction.completed" and status in _TERMINAL_INTERACTION_STATUSES
-        ),
+        is_terminal=event_type == "error"
+        or (event_type == "interaction.completed" and status in _TERMINAL_INTERACTION_STATUSES),
         error_message=error_message,
     )
