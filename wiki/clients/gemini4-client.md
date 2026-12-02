@@ -1,0 +1,247 @@
+---
+title: Gemini 4 native client
+summary: Async Gemini 4 Interactions, continuation, managed agents and remote environments.
+---
+
+# Gemini 4 native client
+
+## Purpose
+
+`GeminiClient` is the native asynchronous client for the Gemini 4 Interactions API. Use it for active Gemini 4
+models, typed multimodal inputs, native structured output and function-tool rounds, long-running background
+interactions, and Google-managed agents with remote sandbox environments.
+
+Use `GoogleGenAIClient` for its established Gemini 2.5/3.x, Imagen, Veo, and legacy Google API behavior. The two
+clients are intentionally separate: `GeminiClient` accepts only the active Gemini 4 model identifiers and is not a
+migration layer for the legacy client.
+
+## Public API
+
+- [GeminiClient](ref:parrot.clients.google.gemini4.GeminiClient) — asynchronous Gemini 4 Interactions client.
+- [Gemini4Model](ref:parrot.clients.google.models.Gemini4Model) — active Gemini 4 model catalogue.
+- [ManagedAgent](ref:parrot.clients.google.models.ManagedAgent) — Google-hosted agent selectors.
+- [MediaInput](ref:parrot.clients.google.gemini4_io.MediaInput) — typed local or URI-based multimodal input.
+- [EnvironmentConfig](ref:parrot.clients.google.gemini4_io.EnvironmentConfig) — remote sandbox configuration.
+- [EnvironmentSource](ref:parrot.clients.google.gemini4_io.EnvironmentSource) — inline sandbox source file.
+- [ManagedAgentConfig](ref:parrot.clients.google.gemini4_io.ManagedAgentConfig) — managed-agent configuration.
+- [InteractionHandle](ref:parrot.clients.google.gemini4_io.InteractionHandle) — background interaction snapshot.
+
+## Configuration & Parameters
+
+The default model is `gemini-4-neon`. `gemini-4-hydrogen` is the lightweight and fallback model; select
+`gemini-4-carbon` explicitly for deep reasoning and long decodes. `GeminiClient` accepts only these three model
+identifiers. `gemini-4-argon` and all legacy Gemini identifiers raise `ValueError` before an SDK request.
+
+| Model | Allowed `thinking_level` values |
+| --- | --- |
+| `gemini-4-neon` | `low`, `medium`, `high`, `xhigh` |
+| `gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` |
+| `gemini-4-carbon` | `low`, `medium`, `high` |
+
+`minimal` is unsupported. The client never sends legacy `thinking_budget` or `temperature`. `automatic_continuation`
+defaults to `True`; `store` defaults to `True`; and `enable_redaction` is opt-in. When redaction is enabled,
+`ask_stream()` releases only complete lines so its scrubber can inspect a full line.
+
+Pass `api_key=` directly, or configure `GOOGLE_API_KEY` for the inherited Google client. The factory discovers the
+`gemini` key from installed `ai-parrot-client-google` distribution metadata. After changing an editable checkout's
+entry points, its operator must reinstall that distribution before `LLMFactory.create("gemini:...")` can discover it.
+
+## Usage Examples
+
+### Construct a client
+
+```python
+import asyncio
+
+from parrot.clients.factory import LLMFactory
+from parrot.clients.google import Gemini4Model
+
+
+async def main() -> None:
+    client = LLMFactory.create(
+        "gemini:gemini-4-carbon",
+        model_args={"thinking_level": "high"},
+    )
+    answer = await client.ask("Summarize the design in two sentences.")
+    print(answer.response)
+
+
+asyncio.run(main())
+```
+
+### Send media, execute a function tool, and request structured output
+
+```python
+import asyncio
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from parrot.clients.google import GeminiClient, Gemini4Model, MediaInput
+from parrot.tools.decorators import tool
+
+
+class InvoiceSummary(BaseModel):
+    total: float
+    currency: str
+
+
+@tool
+async def lookup_exchange_rate(currency: str) -> str:
+    """Return the current exchange-rate reference for a currency code."""
+    return f"Reference rate for {currency} is available from the accounting service."
+
+
+async def main() -> None:
+    client = GeminiClient(model=Gemini4Model.GEMINI_4_CARBON)
+    message = await client.ask(
+        "Read this invoice and return its total in the source currency.",
+        media=[MediaInput(path=Path("invoice.pdf"), resolution="high")],
+        tools=[lookup_exchange_rate],
+        structured_output=InvoiceSummary,
+    )
+    summary: InvoiceSummary = message.structured_output
+    print(summary.model_dump())
+
+
+asyncio.run(main())
+```
+
+`MediaInput` accepts exactly one of a local `path`, in-memory `data`, or `uri`, plus an optional MIME type and
+resolution. Local document support includes PDF, CSV, Microsoft Office, and OpenDocument files. Regular `ask()` and
+`ask_stream()` execute declared function tools; structured output and function tools can be used in one request.
+
+### Preserve continuation recovery data and resume a human-tool interruption
+
+```python
+import asyncio
+
+from google.genai import errors as genai_errors
+
+from parrot.clients.google import GeminiClient
+from parrot.core.exceptions import HumanInteractionInterrupt
+
+
+async def run() -> dict[str, object]:
+    client = GeminiClient(model="gemini-4-carbon")
+    try:
+        message = await client.ask("Produce a detailed migration plan.")
+        return {"response": message.response, "usage": message.usage.model_dump()}
+    except genai_errors.ContinuationInterruptedError as error:
+        # Persist this JSON-safe state with the job; it has the interaction id,
+        # continuation token, continuation ids, partial text, and usage.
+        return {"status": "interrupted", "recovery": error.state}
+    except HumanInteractionInterrupt as error:
+        # A tool requested a human answer. The client populated error.state.
+        resumed = await client.resume("customer-42", "Approve the plan", error.state)
+        return {"response": resumed.response, "usage": resumed.usage.model_dump()}
+
+
+print(asyncio.run(run()))
+```
+
+For deliberate provider-side continuation control, pass `automatic_continuation=False`. A
+`requires_continuation` result then carries `interaction_id` and `continuation_token` in `message.metadata`; retain
+them as a recovery checkpoint. Do not implement an unbounded manual retry loop or invent a continuation request that
+omits the provider token. With the default enabled, the SDK bridges continuation hops itself.
+
+### Submit and manage a background interaction
+
+```python
+import asyncio
+
+from parrot.clients.google import GeminiClient
+
+
+async def main() -> None:
+    client = GeminiClient(model="gemini-4-carbon")
+    submitted = await client.ask("Analyze every document in this project.", background=True)
+    interaction_id = submitted.metadata["interaction_id"]
+
+    try:
+        final = await client.wait_for_interaction(interaction_id, poll_interval=2.0, timeout=900.0)
+        print(final.response)
+    except TimeoutError:
+        handle = await client.cancel_interaction(interaction_id)
+        print(f"Cancelled {handle.id}: {handle.status}")
+    finally:
+        await client.delete_interaction(interaction_id)
+
+
+asyncio.run(main())
+```
+
+`background=True` forces stored interactions and returns metadata containing the interaction id and status. Use
+`get_interaction()` when a status snapshot is sufficient, or `wait_for_interaction()` for bounded polling.
+
+### Create a remote sandbox and invoke a managed agent
+
+```python
+import asyncio
+
+from parrot.clients.google import (
+    EnvironmentConfig,
+    EnvironmentSource,
+    GeminiClient,
+    Gemini4Model,
+    ManagedAgentConfig,
+)
+
+
+async def main() -> None:
+    client = GeminiClient(model=Gemini4Model.GEMINI_4_CARBON)
+    environment = await client.create_environment(
+        EnvironmentConfig(
+            sources=[EnvironmentSource(target="/workspace/brief.txt", content="Use primary sources.")],
+            system_instruction="Keep generated files in /workspace.",
+        )
+    )
+    environment_id = environment["id"]
+    await client.upload_environment_file(environment_id, "workspace/data.csv", b"region,value\nES,1\n")
+
+    message = await client.run_managed_agent(
+        "Analyze /workspace/data.csv and write a report.",
+        agent_config=ManagedAgentConfig(
+            model=Gemini4Model.GEMINI_4_CARBON,
+            max_total_tokens=4096,
+        ),
+        environment_id=environment_id,
+        background=True,
+    )
+    finished = await client.wait_for_interaction(message.metadata["interaction_id"])
+    report = await client.download_environment_file(environment_id, "workspace/report.md")
+    print(finished.response, report.decode("utf-8"))
+    await client.delete_environment(environment_id)
+
+
+asyncio.run(main())
+```
+
+`run_managed_agent()` and `stream_managed_agent()` pass function-tool declarations through to the provider but do not
+run a function-tool execution loop. Do not rely on them to execute local tools. Background managed runs always enable
+automatic continuation. To fork a persistent environment, pass `EnvironmentConfig(environment_id="...")` to
+`create_environment()`; it cannot also contain `sources`. `create_environment()` rejects `config.env`; remote file
+paths also reject parent-directory traversal.
+
+## Gotchas
+
+- Each foreground continuation hop re-prefills and bills the conversation prefix. Prefer `background=True` for very
+  long Carbon work where the server should manage the interaction lifecycle.
+- Streaming `interaction.completed` events with `status="requires_continuation"` are nonterminal. `ask_stream()`
+  continues through them, sums per-hop usage, and emits a terminal `AIMessage` only after a final status. A stream
+  ending without a final status raises `InvokeError`.
+- Interrupted requests retain partial output and continuation metadata only when requested with
+  `return_partial_on_interrupt=True`; otherwise `ContinuationInterruptedError` is re-raised with recovery state.
+  Treat this as partial work, not a successful completion.
+- `get_interaction()` is a snapshot. `wait_for_interaction()` raises for `failed` or `cancelled` states and on its
+  timeout; non-success terminal states such as `requires_action`, `incomplete`, and `budget_exceeded` are returned
+  with their status.
+- Environments are experimental SDK surfaces and are resolved lazily by the environment helpers. No environment API
+  is touched during construction or a normal `ask()` call.
+- This client excludes Argon and all legacy models. Continue using `GoogleGenAIClient` when those models or legacy
+  Google endpoints are required.
+
+## Related
+
+- [Abstract client](abstract-client.md) — common client contracts and provider registration context.
+- [Per-loop client cache](per-loop-cache.md) — loop-local SDK lifecycle behavior inherited by this client.
