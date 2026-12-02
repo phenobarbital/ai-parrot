@@ -148,8 +148,11 @@ all only when the policy sets `sandbox_dir`:
   allowed (NEEDS_REVIEW), so validation stays bounded.
 - A bare name (whole word, after a run of option letters, or after `=`) that is a symlink in the
   working directory is resolved and checked. A bare name that does not exist is not a path.
-- A `<<` delimiter and its here-document body are stdin, not arguments. A quoted body is not checked;
-  an unquoted one is denied only when it runs a command substitution (`$(…)` or a backtick).
+- A here-document body is stdin, not arguments, but it is skipped only when every shell ends it at the
+  same line and keeps it literal: a quoted, plain delimiter (`<<'EOF'`, `<<-"END"`), no `((` in the
+  command and no comment on the `<<` line. Any other body (unquoted, `$'…'` or CRLF delimiters, a
+  `<<` in a comment or in bash arithmetic) is checked like ordinary words, which fails closed. `$[`
+  (bash arithmetic) counts as an expansion. A NUL byte is refused, never raised.
 - Relative candidates resolve against the rev 0.2 `base` (the command's working directory), while
   containment is still checked against the sandbox root.
 - Regression tests at MODERATE and PERMISSIVE.
@@ -185,7 +188,7 @@ all only when the policy sets `sandbox_dir`:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:68492ebc098e4c78e518c6ecaf74f976a4fc7dabf58c1a7f0c68528089efb247 evaluation_digest=sha256:50680ef0491169ba8ccb89d3bb21a843da75168239f9bbfa1c4ffa0b9bfc507b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:06dab1d9c62175c54dd257ce3095763399c25b29ffabb9cc5da2908ce27df853 evaluation_digest=sha256:2be0abb04d24af9d132669619b77d105d2311f692f1b6959f9656913397f4217 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -427,7 +430,8 @@ contract), parametrized over MODERATE and PERMISSIVE with the sandbox at `<tmp h
 | `TestSandboxRedirections` | `>/abs`, `x>/abs`, `>~/.profile`, `>>../log`, `</abs`, `tee>/abs` after a pipe, a leading `>/abs` → DENIED; `>out.txt`, `2>/dev/null`, `2> /dev/null`, `2>&1` → ALLOWED |
 | `TestSandboxBareSymlinks` | `cat evil`, `cat -- evil`, `head -n1 evil`, `sort -oevil`, `cp x evil`, `cp -t evildir x`, `ls evildir`, `grep --file=evil`, `cd evildir` → DENIED; a link inside, `echo hello` → ALLOWED; the link is looked up in `cwd`, not the sandbox root |
 | `TestSandboxGlobBudget` | `*/` × 12 over three looping symlinks → not ALLOWED, within seconds, reason names the entry budget; `*/` × 1000 → returns a verdict |
-| `TestSandboxHereDocuments` | quoted, `<<"EOF"` and `<<-EOF` bodies naming `/opt/y` → ALLOWED; a quoted `$HOME` body (PERMISSIVE) → ALLOWED; unquoted `$(…)` / backtick bodies, with or without a command → DENIED; a redirect or a path outside the body → DENIED |
+| `TestSandboxHereDocuments` | `<<'EOF'`, `<<"EOF"` and `<<-\END` bodies naming `/opt/y` → ALLOWED; a quoted `$HOME` body (PERMISSIVE) → ALLOWED; unquoted `$(…)` / backtick bodies, with or without a command → DENIED; a redirect or a path outside the body → DENIED; at PERMISSIVE an unquoted body, a `<<` in a comment or in `(( ))`, a CRLF or `$'…'` delimiter and a backslash-joined terminator all leave the following `cat /opt/y` checked → DENIED; `$[1<<2]` → DENIED |
+| `TestSandboxGlobBudget::test_nul_byte_denied_without_raising` | `cat ~a\x00b/x`, `cat ~root\x00/x`, `ls a\x00b/*` → not ALLOWED, no exception (`issue:9a24af5f15a8`) |
 | `TestNoSandboxUnchanged` | without `sandbox_dir` the same commands stay ALLOWED (PERMISSIVE) |
 
 ### Validation Contract
@@ -470,7 +474,7 @@ Rev 0.3:
 - [ ] Every repro of `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and
       `issue:303def078376` is DENIED at MODERATE and PERMISSIVE with `sandbox_dir`.
 - [ ] Glob validation is bounded (looping symlinks, `*/` × 1000) and never raises.
-- [ ] Here-document bodies are not checked as arguments, except an unquoted command substitution.
+- [ ] Only a quoted, plain here-document body is skipped; every ambiguous body is checked.
 - [ ] `2>/dev/null`, `2>&1`, quoted regex and awk patterns, `cut -d/` and globs that match only inside
       the sandbox stay ALLOWED. Without `sandbox_dir` nothing changes.
 - [ ] All seven files of the Validation Contract pass.
@@ -624,7 +628,7 @@ import, and any `/dev/null` exemption in the sandbox check.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:68492ebc098e4c78e518c6ecaf74f976a4fc7dabf58c1a7f0c68528089efb247 evaluation_digest=sha256:50680ef0491169ba8ccb89d3bb21a843da75168239f9bbfa1c4ffa0b9bfc507b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:06dab1d9c62175c54dd257ce3095763399c25b29ffabb9cc5da2908ce27df853 evaluation_digest=sha256:2be0abb04d24af9d132669619b77d105d2311f692f1b6959f9656913397f4217 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -664,10 +668,10 @@ Coverage:
       "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:50680ef0491169ba8ccb89d3bb21a843da75168239f9bbfa1c4ffa0b9bfc507b",
+  "evaluation_digest": "sha256:2be0abb04d24af9d132669619b77d105d2311f692f1b6959f9656913397f4217",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:68492ebc098e4c78e518c6ecaf74f976a4fc7dabf58c1a7f0c68528089efb247",
+  "input_digest": "sha256:06dab1d9c62175c54dd257ce3095763399c25b29ffabb9cc5da2908ce27df853",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -721,4 +725,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial spec for FEAT-939 resolving `issue:6f200c0c9ee8` |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 2 (TASK-5879) resolving `issue:3620bd888c1c`: ShellTool `work_dir` / `env` confinement and `CommandSanitizer.validate(cwd=...)`; PR #2230 still open |
-| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips here-document bodies |
+| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips only unambiguous (quoted, plain) here-document bodies; also `issue:9a24af5f15a8` (NUL bytes) |

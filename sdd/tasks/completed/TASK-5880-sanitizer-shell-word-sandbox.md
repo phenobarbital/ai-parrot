@@ -254,3 +254,14 @@ report was spot-checked by running `validate()` before any finding was adopted.
 **Not done here**: `issue:cb66794dbfa5` (env assignments in the command string; seen during review as
 `HOME=/etc cat x` allowed at PERMISSIVE) stays open and unclaimed, as do `issue:679a24dbdb4f` and
 `issue:d0afd898c480`.
+
+**Follow-up after close** (commit `3910aae906`, same session): checking the here-document skip in
+`8e02e417db` against how `/bin/sh` and bash read the same text found lines the shell runs but Layer 5
+skipped (verified with `validate()`, all ALLOWED at PERMISSIVE on `8e02e417db`): a `<<` inside a
+comment, a `<<` in bash `(( ))` arithmetic, a CRLF delimiter line, a bash `$'…'` delimiter, and a
+backslash-joined terminator in an unquoted body. Fixed fail-closed: a body is skipped only for a
+quoted, plain delimiter with no `((` in the command and no comment on the `<<` line; every other body
+is checked like ordinary words; `$[` counts as an expansion; `\r` is not a blank. Also
+`issue:9a24af5f15a8` (claimed by this session, reported again by host session `ai-parrot-98`): a NUL
+byte in a `~user` word is refused instead of raising `ValueError`. 14 more test cases (12 fail on
+`8e02e417db`); core file 193 passed, feature contract 486 passed, wider set 678 passed.
