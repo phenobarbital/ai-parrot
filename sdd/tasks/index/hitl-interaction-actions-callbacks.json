@@ -126,7 +126,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -138,8 +138,9 @@
       "parallelism_notes": "Imports HitlTierEvent from TASK-5920 (events.py), EscalationTier/EscalationPolicy.on_event from TASK-5921 (models.py) and NotifyConfig from TASK-5922 (actions/notify.py); modifies test_tier_callbacks.py created by TASK-5920. Exclusive: adds shared fixtures to tests/human/conftest.py, loaded by every tests/human test module.",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5924-hitl-manager-callback-registry.md"
+      "completed_at": "2026-12-02T23:03:45+00:00",
+      "file": "sdd/tasks/completed/TASK-5924-hitl-manager-callback-registry.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5925",
