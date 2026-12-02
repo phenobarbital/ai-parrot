@@ -376,9 +376,11 @@ the denylist alike. Reading or writing a **file** the words do not name is refus
    `sort --compress-program`. `_DEFAULT_DENIED_COMMANDS` gains the builtins and launchers that run a
    string or a command the sanitizer does not read (`trap`, `alias`, `watch`, `script`, `taskset`,
    `chrt`, `prlimit`, …). Under a `sandbox_dir`: a word that resolves into a `.git` directory, `git
-   --git-dir`, bare or separate repositories (`--bare`, `--mirror`, `--separate-git-dir`), and the
-   variable setters `read`, `mapfile`/`readarray`, `getopts` and `printf -v` in a line with another
-   command are refused.
+   --git-dir`, a global `--bare`, bare or separate repositories (`--bare`, `--mirror`,
+   `--separate-git-dir`), a working directory inside a sandbox `.git`, and the variable setters
+   `read`, `mapfile`/`readarray`, `getopts`, `printf -v`, `let`, `for` and `select` in a line with
+   another command are refused. The same settings passed as environment variables without a
+   `sandbox_dir` (`env GIT_PAGER=x git log`) are `issue:855b5230e161`.
 
 ### Integration Points
 
