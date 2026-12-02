@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-934
 **Date**: 2026-12-02
 **Author**: Jesus Lara (drafted with Codex)
-**Status**: draft
+**Status**: approved
 **Target version**: next release of ai-parrot
 
 ---
