@@ -4,6 +4,7 @@ Covers rule-matching precedence, spec-level executor caching, the
 "explicit executor wins" contract, ToolManager integration, and
 lifecycle (close) behaviour.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -187,9 +188,7 @@ async def test_tool_manager_applies_policy_at_registration(monkeypatch):
     monkeypatch.setitem(EXECUTOR_REGISTRY, "closable", _CLOSABLE_PATH)
     from parrot.tools.manager import ToolManager
 
-    tm = ToolManager(
-        execution_policy={"rules": {"echo_tool": {"name": "closable"}}}
-    )
+    tm = ToolManager(execution_policy={"rules": {"echo_tool": {"name": "closable"}}})
     tool = EchoTool()
     tm.register_tool(tool)
     assert tool.executor is None  # FEAT-933: registration never sets the public attribute
@@ -223,9 +222,7 @@ def test_tool_manager_applies_policy_to_toolkits(monkeypatch):
     monkeypatch.setitem(EXECUTOR_REGISTRY, "closable", _CLOSABLE_PATH)
     from parrot.tools.manager import ToolManager
 
-    tm = ToolManager(
-        execution_policy={"rules": {"GreetingToolkit": {"name": "closable"}}}
-    )
+    tm = ToolManager(execution_policy={"rules": {"GreetingToolkit": {"name": "closable"}}})
     registered = tm.register_toolkit(GreetingToolkit())
     assert registered
     executors = {id(t._policy_route.executor) for t in registered}

@@ -50,6 +50,7 @@ a rule never moves a sandboxed tool in-process. Nothing is written to the
 tool's public ``executor`` / ``remote_timeout_seconds`` /
 ``webhook_callback_url`` attributes (FEAT-933).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -123,10 +124,7 @@ class ExecutorSpec(BaseModel):
     @model_validator(mode="after")
     def _require_target(self) -> "ExecutorSpec":
         if self.instance is None and not self.name:
-            raise ValueError(
-                "ExecutorSpec needs either a registry 'name' or a live "
-                "'instance'."
-            )
+            raise ValueError("ExecutorSpec needs either a registry 'name' or a live 'instance'.")
         return self
 
 
@@ -145,14 +143,9 @@ def build_executor(spec: "ExecutorSpec | str") -> AbstractToolExecutor:
     try:
         import_path = EXECUTOR_REGISTRY[spec.name]
     except KeyError:
-        raise KeyError(
-            f"Unknown executor name {spec.name!r}. Known executors: "
-            f"{sorted(EXECUTOR_REGISTRY)}"
-        ) from None
+        raise KeyError(f"Unknown executor name {spec.name!r}. Known executors: {sorted(EXECUTOR_REGISTRY)}") from None
     if not import_path:
-        raise NotImplementedError(
-            f"Executor {spec.name!r} is reserved but not implemented yet."
-        )
+        raise NotImplementedError(f"Executor {spec.name!r} is reserved but not implemented yet.")
     module_path, class_name = import_path.split(":", 1)
     module = importlib.import_module(module_path)
     executor_cls = getattr(module, class_name)
@@ -172,9 +165,7 @@ class ExecutionPolicy(BaseModel):
 
     rules: Dict[str, ExecutorSpec] = Field(default_factory=dict)
 
-    _instances: Dict[str, AbstractToolExecutor] = PrivateAttr(
-        default_factory=dict
-    )
+    _instances: Dict[str, AbstractToolExecutor] = PrivateAttr(default_factory=dict)
 
     # -- matching ------------------------------------------------------
 
@@ -182,9 +173,7 @@ class ExecutionPolicy(BaseModel):
     def _toolkit_keys(tool: Any) -> List[str]:
         """Names under which the tool's parent toolkit can be addressed."""
         bound_method = getattr(tool, "bound_method", None)
-        toolkit = (
-            getattr(bound_method, "__self__", None) if bound_method else None
-        )
+        toolkit = getattr(bound_method, "__self__", None) if bound_method else None
         if toolkit is None:
             return []
         keys = [toolkit.__class__.__name__]

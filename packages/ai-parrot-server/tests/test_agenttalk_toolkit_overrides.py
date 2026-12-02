@@ -144,9 +144,7 @@ async def test_secret_refs_do_not_rebind_the_tooling_ref(agent, talk, monkeypatc
         user_id="7", agent_id="a1", slug="kit", params={}, secret_refs={"prefix": "vault-name"}
     )
     monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: _service([override]))
-    monkeypatch.setattr(
-        agent_module, "retrieve_vault_credential", AsyncMock(return_value={"prefix": "secret"})
-    )
+    monkeypatch.setattr(agent_module, "retrieve_vault_credential", AsyncMock(return_value={"prefix": "secret"}))
     session = _Session()
 
     tool_manager = await talk._apply_user_toolkit_overrides(agent, session, None)
