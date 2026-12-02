@@ -86,7 +86,13 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
         assert response_result.status == InteractionStatus.COMPLETED
         assert response_result.consolidated_value in {True, False}
         assert first._trigger_rehydration.await_count + second._trigger_rehydration.await_count == 1
-        assert emissions == []
+        assert len(emissions) == 1
+        event_name, event = emissions[0]
+        assert event_name == "hitl.tier.decided"
+        assert event.kind == ("approved" if response_result.consolidated_value else "rejected")
+        assert event.respondent in {"first", "second"}
+        assert event.value is response_result.consolidated_value
+        emissions.clear()
 
         cancel_race = _interaction()
         isolated_redis.track(cancel_race.interaction_id)
@@ -114,7 +120,8 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
             assert [name for name, _ in emissions] == ["hitl.interaction.cancelled"]
         else:
             assert cancellation_won is False
-            assert emissions == []
+            assert [name for name, _ in emissions] == ["hitl.tier.decided"]
+        emissions.clear()
 
         timeout_race = _interaction()
         timeout_race.timeout = 0.01
