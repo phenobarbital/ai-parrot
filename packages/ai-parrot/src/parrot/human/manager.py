@@ -102,9 +102,7 @@ class HumanInteractionManager:
     # Public registration API
     # ------------------------------------------------------------------
 
-    def register_policy(
-        self, policy: EscalationPolicy, *, notify: Optional[NotifyConfig] = None
-    ) -> None:
+    def register_policy(self, policy: EscalationPolicy, *, notify: Optional[NotifyConfig] = None) -> None:
         """Register a policy and its runtime-only callbacks and notify action.
 
         Re-registering a policy replaces its existing tier callbacks, policy
@@ -134,8 +132,7 @@ class HumanInteractionManager:
                 pass
             else:
                 self.logger.warning(
-                    "Policy %s has callbacks but uses a UUID policy_id; callbacks "
-                    "are local to each worker.",
+                    "Policy %s has callbacks but uses a UUID policy_id; callbacks " "are local to each worker.",
                     policy_id,
                 )
 
@@ -165,30 +162,22 @@ class HumanInteractionManager:
             try:
                 await self._on_event(event_name, payload)
             except Exception:
-                self.logger.exception(
-                    "HITL event subscriber raised for event %r", event_name
-                )
+                self.logger.exception("HITL event subscriber raised for event %r", event_name)
         if interaction is None:
             return
         try:
             event = self._to_tier_event(event_name, payload, interaction)
             callback = (
-                self._resolve_tier_callback(interaction.policy_id, event.tier_level)
-                if event is not None
-                else None
+                self._resolve_tier_callback(interaction.policy_id, event.tier_level) if event is not None else None
             )
             if callback is not None:
                 task = asyncio.create_task(self._run_tier_callback(callback, event))
                 self._callback_tasks.add(task)
                 task.add_done_callback(self._callback_tasks.discard)
         except Exception:
-            self.logger.exception(
-                "HITL tier callback dispatch failed for event %r", event_name
-            )
+            self.logger.exception("HITL tier callback dispatch failed for event %r", event_name)
 
-    def _resolve_tier_callback(
-        self, policy_id: Optional[str], level: int
-    ) -> Optional[TierCallback]:
+    def _resolve_tier_callback(self, policy_id: Optional[str], level: int) -> Optional[TierCallback]:
         """Return the tier callback, policy fallback, or ``None``."""
         if not policy_id:
             return None
@@ -254,9 +243,7 @@ class HumanInteractionManager:
             return None
         return next((tier.name for tier in policy.tiers if tier.level == level), None)
 
-    async def _run_tier_callback(
-        self, callback: TierCallback, event: HitlTierEvent
-    ) -> None:
+    async def _run_tier_callback(self, callback: TierCallback, event: HitlTierEvent) -> None:
         """Run a callback without allowing its exceptions to escape."""
         try:
             await callback(event)
@@ -1246,10 +1233,7 @@ class HumanInteractionManager:
 
         if next_tier.action_type in self._actions:
             action = self._actions[next_tier.action_type]
-            if (
-                next_tier.action_type == EscalationActionType.NOTIFY
-                and interaction.policy_id in self._policy_actions
-            ):
+            if next_tier.action_type == EscalationActionType.NOTIFY and interaction.policy_id in self._policy_actions:
                 action = self._policy_actions[interaction.policy_id]
             try:
                 action_metadata = await action.execute(interaction, next_tier)

@@ -158,9 +158,7 @@ async def test_callback_fires_entered_on_start(hitl_manager, tier_events) -> Non
     hitl_manager.register_policy(policy)
     interaction = _interaction(policy, level=0)
 
-    await hitl_manager.request_human_input_async(
-        interaction, channel="fake", schedule_timeout=False
-    )
+    await hitl_manager.request_human_input_async(interaction, channel="fake", schedule_timeout=False)
     await _drain()
 
     assert len(tier_events.events) == 1
@@ -173,9 +171,7 @@ async def test_callback_fires_entered_on_start(hitl_manager, tier_events) -> Non
     [
         (
             "hitl.tier.entered",
-            lambda: HitlTierEnteredEvent(
-                interaction_id="i", policy_id="mapping", tier_level=1, cause="start"
-            ),
+            lambda: HitlTierEnteredEvent(interaction_id="i", policy_id="mapping", tier_level=1, cause="start"),
             ("entered", 1, "start", {}),
         ),
         (
@@ -254,6 +250,7 @@ def test_to_tier_event_mapping(event_name, payload, expected) -> None:
 @pytest.mark.asyncio
 async def test_callback_exception_is_swallowed(hitl_manager, caplog) -> None:
     """A failing callback logs its context but does not stop result resolution."""
+
     async def failing_callback(event: HitlTierEvent) -> None:
         raise RuntimeError("callback failure")
 
@@ -287,16 +284,12 @@ async def test_slow_callback_does_not_block_result(hitl_manager) -> None:
         callback_started.set()
         await callback_release.wait()
 
-    policy = _policy(
-        "slow", callback=slow_callback, action_type=EscalationActionType.NOTIFY
-    )
+    policy = _policy("slow", callback=slow_callback, action_type=EscalationActionType.NOTIFY)
     hitl_manager.register_policy(policy)
     interaction = _interaction(policy)
     future = asyncio.get_running_loop().create_future()
     hitl_manager._pending_futures[interaction.interaction_id] = future
-    hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(
-        return_value={"kind": "notify"}
-    )
+    hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(return_value={"kind": "notify"})
 
     await hitl_manager._escalate_to_next_tier(interaction, "fake")
     await callback_started.wait()
@@ -333,9 +326,7 @@ async def test_on_event_still_receives_legacy_events() -> None:
 @pytest.mark.asyncio
 async def test_callback_fires_action_and_exhausted(hitl_manager, tier_events) -> None:
     """Callbacks receive executed, failed, and exhausted lifecycle events."""
-    policy = _policy(
-        "actions", tier_callback=tier_events, action_type=EscalationActionType.NOTIFY
-    )
+    policy = _policy("actions", tier_callback=tier_events, action_type=EscalationActionType.NOTIFY)
     hitl_manager.register_policy(policy)
     hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(
         return_value={"kind": "notify", "message_id": "ok"}
@@ -390,6 +381,7 @@ async def test_per_policy_notify_action(hitl_manager) -> None:
 
 def test_uuid_policy_id_with_callback_warns(hitl_manager, caplog) -> None:
     """Random policy identifiers warn when callbacks are registered."""
+
     async def callback(event: HitlTierEvent) -> None:
         return None
 
