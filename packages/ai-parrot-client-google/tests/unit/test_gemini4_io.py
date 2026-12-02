@@ -1,6 +1,7 @@
 """FEAT-937 native Gemini 4 regression tests."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,9 @@ from parrot.clients.google.gemini4_io import (
     build_generation_config,
     build_interaction_input,
     build_interaction_tools,
+    extract_interaction_outputs,
+    interaction_to_handle,
+    parse_sse_event,
     validate_gemini4_model,
 )
 from parrot.clients.google.models import Gemini4Model, ManagedAgent
@@ -215,3 +219,151 @@ def test_build_interaction_tools_and_builtins() -> None:
         "mcp_server",
     ]
     assert tools[-2]["file_search_store_names"] == ["stores/one"]
+
+
+def test_extract_interaction_outputs_and_usage() -> None:
+    """Extract supported output steps, fallbacks, and usage counters without double counting."""
+    interaction = SimpleNamespace(
+        steps=[
+            SimpleNamespace(
+                type="model_output",
+                content=[
+                    SimpleNamespace(type="text", text="The answer."),
+                    SimpleNamespace(type="image", mime_type="image/png", data="encoded-image"),
+                ],
+            ),
+            SimpleNamespace(type="thought", summary=[SimpleNamespace(type="text", text="Reviewed the evidence.")]),
+            SimpleNamespace(
+                type="function_call",
+                id="call-1",
+                name="weather",
+                arguments={"city": "Madrid"},
+            ),
+            SimpleNamespace(type="unrecognized_step", payload="ignored"),
+        ],
+        output_audio={"mime_type": "audio/wav", "data": "encoded-audio"},
+        output_video={"mime_type": "video/mp4", "uri": "https://example.test/result.mp4"},
+        usage=SimpleNamespace(
+            total_input_tokens=11,
+            total_output_tokens=7,
+            total_cached_tokens=3,
+            total_thought_tokens=2,
+            total_tokens=18,
+            provider_counter=9,
+        ),
+    )
+
+    text, reasoning, function_calls, media_outputs, usage = extract_interaction_outputs(interaction)
+
+    assert text == "The answer."
+    assert reasoning == "Reviewed the evidence."
+    assert function_calls == [{"call_id": "call-1", "name": "weather", "arguments": {"city": "Madrid"}}]
+    assert [output["type"] for output in media_outputs] == ["image", "audio", "video"]
+    assert usage.prompt_tokens == 11
+    assert usage.completion_tokens == 7
+    assert usage.total_tokens == 18
+    assert usage.cache_read_tokens == 3
+    assert usage.reasoning_output_tokens == 2
+    assert usage.extra_usage["provider_counter"] == 9
+
+    fallback = SimpleNamespace(output_text="Fallback text", output_image={"uri": "https://example.test/image.png"})
+    fallback_text, fallback_reasoning, fallback_calls, fallback_media, fallback_usage = extract_interaction_outputs(
+        fallback
+    )
+    assert fallback_text == "Fallback text"
+    assert fallback_reasoning is None
+    assert fallback_calls == []
+    assert fallback_media == [{"uri": "https://example.test/image.png", "type": "image"}]
+    assert fallback_usage.total_tokens == 0
+
+
+def test_parse_sse_event_continuation_vs_terminal() -> None:
+    """Normalize all v3.6.1 event names and distinguish continuation from terminal completion."""
+    created = parse_sse_event(
+        SimpleNamespace(
+            event_type="interaction.created", id="event-1", interaction=SimpleNamespace(id="int-1", status="pending")
+        )
+    )
+    status_update = parse_sse_event(
+        SimpleNamespace(
+            event_type="interaction.status_update", interaction=SimpleNamespace(id="int-1", status="running")
+        )
+    )
+    continuation = parse_sse_event(
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(id="int-1", status="requires_continuation"),
+        )
+    )
+    text_delta = parse_sse_event(
+        SimpleNamespace(event_type="step.delta", step=SimpleNamespace(), delta=SimpleNamespace(text="partial"))
+    )
+    thought_delta = parse_sse_event(
+        SimpleNamespace(
+            event_type="step.delta",
+            step=SimpleNamespace(),
+            delta=SimpleNamespace(type="thought_summary", content=SimpleNamespace(type="text", text="thinking")),
+        )
+    )
+    function_start = parse_sse_event(
+        SimpleNamespace(
+            event_type="step.start",
+            step=SimpleNamespace(type="function_call", id="call-2", name="lookup", arguments={"id": 2}),
+        )
+    )
+    step_stop = parse_sse_event(SimpleNamespace(event_type="step.stop", step=SimpleNamespace(type="model_output")))
+    error = parse_sse_event(SimpleNamespace(event_type="error", error=SimpleNamespace(message="provider failed")))
+
+    assert created.event_id == "event-1"
+    assert created.interaction_id == "int-1"
+    assert not created.is_terminal
+    assert not status_update.is_terminal
+    assert continuation.status == "requires_continuation"
+    assert not continuation.is_terminal
+    assert text_delta.text_delta == "partial"
+    assert thought_delta.thought_delta == "thinking"
+    assert function_start.function_calls == [{"call_id": "call-2", "name": "lookup", "arguments": {"id": 2}}]
+    assert not step_stop.is_terminal
+    assert error.is_terminal
+    assert error.error_message == "provider failed"
+    for status in ("completed", "requires_action", "incomplete", "failed", "cancelled", "budget_exceeded"):
+        terminal = parse_sse_event(
+            SimpleNamespace(event_type="interaction.completed", interaction=SimpleNamespace(id="int-1", status=status))
+        )
+        assert terminal.is_terminal
+    unknown = parse_sse_event(SimpleNamespace(event_type="unrecognized.event"))
+    assert unknown.event_type == "unrecognized.event"
+    assert unknown.usage is None
+    assert not unknown.is_terminal
+
+
+def test_interaction_to_handle_snapshot() -> None:
+    """Preserve a partial interaction's identity, resumability, output, usage, and errors."""
+    interaction = SimpleNamespace(
+        id="int-9",
+        status="incomplete",
+        model="gemini-4-carbon",
+        agent="antigravity-preview-09-2026",
+        environment=SimpleNamespace(id="env-1"),
+        previous_interaction_id="int-8",
+        continuation_token="resume-token",
+        continuation_ids=["hop-1", "hop-2"],
+        output_text="Partial answer",
+        usage=SimpleNamespace(input_tokens=4, output_tokens=5),
+        errors=[SimpleNamespace(code="interrupted", message="Need resume")],
+    )
+
+    handle = interaction_to_handle(interaction)
+
+    assert handle.id == "int-9"
+    assert handle.status == "incomplete"
+    assert handle.model == "gemini-4-carbon"
+    assert handle.agent == "antigravity-preview-09-2026"
+    assert handle.environment_id == "env-1"
+    assert handle.previous_interaction_id == "int-8"
+    assert handle.continuation_token == "resume-token"
+    assert handle.continuation_ids == ["hop-1", "hop-2"]
+    assert handle.output_text == "Partial answer"
+    assert handle.usage is not None
+    assert handle.usage.total_tokens == 9
+    assert handle.errors == [{"code": "interrupted", "message": "Need resume"}]
