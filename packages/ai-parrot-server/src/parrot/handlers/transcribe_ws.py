@@ -3,6 +3,7 @@
 PCM16LE mono 16 kHz binary frames; the client's VAD closes each utterance with ``stop_recording``; one
 ``transcription`` frame per utterance, in arrival order. Transcription only — the agent is never called.
 """
+
 from __future__ import annotations
 
 import asyncio

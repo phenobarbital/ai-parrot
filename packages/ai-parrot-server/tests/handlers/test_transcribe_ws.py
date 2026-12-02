@@ -1,4 +1,5 @@
 """``/ws/transcribe`` protocol tests (FEAT-941, AC8)."""
+
 from __future__ import annotations
 
 import asyncio
