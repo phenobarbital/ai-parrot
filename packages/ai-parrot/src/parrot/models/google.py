@@ -174,24 +174,300 @@ class MusicMood(str, Enum):
     WEIRD_NOISES = "Weird Noises"
 
 
-class MusicGenerationRequest(BaseModel):
-    """Request payload for Lyria music generation."""
+class LyriaModel(str, Enum):
+    """Available Lyria models for music generation.
 
-    prompt: str = Field(..., description="Text description of the desired music.")
+    - ``LYRIA_3_5``: GA full-length music generation via Gemini Interactions API (up to ~3 min, vocals + lyrics).
+    - ``LYRIA_3_PRO``: Lyria 3 Pro preview for full-length structured songs via Interactions API.
+    - ``LYRIA_3_CLIP``: Lyria 3 Clip preview for fast 30-second audio clips via Interactions API.
+    - ``LYRIA_REALTIME``: Low-latency interactive music streaming over Gemini Live WebSocket API.
+    - ``LYRIA_002``: Legacy Vertex AI batch prediction model (``:predict``).
+    """
+
+    LYRIA_3_5 = "lyria-3.5"
+    LYRIA_3_PRO = "lyria-3-pro-preview"
+    LYRIA_3_CLIP = "lyria-3-clip-preview"
+    LYRIA_REALTIME = "lyria-realtime-exp"
+    LYRIA_002 = "lyria-002"
+
+    @classmethod
+    def interactions_models(cls) -> tuple[str, ...]:
+        """Return model IDs served via the Gemini Interactions API."""
+        return (
+            cls.LYRIA_3_5.value,
+            cls.LYRIA_3_PRO.value,
+            cls.LYRIA_3_CLIP.value,
+        )
+
+    @classmethod
+    def is_interactions_model(cls, model: str) -> bool:
+        """Return True if ``model`` targets the Lyria 3 / 3.5 Interactions API."""
+        normalized = model.removeprefix("models/")
+        return normalized in cls.interactions_models() or normalized.startswith("lyria-3")
+
+    @classmethod
+    def is_realtime_model(cls, model: str) -> bool:
+        """Return True if ``model`` targets the Lyria RealTime Live Music API."""
+        normalized = model.removeprefix("models/")
+        return "realtime" in normalized
+
+
+class LyriaScale(str, Enum):
+    """Musical scales supported by Lyria RealTime (matches ``google.genai.types.Scale``)."""
+
+    SCALE_UNSPECIFIED = "SCALE_UNSPECIFIED"
+    C_MAJOR_A_MINOR = "C_MAJOR_A_MINOR"
+    D_FLAT_MAJOR_B_FLAT_MINOR = "D_FLAT_MAJOR_B_FLAT_MINOR"
+    D_MAJOR_B_MINOR = "D_MAJOR_B_MINOR"
+    E_FLAT_MAJOR_C_MINOR = "E_FLAT_MAJOR_C_MINOR"
+    E_MAJOR_D_FLAT_MINOR = "E_MAJOR_D_FLAT_MINOR"
+    F_MAJOR_D_MINOR = "F_MAJOR_D_MINOR"
+    G_FLAT_MAJOR_E_FLAT_MINOR = "G_FLAT_MAJOR_E_FLAT_MINOR"
+    G_MAJOR_E_MINOR = "G_MAJOR_E_MINOR"
+    A_FLAT_MAJOR_F_MINOR = "A_FLAT_MAJOR_F_MINOR"
+    A_MAJOR_G_FLAT_MINOR = "A_MAJOR_G_FLAT_MINOR"
+    B_FLAT_MAJOR_G_MINOR = "B_FLAT_MAJOR_G_MINOR"
+    B_MAJOR_A_FLAT_MINOR = "B_MAJOR_A_FLAT_MINOR"
+
+
+class LyriaMusicMode(str, Enum):
+    """Generation modes supported by Lyria RealTime (matches ``google.genai.types.MusicGenerationMode``)."""
+
+    MUSIC_GENERATION_MODE_UNSPECIFIED = "MUSIC_GENERATION_MODE_UNSPECIFIED"
+    QUALITY = "QUALITY"
+    DIVERSITY = "DIVERSITY"
+    VOCALIZATION = "VOCALIZATION"
+
+
+class LyriaAudioMimeType(str, Enum):
+    """Audio output MIME types supported by Gemini Interactions ``AudioResponseFormat``."""
+
+    MP3 = "audio/mp3"
+    WAV = "audio/wav"
+    OGG_OPUS = "audio/ogg_opus"
+    L16 = "audio/l16"
+    ALAW = "audio/alaw"
+    MULAW = "audio/mulaw"
+
+
+class LyriaWeightedPrompt(BaseModel):
+    """Weighted prompt entry for Lyria RealTime steering."""
+
+    text: str = Field(..., min_length=1, description="Textual musical prompt or cue.")
+    weight: float = Field(1.0, description="Non-zero prompt influence weight (typically 0.1–2.0).")
+
+    @field_validator("text")
+    @classmethod
+    def _validate_text(cls, v: str) -> str:
+        """Ensure weighted prompt text is non-blank."""
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Weighted prompt text cannot be blank.")
+        return cleaned
+
+    @field_validator("weight")
+    @classmethod
+    def _validate_weight(cls, v: float) -> float:
+        """Reject zero or non-finite weights (Live Music API requires non-zero weights)."""
+        if not math.isfinite(v) or v == 0.0:
+            raise ValueError("Weighted prompt weight must be a finite non-zero float.")
+        return v
+
+
+class LyriaAudioFormat(BaseModel):
+    """Audio output format options for Lyria Interactions API (``AudioResponseFormat``)."""
+
+    mime_type: Optional[LyriaAudioMimeType] = Field(
+        None,
+        description="Desired output MIME type (e.g. 'audio/mp3', 'audio/wav', 'audio/ogg_opus').",
+    )
+    sample_rate: Optional[int] = Field(
+        None,
+        gt=0,
+        description="Output sample rate in Hz (e.g. 44100 or 48000).",
+    )
+    bit_rate: Optional[int] = Field(
+        None,
+        gt=0,
+        description="Bit rate in bits per second (bps) for compressed formats (MP3, Opus).",
+    )
+    delivery: Optional[Literal["inline", "uri"]] = Field(
+        None,
+        description="Delivery mode for the generated audio ('inline' base64 or downloadable 'uri').",
+    )
+
+    def to_response_format(self) -> Dict[str, Any]:
+        """Serialize into an Interactions API ``AudioResponseFormat`` dict."""
+        payload: Dict[str, Any] = {"type": "audio"}
+        if self.mime_type is not None:
+            payload["mime_type"] = self.mime_type.value if isinstance(self.mime_type, Enum) else str(self.mime_type)
+        if self.sample_rate is not None:
+            payload["sample_rate"] = self.sample_rate
+        if self.bit_rate is not None:
+            payload["bit_rate"] = self.bit_rate
+        if self.delivery is not None:
+            payload["delivery"] = self.delivery
+        return payload
+
+
+class LyriaGenerationRequest(BaseModel):
+    """Structured request for Lyria 3.5 / Lyria 3 Pro / Lyria 3 Clip via Interactions API."""
+
+    prompt: str = Field(..., min_length=1, description="Text description of the desired song or clip.")
+    model: str = Field(
+        default=LyriaModel.LYRIA_3_5.value,
+        description="Lyria model ID ('lyria-3.5', 'lyria-3-pro-preview', or 'lyria-3-clip-preview').",
+    )
+    genre: Optional[MusicGenre | str] = Field(None, description="Optional genre hint.")
+    mood: Optional[MusicMood | str] = Field(None, description="Optional mood hint.")
+    bpm: Optional[int] = Field(None, ge=40, le=240, description="Optional tempo conditioning in BPM.")
+    lyrics: Optional[str] = Field(
+        None,
+        description="Optional custom lyrics or section markers (e.g. '[Verse] ... [Chorus] ...').",
+    )
+    instrumental: bool = Field(
+        False,
+        description="When True, instructs Lyria to generate instrumental audio with no vocals.",
+    )
+    duration_hint: Optional[str] = Field(
+        None,
+        description=(
+            "Optional duration or timeline hint (e.g. '2 minutes', '[0:00-0:30] Intro'). "
+            "Not applicable to 'lyria-3-clip-preview' (fixed 30s)."
+        ),
+    )
+    timeline: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Optional timestamped song structure cues (e.g. "
+            "['[0:00 - 0:10] Intro: soft lo-fi beat', '[0:10 - 0:30] Verse 1: warm Rhodes'])."
+        ),
+    )
+    language: Optional[str] = Field(
+        None,
+        description="Optional vocal/lyric language (e.g. 'English', 'Spanish', 'Japanese').",
+    )
+    negative_prompt: Optional[str] = Field(
+        None,
+        description="Musical elements or instruments to avoid (appended as an exclusion directive).",
+    )
+    reference_images: Optional[List[str]] = Field(
+        None,
+        max_length=10,
+        description="Up to 10 reference image paths, URIs, or data URLs to guide mood and aesthetic.",
+    )
+    response_modalities: Optional[List[Literal["audio", "text"]]] = Field(
+        None,
+        description="Requested output modalities (e.g. ['audio', 'text'] or ['audio']).",
+    )
+    audio_format: Optional[LyriaAudioFormat] = Field(
+        None,
+        description="Optional audio container/codec/rate preferences.",
+    )
+    temperature: Optional[float] = Field(None, ge=0.0, le=3.0, description="Sampling temperature.")
+    top_p: Optional[float] = Field(None, ge=0.0, le=1.0, description="Nucleus sampling probability.")
+    seed: Optional[int] = Field(None, description="Optional random seed.")
+    system_instruction: Optional[str] = Field(None, description="Optional system instruction.")
+    previous_interaction_id: Optional[str] = Field(
+        None,
+        description=(
+            "Previous interaction ID (forward-compatible; note current Lyria 3.5 release "
+            "is single-turn per Google's music generation documentation)."
+        ),
+    )
+    store: Optional[bool] = Field(None, description="Whether Gemini persists the interaction server-side.")
+    background: bool = Field(
+        False,
+        description="Run generation asynchronously in the background and poll until completion.",
+    )
+    service_tier: Optional[Literal["flex", "standard", "priority", "deferred"]] = Field(
+        None,
+        description="Optional Gemini service tier.",
+    )
+    timeout: int = Field(180, ge=10, le=600, description="Max request/polling timeout in seconds.")
+
+    @field_validator("prompt")
+    @classmethod
+    def _validate_prompt(cls, v: str) -> str:
+        """Ensure prompt is non-blank."""
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Prompt cannot be empty or whitespace.")
+        return cleaned
+
+
+class LyriaGenerationResult(BaseModel):
+    """Typed result metadata for a Lyria 3.5 / 3 Pro / 3 Clip generation."""
+
+    interaction_id: Optional[str] = Field(None, description="Gemini interaction ID for follow-up refinement.")
+    model: str = Field(..., description="Lyria model ID used for generation.")
+    status: str = Field(default="completed", description="Final interaction status.")
+    file_path: Optional[str] = Field(None, description="Local file path where generated audio was saved.")
+    audio_uri: Optional[str] = Field(None, description="Remote audio URI when returned by the provider.")
+    mime_type: str = Field(default="audio/mp3", description="MIME type of the generated audio.")
+    sample_rate: Optional[int] = Field(None, description="Sample rate in Hz, if reported.")
+    channels: Optional[int] = Field(None, description="Number of audio channels, if reported.")
+    size_bytes: int = Field(default=0, ge=0, description="Size of the audio payload in bytes.")
+    lyrics: Optional[str] = Field(None, description="Generated lyrics and song structure text, if returned.")
+    duration_seconds: Optional[float] = Field(None, description="Known or fixed track duration in seconds.")
+    prompt_used: str = Field(default="", description="Final composed prompt sent to the model.")
+
+
+class MusicGenerationRequest(BaseModel):
+    """Request payload for Lyria music generation (Interactions API & Live RealTime)."""
+
+    prompt: str = Field(..., min_length=1, description="Text description of the desired music.")
+    model: Optional[str] = Field(
+        None,
+        description=(
+            "Lyria model ID: 'lyria-3.5' (default), 'lyria-3-pro-preview', "
+            "'lyria-3-clip-preview' (30s clip), or 'lyria-realtime-exp' (Live streaming)."
+        ),
+    )
     genre: Optional[MusicGenre] = Field(None, description="Music genre.")
     mood: Optional[MusicMood] = Field(None, description="Music mood.")
     bpm: int = Field(90, ge=60, le=200, description="Beats per minute (60-200).")
     temperature: float = Field(1.0, ge=0.0, le=3.0, description="Creativity (0.0-3.0).")
-    density: float = Field(0.5, ge=0.0, le=1.0, description="Note density (0.0-1.0).")
-    brightness: float = Field(0.5, ge=0.0, le=1.0, description="Tonal brightness (0.0-1.0).")
+    density: float = Field(0.5, ge=0.0, le=1.0, description="Note density (0.0-1.0, RealTime).")
+    brightness: float = Field(0.5, ge=0.0, le=1.0, description="Tonal brightness (0.0-1.0, RealTime).")
     timeout: int = Field(300, ge=10, le=600, description="Max generation duration in seconds.")
-
-
-class LyriaModel(str, Enum):
-    """Available Lyria models for music generation."""
-
-    LYRIA_002 = "lyria-002"
-    LYRIA_REALTIME = "lyria-realtime-exp"
+    # Lyria RealTime extended controls
+    guidance: Optional[float] = Field(None, ge=0.0, le=6.0, description="Prompt adherence (0.0-6.0, RealTime).")
+    top_k: Optional[int] = Field(None, ge=1, le=1000, description="Top-K sampling (1-1000, RealTime).")
+    seed: Optional[int] = Field(None, description="Random seed for reproducibility.")
+    scale: Optional[LyriaScale] = Field(None, description="Musical key/scale (RealTime).")
+    mute_bass: Optional[bool] = Field(None, description="Mute bass stem (RealTime).")
+    mute_drums: Optional[bool] = Field(None, description="Mute drums stem (RealTime).")
+    only_bass_and_drums: Optional[bool] = Field(None, description="Isolate bass and drums only (RealTime).")
+    music_generation_mode: Optional[LyriaMusicMode] = Field(
+        None,
+        description="RealTime generation mode ('QUALITY', 'DIVERSITY', 'VOCALIZATION').",
+    )
+    weighted_prompts: Optional[List[LyriaWeightedPrompt]] = Field(
+        None,
+        description="Optional additional weighted prompts for RealTime steering.",
+    )
+    # Lyria 3.5 / 3 Pro / 3 Clip extended controls
+    lyrics: Optional[str] = Field(None, description="Custom lyrics or song structure tags (Lyria 3/3.5).")
+    instrumental: bool = Field(False, description="Generate instrumental-only track with no vocals (Lyria 3/3.5).")
+    duration_hint: Optional[str] = Field(None, description="Duration or timeline hint (Lyria 3.5/3 Pro).")
+    timeline: Optional[List[str]] = Field(None, description="Timestamped structure cues (Lyria 3.5/3 Pro).")
+    language: Optional[str] = Field(None, description="Vocal/lyric language (Lyria 3/3.5).")
+    negative_prompt: Optional[str] = Field(None, description="Elements to exclude from generation.")
+    reference_images: Optional[List[str]] = Field(
+        None,
+        max_length=10,
+        description="Up to 10 reference image paths/URIs/data URLs (Lyria 3/3.5).",
+    )
+    audio_format: Optional[LyriaAudioFormat] = Field(
+        None,
+        description="Desired output audio format for Lyria 3/3.5 Interactions API.",
+    )
+    previous_interaction_id: Optional[str] = Field(
+        None,
+        description="Previous interaction ID for multi-turn music refinement (Lyria 3/3.5).",
+    )
+    system_instruction: Optional[str] = Field(None, description="Optional system instruction (Lyria 3/3.5).")
 
 
 class MusicBatchRequest(BaseModel):

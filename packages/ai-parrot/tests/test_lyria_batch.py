@@ -417,53 +417,62 @@ class TestGenerateMusicBatchErrors:
         assert result == []
 
 
-# ============ Deprecation Tests ============
+# ============ Music Surface Tests ============
 
-class TestGenerateMusicDeprecation:
-    """Tests for generate_music deprecation."""
+class TestGenerateMusicSurface:
+    """Tests for the unified GoogleGenAIClient music generation method surface."""
 
     def test_generate_music_stream_exists(self, client):
-        """generate_music_stream method exists."""
-        assert hasattr(client, 'generate_music_stream')
-        assert callable(getattr(client, 'generate_music_stream'))
+        """generate_music_stream method exists (Lyria RealTime)."""
+        assert hasattr(client, "generate_music_stream")
+        assert callable(client.generate_music_stream)
 
     def test_generate_music_exists(self, client):
-        """generate_music method still exists (deprecated alias)."""
-        assert hasattr(client, 'generate_music')
-        assert callable(getattr(client, 'generate_music'))
+        """generate_music method exists (Lyria 3.5 / 3 Pro / 3 Clip via Interactions API)."""
+        assert hasattr(client, "generate_music")
+        assert callable(client.generate_music)
+
+    def test_generate_music_clip_exists(self, client):
+        """generate_music_clip convenience method exists (30s Lyria 3 Clip)."""
+        assert hasattr(client, "generate_music_clip")
+        assert callable(client.generate_music_clip)
+
+    def test_live_music_session_exists(self, client):
+        """live_music_session interactive context manager method exists."""
+        assert hasattr(client, "live_music_session")
+        assert callable(client.live_music_session)
 
     def test_generate_music_batch_exists(self, client):
-        """generate_music_batch method exists."""
-        assert hasattr(client, 'generate_music_batch')
-        assert callable(getattr(client, 'generate_music_batch'))
+        """generate_music_batch method exists (Vertex AI lyria-002)."""
+        assert hasattr(client, "generate_music_batch")
+        assert callable(client.generate_music_batch)
 
     @pytest.mark.asyncio
-    async def test_deprecation_warning_emitted(self, client):
-        """Calling generate_music emits DeprecationWarning."""
-        # We need to mock the full call chain since generate_music calls
-        # generate_music_stream which requires a working connection
+    async def test_global_location_falls_back_to_us_central1(
+        self, client, mock_lyria_response, tmp_path
+    ):
+        """Vertex AI Lyria batch falls back to us-central1 when vertex_location='global'."""
+        client.vertex_location = "global"
+        captured_urls = []
 
-        # Patch the underlying generate_music_stream to avoid actual execution
-        async def mock_stream(*args, **kwargs):
-            yield b"test"
+        def capture(url, json_data, headers, timeout):
+            captured_urls.append(url)
 
-        with patch.object(client, 'generate_music_stream', mock_stream):
-            with warnings.catch_warnings(record=True) as w:
-                warnings.simplefilter("always")
+        mock_response = MockResponse(json_data=mock_lyria_response, status=200)
+        mock_session = MockClientSession(mock_response, capture_callback=capture)
 
-                # Call the deprecated method
-                gen = client.generate_music(prompt="Test")
-                # Consume the generator to trigger the warning
-                async for _ in gen:
-                    break
+        with patch("aiohttp.ClientSession", return_value=mock_session), patch(
+            "google.auth.default", return_value=(MagicMock(valid=True, token="tok"), "proj")
+        ):
+            files = await client.generate_music_batch(
+                prompt="Calm acoustic guitar",
+                output_directory=tmp_path,
+            )
 
-                # Check that a deprecation warning was issued
-                deprecation_warnings = [
-                    x for x in w
-                    if issubclass(x.category, DeprecationWarning)
-                ]
-                assert len(deprecation_warnings) >= 1
-                assert "generate_music_stream" in str(deprecation_warnings[0].message)
+        assert len(files) == 1
+        assert captured_urls
+        assert "https://us-central1-aiplatform.googleapis.com/" in captured_urls[0]
+        assert "global-aiplatform.googleapis.com" not in captured_urls[0]
 
 
 # ============ Integration Tests ============

@@ -145,29 +145,71 @@ class GoogleGeneration(BaseView):
         return self.json_response(json_encoder(response))
 
     async def _generate_music(self, client: GoogleGenAIClient, data: Dict[str, Any]) -> web.StreamResponse:
-        stream = web.StreamResponse(
-            status=200,
-            headers={
-                "Content-Type": "audio/wav",
-                "Transfer-Encoding": "chunked",
-            },
-        )
-        await stream.prepare(self.request)
+        from parrot.clients.google.lyria import build_wav_header
+        from parrot.models.google import LyriaModel
 
-        async for chunk in client.generate_music(
+        model = str(data.get("model") or LyriaModel.LYRIA_3_5.value)
+        if LyriaModel.is_realtime_model(model):
+            stream = web.StreamResponse(
+                status=200,
+                headers={
+                    "Content-Type": "audio/wav",
+                    "Transfer-Encoding": "chunked",
+                },
+            )
+            await stream.prepare(self.request)
+            await stream.write(build_wav_header())
+
+            async for chunk in client.generate_music_stream(
+                prompt=data["prompt"],
+                genre=data.get("genre"),
+                mood=data.get("mood"),
+                bpm=int(data.get("bpm", 90)),
+                temperature=float(data.get("temperature", 1.0)),
+                density=float(data.get("density", 0.5)),
+                brightness=float(data.get("brightness", 0.5)),
+                timeout=int(data.get("timeout", 300)),
+                guidance=data.get("guidance"),
+                top_k=data.get("top_k"),
+                seed=data.get("seed"),
+                scale=data.get("scale"),
+                mute_bass=data.get("mute_bass"),
+                mute_drums=data.get("mute_drums"),
+                only_bass_and_drums=data.get("only_bass_and_drums"),
+                music_generation_mode=data.get("music_generation_mode"),
+                weighted_prompts=data.get("weighted_prompts"),
+            ):
+                await stream.write(chunk)
+
+            await stream.write_eof()
+            return stream
+
+        output = await client.generate_music(
             prompt=data["prompt"],
+            model=model,
             genre=data.get("genre"),
             mood=data.get("mood"),
-            bpm=int(data.get("bpm", 90)),
-            temperature=float(data.get("temperature", 1.0)),
-            density=float(data.get("density", 0.5)),
-            brightness=float(data.get("brightness", 0.5)),
-            timeout=int(data.get("timeout", 300)),
-        ):
-            await stream.write(chunk)
-
-        await stream.write_eof()
-        return stream
+            bpm=data.get("bpm"),
+            lyrics=data.get("lyrics"),
+            instrumental=bool(data.get("instrumental", False)),
+            duration_hint=data.get("duration_hint"),
+            timeline=data.get("timeline"),
+            language=data.get("language"),
+            negative_prompt=data.get("negative_prompt"),
+            reference_images=data.get("reference_images"),
+            audio_format=data.get("audio_format"),
+            temperature=data.get("temperature"),
+            seed=data.get("seed"),
+            previous_interaction_id=data.get("previous_interaction_id"),
+            timeout=int(data.get("timeout", 180)),
+        )
+        files = [str(path) for path in (output.files or [])]
+        if not data.get("stream"):
+            return self.json_response({"files": files, "output": json_encoder(output)})
+        if not files:
+            return self.error("No music file generated to stream.", status=500)
+        mime_type = (output.metadata or {}).get("mime_type", "audio/mp3")
+        return await self._stream_file(Path(files[0]), mime_type)
 
     async def _generate_speech(self, client: GoogleGenAIClient, data: Dict[str, Any]) -> web.Response:
         prompt_data = SpeechGenerationPrompt(**data["prompt"])

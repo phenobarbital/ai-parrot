@@ -1,6 +1,17 @@
-"""Tests for Lyria batch music generation models."""
+"""Tests for Lyria music generation models (3.5, 3 Pro, 3 Clip, RealTime, Batch)."""
 import pytest
-from parrot.models.google import LyriaModel, MusicBatchRequest, MusicBatchResponse
+from parrot.models.google import (
+    LyriaAudioFormat,
+    LyriaAudioMimeType,
+    LyriaGenerationRequest,
+    LyriaGenerationResult,
+    LyriaModel,
+    LyriaMusicMode,
+    LyriaScale,
+    LyriaWeightedPrompt,
+    MusicBatchRequest,
+    MusicBatchResponse,
+)
 
 
 class TestLyriaModel:
@@ -14,10 +25,68 @@ class TestLyriaModel:
         """LyriaModel.LYRIA_REALTIME has correct value."""
         assert LyriaModel.LYRIA_REALTIME.value == "lyria-realtime-exp"
 
+    def test_lyria_3_family_values(self):
+        """Lyria 3.5, 3 Pro, and 3 Clip values match Gemini API wire IDs."""
+        assert LyriaModel.LYRIA_3_5.value == "lyria-3.5"
+        assert LyriaModel.LYRIA_3_PRO.value == "lyria-3-pro-preview"
+        assert LyriaModel.LYRIA_3_CLIP.value == "lyria-3-clip-preview"
+
+    def test_model_classification_helpers(self):
+        """Classification helpers accurately distinguish Interactions vs RealTime."""
+        assert LyriaModel.is_interactions_model("lyria-3.5") is True
+        assert LyriaModel.is_interactions_model("lyria-3-pro-preview") is True
+        assert LyriaModel.is_interactions_model("lyria-3-clip-preview") is True
+        assert LyriaModel.is_interactions_model("lyria-realtime-exp") is False
+        assert LyriaModel.is_realtime_model("lyria-realtime-exp") is True
+        assert LyriaModel.is_realtime_model("models/lyria-realtime-exp") is True
+        assert LyriaModel.is_realtime_model("lyria-3.5") is False
+
     def test_is_string_enum(self):
         """LyriaModel is a string enum."""
         assert isinstance(LyriaModel.LYRIA_002, str)
         assert LyriaModel.LYRIA_002 == "lyria-002"
+
+
+class TestLyriaNewModels:
+    """Tests for Lyria 3 / 3.5 and RealTime Pydantic models."""
+
+    def test_weighted_prompt_validation(self):
+        wp = LyriaWeightedPrompt(text="  deep bass  ", weight=1.5)
+        assert wp.text == "deep bass"
+        assert wp.weight == 1.5
+        with pytest.raises(ValueError):
+            LyriaWeightedPrompt(text="   ", weight=1.0)
+        with pytest.raises(ValueError):
+            LyriaWeightedPrompt(text="bass", weight=0.0)
+
+    def test_audio_format_serialization(self):
+        fmt = LyriaAudioFormat(
+            mime_type=LyriaAudioMimeType.WAV,
+            sample_rate=48000,
+            delivery="inline",
+        )
+        assert fmt.to_response_format() == {
+            "type": "audio",
+            "mime_type": "audio/wav",
+            "sample_rate": 48000,
+            "delivery": "inline",
+        }
+
+    def test_lyria_generation_request_defaults_and_limits(self):
+        req = LyriaGenerationRequest(prompt="Acoustic ballad")
+        assert req.model == "lyria-3.5"
+        assert req.instrumental is False
+        with pytest.raises(ValueError):
+            LyriaGenerationRequest(prompt="   ")
+        with pytest.raises(ValueError):
+            LyriaGenerationRequest(prompt="x", reference_images=["a.png"] * 11)
+
+    def test_lyria_generation_result_and_enums(self):
+        res = LyriaGenerationResult(model="lyria-3-clip-preview", duration_seconds=30.0, size_bytes=1234)
+        assert res.mime_type == "audio/mp3"
+        assert res.duration_seconds == 30.0
+        assert LyriaScale.C_MAJOR_A_MINOR.value == "C_MAJOR_A_MINOR"
+        assert LyriaMusicMode.VOCALIZATION.value == "VOCALIZATION"
 
 
 class TestMusicBatchRequest:
