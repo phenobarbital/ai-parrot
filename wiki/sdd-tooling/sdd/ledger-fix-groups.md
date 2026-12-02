@@ -53,10 +53,11 @@ nullable ones:
 
 (Other keys left out here.) The output envelopes stay as they were:
 
-- **Local** `wikitoolkit ledger list --json` prints `{"issues": [...]}`.
-- **Remote** (when the wiki project config sets a remote) `--json` prints the raw MCP result envelope, with the rows
-  under `structuredContent.issues`. The two shapes are left different on purpose; parse each one as what it is.
-  Neither JSON output includes the text hint.
+- **Local** `wikitoolkit ledger list --json` prints `{"issues": [...]}` and nothing else: no hint line.
+- **Remote** (when the wiki project config sets a remote) `--json` prints the raw MCP result envelope. The rows are
+  under `structuredContent.issues`, and `content[0].text` holds the rendered text listing, hint line included.
+- The two shapes are left different on purpose; parse each one as what it is. In both, stdout is a single JSON
+  document and nothing is printed outside it.
 
 The text listing adds `group=<id|->` and `feature=<id|->` to the end of each row, in that order. IDs are never
 shortened, and `-` means "not available". When at least one row shows a group, the listing ends with one hint line.
