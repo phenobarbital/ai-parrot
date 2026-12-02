@@ -12,6 +12,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from parrot.clients.google import GoogleGenAIClient, GoogleModel
+from parrot.clients.google.models import Gemini4Model, ManagedAgent
 from parrot.models import OutputFormat, StructuredOutputConfig
 from parrot.tools.abstract import AbstractTool
 
@@ -59,6 +60,32 @@ def _make_fake_response(text: str = "", function_calls: list | None = None, sig:
         thoughts_token_count=0,
     )
     return SimpleNamespace(candidates=[cand], usage_metadata=usage, text=text)
+
+
+def test_gemini4_model_enum_excludes_argon() -> None:
+    """Verify active Gemini 4 models exclude deprecated and legacy values."""
+    assert {model.value for model in Gemini4Model} == {
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+    }
+    assert Gemini4Model("gemini-4-carbon") is Gemini4Model.GEMINI_4_CARBON
+
+    for model_name in ("gemini-4-argon", "gemini-3.8-flash"):
+        with pytest.raises(ValueError):
+            Gemini4Model(model_name)
+
+    assert GoogleModel.GEMINI_4_ARGON.value == "gemini-4-argon"
+
+
+def test_managed_agent_enum_values() -> None:
+    """Verify managed-agent identifiers use the exact Interactions API values."""
+    assert {agent.value for agent in ManagedAgent} == {
+        "antigravity-preview-09-2026",
+        "deep-research-preview-04-2026",
+        "deep-research-max-preview-04-2026",
+    }
+    assert ManagedAgent("antigravity-preview-09-2026") is ManagedAgent.ANTIGRAVITY
 
 
 class TestThinkingLevelAndConfig:
