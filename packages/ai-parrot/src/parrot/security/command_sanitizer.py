@@ -981,6 +981,126 @@ def _chdir_option_problem(name: str, args: List[str]) -> Optional[str]:
     return None
 
 
+# --- Options that read file names from a file or stdin (TASK-5907) -----------
+# Layer 5 checks the words of the command line. These options make a program
+# open the paths listed in a file or on stdin, which never appear as a word (a
+# printf octal escape writes such a list without a "/" in the line). Under a
+# sandbox_dir they are refused, a list file inside the sandbox included: the
+# list is read when the command runs, after validation.
+
+
+@dataclass(frozen=True)
+class _NameLists:
+    """The options with which one program reads file names from a file or stdin.
+
+    Every check stops at ``--``.
+
+    Attributes:
+        long: Refused long options, each with the length of its shortest
+            abbreviation that counts (getopt accepts a unique prefix; an
+            ambiguous one fails, so refusing it costs nothing).
+        exceptions: Real long options of the program that are prefixes of a
+            refused one (``tar --file``).
+        short: Letters refused anywhere in a short-option word (``-cT``,
+            ``-T-``); a glued value holding the letter is refused too.
+        old_style: Letters refused in an old-style first argument (``tar cT``).
+        single_dash: Single-dash words refused (``find -files0-from``).
+        at_sign: Refuse a word starting with ``@``, a short option holding it
+            and a long option whose value starts with it (zip ``-@``,
+            ``-i@list``; bsdtar ``@archive``).
+        refused: Why the program is refused outright; empty when it is not.
+    """
+
+    long: Tuple[Tuple[str, int], ...] = ()
+    exceptions: FrozenSet[str] = frozenset()
+    short: str = ""
+    old_style: str = ""
+    single_dash: Tuple[str, ...] = ()
+    at_sign: bool = False
+    refused: str = ""
+
+
+_FILES0_FROM = _NameLists(long=(("--files0-from", 3),))
+_TAR_NAME_LISTS = _NameLists(
+    long=(("--files-from", 3), ("--absolute-names", 3), ("--absolute-paths", 3)),
+    exceptions=frozenset({"--file"}),
+    short="TP",
+    old_style="TP",
+    at_sign=True,
+)
+_CHECKSUM_LISTS = _NameLists(long=(("--check", 3),), short="c")
+_SEVEN_ZIP_LISTS = _NameLists(
+    refused="reads file names from @listfiles and from paths glued to its switches ('-i!PATH')"
+)
+_NAME_LIST_OPTIONS: Dict[str, _NameLists] = {
+    "sort": _FILES0_FROM,
+    "gsort": _FILES0_FROM,
+    "wc": _FILES0_FROM,
+    "du": _FILES0_FROM,
+    "tar": _TAR_NAME_LISTS,
+    "gtar": _TAR_NAME_LISTS,
+    "bsdtar": _TAR_NAME_LISTS,
+    "zip": _NameLists(long=(("--names-stdin", 3),), at_sign=True),
+    "file": _NameLists(long=(("--files-from", 3),), short="f"),
+    **dict.fromkeys(
+        ("md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "shasum"),
+        _CHECKSUM_LISTS,
+    ),
+    "find": _NameLists(single_dash=("-files0-from",)),
+    "rsync": _NameLists(long=(("--files-from", 3),)),
+    # "--pathspec-f" is the shortest prefix that is not also "--pathspec-file-nul",
+    # "--stdin-" the shortest that is not the harmless "--stdin".
+    "git": _NameLists(long=(("--pathspec-from-file", len("--pathspec-f")), ("--stdin-paths", len("--stdin-")))),
+    "cpio": _NameLists(refused="reads file names from stdin"),
+    "pax": _NameLists(refused="reads file names from stdin"),
+    "7z": _SEVEN_ZIP_LISTS,
+    "7za": _SEVEN_ZIP_LISTS,
+    "7zr": _SEVEN_ZIP_LISTS,
+}
+
+
+def _name_list_problem(name: str, args: List[str]) -> Optional[str]:
+    """Tell whether a program is told to read file names from a file or stdin.
+
+    Args:
+        name: The program's name.
+        args: Its arguments, after quote removal.
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    lists = _NAME_LIST_OPTIONS.get(name)
+    if lists is None:
+        return None
+    if lists.refused:
+        return f"'{name}' {lists.refused}, which the sandbox check cannot see"
+    reason = f"'{{}}' makes '{name}' open file names read from a file, stdin or an archive, which the sandbox check cannot see"
+    for position, arg in enumerate(args):
+        if arg == "--":
+            return None
+        if lists.at_sign and arg.startswith("@"):
+            return reason.format(f"{name} {arg}")
+        if arg.startswith("--"):
+            option, _, value = arg.partition("=")
+            if option in lists.exceptions:
+                continue
+            for refused, shortest in lists.long:
+                if len(option) >= shortest and refused.startswith(option):
+                    return reason.format(f"{name} {option}")
+            if lists.at_sign and value.startswith("@"):
+                return reason.format(f"{name} {arg}")
+        elif arg.startswith("-") and arg != "-":
+            if any(arg.startswith(word) for word in lists.single_dash):
+                return reason.format(f"{name} {arg}")
+            if lists.at_sign and "@" in arg:
+                return reason.format(f"{name} {arg}")
+            if any(letter in arg[1:] for letter in lists.short):
+                return reason.format(f"{name} {arg}")
+        elif position == 0 and any(letter in arg for letter in lists.old_style):
+            return reason.format(f"{name} {arg}")
+    return None
+
+
 class _UnclearCommandLine(ValueError):
     """The command line cannot be split into simple commands with certainty."""
 
@@ -2836,10 +2956,11 @@ class CommandSanitizer:
             if name in _DIRECTORY_CHANGERS and total > 1:
                 reasons.append(f"'{name}' changes the directory the other commands of the line resolve paths in")
                 risk = max(risk, 0.8)
-            problem = _chdir_option_problem(name, [word.text for word in command_words[1:]])
-            if problem:
-                reasons.append(problem)
-                risk = max(risk, 0.8)
+            arg_texts = [word.text for word in command_words[1:]]
+            for problem in (_chdir_option_problem(name, arg_texts), _name_list_problem(name, arg_texts)):
+                if problem:
+                    reasons.append(problem)
+                    risk = max(risk, 0.8)
         # sed and awk: what runs a command is refused at every level, what opens
         # a file only under a sandbox_dir.
         problem = None

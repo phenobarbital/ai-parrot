@@ -1349,3 +1349,137 @@ class TestSandboxPatternWords:
         # Known over-denial: only a command run directly has its pattern words skipped.
         result = _policy("permissive", tmp_path).validate("timeout 5 sed '/re/d' f")
         assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.6 (TASK-5907): options that read file names from a file or stdin
+# ---------------------------------------------------------------------------
+
+
+class TestSandboxNameLists:
+    """A list of file names never appears as a word (issue:5182993c8f59)."""
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The issue's repros.
+            r"printf '\057etc\057hostname\0' | sort --files0-from=-",
+            r"printf '\057etc\057hostname\n' | tar -cf out.tar -T -",
+            r"printf '\057etc\057hostname\n' | zip -q out.zip -@",
+            # sort, wc, du: --files0-from and its abbreviations.
+            "sort --files0-from=list",
+            "sort --files0-from list",
+            "sort --fil=list",
+            "wc -l --files0-from=list",
+            "du --f=list",
+            # tar: -T anywhere in a short word, --files-from, old style, absolute names.
+            "tar -cf out.tar -T list",
+            "tar -cTlist -f out.tar",
+            "tar -cvT list -f out.tar",
+            "tar --files-from=list -cf out.tar",
+            "tar --files list -cf out.tar",
+            "tar --fil=out.tar",
+            "tar cTf list out.tar",
+            "tar -xPf a.tar",
+            "tar xPf a.tar",
+            "tar --absolute-names -xf a.tar",
+            "tar --ab -xf a.tar",
+            "tar -cf out.tar @other.tar",
+            # zip: @ in a short word, a word starting with @, --names-stdin.
+            "zip -q out.zip -@",
+            "zip -q@ out.zip",
+            "zip out.zip . -i@list",
+            "zip out.zip . -x@list",
+            "zip out.zip @list",
+            "zip --names-stdin out.zip",
+            "zip --names out.zip",
+            # file, the checksum programs.
+            "file -f list",
+            "file -bf list",
+            "file --files-from list",
+            "md5sum -c sums",
+            "sha256sum --check sums",
+            "sha256sum --che sums",
+            "sha256sum -wc sums",
+            # find, git.
+            "find -files0-from list",
+            "find . -files0-from list",
+            "git add --pathspec-from-file=list",
+            "git commit --pathspec-from-file list -m x",
+            "git restore --pathspec-fr=list",
+            "git hash-object -w --stdin-paths",
+            "git hash-object --stdin-p",
+            # A launched program counts.
+            "timeout 5 sort --files0-from=-",
+            "env tar -cf out.tar -T list",
+        ],
+    )
+    def test_denied(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+        assert any("file names" in reason for reason in result.reasons), result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cpio -o",
+            "cpio -i",
+            "pax -w",
+            "7z a out.7z @list",
+            "7z a out.7z -i!/etc/hostname",
+            "7z a out.7z f",
+            "7za x a.7z",
+        ],
+    )
+    def test_refused_outright(self, tmp_path, command):
+        # Not MODERATE defaults: PERMISSIVE allows them without a sandbox_dir.
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+        assert any("sandbox check cannot see" in reason for reason in result.reasons), result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sort f",
+            "sort -t: -k2 f",
+            "sort --field-separator=: f",
+            "tar -cf out.tar f",
+            "tar -czf out.tgz f",
+            "tar --file=a.tar -x",
+            "tar -xf a.tar",
+            "tar xf a.tar",
+            "tar -tf a.tar",
+            "tar -cf out.tar -- -T",
+            "zip -q out.zip f",
+            "zip -r out.zip .",
+            "sha256sum f",
+            "md5sum f g",
+            "wc -l f",
+            "du -sh .",
+            "file -b f",
+            "find . -name x",
+            "git add f",
+            "git add --pathspec-file-nul f",
+            "git hash-object --stdin",
+        ],
+    )
+    def test_allowed(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sort --files0-from=list",
+            "tar -cf out.tar -T list",
+            "zip -q out.zip -@",
+            "sha256sum -c sums",
+            "cpio -o",
+            "7z a out.7z @list",
+        ],
+    )
+    def test_no_sandbox_unchanged(self, command):
+        result = CommandSanitizer(SecurityPolicy.permissive()).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
