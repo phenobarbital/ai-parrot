@@ -688,6 +688,9 @@ _DANGEROUS_PATTERNS: List[Tuple[str, str, float]] = [
 _SHELL_BLANKS = frozenset(" \t\n")
 # Unquoted, these end a word: control operators and redirections.
 _SHELL_OPERATOR_CHARS = frozenset("|&;<>()")
+# An unquoted "#" right after one of these (or at the start) begins a comment.
+# Not after ")", "<" or ">": bash reads "<(true)#x" as one word.
+_COMMENT_LEADERS = frozenset(" \t\n;&|(")
 _GLOB_CHARS = frozenset("*?[")
 # A glob pattern component holding an active (or escaped "[*]") metacharacter.
 _GLOB_MAGIC = re.compile(r"[*?[]")
@@ -761,7 +764,7 @@ def _skip_heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool
     return min(pos, n)
 
 
-def _shell_words(command: str) -> List[_ShellWord]:
+def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
     """Split a command line into words with ``/bin/sh`` quoting rules.
 
     Unlike ``shlex.split``, unquoted ``| & ; < > ( )`` end a word, so a
@@ -776,8 +779,17 @@ def _shell_words(command: str) -> List[_ShellWord]:
     starting a word on that line) has been seen. Any other body is scanned like
     ordinary words, which fails closed. The skipped delimiter is not a word.
 
+    Comments are kept as words unless ``skip_comments`` is set, because this
+    parser does not follow every construct (``${…}``, ``((…))``) inside which
+    the shell reads a ``#`` literally; ``_sandbox_argument_words`` checks both
+    readings.
+
     Args:
         command: The raw command string (already accepted by ``shlex.split``).
+        skip_comments: Drop a comment, from a ``#`` that starts a word after a
+            blank, ``; & | (`` or the start of the command, up to the next
+            newline, the way ``/bin/sh`` does. Quotes and backslashes inside
+            the comment are then inert, so they cannot hide the next line.
 
     Returns:
         The words in order. Operators themselves are not returned.
@@ -843,6 +855,11 @@ def _shell_words(command: str) -> List[_ShellWord]:
             continue
         if ch == "#" and not open_word:
             comment_on_line = True
+            if skip_comments and (i == 0 or command[i - 1] in _COMMENT_LEADERS):
+                # Up to, not past, the newline: its branch above resets the line state.
+                newline = command.find("\n", i)
+                i = n if newline < 0 else newline
+                continue
         open_word = True
         if ch in "\\'\"":
             quoted = True
@@ -896,12 +913,21 @@ def _sandbox_argument_words(command: str) -> List[_ShellWord]:
 
     The command name is the first word that is not a redirection target; a
     leading ``>/abs`` is still checked.
+
+    A command holding ``#`` is read twice: with comments kept as words, and
+    with them dropped as ``/bin/sh`` drops them. The words of both readings
+    are checked, so a quote inside a comment (``# it's``) cannot swallow the
+    next line, and a ``#`` the shell reads literally still has its line checked.
     """
-    words = _shell_words(command)
-    for index, word in enumerate(words):
-        if not word.is_path:
-            return words[:index] + words[index + 1 :]
-    return words
+    readings = [_shell_words(command)]
+    if "#" in command:
+        readings.append(_shell_words(command, skip_comments=True))
+    checked: List[_ShellWord] = []
+    for words in readings:
+        name = next((index for index, word in enumerate(words) if not word.is_path), None)
+        checked.extend(word for index, word in enumerate(words) if index != name)
+    # The same word from both readings is checked once.
+    return list(dict.fromkeys(checked))
 
 
 def _looks_like_path(text: str) -> bool:

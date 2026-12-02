@@ -465,6 +465,39 @@ class TestSandboxHereDocuments:
         assert _outside(result)
 
 
+class TestSandboxComments:
+    """A quote or backslash inside a ``#`` comment cannot hide the next line (review of TASK-5880)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat f # it's\ncat /opt/y #'",  # the comment's quote would run across the newline
+            'cat f # say "hi\ncat /opt/y #"',
+            "cat f;# it's\ncat /opt/y #'",  # a comment right after an operator
+            "# it's\ncat /opt/y #'",  # a comment as the first line
+            "cat f # x\\\n/opt/y",  # a comment ends at the newline: its backslash joins nothing
+        ],
+    )
+    def test_line_after_comment_checked(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    @pytest.mark.parametrize("command", ["echo ${a:- #}; cat /opt/y", "cat <(true)#x /opt/y"])
+    def test_literal_hash_keeps_its_line_checked(self, sandboxed, command):
+        """A ``#`` the shell reads literally does not drop the rest of its line."""
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    def test_plain_comment_allowed(self, sandboxed):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate('cat f # say "hi"')
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
 class TestNoSandboxUnchanged:
     """Without ``sandbox_dir`` none of the new checks apply."""
 
