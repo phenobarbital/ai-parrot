@@ -27,12 +27,13 @@ _OPTIONS_WITH_VALUE = frozenset(
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SPEC_CONTRACT_HEADING: str = "### Validation Contract"
 TEST_CONTRACT_SCHEMA: int = 2
-KNOWN_RUNNER_KINDS: frozenset[str] = frozenset({"pytest", "vitest", "cargo", "parrot-e2e"})
+KNOWN_RUNNER_KINDS: frozenset[str] = frozenset({"pytest", "vitest", "cargo", "parrot-e2e", "parrot-techwiki"})
 _DEFAULT_RUNNER_TIERS: Mapping[str, tuple[str, ...]] = {
     "pytest": TIERS,
     "vitest": TIERS,
     "cargo": TIERS,
     "parrot-e2e": ("merge", "feature"),
+    "parrot-techwiki": TIERS,
 }
 _SPEC_CONTRACT_RE = re.compile(r"^### Validation Contract\s*$", re.M)
 _SPEC_NEXT_RE = re.compile(r"^#{2,3} ", re.M)
