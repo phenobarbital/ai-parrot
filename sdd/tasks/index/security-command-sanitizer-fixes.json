@@ -149,7 +149,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "critical",
       "effort": "M",
       "depends_on": [
@@ -158,9 +158,11 @@
       "parallel": true,
       "parallelism_notes": "After TASK-5898: reuses _assignment_problem; same files.",
       "assigned_to": "agent:sdd-fix:d668a899",
-      "file": "sdd/tasks/active/TASK-5899-sanitizer-launchers-interpreters.md",
+      "file": "sdd/tasks/completed/TASK-5899-sanitizer-launchers-interpreters.md",
       "discovered_from": "issue:d0afd898c480",
-      "started_at": "2026-12-02T19:25:06+00:00"
+      "started_at": "2026-12-02T19:25:06+00:00",
+      "completed_at": "2026-12-02T19:33:17+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5900",

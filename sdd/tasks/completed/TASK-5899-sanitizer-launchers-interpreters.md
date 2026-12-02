@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.5, Module 6)
 **Discovered-from**: `issue:d0afd898c480`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5898
@@ -147,4 +147,26 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:d668a899`)
 
 ## Completion Note
 
-*(filled in at close)*
+**Completed**: 2026-12-02 by `agent:sdd-fix:d668a899` — code commit `b6d46b2d40`.
+
+- `_Launcher` / `_LAUNCHERS` / `_launched_command`: only listed options are accepted (an unknown or
+  abbreviated long option is refused, so `env --sp=` cannot reach `--split-string`); `env -S`,
+  `flock -c` (before or after the lock-file operand) are refused; `command -v`/`-V` launches nothing.
+  `_check_simple_command(words, depth=0, base=None)` + `_check_launched` recurse on the launched argv
+  (deeper levels are an argv, so reserved words and `NAME=value` are not stripped there); more than
+  8 nested launchers are refused. `env NAME=value` operands use `_assignment_problem` under a sandbox.
+- `moderate()` drops `_SANDBOX_INTERPRETERS` when `sandbox_dir` is set, before merging `allowed_commands`.
+- `_sandbox_program_problem`: a name with `/` is refused when it lies inside the sandbox as typed
+  (lexically normalised, so a symlink planted there counts) or as resolved, from the command's cwd
+  (`validate()` now computes `_sandbox_cwd` before Layer 4b and passes the base down). Beyond the
+  blueprint: a program under `/proc` or `/dev` is refused too, since `/pro"c"/self/cwd/x` slips past
+  Layer 2's raw-string pattern and names the command's own cwd.
+- ShellTool: `BaseAction.sandboxed`; `RunCommand` uses `/bin/sh -c` under a sandbox (else `-lc`);
+  `_run_subprocess` sets `HOME=SANDBOX_HOME` (`/nonexistent`) after `env.update`, so it wins over a
+  subclass that allowlists `HOME`. Docstrings of `SecurityPolicy.sandbox_dir`, `moderate()`, `ShellTool`.
+- Tests: `TestLaunchers`, `TestSandboxInterpreters` (83 cases), `TestSandboxShellInvocation` (6). Checked
+  against the `305dfe0c67` module: every launcher/interpreter/program deny case was ALLOWED there except
+  the MODERATE parameters of the program tests (refused by the allowlist; they assert the new reason).
+  Suites: 630 passed (validation commands), 847 + 53 in the wider shell-tool/sanitizer set. `black` clean;
+  `ruff` reports only the pre-existing ASYNC230 in `actions.py` (`open()` in `WriteFile`, untouched).
+- With TASK-5898, this covers `issue:cb66794dbfa5` (the `env NAME=value` form).
