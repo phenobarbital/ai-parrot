@@ -83,7 +83,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "critical",
       "effort": "M",
       "depends_on": [
@@ -93,7 +93,8 @@
       "parallelism_notes": "Runs after TASK-5879: both modify command_sanitizer.py (_check_path_sandbox and its validate() call site).",
       "assigned_to": "agent:sdd-fix:52487f4f",
       "file": "sdd/tasks/active/TASK-5880-sanitizer-shell-word-sandbox.md",
-      "discovered_from": "issue:0cbd4c82688f, issue:5ecad43d6fe7, issue:7f05aaf6b531"
+      "discovered_from": "issue:0cbd4c82688f, issue:5ecad43d6fe7, issue:7f05aaf6b531",
+      "started_at": "2026-12-02T17:58:35+00:00"
     }
   ]
 }
