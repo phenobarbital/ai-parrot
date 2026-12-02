@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.5, Module 5)
 **Discovered-from**: `issue:cb66794dbfa5`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5897
@@ -137,4 +137,15 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:d668a899`)
 
 ## Completion Note
 
-*(filled in at close)*
+**Completed**: 2026-12-02 by `agent:sdd-fix:d668a899` — code commit `8941769780`.
+
+- `CommandSanitizer(policy, env_assignment_allowed=None)`; `_assignment_problem` refuses an
+  assignment whose value holds an expansion or that the hook refuses (`None` refuses all).
+- `_check_simple_command` checks leading assignments (also assignment-only commands) and the
+  `NAME=value` arguments of `export`/`readonly`/`declare`/`typeset`/`local`, under a `sandbox_dir` only.
+- `SecureShellMixin.env_assignment_allowed` = `allowed_env_keys` / `allowed_env_prefixes` +
+  `env_value_allowed`; `set_security_policy` passes it.
+- Tests: `TestSandboxAssignments` (core) and `TestCommandStringAssignments` (mixin). Every deny case
+  was ALLOWED at PERMISSIVE with a sandbox on `305dfe0c67`. Suites: 788 passed. `ruff`/`black` clean.
+- `issue:cb66794dbfa5` closes after TASK-5899, which checks the `env NAME=value` form with the same
+  `_assignment_problem`.
