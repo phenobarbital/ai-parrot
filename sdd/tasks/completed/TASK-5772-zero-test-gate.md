@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-914 — zero-test gate in the closeout test report
 **Spec**: `sdd/specs/test-scope-report-fixes-3.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -193,4 +193,20 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-11-30 by claude-code:sdd-fix (`agent:sdd-fix:0ea8ef5e`) · code commit `6931f25bb2`
+**Resolves**: `issue:dee91130fa06` (its zero-test gate part, by owner decision; the rest is `issue:22669b4a0eaf`)
+
+- `report.py`: `Collection` import, `_ran_nothing(results, cached)` before `render_markdown`, `gate_cached` next to
+  `gate_results`, and the `Gate: ⚠️ not run — no tests selected` branch between the new-red branch and the ✅ `else`,
+  exactly as in the blueprint.
+- `test_report.py`: the five tests of spec §4, appended after the last test.
+- Validation: `PYTHONPATH=packages/ai-parrot/src pytest packages/ai-parrot/tests/flows/dev_loop/test_scope/test_report.py -q`
+  → 54 passed. `ruff check` clean; `black --check -l 120` unchanged.
+- Against the unmodified `report.py` (test copy run from the scratchpad, importing the main checkout on `dev`), the
+  three not-run tests fail. `test_gate_cached_only_evidence_stays_green` and `test_gate_stale_rerun_outranks_not_run`
+  pass there too: they guard behaviour this task keeps, so the acceptance line "the five new tests fail against the
+  unmodified `report.py`" was over-stated. The behaviour change is covered by the three failing ones.
+- Neighbouring suites driving `render_markdown`/`test_report` (`tests/sdd_scripts/test_test_report.py`,
+  `test_test_command_fallback.py`, `test_done_optimization_contract.py`, `test_wheel_only_foreign_repo.py`): 51 passed,
+  2 failed. Both failures are pre-existing and unrelated (`test_wheel_only_foreign_repo.py:703`: documented
+  `parrot sdd experts consult/promote/triage` are not in `parrot.sdd.cli.VERBS`). Filed as `issue:1cd256d1b85c`.

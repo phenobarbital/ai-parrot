@@ -514,3 +514,52 @@ def test_render_cached_count_is_a_union_across_tasks():
         records, ["TASK-1", "TASK-2"], final_head="final", rerun=None, rerun_skip_reason=None
     )
     assert "cached (skipped, unchanged since green): 2 target(s)" in output
+
+
+NOT_RUN = "Gate: ⚠️ not run — no tests selected"
+
+
+def test_gate_without_evidence_is_not_run():
+    """No recorded suite must not read as a green gate (issue:dee91130fa06)."""
+    for skip_reason in (None, "no tasks"):
+        output = report.render_markdown({}, [], final_head="final", rerun=None, rerun_skip_reason=skip_reason)
+        assert NOT_RUN in output
+        assert "Gate: ✅" not in output
+
+
+def test_gate_zero_collected_suites_are_not_run():
+    """A suite recorded ok with zero collected tests (pytest exit 5 no-op) is not a green gate."""
+    records = {"TASK-1": _record("TASK-1", _result(tests=0, passed=0))}
+    output = report.render_markdown(records, ["TASK-1"], final_head="final", rerun=None, rerun_skip_reason=None)
+    assert NOT_RUN in output
+    assert "Gate: ✅" not in output
+
+
+def test_gate_fresh_rerun_with_zero_tests_is_not_run():
+    """The gate reads the fresh final-HEAD re-run, so per-task tests cannot make an empty re-run green."""
+    records = {"TASK-1": _record("TASK-1", _result())}
+    rerun = _record(report.RERUN_RECORD, _result(tests=0, passed=0))
+    output = report.render_markdown(records, ["TASK-1"], final_head="final", rerun=rerun, rerun_skip_reason=None)
+    assert NOT_RUN in output
+    assert "Gate: ✅" not in output
+
+
+def test_gate_cached_only_evidence_stays_green():
+    """Targets the green cache proved unchanged since green keep the gate green without a test run."""
+    record = report.TaskTestRecord(
+        "FEAT-695", "TASK-1", "final", "dev", "task", "test", "now", 1, (), cached=("tests/test_one.py",)
+    )
+    output = report.render_markdown(
+        {"TASK-1": record}, ["TASK-1"], final_head="final", rerun=None, rerun_skip_reason=None
+    )
+    assert "cached (skipped, unchanged since green): 1 target(s)" in output
+    assert "Gate: ✅ no new reds" in output
+    assert NOT_RUN not in output
+
+
+def test_gate_stale_rerun_outranks_not_run():
+    """A stale re-run keeps its own warning even when it collected no test."""
+    rerun = _record(report.RERUN_RECORD, _result(tests=0, passed=0), head="old")
+    output = report.render_markdown({}, [], final_head="final", rerun=rerun, rerun_skip_reason=None)
+    assert "Gate: ⚠️ final HEAD re-run is stale" in output
+    assert NOT_RUN not in output

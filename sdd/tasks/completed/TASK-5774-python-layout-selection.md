@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-916 — layout-aware test selection and PYTHONPATH for flat and src Python repositories
 **Spec**: `sdd/specs/test-scope-baseline-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -242,4 +242,28 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-01 by claude-code:sdd-fix (`agent:sdd-fix:3954f8c5`) · code commit `896b44020c`
+**Resolves (with TASK-5775)**: `issue:22669b4a0eaf`
+
+- `layout.py` created as specified (`ROOT_DISTRIBUTION`, `PythonLayout` with `detect`, `_split`, `module_name`,
+  `distribution`, `tests_root`, `source_globs`, `pythonpath`). `detect` swallows `OSError`, `UnicodeDecodeError` and
+  `TOMLDecodeError`, and ignores a non-string or blank `[project].name`.
+- `impact.py`: cache prefix `parrot-test-scope-index-v2-`; `module_name_for(path, layout=None)`; `ImportIndex.layout`;
+  `build` globs `layout.source_globs()` (deduplicated set, sorted). `rel` is now `relative_to(...).as_posix()`, which
+  is identical on POSIX. `impacted_tests` and `detect_core` use `index.layout`. The unused `distribution_of` import was
+  dropped; `test_scope/__init__.py` re-exports it from `mirror`.
+- `mirror.py`: optional `layout` on `pytest_file_targets` / `pytest_file_target_for`. The `packages/<dist>/tests/…`
+  branch is kept with the old `len(parts) >= 4` bound; source paths go through `layout._split`.
+- `select.py`: `plan_tests` detects the layout for `package_sources_changed`; `module_name_for` is no longer imported
+  there.
+- Tests: `test_layout.py` (7 tests, 11 cases) plus one new test each in `test_mirror.py` (2 cases), `test_impact.py` (2)
+  and `test_select.py` (1). The validation set (`test_layout`, `test_mirror`, `test_impact`, `test_select`,
+  `test_core_paths`, `test_stdlib_only`) gives 51 passed. Before the new tests, 88 existing tests across
+  mirror/impact/select/select_contract_mode/core_paths/stdlib_only/green_cache/runner_pytest/qanode_feature_tier/planner
+  passed unmodified on the new kernel.
+- Against the main checkout's old kernel (test copies run from the scratchpad), the 5 new mirror/impact/select cases fail
+  and `test_layout.py` cannot be collected, as expected.
+- `ruff check` clean; `black -l 120` reformatted `layout.py` only.
+- Process note: `parrot sdd task graph <clone index>` reported `test-contract-operand-missing` for `test_layout.py`
+  because the CLI resolves its root to the main checkout. `python -m parrot.sdd.scripts.check_task_graph <index>
+  --root <clone>` was clean.

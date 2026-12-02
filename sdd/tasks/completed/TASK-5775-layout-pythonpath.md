@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-916 — layout-aware test selection and PYTHONPATH for flat and src Python repositories
 **Spec**: `sdd/specs/test-scope-baseline-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5774
@@ -177,4 +177,22 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-01 by claude-code:sdd-fix (`agent:sdd-fix:3954f8c5`) · code commit `91ad05061d`
+**Resolves (with TASK-5774)**: `issue:22669b4a0eaf`
+
+- `baseline.py`: `_baseline_pythonpath` returns `os.pathsep.join(PythonLayout.detect(checkout).pythonpath(checkout,
+  first=src_dist))`; `_classify_group` is unchanged. A missing `packages/<src_dist>/src` is now dropped instead of
+  listed (no effect in ai-parrot, where it exists).
+- `select_tests.py`: `_worktree_env` loads the kernel and uses `test_scope.layout.PythonLayout.detect(worktree)
+  .pythonpath(worktree)`. Prepend and inherited-last logic unchanged.
+- Tests: `test_baseline.py::test_baseline_pythonpath_flat_and_src_layouts` and
+  `test_select_tests_base_ref.py::test_worktree_env_prepends_flat_and_src_roots` (2 cases). Validation set → 21 passed.
+  The existing `_worktree_env` / `_baseline_pythonpath` tests are unmodified and pass. Neighbouring
+  `test_worktree_environment.py` + `test_scripts_ledger_worktree.py` → 212 passed; `test_stdlib_only.py` +
+  `tests/sdd_scripts/test_test_report.py` pass.
+- The 3 new cases fail against the main checkout's old code (scratchpad copies).
+- Read-only check on real repositories (kernel loaded by path, `ImportIndex.build` in memory, no cache written):
+  querysource and navigator-auth detect as flat (`querysource`, `navigator_auth`) with `pythonpath == [<repo root>]`.
+  The mirror maps `querysource/auth/credentials.py` → `tests/auth/test_credentials.py` and
+  `navigator_auth/mfa/login.py` → `tests/test_login.py`; impacted tests are found (27 and 38).
+- `ruff check` clean; `black -l 120` unchanged.

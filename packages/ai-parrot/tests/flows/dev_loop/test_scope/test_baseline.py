@@ -239,3 +239,19 @@ def test_remove_baseline_checkout_never_prunes(monkeypatch, tmp_path):
     monkeypatch.setattr(baseline, "_git", fake_git)
     baseline.remove_baseline_checkout(tmp_path, tmp_path / "baseline-x")
     assert calls == [("worktree", "remove", "--force", str(tmp_path / "baseline-x"))]
+
+
+def test_baseline_pythonpath_flat_and_src_layouts(tmp_path):
+    """FEAT-916: a flat checkout imports from its root, a src checkout from ``src``; no missing packages/ entry."""
+    import os
+
+    flat = tmp_path / "flat"
+    (flat / "flat_pkg").mkdir(parents=True)
+    (flat / "flat_pkg" / "__init__.py").touch()
+    (flat / "pyproject.toml").write_text('[project]\nname = "flat-pkg"\n')
+    assert baseline._baseline_pythonpath(flat, "ai-parrot").split(os.pathsep) == [str(flat)]
+
+    src = tmp_path / "srclayout"
+    (src / "src" / "spkg").mkdir(parents=True)
+    (src / "src" / "spkg" / "__init__.py").touch()
+    assert baseline._baseline_pythonpath(src, "ai-parrot").split(os.pathsep) == [str(src / "src")]
