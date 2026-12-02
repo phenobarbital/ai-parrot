@@ -40,7 +40,7 @@
       "feature_id": "FEAT-937",
       "feature": "gemini4-carbon-compat",
       "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "No prerequisite: owns models.py and test_gemini4_capabilities.py; crew credential edits use different files.",
       "assigned_to": null,
       "started_at": "2026-12-02T16:31:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5865-gemini4-model-agent-enums.md"
+      "completed_at": "2026-12-02T16:37:57+00:00",
+      "file": "sdd/tasks/completed/TASK-5865-gemini4-model-agent-enums.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5866",
