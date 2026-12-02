@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-933 — executors policy fixes
 **Spec**: `sdd/specs/executors-policy-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5857, TASK-5858
@@ -196,10 +196,47 @@ Run from the worktree root with `PYTHONPATH=packages/ai-parrot/src:packages/ai-p
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:fda49a91 (Claude Code, Opus 5.5, `/sdd-fix issue:3c281eae1bbd`)
+**Date**: 2026-12-02
+**Implementing commit**: `bc195f2e7c` on `feat-FEAT-933-executors-policy-fixes`
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Reviewer triage** (`codex exec --sandbox read-only`, neutral brief: issue text + spec + diff range + question):
+- Finding 1 (override into an existing PATCH/OAuth session manager runs in-process) — **CONFIRM**. Verified in
+  `user_objects.py` (`configure_tool_manager`, `_hydrate_oauth_toolkits` build `ToolManager(debug=True)` with no
+  policy) and `_apply_user_toolkit_overrides` (reuses that manager). Fixed: the bot's policy route is applied as the
+  override tools' fallback when the session manager has no policy.
+- Finding 2 (a task spawned by the body keeps the dispatch's route after it returns) — **CONFIRM** (minor). ContextVar
+  copies survive the parent's token reset. Fixed: `_ToolRouteBinding.active` is cleared on scope exit.
+- Finding 3 (PythonPandas session clone loses policy routing; regression on this branch) — **CONFIRM**. The request
+  path swaps a PATCH session's policy-less manager in as `agent.tool_manager` and inserts the unregistered clone, so
+  the 0.1 rule bound `None`. Fixed: `create_session_clone()` copies `_policy_route`, and (root cause of 1 and 3) a
+  manager with no policy / no matching rule now keeps the registration route instead of forcing in-process.
+- Reviewer evidence: its reproducers were not re-run as-is; each scenario is pinned by a new test that fails on
+  `a0d3ccb365` (below). Its "138 passed, 1 setup error" run is consistent with its read-only sandbox (no writable
+  temp dir); the same suites pass here.
 
-**Deviations from spec**: none | describe if any
+**Notes**:
+- `manager.py` `_execution_route_for`: `route_for()` only when this manager's policy `match()`es (tenant-bound → `None`);
+  otherwise, and on a rule error (logged), `tool._policy_route`.
+- `abstract.py`: `_ToolRouteBinding(tool, route, active)`; `tool_execution_route_scope` deactivates it in `finally`
+  before the token reset; `_execution_route()` honours only an active binding for `self`.
+- `pythonpandas.py`: one line in `create_session_clone()`. `handlers/agent.py`: `bot_policy` read via
+  `getattr(agent.tool_manager, "execution_policy", None)` next to the existing `agent.tool_manager.clone()` (same
+  source; under the pre-existing shared-agent swap race it can only miss the policy, never apply a wrong one).
+- Docstrings in `abstract.py` / `policy.py` / `manager.py`, spec 0.2 (G2, G5, new G6, Non-Goals, Overview 1.2/3, test
+  table, AC, Open Questions, Revision History) and the wiki paragraph now describe the fail-safe rule. The spec's
+  Decisions block is unchanged (its statements still hold), so the decision gate was not re-run.
+
+**Validation** (worktree root, `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-server/src`, import probe confirmed
+the worktree's `abstract.py` and `handlers/agent.py`):
+- Validation Commands: 15 + 69 + 85 + 8 + 24 passed; also `repl_worker/test_callsites.py`, `repl_worker/test_inprocess.py`,
+  `handlers/test_agent_uploads.py`: 59 passed.
+- AC-6 from a `parrot sdd worktree baseline` tree at `a0d3ccb365` (test files copied in): the 4 "yes" tests fail
+  (`..._keeps_registration_route`, `test_spawned_task_after_dispatch_uses_registration_route`,
+  `test_pandas_session_clone_carries_policy_route`, `test_override_in_existing_session_manager_follows_bot_policy`);
+  the 3 guards and every earlier test pass.
+- `ruff check` clean; `black --check` hunk counts unchanged vs HEAD (`policy.py` 4, override test 1, others 0).
+- `parrot sdd techwiki check` → `Docs: required — ok`; `cache_test_contract --check` → no drift.
+
+**Deviations from spec**: the spec itself was revised to 0.2 by this task (fail-safe rule replaces 0.1's G2/AC-4
+"no matching rule runs in-process"); the change is recorded in the spec's Open Questions and Revision History.

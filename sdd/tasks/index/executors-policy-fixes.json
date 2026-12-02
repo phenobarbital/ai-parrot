@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T01:37:06+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-02T02:10:10+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -87,10 +87,10 @@
       "feature_id": "FEAT-933",
       "feature": "executors-policy-fixes",
       "spec": "sdd/specs/executors-policy-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-02T02:03:52Z",
-      "completed_at": null,
+      "completed_at": "2026-12-02T02:10:10+00:00",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -100,7 +100,8 @@
       "parallel": false,
       "parallelism_notes": "codex review follow-ups on TASK-5857/5858: touches the same abstract.py/manager.py/policy.py, the spec and the wiki page, plus pythonpandas.py and handlers/agent.py",
       "discovered_from": "issue:3c281eae1bbd",
-      "file": "sdd/tasks/active/TASK-5859-policy-routing-review-followups.md"
+      "file": "sdd/tasks/completed/TASK-5859-policy-routing-review-followups.md",
+      "verification": "verified"
     }
   ]
 }
