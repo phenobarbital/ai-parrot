@@ -1074,3 +1074,76 @@ class GeminiClient(GoogleGenAIClient):
             raise InvokeError(f"Gemini resume tool loop exceeded {self._invoke_max_tool_rounds} iterations")
         finally:
             self.reset_request_tools(request_tools_token)
+
+    async def get_interaction(
+        self, interaction_id: str, *, include_input: bool = False
+    ) -> gemini4_io.InteractionHandle:
+        """Fetch current status/output of an interaction via ``client.aio.interactions.get``."""
+        client = await self.get_client()
+        interaction = await client.aio.interactions.get(interaction_id, include_input=include_input)
+        return gemini4_io.interaction_to_handle(interaction)
+
+    async def wait_for_interaction(
+        self, interaction_id: str, *, poll_interval: float = 2.0, timeout: float = 600.0
+    ) -> AIMessage:
+        """Poll a background interaction asynchronously until terminal status or timeout."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+
+        async def await_before_deadline(operation: Any) -> Any:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError(f"Gemini interaction {interaction_id!r} did not finish before the timeout")
+            try:
+                return await asyncio.wait_for(operation(), timeout=remaining)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(f"Gemini interaction {interaction_id!r} did not finish before the timeout") from exc
+
+        client = await await_before_deadline(lambda: self.get_client())
+        terminal_statuses = {"completed", "requires_action", "incomplete", "budget_exceeded"}
+        while True:
+            interaction = await await_before_deadline(
+                lambda: client.aio.interactions.get(interaction_id, include_input=False)
+            )
+            handle = gemini4_io.interaction_to_handle(interaction)
+            if handle.status in {"failed", "cancelled"}:
+                raise RuntimeError(f"Gemini interaction {interaction_id!r} ended with status {handle.status!r}")
+            if handle.status in terminal_statuses:
+                text, reasoning, _, _, usage = gemini4_io.extract_interaction_outputs(interaction)
+                message = self._message_from_interaction(
+                    prompt="",
+                    model=handle.model or self.model,
+                    interaction=interaction,
+                    text=text,
+                    reasoning=reasoning,
+                    usage=usage,
+                    tool_calls=[],
+                    output_config=None,
+                )
+                message.metadata.update(
+                    {
+                        "interaction_id": handle.id or interaction_id,
+                        "status": handle.status,
+                        "environment_id": handle.environment_id,
+                        "continuation_token": handle.continuation_token,
+                        "continuation_ids": handle.continuation_ids,
+                    }
+                )
+                message.finish_reason = handle.status
+                return message
+
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError(f"Gemini interaction {interaction_id!r} did not finish before the timeout")
+            await asyncio.sleep(min(poll_interval, remaining))
+
+    async def cancel_interaction(self, interaction_id: str) -> gemini4_io.InteractionHandle:
+        """Cancel an in-progress interaction via ``client.aio.interactions.cancel``."""
+        client = await self.get_client()
+        interaction = await client.aio.interactions.cancel(interaction_id)
+        return gemini4_io.interaction_to_handle(interaction)
+
+    async def delete_interaction(self, interaction_id: str) -> None:
+        """Delete a stored interaction via ``client.aio.interactions.delete``."""
+        client = await self.get_client()
+        await client.aio.interactions.delete(interaction_id)

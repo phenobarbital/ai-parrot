@@ -33,6 +33,9 @@ def _client_with_interactions(create: AsyncMock) -> GeminiClient:
     client = GeminiClient(api_key="test-key")
     sdk = MagicMock()
     sdk.aio.interactions.create = create
+    sdk.aio.interactions.get = AsyncMock()
+    sdk.aio.interactions.cancel = AsyncMock()
+    sdk.aio.interactions.delete = AsyncMock()
     client.get_client = AsyncMock(return_value=sdk)
     return client
 
@@ -595,3 +598,81 @@ async def test_gemini_client_stream_unfinished_continuation_is_not_success() -> 
     with pytest.raises(InvokeError):
         [item async for item in client.ask_stream("Go")]
     assert create.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_background_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fetch, poll, cancel, and delete stored background interactions without multiplying usage."""
+    background = SimpleNamespace(id="background-1", status="queued", model="gemini-4-carbon", usage=SimpleNamespace())
+    fetched = SimpleNamespace(
+        id="background-1",
+        status="running",
+        model="gemini-4-carbon",
+        usage=SimpleNamespace(input_tokens=2, output_tokens=3),
+    )
+    completed = SimpleNamespace(
+        id="background-1",
+        status="completed",
+        model="gemini-4-carbon",
+        output_text="done",
+        environment=SimpleNamespace(id="environment-1"),
+        continuation_token="resume-token",
+        continuation_ids=["continuation-1"],
+        usage=SimpleNamespace(input_tokens=5, output_tokens=7),
+    )
+    cancelled = SimpleNamespace(id="background-1", status="cancelled", usage=SimpleNamespace())
+    client = _client_with_interactions(AsyncMock(return_value=background))
+    sdk = client.get_client.return_value
+    sdk.aio.interactions.get = AsyncMock(side_effect=[fetched, fetched, completed])
+    sdk.aio.interactions.cancel = AsyncMock(return_value=cancelled)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    submitted = await client.ask("Work in the background", background=True)
+    handle = await client.get_interaction("background-1", include_input=True)
+    message = await client.wait_for_interaction("background-1", poll_interval=1.0, timeout=1.0)
+    cancelled_handle = await client.cancel_interaction("background-1")
+
+    assert submitted.metadata == {"interaction_id": "background-1", "status": "queued"}
+    assert handle.status == "running"
+    sdk.aio.interactions.get.assert_any_await("background-1", include_input=True)
+    assert message.response == "done"
+    assert message.finish_reason == "completed"
+    assert message.usage.total_tokens == 12
+    assert message.metadata["environment_id"] == "environment-1"
+    assert message.metadata["continuation_token"] == "resume-token"
+    assert message.metadata["continuation_ids"] == ["continuation-1"]
+    assert cancelled_handle.status == "cancelled"
+    sdk.aio.interactions.cancel.assert_awaited_once_with("background-1")
+
+    assert await client.delete_interaction("background-1") is None
+    sdk.aio.interactions.delete.assert_awaited_once_with("background-1")
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_background_lifecycle_terminal_and_timeout_states() -> None:
+    """Return non-success terminal states and bound failed, cancelled, and stalled polls."""
+    client = _client_with_interactions(AsyncMock())
+    sdk = client.get_client.return_value
+
+    for status in ("requires_action", "incomplete", "budget_exceeded"):
+        sdk.aio.interactions.get = AsyncMock(
+            return_value=SimpleNamespace(id="background-2", status=status, output_text=status, usage=SimpleNamespace())
+        )
+        message = await client.wait_for_interaction("background-2", timeout=1.0)
+        assert message.finish_reason == status
+        assert message.metadata["status"] == status
+
+    for status in ("failed", "cancelled"):
+        sdk.aio.interactions.get = AsyncMock(
+            return_value=SimpleNamespace(id="background-2", status=status, usage=SimpleNamespace())
+        )
+        with pytest.raises(RuntimeError, match=status):
+            await client.wait_for_interaction("background-2", timeout=1.0)
+
+    async def stalled_get(*args: object, **kwargs: object) -> object:
+        await asyncio.Event().wait()
+        return SimpleNamespace()
+
+    sdk.aio.interactions.get = stalled_get
+    with pytest.raises(TimeoutError, match="did not finish"):
+        await client.wait_for_interaction("background-2", timeout=0.01)
