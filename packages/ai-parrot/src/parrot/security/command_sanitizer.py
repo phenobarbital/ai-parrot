@@ -736,11 +736,16 @@ class CommandSanitizer:
     # Public API
     # ------------------------------------------------------------------
 
-    def validate(self, command: str) -> ValidationResult:
+    def validate(self, command: str, cwd: Optional[str] = None) -> ValidationResult:
         """Validate a command string through all 6 security layers.
 
         Args:
             command: The raw command string to validate.
+            cwd: The directory the command will run in. Used only with a
+                ``sandbox_dir``: it must resolve inside the sandbox (a relative
+                ``cwd`` is taken relative to ``sandbox_dir``), and relative path
+                arguments are resolved against it instead of ``sandbox_dir``.
+                ``None`` keeps the sandbox root as the base.
 
         Returns:
             A ``ValidationResult`` with the verdict, reasons, and risk score.
@@ -831,7 +836,11 @@ class CommandSanitizer:
         # Layer 5: Path sandbox enforcement
         # ------------------------------------------------------------------
         if self._sandbox_resolved:
-            path_reasons, path_risk = self._check_path_sandbox(tokens)
+            base, cwd_reasons = self._sandbox_cwd(cwd)
+            if cwd_reasons:
+                reasons.extend(cwd_reasons)
+                risk_score = max(risk_score, 0.8)
+            path_reasons, path_risk = self._check_path_sandbox(tokens, base=base)
             if path_reasons:
                 reasons.extend(path_reasons)
                 risk_score = max(risk_score, path_risk)
@@ -1040,7 +1049,35 @@ class CommandSanitizer:
 
         return reasons, risk
 
-    def _check_path_sandbox(self, tokens: List[str]) -> Tuple[List[str], float]:
+    def _sandbox_cwd(self, cwd: Optional[str]) -> Tuple[Optional[Path], List[str]]:
+        """Resolve the working directory a command will run in, for Layer 5.
+
+        Args:
+            cwd: The command's working directory, or ``None`` for the sandbox root.
+                A relative value is taken relative to ``sandbox_dir``.
+
+        Returns:
+            Tuple of (base directory for relative path arguments, reason strings).
+            When ``cwd`` is outside the sandbox or cannot be resolved, the base
+            falls back to the sandbox root and the reasons explain the denial.
+            The base is ``None`` only when no sandbox is configured.
+        """
+        sandbox = self._sandbox_resolved
+        if sandbox is None or cwd is None:
+            return sandbox, []
+        candidate = Path(cwd)
+        if not candidate.is_absolute():
+            candidate = sandbox / candidate
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(sandbox)
+        except ValueError:
+            return sandbox, [f"working directory '{cwd}' resolves outside sandbox '{sandbox}'"]
+        except (OSError, RuntimeError):
+            return sandbox, [f"cannot resolve working directory '{cwd}'"]
+        return resolved, []
+
+    def _check_path_sandbox(self, tokens: List[str], base: Optional[Path] = None) -> Tuple[List[str], float]:
         """Layer 5: verify all path-like arguments resolve inside sandbox_dir.
 
         A token that starts with ``~`` is always treated as a path, even when it
@@ -1053,6 +1090,8 @@ class CommandSanitizer:
 
         Args:
             tokens: All shell tokens (index 0 is the command; 1+ are arguments).
+            base: Directory relative path arguments are resolved against: the
+                command's working directory. ``None`` means the sandbox root.
 
         Returns:
             Tuple of (reason strings, max risk score) for out-of-sandbox paths.
@@ -1060,6 +1099,7 @@ class CommandSanitizer:
         if not self._sandbox_resolved:
             return [], 0.0
 
+        base = base or self._sandbox_resolved
         reasons: List[str] = []
         risk = 0.0
 
@@ -1090,7 +1130,7 @@ class CommandSanitizer:
             for path_token in readings:
                 try:
                     if not Path(path_token).is_absolute():
-                        resolved = (self._sandbox_resolved / path_token).resolve()
+                        resolved = (base / path_token).resolve()
                     else:
                         resolved = Path(path_token).resolve()
                     resolved.relative_to(self._sandbox_resolved)

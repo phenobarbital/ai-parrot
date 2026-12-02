@@ -89,17 +89,32 @@ class ShellToolArgs(AbstractToolArgsSchema):
     parallel: bool = Field(False, description="Execute multiple commands in parallel")
     ignore_errors: bool = Field(False, description="Continue when a command fails")
     timeout: Optional[int] = Field(None, description="Default timeout for each command (seconds)")
-    work_dir: Optional[str] = Field(None, description="Base working directory for all commands")
+    work_dir: Optional[str] = Field(
+        None,
+        description=(
+            "Base working directory for all commands. With a sandbox it defaults to the sandbox, "
+            "must stay inside it, and a relative path is relative to it."
+        ),
+    )
     pty: bool = Field(False, description="Enable pseudoterminal (interactive TTY) mode")
-    env: Optional[Dict[str, str]] = Field(default=None, description="Environment variables to add/override")
+    env: Optional[Dict[str, str]] = Field(
+        default=None,
+        description=(
+            "Environment variables to add/override. With a sandbox only locale, terminal, color, CI "
+            "and Python output flags are accepted (e.g. LANG, LC_ALL, TERM, NO_COLOR, CI)."
+        ),
+    )
     non_interactive: bool = Field(False, description="Run without user prompts (do not wait for input)")
 
     @field_validator("work_dir")
     @classmethod
     def _abs_or_none(cls, v):
+        # Expand "~" but do not resolve: a relative work_dir must reach ShellTool
+        # unchanged so that, under a sandbox, it is taken relative to the sandbox
+        # (resolving here would anchor it to the process cwd instead).
         if v is None:
             return v
-        return str(Path(v).expanduser().resolve())
+        return str(Path(v).expanduser())
 
 
 @dataclass

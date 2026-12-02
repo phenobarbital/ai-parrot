@@ -2,7 +2,6 @@
 from __future__ import annotations
 from typing import Any, Dict, List, Optional, Union
 import asyncio
-import os
 import re
 import json
 from ..abstract import AbstractTool
@@ -42,6 +41,11 @@ class ShellTool(SecureShellMixin, AbstractTool):
         - Global and per-command work_dir, env
         - Optional PTY mode for interactive programs (merged stdout/stderr)
         - Live output callback hook
+
+    Under a security policy with ``sandbox_dir``, commands run in the sandbox
+    root by default; every ``work_dir`` (tool, command or plan step) must
+    resolve inside the sandbox, and ``env`` may only set the keys in
+    ``SecureShellMixin.allowed_env_keys`` / ``allowed_env_prefixes``.
     """
     name: str = "shell"
     description: str = "Execute shell commands with optional PTY, sequential/parallel control, and rich command objects."
@@ -79,12 +83,15 @@ class ShellTool(SecureShellMixin, AbstractTool):
         env: Optional[Dict[str, str]] = None,
         non_interactive: bool = False
     ) -> Dict[str, Any]:
+        # Without a sandbox this is ``work_dir or os.getcwd()``; with one, the
+        # sandbox root by default, and any other directory must lie inside it.
+        base_work_dir = self.confine_work_dir(work_dir)
         if plan:
             return await self._run_plan(
                 plan=plan,
                 ignore_errors=ignore_errors,
                 timeout=timeout,
-                work_dir=work_dir or os.getcwd(),
+                work_dir=base_work_dir,
                 pty=pty,
                 env=env or {},
                 non_interactive=non_interactive
@@ -95,7 +102,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
                 parallel=parallel,
                 ignore_errors=ignore_errors,
                 timeout=timeout,
-                work_dir=work_dir or os.getcwd(),
+                work_dir=base_work_dir,
                 pty=pty,
                 env=env or {},
                 non_interactive=non_interactive
@@ -141,9 +148,8 @@ class ShellTool(SecureShellMixin, AbstractTool):
         non_interactive: bool
     ) -> Dict[str, Any]:
         cmds = self._normalize_to_objects(command)
-        # Validate all commands before constructing actions
-        for c in cmds:
-            self.assert_command_safe(c.command)
+        # _make_action_from_cmdobj validates each command (with its working
+        # directory and environment), and every action is built before any runs.
         actions = [
             self._make_action_from_cmdobj(
                 c, timeout, work_dir, env, pty, non_interactive, ignore_errors
@@ -175,15 +181,19 @@ class ShellTool(SecureShellMixin, AbstractTool):
         tool_level_ignore_errors: bool
     ) -> BaseAction:
         timeout = spec.timeout if spec.timeout is not None else default_timeout
-        work_dir = spec.work_dir or base_work_dir
+        # Resolve and check where and with what environment the command runs,
+        # then validate the command against that directory, before building it.
+        work_dir = self.confine_work_dir(spec.work_dir, base_work_dir)
         env = dict(base_env)
         if spec.env:
             env.update(spec.env)
+        self.assert_env_safe(env)
         pty_mode = tool_level_pty if spec.pty is None else bool(spec.pty)
         non_interactive = tool_level_non_interactive if spec.non_interactive is None else bool(spec.non_interactive)
         ignore_errors = tool_level_ignore_errors if spec.ignore_errors is None else bool(spec.ignore_errors)
 
         raw = spec.command.strip()
+        self.assert_command_safe(raw, cwd=work_dir)
         common = dict(
             cmd=raw, work_dir=work_dir, timeout=timeout, env=env,
             pty_mode=pty_mode, stdin_lines=spec.stdin or [],
@@ -229,7 +239,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
         for idx, step in enumerate(steps):
             # Resolve per-step overrides
             step_timeout = step.timeout if step.timeout is not None else timeout
-            step_work_dir = step.work_dir or work_dir
+            step_work_dir = self.confine_work_dir(step.work_dir, work_dir)
             step_env = dict(env)
             if step.env:
                 step_env.update(step.env)
@@ -250,8 +260,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
                 # Only one command allowed per plan step for now to keep step/result alignment clean
                 if len(objs) != 1:
                     raise ValueError(f"Plan step {idx} expects exactly one command; got {len(objs)}.")
-                # Validate command before constructing action
-                self.assert_command_safe(objs[0].command)
+                # _make_action_from_cmdobj validates the command before building the action
                 action = self._make_action_from_cmdobj(
                     objs[0], step_timeout, step_work_dir, step_env, step_pty, step_non_interactive, step_ignore
                 )
