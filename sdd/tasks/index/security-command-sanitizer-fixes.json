@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T17:30:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-02T19:50:30+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -213,7 +213,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "critical",
       "effort": "S",
       "depends_on": [
@@ -222,8 +222,10 @@
       "parallel": true,
       "parallelism_notes": "After TASK-5899: both modify shell_tool/tool.py and test_shell_tool_confinement.py.",
       "assigned_to": "agent:sdd-fix:d668a899",
-      "file": "sdd/tasks/active/TASK-5902-shelltool-command-list-recheck.md",
-      "discovered_from": "issue:679a24dbdb4f"
+      "file": "sdd/tasks/completed/TASK-5902-shelltool-command-list-recheck.md",
+      "discovered_from": "issue:679a24dbdb4f",
+      "completed_at": "2026-12-02T19:50:30+00:00",
+      "verification": "verified"
     }
   ]
 }
