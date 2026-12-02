@@ -175,6 +175,17 @@ class GeminiClient(GoogleGenAIClient):
         )
         return [*converted, *raw_tools]
 
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _closing_stream(stream: Any) -> AsyncIterator[Any]:
+        """Close an SDK ``AsyncStream`` (``close()``) or an async generator (``aclose()``) on exit."""
+        try:
+            yield stream
+        finally:
+            closer = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+            if closer is not None:
+                await closer()
+
     def _message_from_interaction(
         self,
         *,
@@ -188,7 +199,7 @@ class GeminiClient(GoogleGenAIClient):
         output_config: Optional[StructuredOutputConfig],
     ) -> AIMessage:
         """Normalize a completed or background interaction into an AI message."""
-        scrubbed_text = self._scrubber.scrub(text)
+        scrubbed_text = self._maybe_scrub(text, tool_name="gemini_client")
         interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
         status = getattr(interaction, "status", None)
         return AIMessage(
@@ -199,7 +210,7 @@ class GeminiClient(GoogleGenAIClient):
             model=model,
             provider=self.client_name,
             usage=usage,
-            reasoning=self._scrubber.scrub(reasoning) if reasoning else None,
+            reasoning=self._maybe_scrub(reasoning, tool_name="gemini_client") if reasoning else None,
             finish_reason=status,
             tool_calls=tool_calls,
             raw_response=self._interaction_dict(interaction),
@@ -257,7 +268,7 @@ class GeminiClient(GoogleGenAIClient):
                 exc.tool_call_id = call_id
                 raise
             except Exception as exc:
-                error = self._scrubber.scrub(str(exc), tool_name=tool_name)
+                error = self._maybe_scrub(str(exc), tool_name=tool_name)
                 tool_call.error = str(error)
                 function_results.append(
                     {
@@ -269,7 +280,7 @@ class GeminiClient(GoogleGenAIClient):
                     }
                 )
             else:
-                tool_call.result = self._scrubber.scrub(result, tool_name=tool_name)
+                tool_call.result = self._maybe_scrub(result, tool_name=tool_name)
                 function_results.append(
                     {
                         "type": "function_result",
@@ -512,12 +523,12 @@ class GeminiClient(GoogleGenAIClient):
                                 "type": "function_result",
                                 "call_id": call_id,
                                 "name": tool_name,
-                                "result": self._wire_tool_result(self._scrubber.scrub(str(exc), tool_name=tool_name)),
+                                "result": self._wire_tool_result(self._maybe_scrub(str(exc), tool_name=tool_name)),
                                 "is_error": True,
                             }
                         )
                     else:
-                        tool_call.result = self._scrubber.scrub(result, tool_name=tool_name)
+                        tool_call.result = self._maybe_scrub(result, tool_name=tool_name)
                         function_results.append(
                             {
                                 "type": "function_result",
@@ -661,16 +672,68 @@ class GeminiClient(GoogleGenAIClient):
 
                 while True:
                     await self._reserve_interaction_budget(current_payload, max_tokens=resolved_max_tokens)
+                    terminal_status: Optional[str] = None
+                    terminal_interaction: Any = None
+                    current_interaction_id: Optional[str] = current_payload.get("previous_interaction_id")
+                    function_calls: Dict[str, Dict[str, Any]] = {}
+                    function_order: List[str] = []
+                    argument_fragments: Dict[str, List[str]] = {}
                     try:
                         sdk_stream = await client.aio.interactions.create(
                             stream=True,
                             timeout=timeout,
                             **current_payload,
                         )
+                        async with self._closing_stream(sdk_stream):
+                            async for event in sdk_stream:
+                                parsed = gemini4_io.parse_sse_event(event)
+                                event_interaction = getattr(event, "interaction", None)
+                                if isinstance(event, dict):
+                                    event_interaction = event.get("interaction", event_interaction)
+                                if parsed.interaction_id is not None:
+                                    current_interaction_id = parsed.interaction_id
+                                if parsed.usage is not None and parsed.event_type == "interaction.completed":
+                                    usage_key = current_interaction_id or parsed.event_id
+                                    if usage_key not in usage_interactions:
+                                        all_usage += parsed.usage
+                                        usage_interactions.add(usage_key)
+                                if parsed.text_delta:
+                                    all_text.append(parsed.text_delta)
+                                    pending_text += parsed.text_delta
+                                    # Secret patterns span words, so a redacting client releases complete lines only.
+                                    boundary = (
+                                        pending_text.rfind("\n") + 1 if self.enable_redaction else len(pending_text)
+                                    )
+                                    if boundary:
+                                        safe_text, pending_text = pending_text[:boundary], pending_text[boundary:]
+                                        await queue.put(
+                                            ("item", self._maybe_scrub(safe_text, tool_name="gemini_client"))
+                                        )
+                                if parsed.thought_delta:
+                                    all_reasoning.append(parsed.thought_delta)
+                                for function_call in parsed.function_calls:
+                                    index = function_call.get("index")
+                                    call_id = function_call.get("call_id")
+                                    key = f"{current_interaction_id or ''}:{index if index is not None else call_id}"
+                                    if "arguments_delta" in function_call:
+                                        argument_fragments.setdefault(key, []).append(
+                                            str(function_call["arguments_delta"])
+                                        )
+                                    else:
+                                        function_calls[key] = dict(function_call)
+                                        function_order.append(key)
+                                if parsed.event_type == "error":
+                                    raise InvokeError(parsed.error_message or "Gemini streaming interaction failed")
+                                if parsed.event_type == "interaction.completed":
+                                    terminal_status = parsed.status
+                                    terminal_interaction = event_interaction
+                                    if terminal_status != "requires_continuation":
+                                        break
                     except genai_errors.ContinuationInterruptedError as exc:
                         partial = getattr(exc, "partial_interaction", None)
                         _, _, _, _, partial_usage = gemini4_io.extract_interaction_outputs(partial)
-                        all_usage += partial_usage
+                        if getattr(partial, "id", None) not in usage_interactions:
+                            all_usage += partial_usage
                         exc.state = {
                             **(getattr(exc, "state", None) or {}),
                             "interaction_id": getattr(exc, "interaction_id", None),
@@ -684,81 +747,13 @@ class GeminiClient(GoogleGenAIClient):
                         )
                         raise
 
-                    terminal_status: Optional[str] = None
-                    terminal_interaction: Any = None
-                    current_interaction_id: Optional[str] = current_payload.get("previous_interaction_id")
-                    function_calls: Dict[str, Dict[str, Any]] = {}
-                    function_order: List[str] = []
-                    argument_fragments: Dict[str, List[str]] = {}
-                    saw_continuation = False
-                    async with contextlib.aclosing(sdk_stream):
-                        async for event in sdk_stream:
-                            parsed = gemini4_io.parse_sse_event(event)
-                            event_interaction = getattr(event, "interaction", None)
-                            if isinstance(event, dict):
-                                event_interaction = event.get("interaction", event_interaction)
-                            if parsed.interaction_id is not None:
-                                current_interaction_id = parsed.interaction_id
-                            if parsed.usage is not None:
-                                usage_key = current_interaction_id or parsed.event_id
-                                if usage_key is not None and usage_key not in usage_interactions:
-                                    all_usage += parsed.usage
-                                    usage_interactions.add(usage_key)
-                            if parsed.text_delta:
-                                all_text.append(parsed.text_delta)
-                                pending_text += parsed.text_delta
-                                last_safe_boundary = max(
-                                    (index for index, character in enumerate(pending_text) if character.isspace()),
-                                    default=-1,
-                                )
-                                if last_safe_boundary >= 0:
-                                    safe_text = pending_text[: last_safe_boundary + 1]
-                                    pending_text = pending_text[last_safe_boundary + 1 :]
-                                    await queue.put(("item", self._scrubber.scrub(safe_text)))
-                            if parsed.thought_delta:
-                                all_reasoning.append(parsed.thought_delta)
-                            for function_call in parsed.function_calls:
-                                index = function_call.get("index")
-                                call_id = function_call.get("call_id")
-                                key = f"{current_interaction_id or ''}:{index if index is not None else call_id}"
-                                if "arguments_delta" in function_call:
-                                    argument_fragments.setdefault(key, []).append(str(function_call["arguments_delta"]))
-                                else:
-                                    function_calls[key] = dict(function_call)
-                                    function_order.append(key)
-                            if parsed.event_type == "error":
-                                raise InvokeError(parsed.error_message or "Gemini streaming interaction failed")
-                            if parsed.event_type == "interaction.completed":
-                                terminal_status = parsed.status
-                                terminal_interaction = event_interaction
-                                saw_continuation = parsed.status == "requires_continuation"
-                                if terminal_status != "requires_continuation":
-                                    break
-
-                    if saw_continuation:
-                        if current_interaction_id is None:
-                            raise InvokeError("Gemini continuation did not provide an interaction id")
-                        current_payload = {
-                            "model": resolved_model,
-                            "input": [],
-                            "previous_interaction_id": current_interaction_id,
-                            "store": effective_store,
-                            "automatic_continuation": effective_continuation,
-                            "background": False,
-                        }
-                        if active_tools:
-                            current_payload["tools"] = active_tools
-                        if generation_config is not None:
-                            current_payload["generation_config"] = generation_config
-                        if response_format is not None:
-                            current_payload["response_format"] = response_format
-                        if system_prompt is not None:
-                            current_payload["system_instruction"] = system_prompt
-                        if environment_value is not None:
-                            current_payload["environment"] = environment_value
-                        continue
-                    if terminal_status is None:
-                        raise InvokeError("Gemini streaming interaction ended without a terminal status")
+                    if terminal_status is None or (
+                        terminal_status == "requires_continuation" and effective_continuation
+                    ):
+                        raise InvokeError("Gemini streaming interaction ended without a final status")
+                    if terminal_status == "failed":
+                        raise InvokeError("Gemini streaming interaction failed")
+                    incomplete = terminal_status == "requires_continuation"
 
                     completed_calls: List[Dict[str, Any]] = []
                     for key in function_order:
@@ -774,7 +769,7 @@ class GeminiClient(GoogleGenAIClient):
                                 ) from exc
                         completed_calls.append(function_call)
 
-                    if completed_calls and active_tools:
+                    if completed_calls and active_tools and not incomplete:
                         if tool_round >= max_iterations:
                             raise InvokeError(f"Gemini tool loop exceeded {max_iterations} iterations")
                         if current_interaction_id is None:
@@ -808,7 +803,7 @@ class GeminiClient(GoogleGenAIClient):
 
                     final_text = "".join(all_text)
                     if pending_text:
-                        await queue.put(("item", self._scrubber.scrub(pending_text)))
+                        await queue.put(("item", self._maybe_scrub(pending_text, tool_name="gemini_client")))
                     message = self._message_from_interaction(
                         prompt=prompt,
                         model=resolved_model,
@@ -819,7 +814,11 @@ class GeminiClient(GoogleGenAIClient):
                         tool_calls=all_tool_calls,
                         output_config=output_config,
                     )
-                    if output_config is not None and message.response:
+                    if incomplete:
+                        message.metadata["continuation_token"] = getattr(
+                            terminal_interaction, "continuation_token", None
+                        )
+                    if output_config is not None and message.response and not incomplete:
                         parsed_output = await self._parse_structured_output(
                             message.response,
                             output_config,
@@ -939,7 +938,7 @@ class GeminiClient(GoogleGenAIClient):
                 usage += round_usage
                 usage.extra_usage["rounds"] = tool_round + 1
                 if not function_calls or not active_tools:
-                    scrubbed_text = self._scrubber.scrub(text)
+                    scrubbed_text = self._maybe_scrub(text, tool_name="gemini_client")
                     output: Any = scrubbed_text
                     if output_config is not None:
                         output = await self._parse_structured_output(
@@ -1015,7 +1014,7 @@ class GeminiClient(GoogleGenAIClient):
                         "type": "function_result",
                         "call_id": str(tool_call_id),
                         "name": str(state.get("tool_name") or "handoff_to_human"),
-                        "result": self._wire_tool_result(self._scrubber.scrub(user_input)),
+                        "result": self._wire_tool_result(self._maybe_scrub(user_input, tool_name="human_input")),
                         "is_error": False,
                     }
                 ],

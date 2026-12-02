@@ -63,6 +63,7 @@ async def test_gemini_client_ask_multiturn_tools_and_structured(monkeypatch: pyt
     )
     create = AsyncMock(side_effect=[first, second])
     client = _client_with_interactions(create)
+    client.enable_redaction = True
     tool = SimpleNamespace(name="lookup", description="Look up a city", input_schema={"type": "object"})
     client._execute_tool = AsyncMock(return_value="secret result")
     monkeypatch.setattr(
@@ -218,6 +219,7 @@ async def test_gemini_client_invoke_stateless_and_structured(monkeypatch: pytest
     )
     create = AsyncMock(side_effect=[first, second])
     client = _client_with_interactions(create)
+    client.enable_redaction = True
     tool = SimpleNamespace(name="lookup", description="Look up a city", input_schema={"type": "object"})
     client._execute_tool = AsyncMock(return_value="secret result")
     monkeypatch.setattr(
@@ -383,7 +385,7 @@ async def test_gemini_client_ask_stream_multihop_and_tools(monkeypatch: pytest.M
         for value in values:
             yield value
 
-    continuation = events(
+    continuation = (
         SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="Hello ")),
         SimpleNamespace(
             event_type="interaction.completed",
@@ -395,6 +397,7 @@ async def test_gemini_client_ask_stream_multihop_and_tools(monkeypatch: pytest.M
         ),
     )
     tool_round = events(
+        *continuation,
         SimpleNamespace(
             event_type="step.start",
             index=0,
@@ -430,7 +433,7 @@ async def test_gemini_client_ask_stream_multihop_and_tools(monkeypatch: pytest.M
             ),
         ),
     )
-    create = AsyncMock(side_effect=[continuation, tool_round, final])
+    create = AsyncMock(side_effect=[tool_round, final])
     client = _client_with_interactions(create)
     client._execute_tool = AsyncMock(return_value="sunny")
     tool = SimpleNamespace(name="lookup", description="Look up a city", input_schema={"type": "object"})
@@ -445,11 +448,9 @@ async def test_gemini_client_ask_stream_multihop_and_tools(monkeypatch: pytest.M
     assert message.usage.cache_read_tokens == 13
     assert message.usage.reasoning_output_tokens == 16
     assert client._execute_tool.await_args.args[:2] == ("lookup", {"city": "Madrid"})
-    assert create.await_count == 3
-    assert create.await_args_list[1].kwargs["previous_interaction_id"] == "continuation-1"
-    assert create.await_args_list[1].kwargs["input"] == []
-    assert create.await_args_list[2].kwargs["previous_interaction_id"] == "tool-1"
-    assert create.await_args_list[2].kwargs["input"][0]["result"] == "sunny"
+    assert create.await_count == 2
+    assert create.await_args_list[1].kwargs["previous_interaction_id"] == "tool-1"
+    assert create.await_args_list[1].kwargs["input"][0]["result"] == "sunny"
     assert client._request_tools_contextvar().get() is None
 
     split_secret = events(
@@ -461,6 +462,7 @@ async def test_gemini_client_ask_stream_multihop_and_tools(monkeypatch: pytest.M
         ),
     )
     create.side_effect = [split_secret]
+    client.enable_redaction = True
     redacted = [item async for item in client.ask_stream("Redact")]
     assert "supersecret" not in "".join(item for item in redacted if isinstance(item, str))
     assert "supersecret" not in redacted[-1].response
@@ -516,3 +518,80 @@ async def test_gemini_client_stream_early_close_and_scope(monkeypatch: pytest.Mo
     with pytest.raises(RuntimeError, match="provider unavailable"):
         await anext(client.ask_stream("Failure", tools=[first_tool]))
     assert client._request_tools_contextvar().get() is None
+
+
+class _SdkLikeStream:
+    """Mimic the SDK ``AsyncStream``: iterable with ``close()`` and no ``aclose()``."""
+
+    def __init__(self, *events: object) -> None:
+        self._events = list(events)
+        self.closed = False
+
+    def __aiter__(self) -> "_SdkLikeStream":
+        return self
+
+    async def __anext__(self) -> object:
+        if not self._events:
+            raise StopAsyncIteration
+        event = self._events.pop(0)
+        if isinstance(event, Exception):
+            raise event
+        return event
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_stream_closes_sdk_stream_and_counts_final_usage() -> None:
+    """Close a real-shaped stream and ignore partial usage reported before completion."""
+    stream = _SdkLikeStream(
+        SimpleNamespace(event_type="interaction.created", interaction=SimpleNamespace(id="one")),
+        SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="PASSWORD=visible done")),
+        SimpleNamespace(event_type="step.stop", usage=SimpleNamespace(input_tokens=1, output_tokens=1)),
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(
+                id="one", status="completed", usage=SimpleNamespace(input_tokens=5, output_tokens=7)
+            ),
+        ),
+    )
+    client = _client_with_interactions(AsyncMock(return_value=stream))
+
+    streamed = [item async for item in client.ask_stream("Go")]
+
+    assert stream.closed
+    assert streamed[0] == "PASSWORD=visible done"
+    assert streamed[-1].usage.total_tokens == 12
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_stream_interrupted_mid_iteration_keeps_resume_state() -> None:
+    """Attach resume metadata when the SDK raises while the stream is being consumed."""
+    interrupted = genai_errors.ContinuationInterruptedError("cut", continuation_token="token", interaction_id="one")
+    stream = _SdkLikeStream(SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(text="part ")), interrupted)
+    client = _client_with_interactions(AsyncMock(return_value=stream))
+
+    with pytest.raises(genai_errors.ContinuationInterruptedError) as caught:
+        [item async for item in client.ask_stream("Go")]
+
+    assert stream.closed
+    assert caught.value.state["continuation_token"] == "token"
+    assert caught.value.state["partial_text"] == "part "
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_stream_unfinished_continuation_is_not_success() -> None:
+    """Fail a stream that stops on ``requires_continuation`` instead of re-requesting without a token."""
+    stream = _SdkLikeStream(
+        SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(id="one", status="requires_continuation", usage=SimpleNamespace()),
+        )
+    )
+    create = AsyncMock(return_value=stream)
+    client = _client_with_interactions(create)
+
+    with pytest.raises(InvokeError):
+        [item async for item in client.ask_stream("Go")]
+    assert create.await_count == 1
