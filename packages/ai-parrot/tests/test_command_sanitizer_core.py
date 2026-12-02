@@ -1867,7 +1867,7 @@ class TestSandboxVariableSetters:
             "(( x = 1 ))",
             "ls {PATH}>/dev/null",  # bash looks "ls" up before the redirection
             "echo {PATH} >/dev/null; ls",  # not glued to the operator
-            "sleep 0 & wait; ls",
+            "wait; ls",  # a background "&" is refused under a sandbox_dir (TASK-5934)
         ],
     )
     def test_permissive_controls_allowed(self, tmp_path, command):

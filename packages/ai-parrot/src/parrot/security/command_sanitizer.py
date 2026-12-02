@@ -1994,7 +1994,8 @@ def sandbox_git_environment() -> Dict[str, str]:
     add them to every command's environment, after the variables a caller
     supplied. They do not cover ``diff.external`` (an empty value makes every
     ``git diff`` fail), ``filter``/``diff``/``merge`` drivers selected by
-    ``.gitattributes`` or ``core.worktree``, which need a read-only ``.git``.
+    ``.gitattributes`` or ``core.worktree``: the executor reads the repository
+    right before git runs instead (``git_config_problem``).
 
     Returns:
         A new dict of variable names and values.
@@ -2005,6 +2006,62 @@ def sandbox_git_environment() -> Dict[str, str]:
         env[f"GIT_CONFIG_VALUE_{index}"] = value
     env["GIT_CONFIG_COUNT"] = str(len(_SANDBOX_GIT_CONFIG))
     return env
+
+
+# Repository config keys that name a program git runs and that no variable or
+# "git -c" setting can neutralize (TASK-5934): section -> variables, for keys
+# with a subsection ("filter.<driver>.clean").
+_GIT_DRIVER_VARIABLES: Dict[str, FrozenSet[str]] = {
+    "diff": frozenset({"command", "textconv"}),
+    "filter": frozenset({"clean", "smudge", "process"}),
+    "merge": frozenset({"driver"}),
+}
+
+
+def git_config_problem(listing: bytes) -> Optional[str]:
+    """Tell whether a repository config names a program git would run, from ``git config --list``.
+
+    ``listing`` is the output of ``git config --list --show-scope --includes -z``
+    (``scope NUL key LF value NUL`` per entry; ``key NUL`` for a key without a
+    value). Entries of the ``command`` scope (an executor's own
+    ``GIT_CONFIG_KEY_<n>`` settings) are ignored. Refused, with a non-empty
+    value: ``diff.external``, ``diff.<driver>.command``/``textconv``,
+    ``filter.<driver>.clean``/``smudge``/``process``, ``merge.<driver>.driver``,
+    and a ``submodule.<name>.update`` starting with ``!``.
+
+    Args:
+        listing: The raw output.
+
+    Returns:
+        The reason string, or ``None``. A listing that cannot be read is refused.
+    """
+    fields = listing.split(b"\0")
+    if fields[-1] != b"" or len(fields) % 2 != 1:
+        return "cannot read the repository's git config listing"
+    for scope, entry in zip(fields[0:-1:2], fields[1:-1:2], strict=True):
+        if not scope or not entry:
+            return "cannot read the repository's git config listing"
+        if scope == b"command":
+            continue
+        key_bytes, _, value_bytes = entry.partition(b"\n")
+        key = key_bytes.decode("utf-8", "surrogateescape")
+        value = value_bytes.decode("utf-8", "surrogateescape")
+        if not value:
+            continue
+        section, _, rest = key.partition(".")
+        subsection, _, variable = rest.rpartition(".")
+        section, variable = section.lower(), variable.lower()
+        named = (
+            (section == "diff" and not subsection and variable == "external")
+            or (bool(subsection) and variable in _GIT_DRIVER_VARIABLES.get(section, frozenset()))
+            or (section == "submodule" and bool(subsection) and variable == "update" and value.startswith("!"))
+        )
+        if named:
+            return (
+                f"the repository's git config sets '{key}' ({scope.decode(errors='replace')} scope), "
+                "a program git would run (not allowed under a sandbox_dir)"
+            )
+    return None
 
 
 def _git_sandbox_subcommand_problem(args: List[str]) -> Optional[str]:
@@ -2985,7 +3042,12 @@ def _skip_heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool
     return min(pos, n)
 
 
-def _shell_words(command: str, skip_comments: bool = False, for_commands: bool = False) -> List[_ShellWord]:
+def _shell_words(
+    command: str,
+    skip_comments: bool = False,
+    for_commands: bool = False,
+    operator_runs: Optional[List[str]] = None,
+) -> List[_ShellWord]:
     """Split a command line into words with ``/bin/sh`` quoting rules.
 
     Unlike ``shlex.split``, unquoted ``| & ; < > ( )`` end a word, so a
@@ -3022,6 +3084,9 @@ def _shell_words(command: str, skip_comments: bool = False, for_commands: bool =
             A body this reading cannot delimit (``((`` or a comment on the
             ``<<`` line, a delimiter that is not plain) raises instead of being
             read as words, because a quote inside it could hide the next command.
+        operator_runs: When given, every unquoted run of operator characters
+            (``&&``, ``2>&``, ``&>``, ``|&``, ...) is appended to it, in order, as
+            read, line continuations removed.
 
     Returns:
         The words in order. Operators themselves are not returned.
@@ -3099,6 +3164,8 @@ def _shell_words(command: str, skip_comments: bool = False, for_commands: bool =
                 # "(\<newline>(" is "((" and "<<\<newline>-" is "<<-" to the shell.
                 end = _skip_line_continuations(command, end + 1)
             run = "".join(run_chars)
+            if operator_runs is not None:
+                operator_runs.append(run)
             if run not in _REDIRECTION_OPERATORS:
                 # A control operator: the next word starts another simple command.
                 command_index += 1
@@ -3320,6 +3387,90 @@ def _split_command_words(words: List[_ShellWord]) -> Tuple[List[_ShellWord], Lis
     while end < len(words) and _is_assignment(words[end]):
         end += 1
     return words[start:end], words[end:]
+
+
+def _leaf_program(words: List[_ShellWord]) -> Optional[str]:
+    """Return the program a simple command runs, launchers (``env``, ``timeout``, ...) looked through.
+
+    Args:
+        words: The words of one simple command: leading reserved words and
+            ``NAME=value`` assignments come first.
+
+    Returns:
+        The program's basename; the launcher's when it launches nothing or its
+        options cannot be read (``env``, ``command -v git``); ``None`` when the
+        command holds only assignments.
+    """
+    _, command_words = _split_command_words(words)
+    name: Optional[str] = None
+    for _ in range(_MAX_LAUNCH_DEPTH + 1):
+        if not command_words:
+            return name
+        name = os.path.basename(command_words[0].text)
+        launcher = _LAUNCHERS.get(name)
+        if launcher is None:
+            return name
+        launched = _launched_command(name, launcher, command_words[1:])
+        if launched.problems:
+            return name
+        command_words = launched.words
+    return name
+
+
+def command_programs(command: str) -> FrozenSet[str]:
+    """Return the programs the simple commands of a command line run, launchers looked through.
+
+    An executor reads it to tell whether a command it is about to run starts
+    git (``git log | head``, ``timeout 5 git status``, ``env git diff``).
+
+    Args:
+        command: The raw command string.
+
+    Returns:
+        The program basenames.
+
+    Raises:
+        ValueError: When the line cannot be split into simple commands with
+            certainty; a caller must then assume any program runs.
+    """
+    programs = (_leaf_program(words) for words in _simple_commands(command))
+    return frozenset(program for program in programs if program is not None)
+
+
+# Under a sandbox_dir, the only programs that may share a line with git
+# (TASK-5934): output filters that write no file except one named on the line,
+# which the path checks see. Any other program (tar -x, unzip, cp -r, mv, ...)
+# could write a repository's config between ShellTool's check and git.
+_GIT_LINE_COMPANIONS: FrozenSet[str] = frozenset(
+    "cat head tail grep egrep fgrep wc sort uniq cut tr sed awk gawk mawk nawk tee jq nl column fold fmt rev".split()
+    + "echo printf true false test [ pwd basename dirname ls date".split()
+)
+
+
+def _background_operator(run: str) -> bool:
+    """Tell whether an operator run holds an ``&`` that ``/bin/sh`` reads as "run in the background".
+
+    ``&&`` and the ``&`` of a ``>&``/``<&`` duplication do not; ``/bin/sh``
+    (dash) reads ``&>`` as ``&`` then ``>`` and ``|&`` as ``|`` then ``&``.
+
+    Args:
+        run: One unquoted run of operator characters (``_shell_words``).
+
+    Returns:
+        Whether the run starts a background job.
+    """
+    index = 0
+    while index < len(run):
+        if run[index] == "&":
+            if index and run[index - 1] in "<>":
+                pass  # ">&" / "<&": a descriptor duplication.
+            elif run.startswith("&&", index):
+                index += 2
+                continue
+            else:
+                return True
+        index += 1
+    return False
 
 
 def _looks_like_path(text: str) -> bool:
@@ -3924,7 +4075,49 @@ class CommandSanitizer:
             if cmd_reasons:
                 reasons.extend(reason for reason in cmd_reasons if reason not in reasons)
                 max_risk = max(max_risk, cmd_risk)
+        if self._sandbox_resolved is not None:
+            line_reasons = self._sandbox_line_problems(command, simple_commands)
+            if line_reasons:
+                reasons.extend(reason for reason in line_reasons if reason not in reasons)
+                max_risk = max(max_risk, 0.8)
         return reasons, max_risk
+
+    def _sandbox_line_problems(self, command: str, simple_commands: List[List[_ShellWord]]) -> List[str]:
+        """Rules for the whole line under a ``sandbox_dir`` (TASK-5934).
+
+        An executor checks a repository's config right before a line that runs
+        git (``git_config_problem``), and runs one command at a time per sandbox.
+        So a line that runs git may hold besides it only ``_GIT_LINE_COMPANIONS``,
+        which write no repository file the path checks miss; and no command may
+        run in the background, where it would outlive that order.
+
+        Args:
+            command: The raw command string.
+            simple_commands: Its simple commands (``_simple_commands``).
+
+        Returns:
+            Reason strings.
+        """
+        reasons: List[str] = []
+        programs = {program for program in map(_leaf_program, simple_commands) if program is not None}
+        if "git" in programs:
+            others = sorted(programs - _GIT_LINE_COMPANIONS - {"git"})
+            if others:
+                reasons.append(
+                    f"under a sandbox_dir git runs only with output filters on its line; '{others[0]}' could write "
+                    "the repository's config between the repository check and git"
+                )
+        runs: List[str] = []
+        _shell_words(command, for_commands=True, operator_runs=runs)
+        if "#" in command:
+            _shell_words(command, skip_comments=True, for_commands=True, operator_runs=runs)
+        for run in runs:
+            if _background_operator(run):
+                reasons.append(
+                    f"'{run}' runs a command in the background, which outlives the command under a sandbox_dir"
+                )
+                break
+        return reasons
 
     def _check_simple_command(
         self, words: List[_ShellWord], depth: int = 0, base: Optional[Path] = None, total: int = 1
@@ -3988,6 +4181,9 @@ class CommandSanitizer:
             reasons.append(f"command name '{name_word.text}' is an expansion or pattern the sanitizer cannot check")
             return reasons, 0.8
         name = self._extract_base_command(name_word.text)
+        if sandboxed and name == "setsid":
+            reasons.append("'setsid' starts a process that outlives the command under a sandbox_dir")
+            risk = max(risk, 0.8)
         if sandboxed and "/" in name_word.text:
             problem = self._sandbox_program_problem(name_word.text, base)
             if problem:

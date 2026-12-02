@@ -1,15 +1,16 @@
 # parrot/tools/shell_tool.py
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 import asyncio
 import os
 import pty
 import signal
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from pydantic import BaseModel, Field, field_validator
-from parrot.security.command_sanitizer import sandbox_git_environment
+from parrot.security.command_sanitizer import git_config_problem, sandbox_git_environment
 from ..abstract import AbstractToolArgsSchema
 
 if TYPE_CHECKING:
@@ -171,6 +172,50 @@ class ActionResult:
 #: (``.profile``, ``.gitconfig``, ``.curlrc``, ``.wgetrc``) can be planted there.
 SANDBOX_HOME = "/nonexistent"
 
+#: Seconds each git command of the repository check may take before a command
+#: that runs git is refused (``sandbox_dir`` only).
+GIT_PREFLIGHT_TIMEOUT = 10
+
+# Under a sandbox_dir, one action at a time per sandbox root and event loop
+# (TASK-5934): no other ShellTool action writes the sandbox between the checks
+# right before a command and the command itself.
+_SANDBOX_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _sandbox_lock(root: Path) -> asyncio.Lock:
+    """Return the lock of a sandbox root on the running event loop."""
+    locks = _SANDBOX_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    key = str(root)
+    lock = locks.get(key)
+    if lock is None:
+        lock = locks[key] = asyncio.Lock()
+    return lock
+
+
+class _GitPreflightError(Exception):
+    """A git command of the repository check could not run or timed out."""
+
+
+def _repository_location_problem(output: bytes, root: Path) -> Optional[str]:
+    """Tell whether ``git rev-parse --absolute-git-dir --show-toplevel`` names a path outside ``root``.
+
+    Args:
+        output: The command's stdout: the git directory and the work tree, one per line.
+        root: The resolved sandbox root.
+
+    Returns:
+        The reason to refuse, or ``None``.
+    """
+    lines = output.decode("utf-8", "surrogateescape").splitlines()
+    if len(lines) != 2:
+        return "cannot read where the git repository lies"
+    for line in lines:
+        if not Path(line).resolve().is_relative_to(root):
+            return f"git would use '{line}', outside the sandbox"
+    return None
+
 
 class BaseAction:
     """Base class for shell and utility actions."""
@@ -220,7 +265,86 @@ class BaseAction:
             raise PermissionError(f"Path validation failed: {'; '.join(result.reasons)}")
 
     async def run(self) -> ActionResult:
-        return await self._run_impl()
+        """Run the action; under a ``sandbox_dir``, one action at a time per sandbox."""
+        if not self.sandboxed:
+            return await self._run_impl()
+        async with _sandbox_lock(self._sanitizer.sandbox_root):
+            return await self._run_impl()
+
+    def _command_env(self) -> Dict[str, str]:
+        """Return the environment the action's process runs with.
+
+        Under a ``sandbox_dir``, ``HOME`` is ``SANDBOX_HOME`` and git runs with
+        ``sandbox_git_environment()``, after the variables the caller supplied.
+        """
+        env = os.environ.copy()
+        env.update(self.env)
+        if self.sandboxed:
+            env["HOME"] = SANDBOX_HOME
+            # A command may write a repository's .git without naming it: git must
+            # not run what that config says (hooks, fsmonitor, pagers, transports).
+            env.update(sandbox_git_environment())
+        return env
+
+    async def _git_preflight_problem(self) -> Optional[str]:
+        """Check the repository git would use, right before a command that runs git (``sandbox_dir`` only).
+
+        With the command's own environment and working directory (and
+        ``LC_ALL=C``): ``git rev-parse --absolute-git-dir --show-toplevel``
+        must name a git directory and a work tree inside the sandbox, or say
+        "not a git repository"; and ``git config --list --show-scope --includes
+        -z`` must name no program git would run (``git_config_problem``). Any
+        other failure, or a check over ``GIT_PREFLIGHT_TIMEOUT`` seconds, is a
+        reason to refuse too.
+
+        Returns:
+            The reason to refuse the command, or ``None``.
+        """
+        root = self._sanitizer.sandbox_root
+        env = self._command_env()
+        env["LC_ALL"] = "C"
+        try:
+            code, out, err = await self._run_git_check(["rev-parse", "--absolute-git-dir", "--show-toplevel"], env)
+            if code == 0:
+                problem = _repository_location_problem(out, root)
+                if problem:
+                    return problem
+            elif b"not a git repository" not in err:
+                return f"cannot check the git repository: {err.decode(errors='replace').strip()[:200]}"
+            code, out, err = await self._run_git_check(["config", "--list", "--show-scope", "--includes", "-z"], env)
+        except _GitPreflightError as exc:
+            return str(exc)
+        if code != 0:
+            return f"cannot read the git config: {err.decode(errors='replace').strip()[:200]}"
+        return git_config_problem(out)
+
+    async def _run_git_check(self, args: Sequence[str], env: Dict[str, str]) -> Tuple[int, bytes, bytes]:
+        """Run one git command of the repository check; it never reads stdin.
+
+        Raises:
+            _GitPreflightError: When git cannot start or exceeds ``GIT_PREFLIGHT_TIMEOUT``.
+        """
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "git",
+                *args,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=self.work_dir,
+                env=env,
+            )
+        except OSError as exc:
+            raise _GitPreflightError(f"cannot check the git repository: {exc}") from exc
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), GIT_PREFLIGHT_TIMEOUT)
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            await proc.wait()
+            raise _GitPreflightError(
+                f"checking the git repository took more than {GIT_PREFLIGHT_TIMEOUT} seconds"
+            ) from exc
+        return proc.returncode if proc.returncode is not None else -1, out, err
 
     async def _run_impl(self) -> ActionResult:
         raise NotImplementedError
@@ -235,13 +359,7 @@ class BaseAction:
         stderr_buf: List[bytes] = []
         timed_out = False
 
-        env = os.environ.copy()
-        env.update(self.env)
-        if self.sandboxed:
-            env["HOME"] = SANDBOX_HOME
-            # A command may write a repository's .git without naming it: git must
-            # not run what that config says (hooks, fsmonitor, pagers, transports).
-            env.update(sandbox_git_environment())
+        env = self._command_env()
 
         if self.pty_mode:
             master_fd, slave_fd = pty.openpty()

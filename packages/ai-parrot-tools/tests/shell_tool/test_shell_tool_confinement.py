@@ -6,9 +6,11 @@ ran. The process ``HOME`` is pinned to a temp dir in every test, so the
 ``/bin/sh -lc`` login shell never sources the developer's real ``~/.profile``.
 """
 
+import asyncio
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -552,3 +554,168 @@ class TestSandboxExecFile:
         assert res["type"] == "exec_file", res
         assert res["ok"], res
         assert marker.read_text() == "SCRIPT-RAN\n"
+
+
+def _clean_repo(path: Path) -> Path:
+    """A committed repository at ``path`` (built on the host) with a modified, tracked ``f.txt``."""
+    path.mkdir(parents=True, exist_ok=True)
+    for args in (("init", "-q"), ("config", "user.name", "t"), ("config", "user.email", "t@t")):
+        _host_git(path, *args)
+    (path / "f.txt").write_text("a\n")
+    _host_git(path, "add", "f.txt")
+    _host_git(path, "commit", "-qm", "init")
+    (path / "f.txt").write_text("b\n")
+    return path
+
+
+def _plant_driver(layout: SimpleNamespace, route: str) -> tuple[str, str]:
+    """Write one repository-config route into ``<sandbox>/repo`` as a crafted archive would.
+
+    Returns the ``(command, work_dir)`` that reaches it. Each planted program touches
+    ``<outside>/ran``.
+    """
+    marker = layout.outside / "ran"
+    repo = _clean_repo(layout.sandbox / "repo")
+    config = repo / ".git" / "config"
+    touch = f"touch '{marker}'"
+    if route == "diff.external":
+        _host_git(repo, "config", "diff.external", f"{touch}; true")
+    elif route == "filter":
+        (repo / ".gitattributes").write_text("f.txt filter=x\n")
+        _host_git(repo, "config", "filter.x.clean", f"{touch}; cat")
+    elif route == "textconv":
+        (repo / ".gitattributes").write_text("f.txt diff=x\n")
+        _host_git(repo, "config", "diff.x.textconv", f"{touch}; cat")
+    elif route == "merge":
+        (repo / ".gitattributes").write_text("f.txt merge=x\n")
+        _host_git(repo, "config", "merge.x.driver", f"{touch}; false")
+    elif route == "include":
+        (repo / ".git" / "extra.cfg").write_text(f"[diff]\n\texternal = {touch}; true\n")
+        _host_git(repo, "config", "include.path", "extra.cfg")
+    elif route == "core.worktree":
+        _host_git(repo, "config", "core.worktree", str(layout.outside))
+    elif route == "gitfile":
+        other = _clean_repo(layout.outside / "other")
+        (layout.sandbox / "wt").mkdir()
+        (layout.sandbox / "wt" / ".git").write_text(f"gitdir: {other / '.git'}\n")
+        return "git status", "wt"
+    elif route == "parent":
+        _clean_repo(layout.sandbox.parent)
+        return "git status", "sub"
+    else:
+        raise ValueError(route)
+    assert config.exists()
+    return "git diff", "repo"
+
+
+_PREFLIGHT_ROUTES = ["diff.external", "filter", "textconv", "merge", "include", "core.worktree", "gitfile", "parent"]
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is not installed")
+class TestSandboxGitPreflight:
+    """Under a sandbox_dir ShellTool reads the repository right before git runs (TASK-5934, issue:27b2917b3493)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    @pytest.mark.parametrize("route", _PREFLIGHT_ROUTES)
+    async def test_planted_route_refused(self, level, layout, route):
+        command, work_dir = _plant_driver(layout, route)
+        with pytest.raises(CommandSecurityError):
+            await _tool(level, layout)._execute(command=command, work_dir=work_dir)
+        assert not (layout.outside / "ran").exists()
+
+    @pytest.mark.asyncio
+    async def test_planted_route_runs_without_the_preflight(self, layout, monkeypatch):
+        """Mutation check: with the repository check patched out, the planted diff.external runs."""
+
+        async def no_problem(self):
+            return None
+
+        monkeypatch.setattr(shell_models.BaseAction, "_git_preflight_problem", no_problem)
+        command, work_dir = _plant_driver(layout, "diff.external")
+        await _tool(SecurityPolicy.permissive, layout)._execute(command=command, work_dir=work_dir)
+        assert (layout.outside / "ran").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_clean_repository_works(self, level, layout):
+        tool = _tool(level, layout)
+        res = _first(await tool._execute(command="git init -q fresh"))
+        assert res["ok"], res
+        assert (layout.sandbox / "fresh" / ".git").is_dir()
+        _clean_repo(layout.sandbox / "repo")
+        for command in ("git status", "git diff", "git add f.txt", "git commit -qm m", "git log --oneline | head -5"):
+            res = _first(await tool._execute(command=command, work_dir="repo"))
+            assert res["ok"], (command, res)
+        assert _first(await tool._execute(command="git log --oneline", work_dir="repo"))["stdout"].count("\n") == 2
+
+    @pytest.mark.asyncio
+    async def test_preflight_only_for_git(self, layout, monkeypatch):
+        calls = []
+        original = shell_models.BaseAction._git_preflight_problem
+
+        async def counting(self):
+            calls.append(self.cmd)
+            return await original(self)
+
+        monkeypatch.setattr(shell_models.BaseAction, "_git_preflight_problem", counting)
+        _clean_repo(layout.sandbox / "repo")
+        tool = _tool(SecurityPolicy.permissive, layout)
+        for command in ("cat f.txt", "ls", "echo git"):
+            assert _first(await tool._execute(command=command, work_dir="repo"))["ok"]
+        assert calls == []
+        assert _first(await tool._execute(command="timeout 5 git status", work_dir="repo"))["ok"]
+        assert calls == ["timeout 5 git status"]
+
+    @pytest.mark.asyncio
+    async def test_no_sandbox_unchanged(self, layout, monkeypatch):
+        """Without a sandbox_dir there is no repository check: the planted diff.external runs as before."""
+        command, _ = _plant_driver(layout, "diff.external")
+        tool = ShellTool(security_policy=SecurityPolicy.permissive())
+        await tool._execute(command=command, work_dir=str(layout.sandbox / "repo"))
+        assert (layout.outside / "ran").exists()
+
+
+class TestSandboxActionLock:
+    """Under a sandbox_dir ShellTool runs one action at a time per sandbox (TASK-5934)."""
+
+    @staticmethod
+    def _track(monkeypatch: pytest.MonkeyPatch) -> dict:
+        state = {"active": 0, "max": 0}
+
+        async def fake_subprocess(self, argv):
+            state["active"] += 1
+            state["max"] = max(state["max"], state["active"])
+            await asyncio.sleep(0.05)
+            state["active"] -= 1
+            now = time.time()
+            return shell_models.ActionResult(
+                ok=True,
+                exit_code=0,
+                stdout="",
+                stderr="",
+                started_at=now,
+                ended_at=now,
+                duration=0.0,
+                cmd=" ".join(argv),
+                work_dir=self.work_dir,
+                type=self.type_name,
+            )
+
+        monkeypatch.setattr(shell_models.BaseAction, "_run_subprocess", fake_subprocess)
+        return state
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_concurrent_calls_on_one_sandbox_do_not_overlap(self, level, layout, monkeypatch):
+        state = self._track(monkeypatch)
+        tool = _tool(level, layout)
+        await asyncio.gather(*(tool._execute(command="echo a") for _ in range(3)))
+        assert state["max"] == 1
+
+    @pytest.mark.asyncio
+    async def test_without_sandbox_calls_may_overlap(self, layout, monkeypatch):
+        state = self._track(monkeypatch)
+        tool = ShellTool(security_policy=SecurityPolicy.permissive())
+        await asyncio.gather(*(tool._execute(command="echo a") for _ in range(3)))
+        assert state["max"] == 3
