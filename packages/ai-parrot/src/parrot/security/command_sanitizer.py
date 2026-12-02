@@ -704,6 +704,19 @@ _PLAIN_DELIMITER = re.compile(r"[A-Za-z0-9_.\-]+")
 _GLOB_SCAN_LIMIT = 10_000
 # Harmless outside any sandbox, and the usual target of "2>/dev/null".
 _DEV_NULL = Path(os.devnull)
+# Operator runs that only redirect a file descriptor. Every other run of
+# "| & ; < > ( )" ("|", "||", "&&", ";", "&", "(", ")", "|&", ...) ends a simple command.
+_REDIRECTION_OPERATORS = frozenset({"<", ">", ">>", "<<", "<<<", "<>", ">|", ">&", "<&", "&>", "&>>"})
+# Reserved words that may come before the command name of a simple command.
+_LEADING_RESERVED_WORDS = frozenset({"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"})
+# A shell variable assignment: an unquoted NAME followed by "=".
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Unquoted, these make the shell expand a command name into something else.
+_NAME_PATTERN_CHARS = frozenset("*?[{")
+
+
+class _UnclearCommandLine(ValueError):
+    """The command line cannot be split into simple commands with certainty."""
 
 
 @dataclass(frozen=True)
@@ -718,12 +731,17 @@ class _ShellWord:
             (``$NAME``, ``${…}``, ``$(…)``, a backtick) that the shell performs.
         is_path: The word is known to be a path: a redirection target, or the
             argument of ``validate_path``.
+        command: Index of the simple command the word belongs to: a control
+            operator (``;``, ``&``, ``|``, ``&&``, ``||``, ``(``, ``)``) or an
+            unquoted newline starts the next one. Not part of equality, so the
+            same word read twice is still checked once by Layer 5.
     """
 
     text: str
     unquoted: Tuple[bool, ...]
     expands: bool = False
     is_path: bool = False
+    command: int = field(default=0, compare=False)
 
     @classmethod
     def literal_path(cls, path: str) -> "_ShellWord":
@@ -771,7 +789,7 @@ def _skip_heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool
     return min(pos, n)
 
 
-def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
+def _shell_words(command: str, skip_comments: bool = False, for_commands: bool = False) -> List[_ShellWord]:
     """Split a command line into words with ``/bin/sh`` quoting rules.
 
     Unlike ``shlex.split``, unquoted ``| & ; < > ( )`` end a word, so a
@@ -802,9 +820,19 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
             inside the comment are then inert, so they cannot hide the next
             line. A ``#`` the shell may read literally at a word start (bash
             ``<(true)#x``) is still checked by the reading that keeps comments.
+        for_commands: Read the line to split it into simple commands. The body
+            of an unquoted plain delimiter (``<<EOF``) is skipped too, since it
+            is stdin, never a command; it ends at the same line as a quoted one.
+            A body this reading cannot delimit (``((`` or a comment on the
+            ``<<`` line, a delimiter that is not plain) raises instead of being
+            read as words, because a quote inside it could hide the next command.
 
     Returns:
         The words in order. Operators themselves are not returned.
+
+    Raises:
+        _UnclearCommandLine: With ``for_commands``, when a here-document body
+            cannot be delimited the way the shell delimits it.
     """
     words: List[_ShellWord] = []
     chars: List[str] = []
@@ -818,16 +846,19 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
     pending_heredocs: List[Tuple[str, bool]] = []
     arithmetic_seen = False
     comment_on_line = False
+    command_index = 0
     i, n = 0, len(command)
 
     def close_word() -> None:
         nonlocal chars, unquoted, expands, quoted, open_word, redirect_target, heredoc_delimiter
         if open_word:
             text = "".join(chars)
-            if heredoc_delimiter is not None and quoted and _PLAIN_DELIMITER.fullmatch(text):
+            if heredoc_delimiter is not None and (quoted or for_commands) and _PLAIN_DELIMITER.fullmatch(text):
                 pending_heredocs.append((text, heredoc_delimiter))
+            elif heredoc_delimiter is not None and for_commands:
+                raise _UnclearCommandLine(f"here-document delimiter '{text}' is not plain")
             else:
-                words.append(_ShellWord(text, tuple(unquoted), expands, redirect_target))
+                words.append(_ShellWord(text, tuple(unquoted), expands, redirect_target, command_index))
             heredoc_delimiter = None
             redirect_target = False
         chars, unquoted, expands, quoted, open_word = [], [], False, False, False
@@ -847,8 +878,11 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
                 heredoc_delimiter = None
                 if pending_heredocs and not arithmetic_seen and not comment_on_line:
                     i = _skip_heredoc_bodies(command, i, pending_heredocs)
+                elif pending_heredocs and for_commands:
+                    raise _UnclearCommandLine("here-document body after '((' or a comment cannot be delimited")
                 pending_heredocs.clear()
                 comment_on_line = False
+                command_index += 1
             continue
         if ch in _SHELL_OPERATOR_CHARS:
             close_word()
@@ -862,6 +896,9 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
                 # "(\<newline>(" is "((" and "<<\<newline>-" is "<<-" to the shell.
                 end = _skip_line_continuations(command, end + 1)
             run = "".join(run_chars)
+            if run not in _REDIRECTION_OPERATORS:
+                # A control operator: the next word starts another simple command.
+                command_index += 1
             if "((" in run:
                 arithmetic_seen = True
             if "<<" in run and "<<<" not in run:
@@ -948,6 +985,73 @@ def _sandbox_argument_words(command: str) -> List[_ShellWord]:
         checked.extend(word for index, word in enumerate(words) if index != name)
     # The same word from both readings is checked once.
     return list(dict.fromkeys(checked))
+
+
+def _simple_commands(command: str) -> List[List[_ShellWord]]:
+    """Split a command line into the simple commands the shell runs.
+
+    Words are grouped by ``_ShellWord.command``; redirection targets are left
+    out (they are files, not arguments). A command whose first word starts with
+    an unquoted ``#`` is a comment to the shell and is left out too.
+
+    Like ``_sandbox_argument_words``, a line holding ``#`` is read with comments
+    kept and with them dropped, and the commands of both readings are returned,
+    so a quote inside a comment cannot hide the command on the next line.
+
+    Args:
+        command: The raw command string (already accepted by ``shlex.split``).
+
+    Returns:
+        The words of each simple command, in order, without duplicates.
+
+    Raises:
+        _UnclearCommandLine: When a here-document body cannot be delimited.
+    """
+    readings = [_shell_words(command, for_commands=True)]
+    if "#" in command:
+        readings.append(_shell_words(command, skip_comments=True, for_commands=True))
+    found: Dict[Tuple[Tuple[str, Tuple[bool, ...], bool], ...], List[_ShellWord]] = {}
+    for words in readings:
+        grouped: Dict[int, List[_ShellWord]] = {}
+        for word in words:
+            if not word.is_path:
+                grouped.setdefault(word.command, []).append(word)
+        for index in sorted(grouped):
+            simple = grouped[index]
+            first = simple[0]
+            if first.text.startswith("#") and first.unquoted[:1] == (True,):
+                continue
+            found.setdefault(tuple((w.text, w.unquoted, w.expands) for w in simple), simple)
+    return list(found.values())
+
+
+def _is_assignment(word: _ShellWord) -> bool:
+    """Tell whether the shell reads ``word`` as a ``NAME=value`` variable assignment."""
+    match = _ASSIGNMENT.match(word.text)
+    return match is not None and all(word.unquoted[: match.end()])
+
+
+def _split_command_words(words: List[_ShellWord]) -> Tuple[List[_ShellWord], List[_ShellWord]]:
+    """Separate the leading assignments of a simple command from the command itself.
+
+    Leading reserved words (``!``, ``{``, ``if``, ``then``, ``do``, ...) are
+    dropped first, then every leading ``NAME=value`` word is taken as an
+    assignment.
+
+    Args:
+        words: The words of one simple command.
+
+    Returns:
+        ``(assignments, command_words)``; ``command_words[0]``, when present,
+        is the command name.
+    """
+    start = 0
+    while start < len(words) and words[start].text in _LEADING_RESERVED_WORDS and all(words[start].unquoted):
+        start += 1
+    end = start
+    while end < len(words) and _is_assignment(words[end]):
+        end += 1
+    return words[start:end], words[end:]
 
 
 def _looks_like_path(text: str) -> bool:
@@ -1291,6 +1395,14 @@ class CommandSanitizer:
                 risk_score = max(risk_score, arg_risk)
 
         # ------------------------------------------------------------------
+        # Layer 4b: Layers 3 and 4 for every simple command, not only the first
+        # ------------------------------------------------------------------
+        simple_reasons, simple_risk = self._check_simple_commands(raw)
+        if simple_reasons:
+            reasons.extend(reason for reason in simple_reasons if reason not in reasons)
+            risk_score = max(risk_score, simple_risk)
+
+        # ------------------------------------------------------------------
         # Layer 5: Path sandbox enforcement
         # ------------------------------------------------------------------
         if self._sandbox_resolved:
@@ -1505,6 +1617,62 @@ class CommandSanitizer:
                 reasons.append(f"matches denied pattern for '{rule.name}': {pattern}")
                 risk = max(risk, 0.7)
 
+        return reasons, risk
+
+    def _check_simple_commands(self, command: str) -> Tuple[List[str], float]:
+        """Layer 4b: run Layers 3 and 4 on every simple command of the line.
+
+        Layers 3 and 4 above look at the first command only. A command after
+        ``;``, ``&``, ``|``, ``&&``, ``||``, ``(`` or a newline runs too, so the
+        allowlist, the denylist and the per-command rules must reach it.
+
+        Args:
+            command: The raw command string (already accepted by ``shlex.split``).
+
+        Returns:
+            Tuple of (reason strings, max risk score).
+        """
+        try:
+            simple_commands = _simple_commands(command)
+        except _UnclearCommandLine as exc:
+            return [f"cannot split the command line into commands: {exc}"], 0.8
+        reasons: List[str] = []
+        max_risk = 0.0
+        for words in simple_commands:
+            cmd_reasons, cmd_risk = self._check_simple_command(words)
+            if cmd_reasons:
+                reasons.extend(reason for reason in cmd_reasons if reason not in reasons)
+                max_risk = max(max_risk, cmd_risk)
+        return reasons, max_risk
+
+    def _check_simple_command(self, words: List[_ShellWord]) -> Tuple[List[str], float]:
+        """Check one simple command against the command access list and its rule.
+
+        Args:
+            words: The words of the simple command (no redirection targets).
+
+        Returns:
+            Tuple of (reason strings, risk score).
+        """
+        _assignments, command_words = _split_command_words(words)
+        if not command_words:
+            return [], 0.0
+        name_word = command_words[0]
+        if name_word.expands or any(
+            ch in _NAME_PATTERN_CHARS for ch, active in zip(name_word.text, name_word.unquoted, strict=True) if active
+        ):
+            return [f"command name '{name_word.text}' is an expansion or pattern the sanitizer cannot check"], 0.8
+        name = self._extract_base_command(name_word.text)
+        reasons, risk = self._check_command_access(name)
+        rule = self.policy.command_rules.get(name)
+        if rule:
+            args = [word.text for word in command_words[1:]]
+            rule_reasons, rule_risk = self._check_command_rule(
+                rule, args, " ".join(word.text for word in command_words)
+            )
+            if rule_reasons:
+                reasons.extend(rule_reasons)
+                risk = max(risk, rule_risk)
         return reasons, risk
 
     def _sandbox_cwd(self, cwd: Optional[str]) -> Tuple[Optional[Path], List[str]]:

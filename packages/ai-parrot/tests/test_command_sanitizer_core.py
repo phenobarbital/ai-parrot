@@ -567,3 +567,85 @@ class TestNoSandboxUnchanged:
     @pytest.mark.parametrize("command", ["sort -o/opt/out x", "ls ..", "cat ./.[.]/x", "echo x >/opt/out"])
     def test_permissive_without_sandbox_allows(self, command):
         assert CommandSanitizer(SecurityPolicy.permissive()).validate(command).verdict is CommandVerdict.ALLOWED
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.5 (TASK-5897): every simple command passes Layers 3 and 4
+# ---------------------------------------------------------------------------
+
+
+def _policy(level: str, sandbox=None) -> CommandSanitizer:
+    factory = getattr(SecurityPolicy, level)
+    return CommandSanitizer(factory(sandbox_dir=str(sandbox) if sandbox else None))
+
+
+class TestEveryCommandChecked:
+    """A command after ``;``, ``&``, ``|``, ``&&``, ``||`` or a newline is checked (issue:41a3a446883b)."""
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize("sandboxed_policy", [False, True])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls & bash -c 'cat /etc/hostname'",
+            "ls\nbash -c 'cat /etc/hostname'",
+            "ls & find . -delete",
+            "ls\nfind . -delete",
+            "ls\nsed -i s/a/b/ f",
+            "ls | sed -i s/a/b/ f",
+            "ls\n! bash -c x",
+            "cat <<EOF\nit's\nEOF\nbash -c x\necho '",  # a quote in an unquoted body hid the next command
+        ],
+    )
+    def test_later_command_denied(self, tmp_path, level, sandboxed_policy, command):
+        result = _policy(level, tmp_path if sandboxed_policy else None).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls; bash -c 'cat /etc/hostname'",
+            "ls && find . -delete",
+            "ls && sed -i s/a/b/ f",
+            "true || python3 -c 'import os'",
+            "X=1 bash -c x",
+            "if true; then bash -c x; fi",
+            "{ bash -c x; }",
+            "(ls; bash -c x)",
+            "ls |& bash",
+            "$X -c 'cat /etc/hostname'",
+            "/bin/ba?h -c x",
+            "/bin/{bash,true} -c x",
+        ],
+    )
+    def test_later_command_denied_permissive(self, command):
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls | grep x",
+            "cat f | sort | uniq -c",
+            "ls\ncat f",
+            "ls\n# a note\ncat f",
+            "cat <<EOF\nimport os\nhello world\nEOF",
+            "cat <<'EOF' > out.txt\nrm -rf /\nEOF",
+            "ls 2>/dev/null",
+            "ls 2>&1 | head",
+        ],
+    )
+    def test_allowed_lines_stay_allowed_moderate(self, command):
+        result = _policy("moderate").validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["ls; echo done", "ls && cat f || true", "X=1 ls", "ls & wait"])
+    def test_allowed_lines_stay_allowed_permissive(self, command):
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["cat <<EOF # note\nx\nEOF", "cat <<'E O F'\nx\nE O F"])
+    def test_undelimited_here_document_denied(self, command):
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("cannot split the command line" in r for r in result.reasons)
