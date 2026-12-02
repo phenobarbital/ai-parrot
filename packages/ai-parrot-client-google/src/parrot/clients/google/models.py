@@ -12,55 +12,63 @@ class GoogleModel(Enum):
     """Enum for Google AI models."""
 
     GEMINI_FLASH_LATEST = "gemini-flash-latest"
-    GEMINI_PRO_LATEST = "gemini-3.1-pro-preview"
     GEMINI_PRO_CUSTOMTOOLS = "gemini-3.1-pro-preview-customtools"
-    GEMINI_FLASH_LITE_LATEST = "gemini-3.1-flash-lite"
-    # Gemini 4.x series
+    # Gemini 4.x series (canonical members declared before *_LATEST aliases)
     GEMINI_4_NEON = "gemini-4-neon"
-    GEMINI_4_ARGON = "gemini-4-argon"
-    GEMINI_4_CARBON = "gemini-4-carbon"
     GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
+    GEMINI_4_CARBON = "gemini-4-carbon"
+    # Deprecated: auto-redirected Dec 15, 2026 (migrate to GEMINI_4_HYDROGEN / GEMINI_4_NEON)
+    GEMINI_4_ARGON = "gemini-4-argon"
     # Gemini 3.8 series
     GEMINI_3_8_FLASH = "gemini-3.8-flash"
-    # Gemini 3.7 series
-    GEMINI_3_7_FLASH = "gemini-3.7-flash"
-    # Gemini 3.6 series
-    GEMINI_3_6_FLASH = "gemini-3.6-flash"
-    GEMINI_3_5_FLASH = "gemini-3.5-flash"
-    GEMINI_3_5_FLASH_LITE = "gemini-3.5-flash-lite"
-    GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"
-    GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview"
-    # Aliases for 3.x models mapped to active GA equivalents
-    GEMINI_3_PRO = "gemini-3.1-pro-preview"
-    GEMINI_3_PRO_PREVIEW = "gemini-3.1-pro-preview"
-    GEMINI_3_FLASH = "gemini-3.5-flash"
-    GEMINI_3_FLASH_PREVIEW = "gemini-3.5-flash"
-    GEMINI_3_1_FLASH_LITE_PREVIEW = "gemini-3.1-flash-lite"
-    GEMINI_3_FLASH_LITE_PREVIEW = "gemini-3.1-flash-lite"
-    GEMINI_3_1_FLASH_TTS_PREVIEW = "gemini-3.1-flash-tts-preview"
-    GEMINI_3_FLASH_TTS = "gemini-3.1-flash-tts-preview"
     GEMINI_3_8_FLASH_TTS = "gemini-3.8-flash-tts"
-    GEMINI_3_1_FLASH_LIVE_PREVIEW = "gemini-3.1-flash-live-preview"
+    GEMINI_3_8_FLASH_LITE_TTS = "gemini-3.8-flash-lite-tts"
     GEMINI_3_8_LIVE = "gemini-3.8-live"
-    # Gemini 2.5 series (flash-lite and image remain supported)
+    GEMINI_3_8_LIVE_EXTENDED_THINKING = "gemini-3.8-live-extended-thinking"
+    # Gemini 3.7 series (auto-routes to gemini-3.8-flash)
+    GEMINI_3_7_FLASH = "gemini-3.7-flash"
+    # Gemini 3.6 / 3.5 / 3.1 series
+    GEMINI_3_6_FLASH = "gemini-3.6-flash"
+    GEMINI_3_5_FLASH = "gemini-3.5-flash"  # auto-routes to gemini-3.6-flash
+    GEMINI_3_5_FLASH_LITE = "gemini-3.5-flash-lite"
+    GEMINI_3_5_TRANSCRIBE = "gemini-3.5-transcribe"
+    GEMINI_3_5_TRANSCRIBE_LIVE = "gemini-3.5-transcribe-live"
+    GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"  # scheduled shutdown May 7, 2027
+    GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview"
+    # Rolling latest aliases
+    GEMINI_PRO_LATEST = "gemini-4-neon"
+    GEMINI_FLASH_LITE_LATEST = "gemini-3.5-flash-lite"
+    # Aliases for retired / preview 3.x models mapped to active GA equivalents
+    GEMINI_3_PRO = "gemini-4-neon"
+    GEMINI_3_PRO_PREVIEW = "gemini-4-neon"
+    GEMINI_3_FLASH = "gemini-3.6-flash"
+    GEMINI_3_FLASH_PREVIEW = "gemini-3.6-flash"
+    GEMINI_3_1_FLASH_LITE_PREVIEW = "gemini-3.5-flash-lite"
+    GEMINI_3_FLASH_LITE_PREVIEW = "gemini-3.5-flash-lite"
+    GEMINI_3_1_FLASH_TTS_PREVIEW = "gemini-3.8-flash-tts"  # preview shuts down Dec 18, 2026
+    GEMINI_3_FLASH_TTS = "gemini-3.8-flash-tts"
+    GEMINI_3_1_FLASH_LIVE_PREVIEW = "gemini-3.8-live"
+    # Gemini 2.5 series (flash-lite gated to prior 2.5 users; image shuts down Mar 15, 2027)
     GEMINI_2_5_FLASH_LITE = "gemini-2.5-flash-lite"
     GEMINI_2_5_FLASH_LITE_PREVIEW = "gemini-2.5-flash-lite"
     GEMINI_2_5_FLASH_IMAGE = "gemini-2.5-flash-image"
     GEMINI_3_FLASH_COMPUTER_USE = "gemini-3-flash-preview"
-    GEMINI_3_5_FLASH_COMPUTER_USE = "gemini-3.5-flash"
-    # Specialized & Vision models
+    GEMINI_3_5_FLASH_COMPUTER_USE = "gemini-3.8-flash"
+    # Specialized, Vision & Nano Banana image models
+    GEMINI_NANO_BANANA_2_1 = "gemini-nano-banana-2.1"
     GEMINI_3_PRO_IMAGE = "gemini-3-pro-image"
     GEMINI_3_PRO_IMAGE_PREVIEW = "gemini-3-pro-image"
     GEMINI_3_1_PRO_IMAGE_PREVIEW = "gemini-3-pro-image"
     GEMINI_3_1_FLASH_IMAGE = "gemini-3.1-flash-image"
-    GEMINI_3_1_FLASH_IMAGE_PREVIEW = "gemini-3.1-flash-image"
+    GEMINI_3_1_FLASH_IMAGE_PREVIEW = "gemini-nano-banana-2.1"
     GEMINI_3_1_FLASH_LITE_IMAGE = "gemini-3.1-flash-lite-image"
     GEMINI_2_5_FLASH_IMAGE_PREVIEW = "gemini-2.5-flash-image"
-    GEMINI_FLASH_IMAGE = "gemini-3.1-flash-image"
-    # Media & Audio generation models
-    VEO_3_1 = "veo-3.1-generate-preview"
-    VEO_3_1_FAST = "veo-3.1-fast-generate-preview"
-    VEO_3_1_LITE = "veo-3.1-lite-generate-preview"
+    GEMINI_FLASH_IMAGE = "gemini-nano-banana-2.1"
+    # Video (Gemini Omni), Audio & Embedding models
+    GEMINI_OMNI_1_2_FLASH = "gemini-omni-1.2-flash"
+    VEO_3_1 = "gemini-omni-1.2-flash"  # veo-3.1-*-preview shut down Oct 22, 2026 on Dev API
+    VEO_3_1_FAST = "gemini-omni-1.2-flash"
+    VEO_3_1_LITE = "gemini-omni-1.2-flash"
     LYRIA_3_5 = "lyria-3.5"
     LYRIA = "lyria-3.5"
     LYRIA_3_PRO = "lyria-3-pro-preview"
@@ -69,6 +77,8 @@ class GoogleModel(Enum):
     LYRIA_CLIP = "lyria-3-clip-preview"
     LYRIA_REALTIME = "lyria-realtime-exp"
     LYRIA_002 = "lyria-002"
+    GEMINI_EMBEDDING_2 = "gemini-embedding-2"
+    # Legacy Imagen IDs (shut down on Gemini Developer API; Vertex AI only)
     IMAGEN_3 = "imagen-3.0-generate-002"
     IMAGEN_4 = "imagen-4.0-generate-001"
     IMAGE_4_ULTRA = "imagen-4.0-ultra-generate-001"
@@ -83,15 +93,17 @@ class VertexAIModel(Enum):
     """
 
     GEMINI_4_NEON = "gemini-4-neon"
+    GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
+    GEMINI_4_CARBON = "gemini-4-carbon"
     GEMINI_4_ARGON = "gemini-4-argon"
     GEMINI_3_8_FLASH = "gemini-3.8-flash"
     GEMINI_3_7_FLASH = "gemini-3.7-flash"
-    GEMINI_3_7_PRO = "gemini-3.7-pro"
     GEMINI_3_6_FLASH = "gemini-3.6-flash"
     GEMINI_3_5_FLASH = "gemini-3.5-flash"
     GEMINI_3_5_FLASH_LITE = "gemini-3.5-flash-lite"
     GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview"
     GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"
+    GEMINI_NANO_BANANA_2_1 = "gemini-nano-banana-2.1"
     GEMINI_3_PRO_IMAGE = "gemini-3-pro-image"
     GEMINI_3_1_FLASH_IMAGE = "gemini-3.1-flash-image"
     GEMINI_3_1_FLASH_LITE_IMAGE = "gemini-3.1-flash-lite-image"

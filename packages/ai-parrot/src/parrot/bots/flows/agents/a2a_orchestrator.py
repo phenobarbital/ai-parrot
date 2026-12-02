@@ -171,7 +171,7 @@ class A2AOrchestratorAgent(A2AClientMixin, OrchestratorAgent):
 
         orchestrator = A2AOrchestratorAgent(
             name="HybridOrchestrator",
-            llm="google:gemini-3.1-flash-lite-preview"
+            llm="google:gemini-3.5-flash-lite"
         )
         await orchestrator.configure()
 

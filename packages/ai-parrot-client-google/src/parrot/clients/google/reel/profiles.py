@@ -142,6 +142,23 @@ class VideoProfileRegistry:
         )
         profiles = [
             VideoModelProfile(
+                model_id="gemini-omni-1.2-flash",
+                surface="gemini_developer",
+                backend="omni",
+                enabled=True,
+                durations_seconds=None,
+                resolutions=[],
+                resolution_min_duration={},
+                supports_starting_frame=False,
+                supports_reference_guidance=False,
+                native_audio="always",
+                person_generation_values=[],
+                max_outputs_per_request=4,
+                source=_OMNI_SDK_SOURCE,
+                checked_on=_CHECKED_ON,
+            ),
+            # Legacy alias: auto-routed by Google to gemini-omni-1.2-flash effective 2026-12-03.
+            VideoModelProfile(
                 model_id="gemini-omni-1.1-flash",
                 surface="gemini_developer",
                 backend="omni",
@@ -187,7 +204,7 @@ class VideoProfileRegistry:
             ReelValidationError: If the surface has no default configured.
         """
         defaults: Dict[ApiSurface, str] = {
-            "gemini_developer": "gemini-omni-1.1-flash",
+            "gemini_developer": "gemini-omni-1.2-flash",
             "vertex": "veo-3.1-generate-001",
         }
         try:

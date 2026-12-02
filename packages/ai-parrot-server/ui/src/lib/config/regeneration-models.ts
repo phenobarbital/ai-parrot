@@ -25,14 +25,14 @@ export const REGENERATION_MODELS: RegenerationModel[] = [
     enabled: true,
   },
   {
-    value: "google:gemini-3-flash-preview",
-    label: "Gemini 3 Flash",
+    value: "google:gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
     provider: "Google",
     enabled: true,
   },
   {
-    value: "google:gemini-3.1-pro-preview",
-    label: "Gemini 3.1 Pro",
+    value: "google:gemini-4-neon",
+    label: "Gemini 4 Neon",
     provider: "Google",
     enabled: true,
   },

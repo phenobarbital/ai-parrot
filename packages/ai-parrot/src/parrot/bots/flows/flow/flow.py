@@ -212,7 +212,7 @@ def register_node(
 # ─── AgentsFlow class skeleton ────────────────────────────────────────────────
 
 
-_FLOW_BUILTIN_LLM = "google:gemini-4-argon"
+_FLOW_BUILTIN_LLM = "google:gemini-4-hydrogen"
 
 #: Agent names already reported as "configured, FLOW defaults skipped" (one INFO per name per process).
 _flow_skip_logged: set[str] = set()

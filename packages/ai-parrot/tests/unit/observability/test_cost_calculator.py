@@ -199,17 +199,69 @@ def test_gemini_provider_resolved_via_google_file() -> None:
 
 
 def test_gemini_4_argon_priced() -> None:
-    """Gemini 4 Argon has an exact pricing row."""
-    cc = CostCalculator(today=date.today())
-    cost = cc.cost_usd(
+    """Gemini 4 Argon honors intro ($2/$10) before Dec 1, 2026 and standard ($4/$20) from Dec 1, 2026."""
+    cc = CostCalculator(today=date(2026, 12, 2))
+    intro = cc.cost_usd(
         provider="gemini",
         model="gemini-4-argon",
         input_tokens=1000,
         output_tokens=500,
+        at=date(2026, 11, 30),
+    )
+    standard = cc.cost_usd(
+        provider="gemini",
+        model="gemini-4-argon",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2026, 12, 1),
     )
 
-    assert cost == pytest.approx(0.007, rel=1e-4)
+    assert intro == pytest.approx(0.007, rel=1e-4)
+    assert standard == pytest.approx(0.014, rel=1e-4)
     assert cc.revision_for("gemini", "gemini-4-argon") != (None, None)
+
+
+def test_gemini_3_5_flash_lite_and_3_6_flash_priced() -> None:
+    """New GA Flash-Lite, 3.6 Flash, TTS, and Dec 1 auto-routed 2.5 models are priced."""
+    cc = CostCalculator(today=date(2026, 12, 2))
+    # gemini-3.5-flash-lite: $0.30/1M in, $2.50/1M out
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-3.5-flash-lite",
+        input_tokens=1000,
+        output_tokens=500,
+    ) == pytest.approx(0.00155, rel=1e-4)
+    # gemini-3.6-flash: $0.75/1M in, $3.75/1M out through Dec 31, 2026; $1.50/$7.50 from Jan 1, 2027
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-3.6-flash",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2026, 12, 2),
+    ) == pytest.approx(0.002625, rel=1e-4)
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-3.6-flash",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2027, 1, 1),
+    ) == pytest.approx(0.00525, rel=1e-4)
+    # gemini-3.8-flash-tts: $0.50/1M in, $9.00/1M out in Dec 2026
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-3.8-flash-tts",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2026, 12, 2),
+    ) == pytest.approx(0.005, rel=1e-4)
+    # gemini-2.5-flash auto-routed to 3.5-flash-lite from Dec 1, 2026
+    assert cc.cost_usd(
+        provider="gemini",
+        model="gemini-2.5-flash",
+        input_tokens=1000,
+        output_tokens=500,
+        at=date(2026, 12, 2),
+    ) == pytest.approx(0.00155, rel=1e-4)
 
 
 def test_gemini_4_neon_priced() -> None:

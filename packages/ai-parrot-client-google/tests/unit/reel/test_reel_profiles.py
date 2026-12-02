@@ -123,11 +123,11 @@ class TestRegistryResolve:
         assert exc_info.value.code is ReelErrorCode.UNKNOWN_MODEL
 
     def test_default_video_model_per_surface(self, registry):
-        assert registry.default_video_model("gemini_developer") == "gemini-omni-1.1-flash"
+        assert registry.default_video_model("gemini_developer") == "gemini-omni-1.2-flash"
         assert registry.default_video_model("vertex") == "veo-3.1-generate-001"
 
     def test_registry_dev_default_is_omni(self, registry):
-        assert registry.default_video_model("gemini_developer") == "gemini-omni-1.1-flash"
+        assert registry.default_video_model("gemini_developer") == "gemini-omni-1.2-flash"
 
 
 class TestVideoRequestValidation:

@@ -137,7 +137,7 @@ class VideoGenerationPrompt(BaseModel):
     model: Optional[str] = Field(
         None,
         description=(
-            "Video model id; None uses the registry default for the API surface " "(e.g. 'gemini-omni-1.1-flash')."
+            "Video model id; None uses the registry default for the API surface " "(e.g. 'gemini-omni-1.2-flash')."
         ),
     )
 
@@ -164,7 +164,7 @@ class VideoGenerationPrompt(BaseModel):
         json_schema_extra={
             "example": {
                 "prompt": "A cinematic shot of a majestic lion in the savannah",
-                "model": "gemini-omni-1.1-flash",
+                "model": "gemini-omni-1.2-flash",
                 "aspect_ratio": "16:9",
                 "negative_prompt": "cartoon, drawing, low quality",
                 "number_of_videos": 1,

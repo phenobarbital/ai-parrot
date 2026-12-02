@@ -1,7 +1,7 @@
 {
   "pricing": {
-    "last_updated": "2026-11-30",
-    "source": "https://ai.google.dev/gemini-api/docs/pricing",
+    "last_updated": "2026-12-02",
+    "source": "https://aistudio.google.com/docs/pricing",
     "currency": "USD",
     "notes": "Pricing for Gemini API via Google AI. Vertex AI pricing may differ per region. Provider key in CostCalculator: 'gemini'. The calculator uses a single rate per model; for size-tiered models (e.g. gemini-3.1-pro-preview) the <=200k-token tier is used and the >200k tier is noted per-model."
   },
@@ -20,19 +20,84 @@
       "valid_from": "2025-11-18",
       "note": "Prices are for prompts <=200k tokens; >200k tokens: input 4.00, output 18.00, cached 0.40."
     },
-    "gemini-3.5-flash": {
-      "input_per_1m": 1.5,
-      "output_per_1m": 9.0,
-      "cached_input_per_1m": 0.15,
-      "valid_from": "2025-11-18"
+    "gemini-3.5-flash": [
+      {
+        "input_per_1m": 1.5,
+        "output_per_1m": 9.0,
+        "cached_input_per_1m": 0.15,
+        "valid_from": "2025-11-18"
+      },
+      {
+        "input_per_1m": 0.75,
+        "output_per_1m": 3.75,
+        "cached_input_per_1m": 0.075,
+        "valid_from": "2026-07-21",
+        "note": "Auto-routes to gemini-3.6-flash at 3.6 Flash rates."
+      },
+      {
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "cached_input_per_1m": 0.15,
+        "valid_from": "2027-01-01"
+      }
+    ],
+    "gemini-3.5-flash-lite": {
+      "input_per_1m": 0.3,
+      "output_per_1m": 2.5,
+      "cached_input_per_1m": 0.03,
+      "valid_from": "2026-07-21",
+      "note": "Unified rate for text, image, video, and audio inputs."
     },
-    "gemini-flash-latest": {
-      "input_per_1m": 1.5,
-      "output_per_1m": 9.0,
-      "cached_input_per_1m": 0.15,
-      "valid_from": "2025-11-18",
-      "note": "Alias resolving to the latest Flash model (currently gemini-3.5-flash)."
-    },
+    "gemini-3.6-flash": [
+      {
+        "input_per_1m": 0.75,
+        "output_per_1m": 3.75,
+        "cached_input_per_1m": 0.075,
+        "valid_from": "2026-07-21"
+      },
+      {
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "cached_input_per_1m": 0.15,
+        "valid_from": "2027-01-01"
+      }
+    ],
+    "gemini-3.7-flash": [
+      {
+        "input_per_1m": 0.75,
+        "output_per_1m": 3.75,
+        "cached_input_per_1m": 0.075,
+        "valid_from": "2026-08-13",
+        "note": "Auto-routes to gemini-3.8-flash at 3.8 Flash rates."
+      },
+      {
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "cached_input_per_1m": 0.15,
+        "valid_from": "2027-01-01"
+      }
+    ],
+    "gemini-flash-latest": [
+      {
+        "input_per_1m": 1.5,
+        "output_per_1m": 9.0,
+        "cached_input_per_1m": 0.15,
+        "valid_from": "2025-11-18"
+      },
+      {
+        "input_per_1m": 0.75,
+        "output_per_1m": 3.75,
+        "cached_input_per_1m": 0.075,
+        "valid_from": "2026-09-02",
+        "note": "Alias resolving to the latest Flash model (currently gemini-3.8-flash)."
+      },
+      {
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "cached_input_per_1m": 0.15,
+        "valid_from": "2027-01-01"
+      }
+    ],
     "gemini-3-flash-preview": {
       "input_per_1m": 0.5,
       "output_per_1m": 3.0,
@@ -45,14 +110,71 @@
       "output_per_1m": 1.5,
       "cached_input_per_1m": 0.025,
       "valid_from": "2025-11-18",
-      "note": "Text/image/video input rate; audio input 0.50, audio cached 0.05."
+      "note": "Text/image/video input rate; audio input 0.50, audio cached 0.05. Scheduled shutdown 2027-05-07."
     },
     "gemini-3.1-flash-lite-preview": {
       "input_per_1m": 0.25,
       "output_per_1m": 1.5,
       "cached_input_per_1m": 0.025,
       "valid_from": "2025-11-18",
-      "note": "Text/image/video input rate; audio input 0.50, audio cached 0.05."
+      "note": "Shut down 2026-05-25; retained for historical ledger pricing."
+    },
+    "gemini-3.8-flash-tts": [
+      {
+        "input_per_1m": 0.5,
+        "output_per_1m": 9.0,
+        "valid_from": "2026-09-22",
+        "note": "Text input, audio output tokens."
+      },
+      {
+        "input_per_1m": 1.0,
+        "output_per_1m": 18.0,
+        "valid_from": "2027-01-01"
+      }
+    ],
+    "gemini-3.8-flash-lite-tts": [
+      {
+        "input_per_1m": 0.5,
+        "output_per_1m": 6.0,
+        "valid_from": "2026-09-22",
+        "note": "Text input, audio output tokens."
+      },
+      {
+        "input_per_1m": 1.0,
+        "output_per_1m": 12.0,
+        "valid_from": "2027-01-01"
+      }
+    ],
+    "gemini-2.5-flash": [
+      {
+        "input_per_1m": 0.3,
+        "output_per_1m": 2.5,
+        "cached_input_per_1m": 0.03,
+        "valid_from": "2026-12-01",
+        "note": "Deprecated 2026-12-01; auto-routes to gemini-3.5-flash-lite at 3.5 Flash-Lite rates."
+      }
+    ],
+    "gemini-2.5-pro": [
+      {
+        "input_per_1m": 0.75,
+        "output_per_1m": 3.75,
+        "cached_input_per_1m": 0.075,
+        "valid_from": "2026-12-01",
+        "note": "Deprecated 2026-12-01; auto-routes to gemini-3.8-flash at 3.8 Flash rates."
+      },
+      {
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "cached_input_per_1m": 0.15,
+        "valid_from": "2027-01-01"
+      }
+    ],
+    "gemini-2.5-flash-lite": {
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.4,
+      "cached_input_per_1m": 0.01,
+      "valid_from": "2025-07-22",
+      "note": "Text/image/video input rate; audio input 0.30, audio cached 0.03. Gated to prior 2.5 users."
     },
     "gemini-2.5-flash-preview-05-20": {
       "input_per_1m": 0.15,
@@ -104,19 +226,27 @@
       "input_per_1m": 3.0,
       "output_per_1m": 15.0,
       "cached_input_per_1m": 0.15,
-      "valid_from": "2026-11-30"
+      "valid_from": "2026-11-18"
     },
-    "gemini-4-argon": {
-      "input_per_1m": 2.0,
-      "output_per_1m": 10.0,
-      "cached_input_per_1m": 0.1,
-      "valid_from": "2026-11-04"
-    },
+    "gemini-4-argon": [
+      {
+        "input_per_1m": 2.0,
+        "output_per_1m": 10.0,
+        "cached_input_per_1m": 0.1,
+        "valid_from": "2026-11-04"
+      },
+      {
+        "input_per_1m": 4.0,
+        "output_per_1m": 20.0,
+        "cached_input_per_1m": 0.2,
+        "valid_from": "2026-12-01"
+      }
+    ],
     "gemini-4-hydrogen": {
       "input_per_1m": 1.5,
       "output_per_1m": 7.5,
       "cached_input_per_1m": 0.075,
-      "valid_from": "2026-11-30"
+      "valid_from": "2026-11-12"
     },
     "gemini-4-carbon": [
       {

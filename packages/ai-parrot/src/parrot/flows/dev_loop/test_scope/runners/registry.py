@@ -19,6 +19,7 @@ BUILTIN_MODULES: Mapping[str, str] = {
     "vitest": "vitest",
     "cargo": "cargo",
     "parrot-e2e": "parrot_e2e",
+    "parrot-techwiki": "techwiki",
 }
 
 

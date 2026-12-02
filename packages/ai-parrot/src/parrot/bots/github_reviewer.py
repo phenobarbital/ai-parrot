@@ -829,7 +829,7 @@ class GitHubReviewer(Agent):
         or OpenAI model.
     """
 
-    model = "gemini-3.7-flash"
+    model = "gemini-3.8-flash"
 
     # aiohttp app keys. The dispatcher fans out to every listener so multiple
     # GitHubReviewer subclasses (one per repo) can share a single endpoint;

@@ -19,7 +19,7 @@ class BookstoreTargetConfig(BaseModel):
     """Bookstore target settings; ``library_dir`` may contain env vars."""
 
     library_dir: str
-    llm: str = "google:gemini-3.1-flash-lite"
+    llm: str = "google:gemini-3.5-flash-lite"
 
 
 class WikiTargetConfig(BaseModel):
@@ -27,7 +27,7 @@ class WikiTargetConfig(BaseModel):
 
     wiki_root: str
     charter_path: str | None = None
-    llm: str = "google:gemini-3.1-flash-lite"
+    llm: str = "google:gemini-3.5-flash-lite"
 
 
 class KnowledgeUploadConfig(BaseModel):

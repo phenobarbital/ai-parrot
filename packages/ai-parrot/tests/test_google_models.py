@@ -87,18 +87,34 @@ def test_google_model_enum_has_gemini_4_family(member_name: str, expected_value:
     assert GoogleModel(expected_value) is member
 
 
-def test_vertex_ai_model_enum_has_gemini_4_neon_and_argon():
-    """VertexAIModel exposes GEMINI_4_NEON and GEMINI_4_ARGON."""
-    assert VertexAIModel.GEMINI_4_NEON.value == "gemini-4-neon"
-    assert VertexAIModel.GEMINI_4_ARGON.value == "gemini-4-argon"
-    assert VertexAIModel("gemini-4-neon") is VertexAIModel.GEMINI_4_NEON
-    assert VertexAIModel("gemini-4-argon") is VertexAIModel.GEMINI_4_ARGON
+def test_vertex_ai_model_enum_has_gemini_4_family():
+    """VertexAIModel exposes Gemini 4 family members."""
+    for member_name, expected in (
+        ("GEMINI_4_NEON", "gemini-4-neon"),
+        ("GEMINI_4_HYDROGEN", "gemini-4-hydrogen"),
+        ("GEMINI_4_CARBON", "gemini-4-carbon"),
+        ("GEMINI_4_ARGON", "gemini-4-argon"),
+    ):
+        member = getattr(VertexAIModel, member_name)
+        assert member.value == expected
+        assert VertexAIModel(expected) is member
 
 
 def test_google_model_enum_has_3_8_tts_and_live():
-    """FEAT-798: the 3.8 TTS and Live successors are reachable by name and by value."""
+    """FEAT-798 & Dec 2026 refresh: 3.8 TTS/Live and new GA successors are reachable."""
     assert GoogleModel.GEMINI_3_8_FLASH_TTS.value == "gemini-3.8-flash-tts"
+    assert GoogleModel.GEMINI_3_8_FLASH_LITE_TTS.value == "gemini-3.8-flash-lite-tts"
     assert GoogleModel.GEMINI_3_8_LIVE.value == "gemini-3.8-live"
+    assert GoogleModel.GEMINI_3_8_LIVE_EXTENDED_THINKING.value == "gemini-3.8-live-extended-thinking"
+    assert GoogleModel.GEMINI_NANO_BANANA_2_1.value == "gemini-nano-banana-2.1"
+    assert GoogleModel.GEMINI_OMNI_1_2_FLASH.value == "gemini-omni-1.2-flash"
+    assert GoogleModel.LYRIA_3_5.value == "lyria-3.5"
+    assert GoogleModel.GEMINI_EMBEDDING_2.value == "gemini-embedding-2"
+    # Dec 18, 2026 TTS preview alias points at GA successor
+    assert GoogleModel.GEMINI_3_1_FLASH_TTS_PREVIEW.value == "gemini-3.8-flash-tts"
+    assert GoogleModel.GEMINI_3_FLASH_TTS.value == "gemini-3.8-flash-tts"
+    assert GoogleModel.GEMINI_PRO_LATEST is GoogleModel.GEMINI_4_NEON
+    assert GoogleModel.GEMINI_FLASH_LITE_LATEST is GoogleModel.GEMINI_3_5_FLASH_LITE
     assert GoogleModel("gemini-3.8-flash-tts") is GoogleModel.GEMINI_3_8_FLASH_TTS
     assert GoogleModel("gemini-3.8-live") is GoogleModel.GEMINI_3_8_LIVE
 
@@ -117,5 +133,5 @@ def test_google_model_retired_names_absent():
 
 def test_google_model_alias_count():
     """Guards against a new member silently collapsing onto an existing value."""
-    assert len(GoogleModel.__members__) == 48
-    assert len({model.value for model in GoogleModel}) == 31
+    assert len(GoogleModel.__members__) == 56
+    assert len({model.value for model in GoogleModel}) == 33

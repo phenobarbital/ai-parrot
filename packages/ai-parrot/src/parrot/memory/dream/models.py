@@ -93,7 +93,7 @@ class DreamConfig(BaseModel):
     similarity_threshold: float = 0.75
     max_groups_per_cycle: int = 20
     org_promotion_cycles: int = 3
-    distill_model: str = "gemini-3.1-flash-lite"
+    distill_model: str = "gemini-3.5-flash-lite"
     startup_jitter_seconds: int = 60
     failure_backoff_divisor: int = 4
     excluded_categories: list[str] = Field(default_factory=lambda: ["user_preference"])

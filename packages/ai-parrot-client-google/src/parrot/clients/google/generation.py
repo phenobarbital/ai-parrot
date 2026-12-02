@@ -2005,7 +2005,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
 
         Args:
             prompt: Text prompt or ``ImageGenerationPrompt`` describing the image.
-            model: Model to use (default: gemini-3.1-flash-image-preview).
+            model: Model to use (default: gemini-nano-banana-2.1).
             reference_images: List of reference images (path or PIL.Image).
             google_search: Whether to use Google Search grounding (if supported).
             aspect_ratio: Aspect ratio for the generated image.
@@ -2046,7 +2046,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
                 return getattr(vin, field)
             return default
 
-        model = _resolve(model, "model", GoogleModel.GEMINI_3_1_FLASH_IMAGE)
+        model = _resolve(model, "model", GoogleModel.GEMINI_NANO_BANANA_2_1)
         aspect_ratio = _resolve(aspect_ratio, "aspect_ratio", AspectRatio.RATIO_16_9)
         resolution = _resolve(resolution, "resolution", ImageResolution.RES_2K)
         number_of_images = _resolve(number_of_images, "number_of_images", 1)

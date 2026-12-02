@@ -77,6 +77,19 @@ class TestThinkingLevelAndConfig:
         with pytest.raises(ValueError, match="Unsupported thinking_level"):
             client._build_thinking_config("gemini-4-neon", thinking_level="MINIMAL")
 
+    @pytest.mark.parametrize("level", ["low", "MEDIUM", "high", "XHIGH", types.ThinkingLevel.XHIGH])
+    def test_hydrogen_accepts_supported_thinking_levels(self, level) -> None:
+        client = GoogleGenAIClient(api_key="fake")
+        cfg = client._build_thinking_config("gemini-4-hydrogen", thinking_level=level)
+        assert cfg is not None
+        assert cfg.thinking_budget is None
+        assert cfg.thinking_level is not None
+
+    def test_hydrogen_rejects_minimal_level(self) -> None:
+        client = GoogleGenAIClient(api_key="fake")
+        with pytest.raises(ValueError, match="Unsupported thinking_level"):
+            client._build_thinking_config("gemini-4-hydrogen", thinking_level="MINIMAL")
+
     @pytest.mark.parametrize("level", ["LOW", "MEDIUM", "HIGH"])
     def test_argon_accepts_supported_thinking_levels(self, level: str) -> None:
         client = GoogleGenAIClient(api_key="fake")
