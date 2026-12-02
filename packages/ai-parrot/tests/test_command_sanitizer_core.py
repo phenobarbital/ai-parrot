@@ -1272,3 +1272,80 @@ class TestSedEveryLevel:
     def test_reason_without_sandbox_has_no_sandbox_wording(self):
         result = _policy("permissive").validate("sed --bogus 's/a/b/' f")
         assert any(r == "sed option '--bogus' is not understood" for r in result.reasons), result.reasons
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.6 (TASK-5906): sed scripts, awk programs and grep patterns skip Layer 5
+# ---------------------------------------------------------------------------
+
+
+class TestSandboxPatternWords:
+    """A pattern that starts with "/" is not read as a path (issue:7cde092900f9)."""
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed '/re/d' f",
+            "sed '/start/,/end/{/x/d}' f",
+            "sed -n -e '/re/p' f",
+            "sed -e '/a/d' -e '/b/d' f",
+            "sed -e/re/d f",
+            "sed --expression=/re/d f",
+            "awk '/x/ {print}' f",
+            "awk -F: '/x/ {print $1}' f",
+            "grep -E '/api/' f",
+            "grep -e /api/ f",
+            "grep -e/api/ f",
+            "grep --regexp=/api/ f",
+            "grep -c /x/ f",
+            "grep -A2 -n /x/ f",
+            "grep -rn '/api/' .",
+            "grep -- /x/ f",
+        ],
+    )
+    def test_allowed(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["egrep '/a/' f", "fgrep /a/ f"])
+    def test_egrep_fgrep_allowed(self, tmp_path, command):
+        # Not MODERATE defaults.
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed '/re/d' /etc/passwd",
+            "sed -e p /re/d",  # with -e, the operand is a file
+            "sed /etc/p -e p f",  # GNU sed permutes: /etc/p is a file
+            "sed '1r /etc/x' f",
+            "awk '/x/ {print}' /etc/passwd",
+            "grep -f /etc/x f",
+            "grep --file=/etc/x f",
+            "grep -e x /etc/passwd",
+            "grep -e /x/ -f /etc/x f",
+            "grep /x/ /etc/passwd",
+            "grep x f /etc/passwd",
+            "grep -r /x/ /etc",
+            "grep -E /api/ f -e x",  # an option after the first operand: nothing is skipped
+            "grep --reg=/x/ f",  # an abbreviation the reader does not know
+            "timeout 5 sed '/re/d' /etc/x",
+            "cat /re/d | sed '/re/d' f",  # the same text as a file elsewhere is still checked
+        ],
+    )
+    def test_still_denied(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+    def test_same_text_as_file_after_chaining(self, tmp_path):
+        result = _policy("permissive", tmp_path).validate("sed '/re/d' f; cat /re/d")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("'/re/d'" in r and "outside sandbox" in r for r in result.reasons), result.reasons
+
+    def test_launched_form_still_path_checked(self, tmp_path):
+        # Known over-denial: only a command run directly has its pattern words skipped.
+        result = _policy("permissive", tmp_path).validate("timeout 5 sed '/re/d' f")
+        assert result.verdict is CommandVerdict.DENIED, result.reasons

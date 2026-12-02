@@ -1289,24 +1289,20 @@ def _sed_script_problem(script: str, brackets: str, files: bool = True) -> Optio
             return f"sed command '{command}' is followed by unexpected text"
 
 
-def _sed_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
-    """Tell why a ``sed`` invocation may not run.
-
-    The script comes from every ``-e``/``--expression`` (joined by newlines,
-    as sed does), else from the first operand. GNU sed reads options after an
-    operand and BSD sed does not, so an operand before the first ``-e`` is also
-    read as a script. ``-f``/``--file`` is refused (the script is in a file),
-    and so are ``-i``, ``-I`` and ``-l``, which GNU and BSD sed read
-    differently, so the script word is unknown. Unknown options are refused.
-    These option checks apply at every level; ``files`` is passed on to
-    ``_sed_script_problem``.
+def _sed_scripts(
+    args: List["_ShellWord"], files: bool = True
+) -> Tuple[Optional[str], List[Tuple[str, "_ShellWord"]], Optional["_ShellWord"], bool]:
+    """Read a ``sed`` invocation's options: its ``-e`` scripts and its first operand.
 
     Args:
         args: The words after ``sed``.
-        files: Also refuse what reads or writes a file (under a ``sandbox_dir``).
+        files: Word the reasons for a ``sandbox_dir``.
 
     Returns:
-        The reason string, or ``None``.
+        ``(problem, scripts, first_operand, operand_first)``: the reason an option
+        is refused (then the rest is empty), each ``-e``/``--expression`` script
+        with the word it came from, the first operand, and whether that operand
+        came before the first ``-e``.
     """
     where = " under a sandbox_dir" if files else ""
     scripts: List[Tuple[str, "_ShellWord"]] = []
@@ -1336,13 +1332,13 @@ def _sed_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
                     index += 1
                     scripts.append((args[index].text, args[index]))
                 else:
-                    return "sed --expression has no script"
+                    return "sed --expression has no script", [], None, False
             elif option == "--file":
-                return "sed --file reads a script the sanitizer cannot check"
+                return "sed --file reads a script the sanitizer cannot check", [], None, False
             elif option == "--line-length":
                 index += 0 if glued else 1
             elif option not in _SED_LONG_FLAGS:
-                return f"sed option '{option}' is not understood{where}"
+                return f"sed option '{option}' is not understood{where}", [], None, False
             index += 1
             continue
         for position in range(1, len(text)):
@@ -1355,15 +1351,40 @@ def _sed_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
                     index += 1
                     scripts.append((args[index].text, args[index]))
                 else:
-                    return "sed -e has no script"
+                    return "sed -e has no script", [], None, False
                 break
             if letter == "f":
-                return "sed -f reads a script the sanitizer cannot check"
+                return "sed -f reads a script the sanitizer cannot check", [], None, False
             if letter in "iIl":
-                return f"sed -{letter}: GNU and BSD sed disagree on which word is the script"
+                return f"sed -{letter}: GNU and BSD sed disagree on which word is the script", [], None, False
             if letter not in _SED_SHORT_FLAGS:
-                return f"sed option '-{letter}' is not understood{where}"
+                return f"sed option '-{letter}' is not understood{where}", [], None, False
         index += 1
+    return None, scripts, first_operand, operand_first
+
+
+def _sed_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
+    """Tell why a ``sed`` invocation may not run.
+
+    The script comes from every ``-e``/``--expression`` (joined by newlines,
+    as sed does), else from the first operand. GNU sed reads options after an
+    operand and BSD sed does not, so an operand before the first ``-e`` is also
+    read as a script. ``-f``/``--file`` is refused (the script is in a file),
+    and so are ``-i``, ``-I`` and ``-l``, which GNU and BSD sed read
+    differently, so the script word is unknown. Unknown options are refused.
+    These option checks apply at every level; ``files`` is passed on to
+    ``_sed_script_problem``.
+
+    Args:
+        args: The words after ``sed``.
+        files: Also refuse what reads or writes a file (under a ``sandbox_dir``).
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    problem, scripts, first_operand, operand_first = _sed_scripts(args, files)
+    if problem:
+        return problem
     readings: List[Tuple[str, List["_ShellWord"]]] = []
     if scripts:
         readings.append(("\n".join(text for text, _ in scripts), [word for _, word in scripts]))
@@ -1495,25 +1516,16 @@ def _awk_program_problem(program: str, brackets: str = "", files: bool = True) -
     return None
 
 
-def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
-    """Tell why an ``awk`` invocation may not run.
-
-    Only ``-F``, ``-v`` (and their long forms) and a few flags that neither
-    load code nor write files are accepted: ``-f``, ``-e``, ``-E``, ``-i``,
-    ``-l``, ``--file``, ``--exec``, ``--include``, ``--load``, ``--source`` and
-    any unknown option are refused at every level, since the program they load
-    is never read. The file-writing ``-d``/``-o``/``-p`` (and
-    ``--dump-variables``, ``--pretty-print``, ``--profile``) are refused only
-    with ``files``. The program is the first operand and is read with
-    ``_awk_program_problem``.
+def _awk_program_word(args: List["_ShellWord"], files: bool = True) -> Tuple[Optional[str], Optional["_ShellWord"]]:
+    """Read an ``awk`` invocation's options and return its program word.
 
     Args:
         args: The words after ``awk``.
-        files: Also refuse what reads or writes a file the words do not name
-            (under a ``sandbox_dir``).
+        files: Accept the file-writing options only without a ``sandbox_dir``.
 
     Returns:
-        The reason string, or ``None``.
+        ``(problem, program)``: the reason an option is refused (then no
+        program), else the first operand, or ``None`` when there is none.
     """
     if files:
         where = " under a sandbox_dir (it may load a program or write a file)"
@@ -1538,7 +1550,7 @@ def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
             if option in _AWK_LONG_FILE_OPTIONS and not files:
                 index += 1  # the optional value is glued ("--profile=x")
                 continue
-            return f"awk option '{option}' is not allowed{where}"
+            return f"awk option '{option}' is not allowed{where}", None
         if text[1] in _AWK_SHORT_VALUE_OPTIONS:
             index += 1 if len(text) > 2 else 2
             continue
@@ -1546,11 +1558,34 @@ def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
             if letter in _AWK_SHORT_FILE_OPTIONS and not files:
                 break  # the rest of the cluster is its optional value
             if letter not in _AWK_SHORT_FLAGS:
-                return f"awk option '-{letter}' is not allowed{where}"
+                return f"awk option '-{letter}' is not allowed{where}", None
         index += 1
-    if index >= len(args):
-        return None
-    word = args[index]
+    return None, (args[index] if index < len(args) else None)
+
+
+def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
+    """Tell why an ``awk`` invocation may not run.
+
+    Only ``-F``, ``-v`` (and their long forms) and a few flags that neither
+    load code nor write files are accepted: ``-f``, ``-e``, ``-E``, ``-i``,
+    ``-l``, ``--file``, ``--exec``, ``--include``, ``--load``, ``--source`` and
+    any unknown option are refused at every level, since the program they load
+    is never read. The file-writing ``-d``/``-o``/``-p`` (and
+    ``--dump-variables``, ``--pretty-print``, ``--profile``) are refused only
+    with ``files``. The program is the first operand and is read with
+    ``_awk_program_problem``.
+
+    Args:
+        args: The words after ``awk``.
+        files: Also refuse what reads or writes a file the words do not name
+            (under a ``sandbox_dir``).
+
+    Returns:
+        The reason string, or ``None``.
+    """
+    problem, word = _awk_program_word(args, files)
+    if problem or word is None:
+        return problem
     if word.expands or _has_active_pattern(word):
         return f"awk program '{word.text}' holds an expansion or pattern the sanitizer cannot check"
     for brackets in _BRACKET_READINGS:
@@ -1558,6 +1593,184 @@ def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
         if problem:
             return problem
     return None
+
+
+# --- Pattern words (TASK-5906) ----------------------------------------------
+# A sed script, an awk program or a grep pattern is never opened as a file, so
+# Layer 5 leaves it out (sed '/re/d' f). The sed/awk readers above have refused
+# the program parts that open files or run commands.
+
+_GREP_NAMES = frozenset({"grep", "egrep", "fgrep"})
+_GREP_SHORT_FLAGS = frozenset("EFGPiyvwxcoqsbHhnTZzaIrRlLUV")
+_GREP_SHORT_VALUE_OPTIONS = frozenset("efmABCdD")
+_GREP_LONG_FLAGS = frozenset(
+    {
+        "--extended-regexp",
+        "--fixed-strings",
+        "--basic-regexp",
+        "--perl-regexp",
+        "--ignore-case",
+        "--no-ignore-case",
+        "--invert-match",
+        "--word-regexp",
+        "--line-regexp",
+        "--count",
+        "--only-matching",
+        "--quiet",
+        "--silent",
+        "--no-messages",
+        "--byte-offset",
+        "--with-filename",
+        "--no-filename",
+        "--line-number",
+        "--initial-tab",
+        "--null",
+        "--null-data",
+        "--text",
+        "--recursive",
+        "--dereference-recursive",
+        "--files-with-matches",
+        "--files-without-match",
+        "--binary",
+        "--line-buffered",
+        "--no-group-separator",
+    }
+)
+_GREP_LONG_VALUE_OPTIONS = frozenset(
+    {
+        "--regexp",
+        "--file",
+        "--max-count",
+        "--after-context",
+        "--before-context",
+        "--context",
+        "--directories",
+        "--devices",
+        "--label",
+        "--include",
+        "--exclude",
+        "--exclude-from",
+        "--exclude-dir",
+        "--binary-files",
+        "--group-separator",
+    }
+)
+# Their value is optional and only ever glued ("--color=never").
+_GREP_LONG_OPTIONAL_OPTIONS = frozenset({"--color", "--colour"})
+
+
+def _grep_pattern_words(args: List["_ShellWord"]) -> List["_ShellWord"]:
+    """Return the words a ``grep`` invocation reads as patterns, never as files.
+
+    The patterns are the ``-e``/``--regexp`` values (the whole word when the
+    value is glued); without one, and without ``-f``/``--file``, the first
+    operand. Nothing is returned when the reading is not certain: an unknown
+    option or abbreviation, a value option at the end, or an option after the
+    first operand (GNU grep permutes its arguments, a POSIX one does not).
+
+    Args:
+        args: The words after ``grep``.
+
+    Returns:
+        The pattern words, possibly empty.
+    """
+    patterns: List["_ShellWord"] = []
+    files_option = False
+    first_operand: Optional["_ShellWord"] = None
+    options_done = False
+    index = 0
+    while index < len(args):
+        word = args[index]
+        text = word.text
+        if options_done or text == "-" or not text.startswith("-"):
+            if first_operand is None:
+                first_operand = word
+            index += 1
+            continue
+        if first_operand is not None:
+            return []
+        if text == "--":
+            options_done = True
+            index += 1
+            continue
+        if text.startswith("--"):
+            option, glued, _ = text.partition("=")
+            if option in _GREP_LONG_FLAGS and not glued:
+                index += 1
+                continue
+            if option in _GREP_LONG_OPTIONAL_OPTIONS:
+                index += 1
+                continue
+            if option not in _GREP_LONG_VALUE_OPTIONS:
+                return []
+            files_option = files_option or option == "--file"
+            if glued:
+                if option == "--regexp":
+                    patterns.append(word)
+                index += 1
+                continue
+            if index + 1 >= len(args):
+                return []
+            if option == "--regexp":
+                patterns.append(args[index + 1])
+            index += 2
+            continue
+        takes_next = False
+        for position in range(1, len(text)):
+            letter = text[position]
+            if letter.isdigit() or letter in _GREP_SHORT_FLAGS:
+                continue  # "-5" is a context length
+            if letter not in _GREP_SHORT_VALUE_OPTIONS:
+                return []
+            files_option = files_option or letter == "f"
+            if position + 1 < len(text):
+                if letter == "e":
+                    patterns.append(word)
+            elif index + 1 < len(args):
+                if letter == "e":
+                    patterns.append(args[index + 1])
+                takes_next = True
+            else:
+                return []
+            break
+        index += 2 if takes_next else 1
+    if patterns:
+        return patterns
+    if files_option or first_operand is None:
+        return []
+    return [first_operand]
+
+
+def _pattern_words(name: str, args: List["_ShellWord"]) -> List["_ShellWord"]:
+    """Return the words of a ``sed``, ``awk`` or ``grep`` command that hold program text or patterns.
+
+    A sed script or awk program counts only when its reader, as Layer 4b runs
+    it under a ``sandbox_dir``, finds no problem. With a ``-e`` script, sed's
+    first operand is a file to GNU sed (it permutes), so only the ``-e`` words
+    count; without one, the first operand is the script to every sed.
+
+    Args:
+        name: The command name (basename).
+        args: The words after it.
+
+    Returns:
+        The words Layer 5 may leave out, possibly empty.
+    """
+    if name in _SED_NAMES:
+        problem, scripts, first_operand, _ = _sed_scripts(args)
+        if problem or _sed_problem(args) is not None:
+            return []
+        if scripts:
+            return [word for _, word in scripts]
+        return [first_operand] if first_operand is not None else []
+    if name in _AWK_NAMES:
+        problem, program = _awk_program_word(args)
+        if problem or program is None or _awk_problem(args) is not None:
+            return []
+        return [program]
+    if name in _GREP_NAMES:
+        return _grep_pattern_words(args)
+    return []
 
 
 @dataclass(frozen=True)
@@ -1810,7 +2023,9 @@ def _sandbox_argument_words(command: str) -> List[_ShellWord]:
     """Return the words Layer 5 checks: every word but the command name.
 
     The command name is the first word that is not a redirection target; a
-    leading ``>/abs`` is still checked.
+    leading ``>/abs`` is still checked. The sed script, awk program and grep
+    pattern words of a simple command are left out (``_pattern_words``): they
+    are never opened as files.
 
     A command holding ``#`` is read twice: with comments kept as words, and
     with them dropped as ``/bin/sh`` drops them. The words of both readings
@@ -1820,12 +2035,55 @@ def _sandbox_argument_words(command: str) -> List[_ShellWord]:
     readings = [_shell_words(command)]
     if "#" in command:
         readings.append(_shell_words(command, skip_comments=True))
+    try:
+        read_commands = {_command_key(words) for words in _simple_commands(command)}
+    except _UnclearCommandLine:
+        read_commands = set()
     checked: List[_ShellWord] = []
     for words in readings:
         name = next((index for index, word in enumerate(words) if not word.is_path), None)
-        checked.extend(word for index, word in enumerate(words) if index != name)
+        skipped = _pattern_word_ids(words, read_commands)
+        checked.extend(word for index, word in enumerate(words) if index != name and id(word) not in skipped)
     # The same word from both readings is checked once.
     return list(dict.fromkeys(checked))
+
+
+def _command_key(words: List[_ShellWord]) -> Tuple[Tuple[str, Tuple[bool, ...], bool], ...]:
+    """Return what identifies a simple command across readings: its words' text, quoting and expansion."""
+    return tuple((word.text, word.unquoted, word.expands) for word in words)
+
+
+def _pattern_word_ids(
+    words: List[_ShellWord], read_commands: Set[Tuple[Tuple[str, Tuple[bool, ...], bool], ...]]
+) -> Set[int]:
+    """Return the ``id`` of each pattern word Layer 5 leaves out of one reading.
+
+    Only a simple command that Layer 4b read with the same words counts
+    (``read_commands``): its sed/awk reader then ran on exactly these words. A
+    word is matched by position, never by value, so an equal word elsewhere in
+    the line (a file operand ``/re/d``) is still checked.
+
+    Args:
+        words: One reading of the line (``_shell_words``).
+        read_commands: ``_command_key`` of every command ``_simple_commands`` returned.
+
+    Returns:
+        The ``id()`` of each word to leave out.
+    """
+    grouped: Dict[int, List[_ShellWord]] = {}
+    for word in words:
+        if not word.is_path:
+            grouped.setdefault(word.command, []).append(word)
+    skipped: Set[int] = set()
+    for simple in grouped.values():
+        if _command_key(simple) not in read_commands:
+            continue
+        _, command_words = _split_command_words(simple)
+        if not command_words or command_words[0].expands:
+            continue
+        name = os.path.basename(command_words[0].text)
+        skipped.update(id(word) for word in _pattern_words(name, command_words[1:]))
+    return skipped
 
 
 def _simple_commands(command: str) -> List[List[_ShellWord]]:
