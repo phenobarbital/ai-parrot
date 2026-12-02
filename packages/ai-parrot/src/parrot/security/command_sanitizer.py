@@ -686,6 +686,8 @@ _DANGEROUS_PATTERNS: List[Tuple[str, str, float]] = [
 
 # "\r" is an ordinary character to /bin/sh, not a blank.
 _SHELL_BLANKS = frozenset(" \t\n")
+# Outside single quotes the shell deletes a backslash-newline before splitting words.
+_LINE_CONTINUATION = "\\\n"
 # Unquoted, these end a word: control operators and redirections.
 _SHELL_OPERATOR_CHARS = frozenset("|&;<>()")
 _GLOB_CHARS = frozenset("*?[")
@@ -732,7 +734,15 @@ class _ShellWord:
 def _starts_expansion(command: str, index: int, in_double_quotes: bool) -> bool:
     """Tell whether the ``$`` at ``command[index]`` starts a shell expansion."""
     pattern = _EXPANSION_START_DQ if in_double_quotes else _EXPANSION_START
-    return pattern.match(command, index + 1) is not None
+    # "$\<newline>HOME" is "$HOME": the shell removes the continuation first.
+    return pattern.match(command, _skip_line_continuations(command, index + 1)) is not None
+
+
+def _skip_line_continuations(command: str, index: int) -> int:
+    """Return the first offset at or after ``index`` that does not start a backslash-newline."""
+    while command.startswith(_LINE_CONTINUATION, index):
+        index += len(_LINE_CONTINUATION)
+    return index
 
 
 def _skip_heredoc_bodies(command: str, start: int, pending: List[Tuple[str, bool]]) -> int:
@@ -768,6 +778,10 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
     redirection target glued to its operator (``>/abs``, ``x>/abs``) is a word
     of its own and is marked ``is_path``. Each word also records which of its
     characters were unquoted and whether it holds an expansion.
+
+    An unquoted backslash-newline is removed first, as the shell removes it
+    before splitting words (also inside an operator and after ``$``); a
+    comment still ends at its newline.
 
     A here-document body is stdin, not arguments, so it is skipped, but only
     when every shell ends it at the same line and keeps it literal: the
@@ -820,6 +834,12 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
 
     while i < n:
         ch = command[i]
+        if command.startswith(_LINE_CONTINUATION, i):
+            # Removed before the shell splits words: it neither opens nor quotes
+            # a word, so "\<newline>#" still starts a comment and "<<\<newline>E"
+            # is an unquoted delimiter.
+            i += len(_LINE_CONTINUATION)
+            continue
         if ch in _SHELL_BLANKS:
             close_word()
             i += 1
@@ -835,10 +855,13 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
             # An operator right after "<<" is a syntax error: drop the pending
             # delimiter so no later line is skipped as a body.
             heredoc_delimiter = None
-            end = i
+            end = _skip_line_continuations(command, i)
+            run_chars: List[str] = []
             while end < n and command[end] in _SHELL_OPERATOR_CHARS:
-                end += 1
-            run = command[i:end]
+                run_chars.append(command[end])
+                # "(\<newline>(" is "((" and "<<\<newline>-" is "<<-" to the shell.
+                end = _skip_line_continuations(command, end + 1)
+            run = "".join(run_chars)
             if "((" in run:
                 arithmetic_seen = True
             if "<<" in run and "<<<" not in run:
@@ -862,10 +885,9 @@ def _shell_words(command: str, skip_comments: bool = False) -> List[_ShellWord]:
         if ch in "\\'\"":
             quoted = True
         if ch == "\\":
-            if i + 1 < n:
-                if command[i + 1] != "\n":  # backslash-newline joins lines
-                    chars.append(command[i + 1])
-                    unquoted.append(False)
+            if i + 1 < n:  # never a newline: line continuations are removed above
+                chars.append(command[i + 1])
+                unquoted.append(False)
                 i += 2
             else:
                 chars.append(ch)

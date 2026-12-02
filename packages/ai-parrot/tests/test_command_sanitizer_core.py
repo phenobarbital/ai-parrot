@@ -509,6 +509,50 @@ class TestSandboxComments:
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
 
 
+class TestSandboxLineContinuation:
+    """The shell removes an unquoted backslash-newline before splitting words (review of TASK-5880)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat f \\\n#it's\ncat /opt/y #'",  # "\<newline>#" still starts a comment
+            "echo \\\n#it's\ncat /opt/y #'",
+            "cat <<\\\n-'E'\n\tE\ncat /opt/y\nE",  # "<<\<newline>-" is "<<-": the body ends at "\tE"
+        ],
+    )
+    def test_line_after_continuation_checked(self, sandboxed, command):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'cat f; \\\n#x "\ncat /opt/y #"',
+            '(\\\n(x<<"E"))\ncat /opt/y\nE',  # "(\<newline>(" is arithmetic: "<<" is a shift, no body
+        ],
+    )
+    def test_line_after_continuation_checked_permissive(self, tmp_path, command):
+        sandbox = tmp_path / "work"
+        sandbox.mkdir()
+        result = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(sandbox))).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert _outside(result)
+
+    def test_continued_expansion_denied(self, sandboxed):
+        """``$\\<newline>HOME`` is ``$HOME`` to the shell."""
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate("cat $\\\nHOME/x")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("shell expansion" in r for r in result.reasons)
+
+    def test_continued_arguments_allowed(self, sandboxed):
+        sanitizer, _ = sandboxed
+        result = sanitizer.validate("cat f \\\n  g")
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
 class TestNoSandboxUnchanged:
     """Without ``sandbox_dir`` none of the new checks apply."""
 
