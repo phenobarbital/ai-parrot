@@ -281,3 +281,23 @@ only after a blank, `; & | (` or the start (not after `)`, `<`, `>`: `<(true)#x`
 plain-comment controls). On top of the TASK-5879 review fixes (`c5f3a05ec4`, `286d5d560f`): core
 file 209 passed, feature contract 522 passed; ruff clean on the feature's changed files. A path
 written inside a comment is still checked (unchanged, fails closed).
+
+**Follow-up after close (3)** (commits `80b85eb3f8` and `a649107316`, host session `ai-parrot-0f`,
+the second case reported by `ai-parrot-98`; each shape checked against real `sh`/`bash` reading the
+outside file):
+- After a subshell's `)` the shell starts a comment too, but the reading that drops comments did not:
+  `(cat f)#it's` + newline + `cat /opt/y #'` was ALLOWED at PERMISSIVE on `0f12572cb1`. That reading
+  now drops a comment at every word-initial `#`; the reading that keeps comments still covers bash's
+  literal `<(true)#x`. 3 cases in `TestSandboxComments`, 2 fail on `0f12572cb1` (the third, with a
+  blank before `#`, already passed).
+- `_shell_words` treated a backslash-newline as a quoted character that opens a word, but the shell
+  removes it before splitting words. So `cat f \<newline>#it's` + newline + `cat /opt/y #'` kept the
+  `#` mid-word in both readings (ALLOWED at MODERATE and PERMISSIVE); found while fixing it, and
+  also ALLOWED: `cat <<\<newline>-'E'` (the `-` was lost, so the command after a `\tE` terminator was
+  skipped as body), `(\<newline>(x<<"E"))` at PERMISSIVE (arithmetic not seen, so a "body" the shell
+  runs was skipped) and `cat $\<newline>HOME/x` (expansion not seen). Line continuations are now
+  removed in the word loop, inside operator runs and after `$`. `cat f\<newline>#it's` (no blank) is
+  correctly one word: the shell reads a single file `f#its…`. `TestSandboxLineContinuation`: 12
+  cases, 10 fail on `80b85eb3f8` (the 2 that pass are ALLOWED controls).
+- Core file 224 passed, feature contract 537 passed, wider sanitizer/shell-tool set 729 passed;
+  black and ruff clean on the changed files.

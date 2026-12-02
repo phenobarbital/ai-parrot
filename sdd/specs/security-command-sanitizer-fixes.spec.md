@@ -153,11 +153,16 @@ all only when the policy sets `sandbox_dir`:
   command and no comment on the `<<` line. Any other body (unquoted, `$'…'` or CRLF delimiters, a
   `<<` in a comment or in bash arithmetic) is checked like ordinary words, which fails closed. `$[`
   (bash arithmetic) counts as an expansion. A NUL byte is refused, never raised.
-- A `#` that starts a word (after a blank, `; & | (` or the start) begins a comment that ends at the
-  newline. A command holding `#` is read twice, with comments kept as words and with them dropped
-  the way `/bin/sh` drops them, and the words of both readings are checked: a quote or backslash
-  inside a comment cannot hide the next line, and a `#` the shell reads literally (`${a:- #}`,
-  `<(true)#x`) still has its line checked.
+- A `#` that starts a word begins a comment that ends at the newline. A command holding `#` is read
+  twice, with comments kept as words and with them dropped the way `/bin/sh` drops them, and the
+  words of both readings are checked: a quote or backslash inside a comment cannot hide the next
+  line, and a `#` the shell reads literally (`${a:- #}`, `<(true)#x`) still has its line checked.
+  The reading that drops comments starts one at every word-initial `#`, also right after a
+  subshell's `)` (`(cat f)#it's`).
+- An unquoted backslash-newline is removed before words are split, as the shell removes it: it does
+  not open or quote a word (`cat f \<newline>#it's` is a comment), and it is also removed inside an
+  operator (`(\<newline>(` is arithmetic, `<<\<newline>-` is `<<-`) and after `$`
+  (`$\<newline>HOME` is an expansion).
 - Relative candidates resolve against the rev 0.2 `base` (the command's working directory), while
   containment is still checked against the sandbox root.
 - Regression tests at MODERATE and PERMISSIVE.
@@ -193,7 +198,7 @@ all only when the policy sets `sandbox_dir`:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:87e11d3f3a1b8af64290e9d902d4f2f224c5ff94120c470013d82f3e629d27ba evaluation_digest=sha256:6b356de2e647edf306dc61c8180bda52600172f407f5a72f99a71f2e8f16fa46 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:9a3631c85163a1951b75f276aebdc3e3a817e9dad0fd412f8276942519e0231e evaluation_digest=sha256:fcce224d100842cc51c6df00c01168bedf572ed7655de0bb8038d5125cbd2ccc rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -446,7 +451,8 @@ contract), parametrized over MODERATE and PERMISSIVE with the sandbox at `<tmp h
 | `TestSandboxGlobBudget` | `*/` × 12 over three looping symlinks → not ALLOWED, within seconds, reason names the entry budget; `*/` × 1000 → returns a verdict |
 | `TestSandboxHereDocuments` | `<<'EOF'`, `<<"EOF"` and `<<-\END` bodies naming `/opt/y` → ALLOWED; a quoted `$HOME` body (PERMISSIVE) → ALLOWED; unquoted `$(…)` / backtick bodies, with or without a command → DENIED; a redirect or a path outside the body → DENIED; at PERMISSIVE an unquoted body, a `<<` in a comment or in `(( ))`, a CRLF or `$'…'` delimiter and a backslash-joined terminator all leave the following `cat /opt/y` checked → DENIED; `$[1<<2]` → DENIED |
 | `TestSandboxGlobBudget::test_nul_byte_denied_without_raising` | `cat ~a\x00b/x`, `cat ~root\x00/x`, `ls a\x00b/*` → not ALLOWED, no exception (`issue:9a24af5f15a8`) |
-| `TestSandboxComments` | a `'` or `"` inside a comment (also after `;`, or on the first line) and a backslash ending a comment leave the next line's `/opt/y` checked → DENIED at MODERATE and PERMISSIVE; `${a:- #}; cat /opt/y` and `cat <(true)#x /opt/y` → DENIED; `cat f # say "hi"` → ALLOWED |
+| `TestSandboxComments` | a `'` or `"` inside a comment (also after `;`, or on the first line) and a backslash ending a comment leave the next line's `/opt/y` checked → DENIED at MODERATE and PERMISSIVE; `${a:- #}; cat /opt/y` and `cat <(true)#x /opt/y` → DENIED; `cat f # say "hi"` → ALLOWED; at PERMISSIVE a quoted comment right after a subshell's `)` (`(cat f)#it's`, `cat f;(true)#it's`) leaves the next line checked → DENIED |
+| `TestSandboxLineContinuation` | `cat f \<newline>#it's`, `echo \<newline>#it's` and `cat <<\<newline>-'E'` (body ending at `\tE`) leave the next line's `/opt/y` checked → DENIED at MODERATE and PERMISSIVE; at PERMISSIVE `cat f; \<newline>#x "` and `(\<newline>(x<<"E"))` → DENIED; `cat $\<newline>HOME/x` → DENIED (shell expansion); `cat f \<newline>  g` → ALLOWED |
 | `TestNoSandboxUnchanged` | without `sandbox_dir` the same commands stay ALLOWED (PERMISSIVE) |
 
 ### Validation Contract
@@ -491,6 +497,8 @@ Rev 0.3:
 - [ ] Glob validation is bounded (looping symlinks, `*/` × 1000) and never raises.
 - [ ] Only a quoted, plain here-document body is skipped; every ambiguous body is checked.
 - [ ] A quote or backslash inside a `#` comment cannot hide the next line from the check.
+- [ ] An unquoted backslash-newline cannot hide a line, a here-document end or an expansion from the
+  check.
 - [ ] `2>/dev/null`, `2>&1`, quoted regex and awk patterns, `cut -d/` and globs that match only inside
       the sandbox stay ALLOWED. Without `sandbox_dir` nothing changes.
 - [ ] All seven files of the Validation Contract pass.
@@ -644,7 +652,7 @@ import, and any `/dev/null` exemption in the sandbox check.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:87e11d3f3a1b8af64290e9d902d4f2f224c5ff94120c470013d82f3e629d27ba evaluation_digest=sha256:6b356de2e647edf306dc61c8180bda52600172f407f5a72f99a71f2e8f16fa46 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:9a3631c85163a1951b75f276aebdc3e3a817e9dad0fd412f8276942519e0231e evaluation_digest=sha256:fcce224d100842cc51c6df00c01168bedf572ed7655de0bb8038d5125cbd2ccc rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -652,7 +660,7 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
+- `SPEC_BLOCK_MISSING`; path: /tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
 
 Coverage:
 - Subsystems: not recorded
@@ -681,13 +689,13 @@ Coverage:
       "code": "SPEC_BLOCK_MISSING",
       "decision_id": null,
       "message": "no fenced yaml block under '## Decisions'",
-      "path": "/home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md"
+      "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:6b356de2e647edf306dc61c8180bda52600172f407f5a72f99a71f2e8f16fa46",
+  "evaluation_digest": "sha256:fcce224d100842cc51c6df00c01168bedf572ed7655de0bb8038d5125cbd2ccc",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:87e11d3f3a1b8af64290e9d902d4f2f224c5ff94120c470013d82f3e629d27ba",
+  "input_digest": "sha256:9a3631c85163a1951b75f276aebdc3e3a817e9dad0fd412f8276942519e0231e",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
