@@ -49,6 +49,11 @@ The feature also re-configures `ExpenseApprovalAgent` as the reference implement
 - The callback fires on the **whole tier lifecycle** (decided): tier dispatched, approved,
   rejected, manually escalated, timed out, NOTIFY/TICKET action executed or failed, chain
   exhausted, cancelled.
+- **Decision events are mandatory** (decided): the manager must emit an event when a human
+  decides. In scope now: APPROVAL interactions (approved / rejected). Decision events for
+  single-choice and multi-choice interactions are a follow-up.
+- Callbacks are **async only** (decided): a callback is an `async def`; sync callables are
+  rejected at registration.
 - Callbacks are **best-effort** (decided): run after the decision is resolved, fire-and-forget;
   an exception or a slow callback is logged and never blocks or alters the approval/escalation.
 - The requester gets **interim + final** notices (decided): the existing "escalated" notices stay,
@@ -56,9 +61,16 @@ The feature also re-configures `ExpenseApprovalAgent` as the reference implement
   email" when the chain ends on the NOTIFY tier.
 - The final confirmation goes through the **Teams HITL bot** (decided): the registered `teams`
   `HumanChannel` and its `send_notification`, no extra credentials.
-- The requester address is the **email of the authenticated session**, never an LLM-supplied tool
-  argument. When the session has no email the confirmation is **skipped with a warning**
-  (decided) and the request proceeds.
+- The requester address is the **email of the user talking to the agent**, taken from their
+  session. Two candidate paths, to be settled by spec research: (a) AgentTalk extracts the email
+  from the session and passes it down to the tool — trusted, preferred; (b) the agent already
+  receives the user's data in its user-data context, and the LLM is instructed to copy the email
+  from there into the tool call — simpler, but the value then transits the LLM. When no email is
+  available the confirmation is **skipped with a warning** (decided) and the request proceeds.
+- **Notify configuration is per policy** (decided), not process-wide: two agents with different
+  notify settings must coexist in one process.
+- In the reference agent the approver addresses are **hardcoded in the tier definitions**
+  (decided); no env vars for them.
 - Abstraction scope (decided): a **channel-agnostic approval tool in core `parrot.human`** plus a
   **bootstrap helper** that registers the Teams channel, the NOTIFY action and the policy in one
   call. Teams-specific code stays in `ai-parrot-integrations`.
@@ -260,7 +272,9 @@ by email". The chat answer from the agent is unchanged.
   default timeout; the policy builder derives a stable `policy_id` from the policy name.
 - **`NotifyConfig`.** A model with `default_provider`, `default_from` and `provider_options`,
   whose defaults come from the environment (resolved lazily), accepted by `NotifyAction`
-  alongside the current plain dict.
+  alongside the current plain dict. A policy can carry its own `NotifyConfig`; like the
+  callbacks, it is held in the manager's per-policy registry (it may contain credentials and is
+  never serialized with the interaction).
 - **Bootstrap helper.** Idempotent: registers the Teams channel only if absent (lazy import from
   the integrations package, degrading with a warning when unavailable), installs the NOTIFY
   action, registers the policy, and injects policy id / first-tier target / timeout into the
@@ -282,9 +296,13 @@ by email". The chat answer from the agent is unchanged.
   exhausts); the callback sees the failure event.
 - **Duplicate answers / late answer after timeout** → existing dedup and "result already
   persisted" guards mean a decision event fires at most once per interaction.
-- **Process-wide NOTIFY action** → `manager.set_action(NOTIFY, ...)` replaces the handler for
-  every agent in the process; two agents with different notify configs collide (see Open
-  Questions).
+- **Two agents with different notify configs** → each policy carries its own `NotifyConfig`; the
+  NOTIFY action resolves the config of the interaction's policy and falls back to the
+  process-wide action (`manager.set_action`) only when the policy declares none.
+- **Sync callable passed as callback** → rejected when the tier/policy is registered, with a
+  clear error.
+- **Non-APPROVAL interaction completes** (single choice, multi choice, form, free text) → no
+  decision event in this feature; the other lifecycle events still fire.
 
 ---
 
@@ -299,8 +317,12 @@ by email". The chat answer from the agent is unchanged.
   never learn the outcome out of band.
 - `hitl-policy-builders`: tier factories, default timeouts, automatic level numbering and stable
   policy ids. *If not built*: every agent keeps hand-writing tiers and timeouts.
-- `hitl-notify-config`: importable `NotifyConfig` with env-driven defaults. *If not built*: each
-  agent keeps its own `_notify_cfg()`.
+- `hitl-decision-events`: approved / rejected events emitted by the manager for APPROVAL
+  interactions, with respondent, value and tier. *If not built*: the audit callback cannot record
+  the one fact it exists for.
+- `hitl-notify-config`: importable `NotifyConfig` with env-driven defaults, attachable per
+  policy. *If not built*: each agent keeps its own `_notify_cfg()` and agents overwrite each
+  other's process-wide notify settings.
 - `hitl-approval-tool`: channel-agnostic approval tool (BLOCK / SUSPEND) in core `parrot.human`.
   *If not built*: each agent keeps its own `_TeamsApprovalToolBase`.
 - `hitl-policy-bootstrap`: one-call registration of Teams channel, NOTIFY action, policy and tool
@@ -315,6 +337,9 @@ by email". The chat answer from the agent is unchanged.
   jlara → jleon → email chain, session-email confirmation, logging callback, `gemini-3.6-flash`.
 
 ### Deferred Capabilities
+- Deferred: `hitl-decision-events-choice-types` — decision events for single-choice and
+  multi-choice (then form / free-text) interactions; agreed follow-up once the APPROVAL events
+  are in place.
 - Deferred: `hitl-audit-postgres-persistence` — the stated next step; the callback is the seam,
   the table and writer are a follow-up feature.
 - Deferred: `hitl-callback-by-reference` — string / import-path callbacks that survive
@@ -342,8 +367,9 @@ by email". The chat answer from the agent is unchanged.
 | `agents/expense_approval.py` | modifies | rewritten on the new primitives |
 | `wiki/` HITL pages | modifies | document callbacks, builders, bootstrap |
 
-No breaking change, no new dependency, no deployment change. New env defaults only if the
-approver emails stay overridable (see Open Questions).
+No breaking change, no new dependency, no deployment change. The reference agent drops its
+`EXPENSE_TIER1_APPROVER` / `EXPENSE_TIER2_APPROVER` / `EXPENSE_TIER3_EMAILS` env vars (approvers
+are hardcoded in the tiers).
 
 ---
 
@@ -491,9 +517,10 @@ from parrot.core.exceptions import HumanInteractionInterrupt
 - [x] Session without email — *Owner: Jesus Lara*: skip the confirmation with a warning.
 - [x] Which notices the requester gets — *Owner: Jesus Lara*: interim escalation notices plus the final one, including "no decision" after Tier 3.
 - [x] Abstraction scope — *Owner: Jesus Lara*: generic approval tool in core plus a bootstrap helper.
-- [ ] How does a tool obtain the authenticated session email? `_permission_context` is popped before `_execute()` and no `PermissionContext` is built in the AgentTalk handler path that was inspected; the handler keeps `self._session['email']`. The spec must trace and fix one trusted path — *Owner: Jesus Lara / spec research*
+- [x] Are decision events required? — *Owner: Jesus Lara*: yes, mandatory; approved / rejected for APPROVAL now, single-choice and multi-choice in a follow-up.
+- [ ] How does the tool obtain the requester's email? Two candidates from the owner: (a) AgentTalk extracts it from the session and sends it down (trusted; `_permission_context` is popped before `_execute()` and the handler keeps `self._session['email']`, so a path must be added); (b) the LLM reads it from the user-data context the agent already receives and passes it as a tool argument. The spec must verify what the agent actually receives in that context and pick one — *Owner: Jesus Lara / spec research*
 - [ ] Default timeout for INTERACT tiers built by the factories: keep the model's 3600 s or a shorter approval-oriented default (the agent uses 180 s today)? — *Owner: Jesus Lara*
-- [ ] Are the approver addresses hardcoded in the agent, or env vars (`EXPENSE_TIER1_APPROVER`, `EXPENSE_TIER2_APPROVER`) with those two addresses as fallbacks? — *Owner: Jesus Lara*
-- [ ] Accept only `async` callbacks, or sync callables too (called directly, awaited when they return an awaitable)? — *Owner: Jesus Lara*
-- [ ] `manager.set_action(NOTIFY, ...)` is process-wide: should notify config become per-policy so two agents with different SMTP settings can coexist? — *Owner: Jesus Lara*
-- [ ] Keep both approval tools (BLOCK `request_quick_approval` and SUSPEND `request_approval_with_escalation`) in the rebuilt agent? — *Owner: Jesus Lara*
+- [x] Approver addresses: hardcoded or env vars? — *Owner: Jesus Lara*: hardcoded in the tier definitions.
+- [x] Async-only callbacks or sync too? — *Owner: Jesus Lara*: async only.
+- [x] Should notify config be per policy instead of process-wide? — *Owner: Jesus Lara*: yes, per policy.
+- [x] Keep both approval tools (BLOCK and SUSPEND) in the rebuilt agent? — *Owner: Jesus Lara*: yes.
