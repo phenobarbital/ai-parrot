@@ -5,6 +5,7 @@ Verifies:
 - Re-export shim from parrot_tools.shell_tool.security yields the same objects
 - Verdict parity: RESTRICTIVE / MODERATE / PERMISSIVE behaviour is unchanged
 """
+
 from __future__ import annotations
 
 import time
@@ -19,10 +20,10 @@ from parrot.security.command_sanitizer import (
     ValidationResult,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_sanitizer(level: str = "restrictive", allowed=None) -> CommandSanitizer:
     if level == "restrictive":
@@ -52,16 +53,23 @@ class TestRelocatedEngine:
         """parrot_tools.shell_tool.security re-exports the same class objects."""
         from parrot_tools.shell_tool.security import CommandSanitizer as ShimCS
         from parrot_tools.shell_tool.security import SecurityPolicy as ShimSP
+
         assert ShimCS is CommandSanitizer
         assert ShimSP is SecurityPolicy
 
     def test_shell_tool_shim_all_symbols(self):
         """All expected symbols are re-exported from the shim."""
         import parrot_tools.shell_tool.security as shim
+
         for name in (
-            "SecurityLevel", "CommandVerdict", "ValidationResult",
-            "CommandRule", "CommandSecurityError", "SecurityPolicy",
-            "CommandSanitizer", "SecureShellMixin",
+            "SecurityLevel",
+            "CommandVerdict",
+            "ValidationResult",
+            "CommandRule",
+            "CommandSecurityError",
+            "SecurityPolicy",
+            "CommandSanitizer",
+            "SecureShellMixin",
         ):
             assert hasattr(shim, name), f"missing {name!r} in shim"
 
