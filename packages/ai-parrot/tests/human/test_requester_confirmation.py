@@ -9,7 +9,15 @@ from uuid import uuid4
 import pytest
 
 from parrot.human.manager import HumanInteractionManager
-from parrot.human.models import ConsensusMode, HumanInteraction, HumanResponse, InteractionStatus, InteractionType
+from parrot.human.models import (
+    ConsensusMode,
+    EscalationPolicy,
+    EscalationTier,
+    HumanInteraction,
+    HumanResponse,
+    InteractionStatus,
+    InteractionType,
+)
 
 
 def _interaction() -> HumanInteraction:
@@ -134,3 +142,167 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
     finally:
         await first.close()
         await second.close()
+
+
+def _approval_interaction(
+    interaction_id: str,
+    *,
+    action_metadata: dict[str, str] | None = None,
+    notify_channel: str | None = "fake",
+    notify_recipient: str | None = "requester@example.test",
+    targets: list[str] | None = None,
+    consensus_mode: ConsensusMode = ConsensusMode.FIRST_RESPONSE,
+) -> HumanInteraction:
+    """Build a tiered approval interaction for requester-notice tests."""
+    targets = targets or ["reviewer"]
+    policy = EscalationPolicy(
+        policy_id=f"policy-{interaction_id}",
+        name="Requester confirmation",
+        tiers=[
+            EscalationTier(
+                level=1,
+                name="review",
+                target_humans=targets,
+                action_metadata=action_metadata or {},
+            )
+        ],
+    )
+    return HumanInteraction(
+        interaction_id=interaction_id,
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=targets,
+        consensus_mode=consensus_mode,
+        policy_id=policy.policy_id,
+        policy=policy,
+        current_tier_level=1,
+        originator="originator@example.test",
+        notify_channel=notify_channel,
+        notify_recipient=notify_recipient,
+    )
+
+
+async def _resolve_with_response(manager, interaction: HumanInteraction, responses: list[HumanResponse]):
+    """Persist *interaction*, submit responses, and return its waiter future."""
+    await manager._persist_interaction(interaction)
+    future = asyncio.get_running_loop().create_future()
+    manager._pending_futures[interaction.interaction_id] = future
+    for response in responses:
+        await manager.receive_response(response)
+    return future
+
+
+async def _drain() -> None:
+    """Let the final fire-and-forget notification task run."""
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_final_notice_on_approval_and_rejection(hitl_manager) -> None:
+    """Winning boolean outcomes notify only after their waiters are resolved."""
+    notices: list[tuple[bool, str]] = []
+
+    async def record_notice(interaction: HumanInteraction, message: str) -> None:
+        notices.append((waiters[interaction.interaction_id].done(), message))
+
+    hitl_manager._notify_originator = record_notice
+    waiters = {}
+    for value, key, expected in (
+        (True, "approved_message", "custom approved"),
+        (False, "rejected_message", "custom rejected"),
+    ):
+        interaction = _approval_interaction(
+            f"notice-{value}",
+            action_metadata={key: expected},
+        )
+        future = await _resolve_with_response(
+            hitl_manager,
+            interaction,
+            [
+                HumanResponse(
+                    interaction_id=interaction.interaction_id,
+                    respondent="reviewer",
+                    response_type=InteractionType.APPROVAL,
+                    value=value,
+                )
+            ],
+        )
+        waiters[interaction.interaction_id] = future
+        assert future.done()
+
+    await _drain()
+    assert notices == [(True, "custom approved"), (True, "custom rejected")]
+
+    losing = _approval_interaction("losing")
+    await hitl_manager._persist_interaction(losing)
+    hitl_manager._persist_result = AsyncMock(return_value=False)
+    await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=losing.interaction_id,
+            respondent="reviewer",
+            response_type=InteractionType.APPROVAL,
+            value=True,
+        )
+    )
+    await _drain()
+    assert notices == [(True, "custom approved"), (True, "custom rejected")]
+
+
+@pytest.mark.asyncio
+async def test_final_notice_on_conflict(hitl_manager) -> None:
+    """A terminal approval conflict sends one neutral overridden notice."""
+    interaction = _approval_interaction(
+        "conflict-notice",
+        action_metadata={"conflict_message": "custom conflict"},
+        targets=["first", "second"],
+        consensus_mode=ConsensusMode.ALL_REQUIRED,
+    )
+    future = await _resolve_with_response(
+        hitl_manager,
+        interaction,
+        [
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                respondent="first",
+                response_type=InteractionType.APPROVAL,
+                value=True,
+            ),
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                respondent="second",
+                response_type=InteractionType.APPROVAL,
+                value=False,
+            ),
+        ],
+    )
+
+    assert future.done()
+    await _drain()
+    assert hitl_manager.channels["fake"].notifications == [("requester@example.test", "custom conflict")]
+
+
+@pytest.mark.asyncio
+async def test_no_final_notice_without_notify_channel(hitl_manager) -> None:
+    """The notifier remains a no-op when no channel or recipient is supplied."""
+    interaction = _approval_interaction(
+        "no-notify-channel",
+        notify_channel=None,
+        notify_recipient=None,
+    )
+    future = await _resolve_with_response(
+        hitl_manager,
+        interaction,
+        [
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                respondent="reviewer",
+                response_type=InteractionType.APPROVAL,
+                value=True,
+            )
+        ],
+    )
+
+    assert future.done()
+    await _drain()
+    assert hitl_manager.channels["fake"].notifications == []
