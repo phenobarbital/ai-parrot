@@ -7,7 +7,7 @@ docs:
   policy: none
 ---
 
-# Feature Specification: Sandbox Escapes — `~` in CommandSanitizer, `work_dir` and `env` in ShellTool
+# Feature Specification: Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 
 **Feature ID**: FEAT-939
 **Date**: 2026-12-02
@@ -72,6 +72,27 @@ harmless scratch files only), at MODERATE and PERMISSIVE with `sandbox_dir=<tmp>
 MODERATE also allows `python3`, `pip`, `node`, `npm` and `git`, whose `PYTHONPATH`, `NODE_OPTIONS`,
 `GIT_CONFIG_*` and `XDG_CONFIG_HOME` hooks load code the same way.
 
+#### Rev 0.3 — glued paths, globs and redirections (`issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`)
+
+The user folded these into FEAT-939 instead of a new feature: all three are gaps in
+`_check_path_sandbox` and PR #2230 was still open. Layer 5 only checked whole `shlex` tokens that
+looked like paths, so the shell could reach paths it never saw:
+
+1. **Glued paths** (`issue:0cbd4c82688f`). Tokens starting with `-` were skipped (`sort -o/abs`,
+   `grep -f/abs`, `grep -rf/abs`). `key=/abs` resolved as one relative name (`cat x=/abs`,
+   `--file=/abs`). A bare `..` was skipped. Under PERMISSIVE, `$HOME/x` and `${HOME}/x` resolved as the
+   literal `<sandbox>/$HOME/x`.
+2. **Globs** (`issue:5ecad43d6fe7`). `/bin/sh` (dash) lets a component that starts with `.` match `.`
+   and `..`, so `./.[.]/x`, `.?/x` and `.*` climb out of the sandbox while the literal path stays inside.
+   Any glob can also match a symlink that leaves the sandbox.
+3. **Redirections** (`issue:7f05aaf6b531`, filed while fixing 1). `shlex` does not split on `<` / `>`,
+   so `echo x >/abs`, `echo x>/abs`, `echo x >~/.profile` and `cat </abs` reached Layer 5 as one token
+   resolved inside the sandbox. MODERATE allows output redirection, and the login shell sources
+   `~/.profile`, so this plants code that runs on the next ShellTool call.
+
+Re-verified on `fb7ae348fe` (validation only, nothing executed). With `sandbox_dir`, every form above
+is ALLOWED at MODERATE and PERMISSIVE. The one exception is `$HOME`, which MODERATE holds for review.
+
 ### Goals
 
 - A path argument that starts with `~` is checked against `sandbox_dir` as the path the shell will
@@ -100,11 +121,32 @@ Rev 0.2 (`issue:3620bd888c1c`), all only when the policy sets `sandbox_dir`:
 - Without `sandbox_dir`, `work_dir` and `env` behave exactly as today.
 - Regression tests at MODERATE and PERMISSIVE.
 
+Rev 0.3 (`issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531`), all only when the policy
+sets `sandbox_dir`:
+
+- Layer 5 reads the command with `/bin/sh` word rules (`_shell_words`). Quotes and escapes are
+  removed, words split on unquoted `| & ; < > ( )`, and every redirection target is checked as a path.
+  `2>&1` and `/dev/null` stay allowed.
+- Values glued to a short flag (after a run of option letters) and values after any `=` are checked
+  when they look like paths. A value made only of `/` is a separator (`cut -d/`), not a path. Bare `.`
+  and `..` are checked.
+- Fail closed where the shell picks the path: deny a word with a `$` or backtick expansion, bash brace
+  expansion, an unquoted bracket glob, or a glob component that starts with `.`. Expand any other
+  unquoted `*` / `?` glob under the base directory and check every match. Quoted patterns
+  (`grep '.*err'`, `awk '{print $1}'`) are literal and stay allowed.
+- Relative candidates resolve against the rev 0.2 `base` (the command's working directory), while
+  containment is still checked against the sandbox root.
+- Regression tests at MODERATE and PERMISSIVE.
+
 ### Non-Goals (explicitly out of scope)
 
-- Paths glued to flags (`grep -f/abs`, `sort -o/abs`, `--file=/abs`), `key=/abs` tokens, bare `..`,
-  and `$HOME`/`${HOME}` under PERMISSIVE — same function, different gaps, filed separately as
-  `issue:0cbd4c82688f`.
+- Rev 0.1 and 0.2 left out paths glued to flags, `key=` values, bare `..`, `$HOME` and dot-globs.
+  Rev 0.3 folds them in (see above).
+- Rev 0.3: ordering inside a command list, where an earlier step creates the symlink a later step
+  follows. Each command is checked against the filesystem as it is at validation time; filed as
+  `issue:679a24dbdb4f`.
+- Rev 0.3: which flags take an argument. A value glued to a flag is checked as written, so a rare
+  separator that looks like a path (`sed -es/a/b/`) can be denied. Write it as a separate argument.
 - The same environment hijack written into the command string (`env PATH=... ls`, and a leading
   `HOME=. git status` at PERMISSIVE), which the sanitizer allows today — filed as
   `issue:cb66794dbfa5`. Rev 0.2 closes the ShellTool `env` argument only.
@@ -118,7 +160,7 @@ Rev 0.2 (`issue:3620bd888c1c`), all only when the policy sets `sandbox_dir`:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:0156e34e57beb472012152184e7f1e4442c799b0a47af492b3047eae326b3ad6 evaluation_digest=sha256:7721044ef2ffddd16b45b9143276a6cec40f54f38e2054f78f5e0d576d51e490 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:811fc823e98f7d5285cbf9e4d7ed909453939c8de837e98c38e4871dc6917f49 evaluation_digest=sha256:ccdfa13bd6f7be72d73e5ee5f53792af04238fa30139efb7aaf8fa366cc769a5 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -227,6 +269,7 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
 |---|---|---|---|
 | M1: `~` expansion in the sandbox check + regression tests | no | — | Single small security fix, implemented directly in the `/sdd-fix` SDD lane |
 | M2: ShellTool `work_dir` / `env` confinement + sanitizer `cwd` + regression tests | no | — | Security fix spanning core and tools; implemented directly in the `/sdd-fix` SDD lane |
+| M3: shell-word sandbox check (glued paths, globs, redirections) + regression tests | no | — | Security fix in one function; implemented directly in the `/sdd-fix` SDD lane |
 
 ### Module 1: `~` expansion in `_check_path_sandbox`
 
@@ -282,6 +325,24 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
       def assert_env_safe(self, env: Optional[Dict[str, str]]) -> None: ...
   ```
 
+### Module 3: shell-word sandbox check (rev 0.3)
+
+- **Path**: `packages/ai-parrot/src/parrot/security/command_sanitizer.py` (MODIFY),
+  `packages/ai-parrot/tests/test_command_sanitizer_core.py` (MODIFY)
+- **Responsibility**: give Layer 5 every path the shell will open (redirection targets, glued values,
+  bare `..`, glob matches), and deny what it cannot predict.
+- **Depends on**: Module 2 (keeps its `cwd` / `base` parameter).
+- **Interface Skeleton**:
+  ```python
+  @dataclass(frozen=True)
+  class _ShellWord:  # text, per-char unquoted mask, expands, is_path
+      @classmethod
+      def literal_path(cls, path: str) -> "_ShellWord": ...
+  def _shell_words(command: str) -> List[_ShellWord]: ...
+  def _sandbox_argument_words(command: str) -> List[_ShellWord]: ...  # all words but the command name
+  def _check_path_sandbox(self, words: List[_ShellWord], base: Optional[Path] = None) -> Tuple[List[str], float]: ...
+  ```
+
 ---
 
 ## 4. Test Specification
@@ -323,6 +384,20 @@ temp dir (`monkeypatch.setenv`), so `/bin/sh -lc` never sources the real `~/.pro
 | `test_sanitizer_cwd_outside_sandbox_denied` | `CommandSanitizer.validate("cat notes.txt", cwd=<outside>)` → DENIED |
 | `test_sanitizer_resolves_relative_tokens_against_cwd` | `<sandbox>/sub/link -> <outside>`; `validate("cat link/secret.txt", cwd=<sandbox>/sub)` → DENIED; same token with no `cwd` and no `<sandbox>/link` → ALLOWED |
 
+Rev 0.3 — all in `packages/ai-parrot/tests/test_command_sanitizer_core.py` (already in the
+contract), parametrized over MODERATE and PERMISSIVE with the sandbox at `<tmp home>/work`.
+
+| Test | Description |
+|---|---|
+| `TestSandboxGluedPaths::test_denied` | `sort -o/opt/out`, `grep -f/abs`, `grep --file=/abs`, `grep -rf/abs`, `cat x=/abs`, `sort -o~/.profile`, `cp x of=~/.profile`, `sort -o..`, `ls ..`, `grep -r t ..` → DENIED |
+| `TestSandboxGluedPaths::test_inside_allowed` | glued values inside the sandbox, `cut -d/`, `sort -t/`, `ls .`, `--since=2.weeks`, `--url=https://…` → ALLOWED |
+| `TestSandboxGluedPaths::test_parent_dir_inside_sandbox_from_subdir` | `ls ..` with `cwd=<sandbox>/sub` → ALLOWED |
+| `TestSandboxGluedPaths::test_validate_path_parent_dir` | `validate_path("..")` → DENIED |
+| `TestSandboxShellExpansion` | `$HOME/x`, `${HOME}/x`, `ls $HOME`, `"$HOME"` → DENIED; quoted or escaped `$` → ALLOWED |
+| `TestSandboxGlobs` | `./.[.]/x`, `.?/x`, `.*`, `~/work/.[.]/.bashrc`, `sub/.*/x`, a bracket glob, brace expansion, and `l*/secret.txt` through a symlink out → DENIED; globs inside and quoted patterns → ALLOWED |
+| `TestSandboxRedirections` | `>/abs`, `x>/abs`, `>~/.profile`, `>>../log`, `</abs`, `tee>/abs` after a pipe, a leading `>/abs` → DENIED; `>out.txt`, `2>/dev/null`, `2> /dev/null`, `2>&1` → ALLOWED |
+| `TestNoSandboxUnchanged` | without `sandbox_dir` the same commands stay ALLOWED (PERMISSIVE) |
+
 ### Validation Contract
 
 tests:
@@ -357,6 +432,15 @@ Rev 0.2:
 - [ ] All seven files of the Validation Contract pass with `PYTHONPATH` pointing at the worktree's
       `packages/ai-parrot/src` and `packages/ai-parrot-tools/src`.
 - [ ] `ruff check` and `black --check` clean on the changed and new files.
+
+Rev 0.3:
+
+- [ ] Every repro of `issue:0cbd4c82688f`, `issue:5ecad43d6fe7` and `issue:7f05aaf6b531` is DENIED at
+      MODERATE and PERMISSIVE with `sandbox_dir`.
+- [ ] `2>/dev/null`, `2>&1`, quoted regex and awk patterns, `cut -d/` and globs that match only inside
+      the sandbox stay ALLOWED. Without `sandbox_dir` nothing changes.
+- [ ] All seven files of the Validation Contract pass.
+- [ ] `ruff check` clean on both changed files; `black --check` clean on `command_sanitizer.py`.
 
 ---
 
@@ -462,6 +546,21 @@ Does NOT exist yet: any `cwd` parameter on `CommandSanitizer.validate` or the mi
 | `packages/ai-parrot-tools/src/parrot_tools/shell_tool/models.py` | MODIFY | `        return str(Path(v).expanduser().resolve())` | `:102` | 1 |
 | `packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py` | CREATE | — | — | — |
 
+### Rev 0.3 contract
+
+Verified against `fb7ae348fe` (FEAT-939 branch tip after TASK-5879, 2026-12-02). The module already
+imports `os`, `re`, `shlex`, `dataclass`, `Path` and `List/Optional/Tuple`; rev 0.3 adds `import glob`.
+
+| File | Action | Verbatim anchor line | Verified at | Occurrences |
+|---|---|---|---|---|
+| `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY | `            path_reasons, path_risk = self._check_path_sandbox(tokens, base=base)` | `:843` | 1 |
+| `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY | `    def _check_path_sandbox(self, tokens: List[str], base: Optional[Path] = None) -> Tuple[List[str], float]:` | `:1080` | 1 |
+| `packages/ai-parrot/src/parrot/security/command_sanitizer.py` | MODIFY | `            sandbox_reasons, sandbox_risk = self._check_path_sandbox(["__path_check__", path])` | `:1202` | 1 |
+| `packages/ai-parrot/tests/test_command_sanitizer_core.py` | MODIFY | append after the last line (`:150`) | — | — |
+
+Does not exist before rev 0.3: `_ShellWord`, `_shell_words`, `_sandbox_argument_words`, any `glob`
+import, and any `/dev/null` exemption in the sandbox check.
+
 ---
 
 ## 7. Implementation Notes & Constraints
@@ -490,7 +589,7 @@ Does NOT exist yet: any `cwd` parameter on `CommandSanitizer.validate` or the mi
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:0156e34e57beb472012152184e7f1e4442c799b0a47af492b3047eae326b3ad6 evaluation_digest=sha256:7721044ef2ffddd16b45b9143276a6cec40f54f38e2054f78f5e0d576d51e490 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:811fc823e98f7d5285cbf9e4d7ed909453939c8de837e98c38e4871dc6917f49 evaluation_digest=sha256:ccdfa13bd6f7be72d73e5ee5f53792af04238fa30139efb7aaf8fa366cc769a5 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -498,7 +597,7 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
+- `SPEC_BLOCK_MISSING`; path: /tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md; message: no fenced yaml block under '## Decisions'
 
 Coverage:
 - Subsystems: not recorded
@@ -527,13 +626,13 @@ Coverage:
       "code": "SPEC_BLOCK_MISSING",
       "decision_id": null,
       "message": "no fenced yaml block under '## Decisions'",
-      "path": "/home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-939-security-command-sanitizer-fixes/sdd/specs/security-command-sanitizer-fixes.spec.md"
+      "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/53eb7450-f5da-4c12-b876-08e0f58b6634/scratchpad/bl/baseline-2ab58668e8e7/sdd/specs/security-command-sanitizer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:7721044ef2ffddd16b45b9143276a6cec40f54f38e2054f78f5e0d576d51e490",
+  "evaluation_digest": "sha256:ccdfa13bd6f7be72d73e5ee5f53792af04238fa30139efb7aaf8fa366cc769a5",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:0156e34e57beb472012152184e7f1e4442c799b0a47af492b3047eae326b3ad6",
+  "input_digest": "sha256:811fc823e98f7d5285cbf9e4d7ed909453939c8de837e98c38e4871dc6917f49",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -558,10 +657,11 @@ Coverage:
 
 ## 8. Open Questions
 
-None. Follow-ups found while researching are filed, not folded in: `issue:0cbd4c82688f`
-(flag-attached / `key=` paths, bare `..`, PERMISSIVE `$HOME`), `issue:5ecad43d6fe7` (globs that
-expand to `..`), `issue:cb66794dbfa5` (env assignments in the command string) and
-`issue:303def078376` (bare-name symlinks out of the sandbox).
+None. Rev 0.3 folds in `issue:0cbd4c82688f` (flag-attached / `key=` paths, bare `..`, PERMISSIVE
+`$HOME`), `issue:5ecad43d6fe7` (globs that expand to `..`) and `issue:7f05aaf6b531` (redirection
+targets). Still filed, not folded in: `issue:cb66794dbfa5` (env assignments in the command string),
+`issue:303def078376` (bare-name symlinks out of the sandbox) and `issue:679a24dbdb4f` (a symlink
+created by an earlier step of a command list).
 
 ---
 
@@ -584,3 +684,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial spec for FEAT-939 resolving `issue:6f200c0c9ee8` |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 2 (TASK-5879) resolving `issue:3620bd888c1c`: ShellTool `work_dir` / `env` confinement and `CommandSanitizer.validate(cwd=...)`; PR #2230 still open |
+| 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7` and `issue:7f05aaf6b531`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets and glob matches, and denies expansions it cannot predict |
