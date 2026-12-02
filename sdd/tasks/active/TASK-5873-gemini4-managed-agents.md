@@ -115,6 +115,10 @@ prospective contracts from the named prerequisite tasks; they are not existing b
 - `genai_errors.ContinuationInterruptedError(message, *, partial_interaction=None, continuation_token=None, interaction_id=None, continuation_ids=None)` preserves partial state.
 - Pass public wire dictionaries; never import private `_gaos` or the SDK's internal HTTP implementation.
 
+### Stream parser contract (added at orchestration)
+
+- `parse_sse_event` (gemini4_io.py, TASK-5868 + review fix 190a4744fb): a function call streams as a `step.start` entry `{call_id, name, arguments, index}` in `ParsedSSEEvent.function_calls`, followed by `step.delta` entries `{index, arguments_delta}`. Concatenate the fragments per `index` and JSON-decode them as that call's arguments (keep the initial `arguments` when no fragment arrives) before executing the tool.
+
 ### Does NOT Exist
 
 - GoogleGenAIClient.run_managed_agent does not exist; private SDK _gaos imports and server-side agent CRUD are out of scope.
