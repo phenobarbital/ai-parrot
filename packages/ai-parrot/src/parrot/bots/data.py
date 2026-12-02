@@ -701,11 +701,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
     def session_dataset_manager_scope(self, dm: DatasetManager) -> Iterator[DatasetManager]:
         """Use ``dm`` as this request's DatasetManager without attaching it to the shared agent.
 
-        Every read of ``self._dataset_manager`` in the current context (the per-request data tool bundle, the
-        prompt catalog, drained artifacts) returns ``dm`` until the block exits; other requests keep their own.
-        The caller wires ``dm``'s change callbacks. On exit the agent-level mirrors (``dataframes``,
-        ``df_metadata``, Prophet, the prompt) are re-derived from the agent's own DatasetManager, as the
-        former ``attach_dm(original)`` restore did.
+        Every read of ``self._dataset_manager``, ``self.dataframes`` and ``self.df_metadata`` in the current
+        context (the per-request data tool bundle, the prompt catalog, Prophet, drained artifacts) reads ``dm``
+        until the block exits; other requests keep their own. The caller wires ``dm``'s change callbacks.
+        Nothing on the shared agent is written while ``dm`` is bound, so exit only unbinds it, unless
+        :meth:`attach_dm` replaced the agent's own DatasetManager meanwhile: then the agent-level state is
+        synced from the new one.
 
         Args:
             dm: The session-scoped DatasetManager for this request.
@@ -713,24 +714,53 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         Yields:
             ``dm``.
         """
+        own_dm = self.__dict__.get("_agent_dataset_manager")
         token = self._session_dataset_manager_var.set(dm)
         try:
             yield dm
         finally:
             self._session_dataset_manager_var.reset(token)
-            try:
-                self._sync_dataframes_from_dm()
-            except Exception:  # the restore must never mask the request's own outcome
-                self.logger.warning(
-                    "Could not re-sync agent '%s' from its own DatasetManager.", self.name, exc_info=True
-                )
+            if self.__dict__.get("_agent_dataset_manager") is not own_dm:
+                try:
+                    self._sync_dataframes_from_dm()
+                except Exception:  # the sync must never mask the request's own outcome
+                    self.logger.warning(
+                        "Could not sync agent '%s' from its replaced DatasetManager.", self.name, exc_info=True
+                    )
 
-    def _request_dataframes(self) -> Dict[str, pd.DataFrame]:
-        """Return the active DataFrames for this call: the bound session DatasetManager's, else ``dataframes``."""
+    @property
+    def dataframes(self) -> Dict[str, pd.DataFrame]:
+        """The active DataFrames the current call sees.
+
+        Inside :meth:`session_dataset_manager_scope` these are the bound session DatasetManager's active frames;
+        elsewhere the agent's own mirror, rebuilt by :meth:`_sync_dataframes_from_dm`. Concurrent requests on one
+        shared agent never read each other's frames.
+        """
         session_dm = self._bound_session_dataset_manager()
         if session_dm is not None:
             return session_dm.get_active_dataframes()
-        return self.dataframes
+        return self.__dict__.setdefault("_agent_dataframes", {})
+
+    @dataframes.setter
+    def dataframes(self, value: Optional[Dict[str, pd.DataFrame]]) -> None:
+        """Replace the agent's own mirror; a bound session DatasetManager still wins in its request."""
+        self.__dict__["_agent_dataframes"] = value if value is not None else {}
+
+    @property
+    def df_metadata(self) -> Dict[str, Dict[str, Any]]:
+        """Metadata for :attr:`dataframes`: built per read inside a session scope, else the agent's own mirror."""
+        session_dm = self._bound_session_dataset_manager()
+        if session_dm is not None:
+            return {
+                name: self._build_metadata_entry(name, dataframe)
+                for name, dataframe in session_dm.get_active_dataframes().items()
+            }
+        return self.__dict__.setdefault("_agent_df_metadata", {})
+
+    @df_metadata.setter
+    def df_metadata(self, value: Optional[Dict[str, Dict[str, Any]]]) -> None:
+        """Replace the agent's own metadata mirror."""
+        self.__dict__["_agent_df_metadata"] = value if value is not None else {}
 
     def attach_dm(self, dm: DatasetManager) -> None:
         """
@@ -740,7 +770,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         will be registered to PythonPandasTool when the agent is configured.
         This replaces the agent's own DatasetManager for every caller; to
         give one request a session DatasetManager on a shared agent, use
-        :meth:`session_dataset_manager_scope` instead.
+        :meth:`session_dataset_manager_scope` instead. Called inside such a
+        scope, the sync is deferred to the scope's exit.
 
         Args:
             dm: DatasetManager instance
@@ -749,11 +780,17 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         # Auto-sync when DatasetManager mutates (fetch, activate, deactivate)
         dm.set_on_change(self._sync_dataframes_from_dm)
         dm.set_repl_locals_getter(self._get_repl_locals)
-        # Sync current state
-        self._sync_dataframes_from_dm()
+        # Sync current state (a bound session DatasetManager would be read instead; the scope syncs on exit)
+        if self._bound_session_dataset_manager() is None:
+            self._sync_dataframes_from_dm()
 
     def _sync_dataframes_from_dm(self) -> None:
-        """Sync active datasets from DatasetManager to PythonPandasTool and internal state."""
+        """Sync active datasets from DatasetManager to PythonPandasTool and internal state.
+
+        With a session DatasetManager bound (:meth:`session_dataset_manager_scope`) only the request's own REPL
+        is written: ``dataframes``, ``df_metadata``, Prophet and the prompt catalog read the bound DatasetManager
+        per call, and the shared tools and mirrors belong to every other request.
+        """
         if not self._dataset_manager:
             return
 
@@ -781,16 +818,22 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         df.shape,
                     )
 
+        # Get stable alias map from DatasetManager so REPL aliases
+        # match what list_datasets advertises (based on registration
+        # order of ALL datasets, not just loaded ones).
+        alias_map = self._dataset_manager._get_alias_map()
+
+        if self._bound_session_dataset_manager() is not None:
+            # Session scope: only a request-local REPL, never the shared one (no session REPL = nothing to write).
+            if (session_tool := self._session_pandas_tool_var.get()) is not None:
+                session_tool.register_dataframes(active_dfs, alias_map=alias_map)
+            return
+
         # Update agent's dataframes reference
         self.dataframes = active_dfs
 
         # Rebuild metadata for active datasets
         self.df_metadata = {name: self._build_metadata_entry(name, df) for name, df in active_dfs.items()}
-
-        # Get stable alias map from DatasetManager so REPL aliases
-        # match what list_datasets advertises (based on registration
-        # order of ALL datasets, not just loaded ones).
-        alias_map = self._dataset_manager._get_alias_map()
 
         # Register to PythonPandasTool
         if pandas_tool := self._get_python_pandas_tool():
@@ -828,10 +871,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             executor_max_workers=self._python_repl_executor_max_workers,
         )
 
-        # Prophet forecasting tool
+        # Prophet forecasting tool: one shared instance that resolves each call's frames through _prophet_context.
         prophet_tool = ProphetForecastTool(
             dataframes=self.dataframes,
             alias_map=self._get_dataframe_alias_map(),
+            context_provider=self._prophet_context,
         )
         prophet_tool.description = (
             "Forecast future values for a time series using Facebook Prophet. "
@@ -1011,8 +1055,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             if rules and rules.strip():
                 df_info_parts.extend([rules.strip(), ""])
 
-        # The request's own frames: the shared ``self.dataframes`` mirror may hold a concurrent session's.
-        frames = self._request_dataframes()
+        # The request's own frames (``dataframes`` reads a bound session DatasetManager).
+        frames = self.dataframes
         loaded_nonempty = {n: df for n, df in frames.items() if not df.empty}
         loaded_empty = {n: df for n, df in frames.items() if df.empty}
 
@@ -3641,10 +3685,20 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             return self._dataset_manager._get_alias_map()
         return {name: f"df{i + 1}" for i, name in enumerate(self.dataframes.keys())}
 
+    def _prophet_context(self) -> Tuple[Dict[str, pd.DataFrame], Dict[str, str]]:
+        """Return the ``(dataframes, alias_map)`` a forecast resolves names against: the current request's."""
+        return self.dataframes, self._get_dataframe_alias_map()
+
     def _sync_prophet_tool(self) -> None:
-        """Synchronize ProphetForecastTool with current dataframes and aliases."""
+        """Synchronize ProphetForecastTool with the agent's own dataframes and aliases.
+
+        A Prophet tool without a ``context_provider`` gets :meth:`_prophet_context`, so it resolves each call's
+        frames (a session's, inside :meth:`session_dataset_manager_scope`) instead of the last synced ones.
+        """
 
         if prophet_tool := self._get_prophet_tool():
+            if prophet_tool.context_provider is None:
+                prophet_tool.context_provider = self._prophet_context
             prophet_tool.update_context(
                 dataframes=self.dataframes,
                 alias_map=self._get_dataframe_alias_map(),

@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import pandas as pd
 from pydantic import Field, field_validator
@@ -62,16 +62,30 @@ class ProphetForecastTool(AbstractTool):
         "with corresponding forecast plot image."
     )
     args_schema = ProphetForecastArgs
+    # Per-call frame source (see __init__); class-level default for subclasses that skip it.
+    context_provider: Optional[Callable[[], Tuple[Dict[str, pd.DataFrame], Dict[str, str]]]] = None
 
     def __init__(
         self,
         dataframes: Optional[Dict[str, pd.DataFrame]] = None,
         alias_map: Optional[Dict[str, str]] = None,
+        context_provider: Optional[Callable[[], Tuple[Dict[str, pd.DataFrame], Dict[str, str]]]] = None,
         **kwargs: Any,
     ) -> None:
+        """Create the tool.
+
+        Args:
+            dataframes: DataFrames the tool can forecast, by name.
+            alias_map: Name → alias map (``df1``, ``df2``, …) accepted in place of names.
+            context_provider: Optional callable returning ``(dataframes, alias_map)`` for the current call.
+                When set it wins over the stored ``dataframes``/``alias_map``; an agent shared by concurrent
+                requests passes one so each forecast sees its own request's frames.
+            **kwargs: Forwarded to :class:`AbstractTool`.
+        """
         super().__init__(**kwargs)
         self.dataframes: Dict[str, pd.DataFrame] = dataframes or {}
         self.alias_map: Dict[str, str] = alias_map or {}
+        self.context_provider = context_provider
 
     def _default_output_dir(self) -> Path:
         return self.static_dir / "reports" / "prophet_forecast"
@@ -85,15 +99,31 @@ class ProphetForecastTool(AbstractTool):
         if alias_map is not None:
             self.alias_map = alias_map
 
+    def _current_context(self) -> Tuple[Dict[str, pd.DataFrame], Dict[str, str]]:
+        """Return the ``(dataframes, alias_map)`` this call resolves names against."""
+        if self.context_provider is not None:
+            dataframes, alias_map = self.context_provider()
+            return dataframes or {}, alias_map or {}
+        return self.dataframes, self.alias_map
+
     async def _execute(self, **kwargs: Any) -> ToolResult:
         args = self.args_schema(**kwargs)
+        # Resolved here, in the caller's context: the executor thread below does not inherit ContextVars.
+        dataframes, alias_map = self._current_context()
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._run_forecast, args)
+        return await loop.run_in_executor(None, self._run_forecast, args, dataframes, alias_map)
 
-    def _run_forecast(self, args: ProphetForecastArgs) -> ToolResult:
+    def _run_forecast(
+        self,
+        args: ProphetForecastArgs,
+        dataframes: Optional[Dict[str, pd.DataFrame]] = None,
+        alias_map: Optional[Dict[str, str]] = None,
+    ) -> ToolResult:
+        if dataframes is None:
+            dataframes, alias_map = self.dataframes, self.alias_map
         # Resolve DataFrame with recoverable error handling
         try:
-            dataframe = self._resolve_dataframe(args.dataframe)
+            dataframe = self._resolve_dataframe(args.dataframe, dataframes, alias_map)
         except ValueError as e:
             # Return recoverable error so LLM can retry with correct DataFrame
             return ToolResult(
@@ -103,7 +133,7 @@ class ProphetForecastTool(AbstractTool):
                 error=str(e),
                 metadata={
                     "requested_dataframe": args.dataframe,
-                    "available_dataframes": list(self.dataframes.keys()),
+                    "available_dataframes": list(dataframes.keys()),
                     "recoverable": True,
                 },
             )
@@ -153,17 +183,26 @@ class ProphetForecastTool(AbstractTool):
             },
         )
 
-    def _resolve_dataframe(self, name: str) -> pd.DataFrame:
-        if name in self.dataframes:
-            return self.dataframes[name]
+    def _resolve_dataframe(
+        self,
+        name: str,
+        dataframes: Optional[Dict[str, pd.DataFrame]] = None,
+        alias_map: Optional[Dict[str, str]] = None,
+    ) -> pd.DataFrame:
+        if dataframes is None:
+            dataframes = self.dataframes
+        if alias_map is None:
+            alias_map = self.alias_map
+        if name in dataframes:
+            return dataframes[name]
 
         # Accept alias names (df1, df2, etc.)
-        for df_name, alias in self.alias_map.items():
-            if name == alias and df_name in self.dataframes:
-                return self.dataframes[df_name]
+        for df_name, alias in alias_map.items():
+            if name == alias and df_name in dataframes:
+                return dataframes[df_name]
 
         raise ValueError(
-            f"DataFrame '{name}' not found. Available: {list(self.dataframes.keys())}"
+            f"DataFrame '{name}' not found. Available: {list(dataframes.keys())}"
         )
 
     def _prepare_dataframe(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, ClassVar, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
@@ -434,6 +435,82 @@ def test_session_dataset_manager_scope_restores_agent_state(sample_sales_df) -> 
         with agent.session_dataset_manager_scope(session_dm):
             raise RuntimeError("fail inside scope")
     assert agent._dataset_manager is replacement
+
+
+@pytest.mark.asyncio
+async def test_session_scope_mirrors_and_prophet_are_request_local(sample_sales_df) -> None:
+    """dataframes, df_metadata and the shared Prophet tool's frames follow each request's session DatasetManager."""
+    agent = _agent({"sales_own": sample_sales_df}, dataset_router=True)
+    prophet = agent._get_prophet_tool()
+    assert prophet is not None
+    dm_a, dm_b = _session_dataset_manager("sales_alpha"), _session_dataset_manager("sales_beta")
+    a_synced, b_synced = asyncio.Event(), asyncio.Event()
+    seen: Dict[str, List[str]] = {}
+
+    async def forecast_frames() -> List[str]:
+        # A missing name returns the recoverable error listing the frames this call resolved; nothing is fitted.
+        result = await prophet._execute(dataframe="missing_frame", ds_column="ds", y_column="y")
+        assert result.metadata["recoverable"] is True
+        return sorted(result.metadata["available_dataframes"])
+
+    async def request(dm: DatasetManager, own: str, other: str, mine: asyncio.Event, theirs: asyncio.Event) -> None:
+        with agent.session_dataset_manager_scope(dm):
+            agent._sync_dataframes_from_dm()  # what a DatasetManager change triggers mid-request
+            mine.set()
+            await theirs.wait()  # the other request bound and synced its own catalog meanwhile
+            assert own in agent.dataframes
+            assert other not in agent.dataframes
+            assert set(agent.df_metadata) == set(agent.dataframes)
+            aliases = agent._get_dataframe_alias_map()
+            assert own in aliases and other not in aliases
+            seen[own] = await forecast_frames()
+
+    async def observer() -> None:
+        await a_synced.wait()
+        await b_synced.wait()
+        assert list(agent.dataframes) == ["sales_own"]
+        assert list(agent.df_metadata) == ["sales_own"]
+        assert await forecast_frames() == ["sales_own"]
+
+    await asyncio.wait_for(
+        asyncio.gather(
+            request(dm_a, "sales_alpha", "sales_beta", a_synced, b_synced),
+            request(dm_b, "sales_beta", "sales_alpha", b_synced, a_synced),
+            observer(),
+        ),
+        timeout=10,
+    )
+
+    assert seen == {"sales_alpha": ["sales_alpha"], "sales_beta": ["sales_beta"]}
+    assert list(agent.dataframes) == ["sales_own"]
+
+
+def test_session_scope_sync_never_writes_shared_state(sample_sales_df, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bound-scope sync writes only the request's REPL; mirrors, Prophet and the shared REPL stay the agent's."""
+    agent = _agent({"sales_own": sample_sales_df}, dataset_router=True)
+    shared_repl = agent._get_python_pandas_tool()
+    prophet = agent._get_prophet_tool()
+    assert shared_repl is not None and prophet is not None
+    shared_writes: List[List[str]] = []
+    monkeypatch.setattr(
+        shared_repl, "register_dataframes", lambda dataframes, **_: shared_writes.append(sorted(dataframes))
+    )
+    session_repl = MagicMock(spec=PythonPandasTool)
+    session_dm = _session_dataset_manager("sales_session")
+    outside = contextvars.copy_context()  # a concurrent request with no session DatasetManager
+
+    with agent.session_dataset_manager_scope(session_dm):
+        agent._sync_dataframes_from_dm()  # no session REPL bound: nothing to write
+        with agent.session_data_tool_scope(session_repl):
+            agent._sync_dataframes_from_dm()
+        assert list(agent.dataframes) == ["sales_session"]
+        assert outside.run(lambda: list(agent.dataframes)) == ["sales_own"]
+        assert outside.run(lambda: list(agent.df_metadata)) == ["sales_own"]
+        assert list(prophet.dataframes) == ["sales_own"]
+
+    session_repl.register_dataframes.assert_called_once()
+    assert list(session_repl.register_dataframes.call_args.args[0]) == ["sales_session"]
+    assert shared_writes == []  # neither the in-scope syncs nor the exit touched the shared REPL
 
 
 def test_dataset_router_timeout_explicit_value_overrides_class_attribute(sample_sales_df) -> None:

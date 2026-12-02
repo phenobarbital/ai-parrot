@@ -263,6 +263,15 @@ async def test_agenttalk_concurrent_sessions_keep_their_dataset_managers(
         catalog = agent._build_dataframe_info()
         assert own in catalog
         assert other not in catalog
+        # The mirrors and the shared Prophet tool's frames are this request's too, after the other one synced.
+        assert own in agent.dataframes
+        assert other not in agent.dataframes
+        assert set(agent.df_metadata) == set(agent.dataframes)
+        # A missing name makes Prophet list the frames this call resolved, without fitting anything.
+        forecast = await agent._get_prophet_tool()._execute(dataframe="missing_frame", ds_column="ds", y_column="y")
+        prophet_frames = forecast.metadata["available_dataframes"]
+        assert own in prophet_frames
+        assert other not in prophet_frames
         if router_enabled:
             bundle = agent._collect_deferred_data_tools()
             assert all(tool in bundle for tool in dm.get_tools())
@@ -290,6 +299,10 @@ async def test_agenttalk_concurrent_sessions_keep_their_dataset_managers(
     assert response_b.status == 200
     assert seen == {"sales_alpha": dm_a, "sales_beta": dm_b}
     assert agent._dataset_manager is original_dm
+    shared_prophet = agent._get_prophet_tool()
+    assert shared_prophet is not None
+    assert not {"sales_alpha", "sales_beta"} & set(shared_prophet.dataframes)
+    assert not {"sales_alpha", "sales_beta"} & set(agent.dataframes)
 
 
 @pytest.mark.asyncio

@@ -685,8 +685,15 @@ The per-user session `DatasetManager` is request-local too, for every PandasAgen
 ContextVar-backed property) returns it only inside that request. The data tool bundle, the prompt's dataset
 catalog and drained artifacts never cross sessions, and one request's restore can no longer swap the
 DatasetManager out from under another. `attach_dm()` still replaces the agent's own DatasetManager for
-every caller. The agent-level mirrors (`dataframes`, `df_metadata`, the Prophet tool's frames) are still
-shared across requests.
+every caller.
+
+`agent.dataframes` and `agent.df_metadata` are properties: inside that scope they read the bound session
+DatasetManager, elsewhere the agent's own mirror. The one shared `ProphetForecastTool` resolves each call's
+frames through a `context_provider` (`PandasAgent._prophet_context`), read in the caller's context before the
+forecast runs in an executor thread. A forecast therefore runs over its own request's PBAC-filtered frames.
+While a session DatasetManager is bound, the session sync writes only that request's REPL clone; nothing on
+the shared agent (mirrors, Prophet's stored frames, shared REPL, prompt) changes, so the scope's exit has
+nothing to restore.
 
 ---
 

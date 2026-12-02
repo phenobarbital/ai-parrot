@@ -848,16 +848,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
         return method
 
     @staticmethod
-    def _sync_session_pandas(agent, session_tool, dm):
-        """Sync callback for session-scoped PythonPandasTool."""
-        active_dfs = dm.get_active_dataframes()
-        alias_map = dm._get_alias_map()
-        session_tool.register_dataframes(active_dfs, alias_map=alias_map)
-        # Also update agent-level state for ProphetForecastTool etc.
-        agent.dataframes = active_dfs
-        agent.df_metadata = {name: agent._build_metadata_entry(name, df) for name, df in active_dfs.items()}
-        agent._sync_prophet_tool()
-        agent._define_prompt()
+    def _sync_session_pandas(session_tool, dm):
+        """Register the session DatasetManager's active frames into this request's REPL clone.
+
+        Nothing on the shared agent is written: inside ``session_dataset_manager_scope`` the agent's
+        ``dataframes``, ``df_metadata``, Prophet frames and prompt catalog read the bound session
+        DatasetManager per call, so concurrent requests never see each other's catalog.
+        """
+        session_tool.register_dataframes(dm.get_active_dataframes(), alias_map=dm._get_alias_map())
 
     async def _execute_agent_method(
         self,
@@ -1968,21 +1966,21 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
                     # Point the sync callback and repl_locals at the session tool
                     if dm:
-                        dm.set_on_change(lambda: self._sync_session_pandas(agent, session_pandas_tool, dm))
+                        dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
                         dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
                     self.logger.debug(
                         "Created session-isolated PythonPandasTool for agent '%s'.",
                         agent.name,
                     )
                 if user_dataset_manager:
-                    # Bring the agent-level mirrors (dataframes, Prophet, prompt) to this session's catalog, as
-                    # attach_dm() did; the REPL side of the sync reaches this request's clone, never the shared tool.
+                    # Load this session's frames into the request's REPL clone. dataframes, df_metadata, Prophet and
+                    # the prompt catalog already read the bound session DatasetManager; the shared agent is untouched.
                     if session_pandas_tool is not None:
-                        self._sync_session_pandas(agent, session_pandas_tool, user_dataset_manager)
+                        self._sync_session_pandas(session_pandas_tool, user_dataset_manager)
                     else:
+                        # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
                         user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
                         user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
-                        agent._sync_dataframes_from_dm()
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
