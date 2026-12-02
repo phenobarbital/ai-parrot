@@ -24,6 +24,7 @@ Event name strings use dot-namespaced convention:
 
 FEAT-194 — TASK-1280
 """
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -140,8 +141,16 @@ class HitlChainExhaustedEvent(BaseModel):
 
 
 TierEventKind = Literal[
-    "entered", "approved", "rejected", "escalated", "timeout", "advanced",
-    "action_executed", "action_failed", "exhausted", "cancelled",
+    "entered",
+    "approved",
+    "rejected",
+    "escalated",
+    "timeout",
+    "advanced",
+    "action_executed",
+    "action_failed",
+    "exhausted",
+    "cancelled",
 ]
 
 

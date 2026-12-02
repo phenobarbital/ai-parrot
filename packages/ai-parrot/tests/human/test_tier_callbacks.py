@@ -2,6 +2,7 @@
 
 Later FEAT-940 tasks append their tests to this module.
 """
+
 from __future__ import annotations
 
 import pytest
