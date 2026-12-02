@@ -298,7 +298,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "minor",
       "effort": "M",
       "depends_on": [
@@ -307,8 +307,10 @@
       "parallel": false,
       "parallelism_notes": "After TASK-5905: same file (command_sanitizer.py) and test file.",
       "assigned_to": "agent:sdd-fix:34823831",
-      "file": "sdd/tasks/active/TASK-5906-sanitizer-pattern-words.md",
-      "discovered_from": "issue:7cde092900f9"
+      "file": "sdd/tasks/completed/TASK-5906-sanitizer-pattern-words.md",
+      "discovered_from": "issue:7cde092900f9",
+      "completed_at": "2026-12-02T21:33:50+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5907",

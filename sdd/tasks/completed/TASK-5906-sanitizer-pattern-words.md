@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.6, Module 13)
 **Discovered-from**: `issue:7cde092900f9`
-**Status**: pending
+**Status**: done
 **Priority**: minor
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5905
@@ -117,4 +117,22 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:34823831`)
 
 ## Completion Note
 
-(Agent fills this in when done)
+**Completed by**: Claude Opus 5.5 (/sdd-fix session, actor agent:sdd-fix)
+**Date**: 2026-12-02
+**Implementing commit**: 8d0528e55e9a33b1aed35aead4066e39f32b5efb
+**Resolves**: issue:7cde092900f9 (for commands run directly)
+
+- The sed and awk readers now return the word positions they read as program
+  text (scripts, `-e`/`--expression` values, the awk program). A new grep
+  pattern reader reports the pattern positions for grep/egrep/fgrep
+  (`-e`, `-e<pat>`, `--regexp=`, or the first operand when no `-e`/`-f` is given).
+- Layer 5 skips those positions only, by position and not by value: the same
+  text used as a file elsewhere in the command is still checked
+  (`sed '/re/d' f; cat /re/d` is denied).
+- Still path-checked: file operands, `-f`/`--file`, sed `r`/`w` targets, any
+  option after the first operand (`grep -E /api/ f -e x`), abbreviations the
+  reader does not know (`--reg=`), and every launched form (`timeout 5 sed ...`).
+- Known over-denial, recorded in a test: a launched sed/awk/grep still has its
+  pattern words path-checked.
+- Validation: 818 tests pass across the three sanitizer test files; ruff and
+  black clean.
