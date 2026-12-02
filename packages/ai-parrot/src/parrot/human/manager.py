@@ -31,6 +31,7 @@ from .models import (
     HumanResponse,
     InteractionResult,
     InteractionStatus,
+    InteractionType,
     Severity,
     TimeoutAction,
 )
@@ -916,6 +917,36 @@ class HumanInteractionManager:
             # Suspend/resume mode — publish event for rehydration.
             await self._trigger_rehydration(interaction, result)
 
+        if interaction.interaction_type == InteractionType.APPROVAL:
+            value = result.consolidated_value
+            approved: Optional[bool] = value if (value is True or value is False) else None
+            if approved is None and not (isinstance(value, dict) and value.get("conflict") is True):
+                self.logger.warning(
+                    "HITL %s: non-boolean approval outcome %r treated as no-consensus",
+                    interaction.interaction_id,
+                    value,
+                )
+            if approved is not None:
+                await self._emit(
+                    "hitl.tier.decided",
+                    HitlTierEvent(
+                        kind="approved" if approved else "rejected",
+                        interaction_id=interaction.interaction_id,
+                        policy_id=interaction.policy_id,
+                        tier_level=interaction.current_tier_level,
+                        tier_name=self._tier_name(interaction, interaction.current_tier_level),
+                        respondent=response.respondent,
+                        value=approved,
+                        originator=interaction.originator,
+                        source_agent=interaction.source_agent,
+                        question=interaction.question,
+                    ),
+                    interaction=interaction,
+                )
+            asyncio.create_task(
+                self._notify_originator(interaction, self._build_user_decision_message(interaction, approved))
+            )
+
     # ------------------------------------------------------------------
     # User-initiated cancellation
     # ------------------------------------------------------------------
@@ -1465,6 +1496,27 @@ class HumanInteractionManager:
             "No recibimos una respuesta a tiempo; tu solicitud sigue "
             "pendiente de revisión y te avisaremos cuando se resuelva."
         )
+
+    def _build_user_decision_message(self, interaction: HumanInteraction, approved: Optional[bool]) -> str:
+        """Build the final requester notice for an approval decision.
+
+        The deciding tier may override the default text through its
+        ``action_metadata`` using ``approved_message``, ``rejected_message``,
+        or ``conflict_message``.
+        """
+        key, default = {
+            True: ("approved_message", "Tu solicitud fue aprobada."),
+            False: ("rejected_message", "Tu solicitud fue rechazada."),
+            None: ("conflict_message", "No se alcanzó un consenso sobre tu solicitud."),
+        }[approved]
+        policy = interaction.policy
+        tier = (
+            next((item for item in policy.tiers if item.level == interaction.current_tier_level), None)
+            if policy is not None
+            else None
+        )
+        override = (tier.action_metadata or {}).get(key) if tier is not None else None
+        return str(override) if override else default
 
     async def _notify_originator(
         self, interaction: HumanInteraction, message: str

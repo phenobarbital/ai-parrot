@@ -22,6 +22,8 @@ from parrot.human.events import (
 )
 from parrot.human.manager import HumanInteractionManager
 from parrot.human.models import (
+    ChoiceOption,
+    ConsensusMode,
     EscalationActionType,
     EscalationPolicy,
     EscalationTier,
@@ -298,6 +300,180 @@ async def test_slow_callback_does_not_block_result(hitl_manager) -> None:
     assert any(not task.done() for task in hitl_manager._callback_tasks)
     callback_release.set()
     await _drain()
+
+
+def _approval_interaction(
+    policy_id: str,
+    *,
+    targets: list[str],
+    consensus_mode: ConsensusMode = ConsensusMode.FIRST_RESPONSE,
+    interaction_type: InteractionType = InteractionType.APPROVAL,
+) -> HumanInteraction:
+    """Build an interaction whose current tier supplies event metadata."""
+    policy = EscalationPolicy(
+        policy_id=policy_id,
+        name=policy_id,
+        tiers=[EscalationTier(level=1, name="approvals", target_humans=targets)],
+    )
+    return HumanInteraction(
+        interaction_id=f"decision-{policy_id}",
+        question="Approve this request?",
+        interaction_type=interaction_type,
+        options=(
+            [ChoiceOption(key="selected", label="Selected")]
+            if interaction_type == InteractionType.SINGLE_CHOICE
+            else None
+        ),
+        target_humans=targets,
+        consensus_mode=consensus_mode,
+        policy_id=policy_id,
+        policy=policy,
+        current_tier_level=1,
+        originator="requester@example.test",
+        source_agent="approval-agent",
+    )
+
+
+async def _complete_interaction(
+    manager: HumanInteractionManager,
+    interaction: HumanInteraction,
+    responses: list[HumanResponse],
+) -> object:
+    """Persist an interaction and submit all responses to terminal completion."""
+    await manager._persist_interaction(interaction)
+    future = asyncio.get_running_loop().create_future()
+    manager._pending_futures[interaction.interaction_id] = future
+    for response in responses:
+        await manager.receive_response(response)
+    return await future
+
+
+def _approval_response(interaction_id: str, respondent: str, value: object) -> HumanResponse:
+    """Build an approval response, including defensive malformed-value cases."""
+    fields = {
+        "interaction_id": interaction_id,
+        "respondent": respondent,
+        "response_type": InteractionType.APPROVAL,
+        "value": value,
+    }
+    if isinstance(value, bool):
+        return HumanResponse(**fields)
+    return HumanResponse.model_construct(**fields)
+
+
+@pytest.mark.asyncio
+async def test_callback_fires_approved_and_rejected(hitl_manager) -> None:
+    """Literal approval booleans emit their corresponding decision event."""
+    emissions: list[tuple[str, HitlTierEvent]] = []
+
+    async def record(name: str, payload: HitlTierEvent) -> None:
+        emissions.append((name, payload))
+
+    hitl_manager._on_event = record
+    for value, kind in ((True, "approved"), (False, "rejected")):
+        interaction = _approval_interaction(f"decision-{kind}", targets=["reviewer"])
+        result = await _complete_interaction(
+            hitl_manager,
+            interaction,
+            [
+                HumanResponse(
+                    interaction_id=interaction.interaction_id,
+                    respondent="reviewer",
+                    response_type=InteractionType.APPROVAL,
+                    value=value,
+                )
+            ],
+        )
+
+        assert result.consolidated_value is value
+
+    assert [
+        (name, payload.kind, payload.respondent, payload.value, payload.tier_name) for name, payload in emissions
+    ] == [
+        ("hitl.tier.decided", "approved", "reviewer", True, "approvals"),
+        ("hitl.tier.decided", "rejected", "reviewer", False, "approvals"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_conflicting_approval_is_not_a_decision(hitl_manager, caplog) -> None:
+    """Conflicts and non-booleans retain their values without decision events."""
+    emissions: list[tuple[str, HitlTierEvent]] = []
+
+    async def record(name: str, payload: HitlTierEvent) -> None:
+        emissions.append((name, payload))
+
+    hitl_manager._on_event = record
+    for mode, targets, values in (
+        (ConsensusMode.ALL_REQUIRED, ["first", "second"], [True, False]),
+        (ConsensusMode.MAJORITY, ["first", "second"], [True, False]),
+    ):
+        interaction = _approval_interaction(f"conflict-{mode.value}", targets=targets, consensus_mode=mode)
+        result = await _complete_interaction(
+            hitl_manager,
+            interaction,
+            [
+                _approval_response(interaction.interaction_id, respondent, value)
+                for respondent, value in zip(targets, values)
+            ],
+        )
+        assert result.consolidated_value == {"conflict": True, "responses": values}
+
+    quorum = _approval_interaction(
+        "conflict-quorum",
+        targets=["first", "second", "third", "fourth"],
+        consensus_mode=ConsensusMode.QUORUM,
+    )
+    quorum_responses = [
+        _approval_response(quorum.interaction_id, respondent, value)
+        for respondent, value in zip(quorum.target_humans, [True, False, "abstain", "abstain"])
+    ]
+    reached, consolidated = hitl_manager._evaluate_consensus(quorum, quorum_responses)
+    assert reached is True
+    assert consolidated == {"conflict": True, "responses": [True, False, "abstain", "abstain"]}
+
+    unexpected = _approval_interaction("unexpected", targets=["reviewer"])
+    hitl_manager._evaluate_consensus = lambda *_: (True, "not-a-boolean")
+    result = await _complete_interaction(
+        hitl_manager,
+        unexpected,
+        [_approval_response(unexpected.interaction_id, "reviewer", True)],
+    )
+
+    assert result.consolidated_value == "not-a-boolean"
+    assert emissions == []
+    assert "non-boolean approval outcome" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_no_decision_event_for_non_approval(hitl_manager) -> None:
+    """A completed choice interaction does not use approval decision events."""
+    emissions: list[tuple[str, HitlTierEvent]] = []
+
+    async def record(name: str, payload: HitlTierEvent) -> None:
+        emissions.append((name, payload))
+
+    hitl_manager._on_event = record
+    interaction = _approval_interaction(
+        "choice",
+        targets=["reviewer"],
+        interaction_type=InteractionType.SINGLE_CHOICE,
+    )
+    result = await _complete_interaction(
+        hitl_manager,
+        interaction,
+        [
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                respondent="reviewer",
+                response_type=InteractionType.SINGLE_CHOICE,
+                value="selected",
+            )
+        ],
+    )
+
+    assert result.consolidated_value == "selected"
+    assert emissions == []
 
 
 @pytest.mark.asyncio
