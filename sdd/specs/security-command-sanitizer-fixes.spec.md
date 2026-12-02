@@ -362,8 +362,10 @@ the denylist alike. Reading or writing a **file** the words do not name is refus
 5. **Name lists** (Module 14, `sandbox_dir` only). Options that take file names from a file or stdin
    are refused: `sort`/`wc`/`du --files0-from`, `tar -T`/`--files-from` (and `-P`/`--absolute-names`),
    `zip -@`/`--names-stdin`, `file -f`/`--files-from`, `md5sum`/`sha*sum`/`b2sum`/`cksum -c`/`--check`,
-   `find -files0-from`, `rsync --files-from`, `git --pathspec-from-file` and `--stdin-paths`, and `cpio`.
-   GNU getopt abbreviations of the long forms count.
+   `find -files0-from`, `rsync --files-from`, `git --pathspec-from-file` and `--stdin-paths`, a tar
+   `@archive` and zip `@list` word, and outright `cpio`, `pax` and `7z`/`7za`/`7zr` (7z also adds paths
+   glued to its switches, `-i!PATH`, which Layer 5 cannot see). GNU getopt abbreviations of the long
+   forms count.
 6. **Options that run commands, git config, builtins** (Module 15). At every level: `git -c` outside a
    few safe keys, `--config-env`, `--exec-path=…`, `git config` writes, `rebase -x/--exec`,
    `bisect run`, `submodule foreach`, `grep -O`, `archive --exec`, `--upload-pack`, `clone -u`,

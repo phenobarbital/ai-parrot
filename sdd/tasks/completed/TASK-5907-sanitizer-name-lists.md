@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.6, Module 14)
 **Discovered-from**: `issue:5182993c8f59`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5906
@@ -37,6 +37,9 @@ in the line. On `308da65722`, with `moderate(sandbox_dir=<tmp>)`, each of these 
 - `rsync`: `--files-from`.
 - `git`: `--pathspec-from-file` (abbreviations from `--pathspec-f`), `--stdin-paths`.
 - `cpio`: refused outright (names come from stdin or the archive).
+- Added during implementation, same class: `pax` refused outright; `7z`/`7za`/`7zr` refused outright
+  (`@listfile`, and `7z a o.7z '-i!/etc/hostname'` archived the outside file while `validate()` allowed it);
+  a tar `@archive` word (bsdtar reads it).
 
 Abbreviations: a long option `--x…` (before any `=`) of at least three characters that is a prefix of
 a refused name counts, unless it is itself a real option of that program listed as an exception.
@@ -118,4 +121,24 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:34823831`)
 
 ## Completion Note
 
-(Agent fills this in when done)
+**Completed by**: Claude Opus 5.5 (/sdd-fix session, actor agent:sdd-fix)
+**Date**: 2026-12-02
+**Implementing commit**: 38b1f98536c7b8aa2c247eacd8ff5bed11bddd96
+**Resolves**: issue:5182993c8f59
+
+- `_NameLists` (one frozen dataclass per program) and `_name_list_problem(name, args)`, called
+  next to `_chdir_option_problem` under a `sandbox_dir`, so launched commands count too
+  (`timeout 5 sort --files0-from=-`, `env tar -T`). Every check stops at `--`.
+- The issue's three repros are DENIED at MODERATE and PERMISSIVE with a `sandbox_dir`; without a
+  sandbox nothing changes.
+- Abbreviations: each refused long option carries its shortest counting prefix: 3 characters by
+  default, `--pathspec-f` for git (so `--pathspec-file-nul` stays allowed), `--stdin-` for
+  `--stdin-paths` (so `--stdin` stays allowed). `tar --file` is the listed exception; `tar --fil` is
+  refused (GNU tar rejects it as ambiguous anyway).
+- Short letters are refused anywhere in a short word, as `_chdir_option_problem` does, so a glued
+  value holding the letter is over-denied (`tar -cfT.tar`), fail-closed.
+- Scope additions, same class, also recorded in the spec (§2 item 5) and the Scope above: `pax`
+  and `7z`/`7za`/`7zr` are refused outright (7z `@listfile`; and `7z a o.7z '-i!/etc/hostname'` was
+  verified to archive the outside file while `validate()` allowed it at PERMISSIVE); a tar `@archive`
+  word is refused (bsdtar reads it). The 7z `--` handling was verified: after `--`, `@list` is a file name.
+- Validation: 959 tests pass across the three sanitizer test files; ruff and black clean.
