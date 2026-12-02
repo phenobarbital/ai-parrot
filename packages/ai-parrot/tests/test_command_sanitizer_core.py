@@ -881,6 +881,9 @@ class TestSandboxDirectoryChanges:
             "make --directory=sub",
             "make --dir sub",  # getopt takes the abbreviation
             "make all -C sub",  # make permutes its arguments
+            # "--" may be an option's value (-o FILE), so the check reads past it.
+            "make -o -- -C sub",
+            "make -- -C sub",
         ],
     )
     def test_permissive_only_denied(self, tmp_path, command):
@@ -904,6 +907,7 @@ class TestSandboxDirectoryChanges:
             "tar --directory=sub -xf a.tar",
             "tar xCf sub a.tar",  # old-style first argument
             "tar xf a.tar -C sub",
+            "tar --exclude -- -xf a.tar -C sub",  # "--" is the --exclude value
         ],
     )
     def test_denied(self, tmp_path, level, command):
@@ -921,7 +925,6 @@ class TestSandboxDirectoryChanges:
             "tar xf a.tar",
             "tar -xf a.tar",
             "make",
-            "make -- -C",
         ],
     )
     def test_allowed_controls(self, tmp_path, command):
@@ -1386,6 +1389,10 @@ class TestSandboxNameLists:
             "tar --absolute-names -xf a.tar",
             "tar --ab -xf a.tar",
             "tar -cf out.tar @other.tar",
+            # "--" may be an option's value, so a later word is still read as an option.
+            "tar --exclude -- -cf out.tar --files-from=list",
+            "sort -T -- --files0-from=-",
+            "tar -cf out.tar -- -T",
             # zip: @ in a short word, a word starting with @, --names-stdin.
             "zip -q out.zip -@",
             "zip -q@ out.zip",
@@ -1451,7 +1458,9 @@ class TestSandboxNameLists:
             "tar -xf a.tar",
             "tar xf a.tar",
             "tar -tf a.tar",
-            "tar -cf out.tar -- -T",
+            "tar -cfTodo.tar f",  # the rest of "-cf..." is the archive name
+            "tar -cf a.tar f --mtime=@0",  # a long value starting with "@" is not an @archive
+            "file -mfoo f",
             "zip -q out.zip f",
             "zip -r out.zip .",
             "sha256sum f",
@@ -1510,6 +1519,15 @@ class TestExecOptions:
         "zip -T -TT 'cat /etc/hostname' a.zip f",
         "sort --compress-program=x f",
         "git config alias.x '!id'",
+        # Rev 0.6 review: "--" as an option value, git config misreads.
+        "tar --exclude -- -xf a.tar --to-command=id",
+        "tar -cf out.tar -- -I",
+        "git config -flocal alias.x '!id'",
+        "git config --file get alias.x '!id'",
+        "git config --file --get alias.x '!id'",
+        "git config --fil x alias.x '!id'",
+        "git config --get=x alias.x",
+        "git config -- alias.x '!id'",
         # git global options.
         "git -c core.fsmonitor=x status",
         "git -c CORE.PAGER=x log",
@@ -1520,7 +1538,6 @@ class TestExecOptions:
         "git --exec-path=/x log",
         # git config writes.
         "git config core.pager x",
-        "git config user.name",
         "git config --add alias.x y",
         "git config --unset user.name",
         "git config --get user.name --replace-all x",
@@ -1592,6 +1609,15 @@ class TestExecOptions:
         "git config -l",
         "git config get user.name",
         "git config list",
+        "git config list --global",
+        "git config user.name",  # one operand reads the key
+        "git config --global user.email",
+        "git config -zl",
+        "git config -fx --list",
+        "git config --no-includes --get user.name",
+        "git grep -eTODO",  # the rest of "-e..." is the pattern
+        "git clone -bfeature src dst",
+        "tar -cfFile.tar f",
         "git --exec-path",
         "git log --exclude=x",
         "git describe --exact-match",
@@ -1605,7 +1631,6 @@ class TestExecOptions:
         "tar -xf a.tar",
         "tar -czf out.tgz f",
         "tar --checkpoint=10 -xf a.tar",
-        "tar -cf out.tar -- -I",
         "zip -q out.zip f",
         "zip -T a.zip",
         "sort f",
@@ -1708,11 +1733,44 @@ class TestSandboxGitRepository:
             "git clone --bare src dst",
             "git clone --mirror src dst",
             "git clone --separate-git-dir=d src dst",
+            # A path operand keeps the check next to a pattern or text word equal to it.
+            "echo .git; cp f .git/hooks/pre-commit",
+            "echo .git; cat .git",
+            "tar --exclude .git -xf a.tar .git",
+            "grep foo .git/config",
+            "find .git -name config",
         ],
     )
     def test_denied(self, tmp_path, level, command):
         result = _policy(level, tmp_path).validate(command)
         assert result.verdict is CommandVerdict.DENIED, result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "grep -r foo --exclude-dir=.git .",
+            "grep -r foo --exclude-dir .git .",
+            "find . -name .git -prune -o -print",
+            "echo .git",
+            "printf '%s\\n' .git/hooks",
+        ],
+    )
+    def test_pattern_and_text_words_allowed(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command", ["tar --exclude=.git -cf a.tar .", "tar --exclude .git -cf a.tar .", "zip -r x.zip . -x '.git/*'"]
+    )
+    def test_archive_exclusions_allowed(self, tmp_path, command):
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    def test_text_word_still_contained(self, tmp_path):
+        result = _policy("permissive", tmp_path).validate("find . -name ../../etc")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("resolves outside sandbox" in reason for reason in result.reasons), result.reasons
 
     def test_symlink_into_git_dir_denied(self, tmp_path):
         (tmp_path / ".git").mkdir()
@@ -1760,6 +1818,15 @@ class TestSandboxVariableSetters:
             "let PATH=0; ls",
             "for PATH in 0; do ls; done",
             "select PATH in 0; do ls; done",
+            # Rev 0.6 review: with PATH unset or a number, bash looks "ls" up
+            # in the working directory.
+            "unset PATH; ls",
+            "(( PATH = 1 )); ls",
+            "f(){ local PATH; ls; }; f",
+            "f(){ declare PATH; ls; }; f",
+            "f(){ typeset -a PATH; ls; }; f",
+            "sleep 0 & wait -n -p PATH; ls",
+            "true {PATH}>/dev/null; ls",
         ],
     )
     def test_denied(self, tmp_path, command):
@@ -1773,7 +1840,18 @@ class TestSandboxVariableSetters:
         result = _policy(level, tmp_path).validate(command)
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
 
-    @pytest.mark.parametrize("command", ["let x=1", "printf '%s' x; ls"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "let x=1",
+            "printf '%s' x; ls",
+            "unset X",
+            "(( x = 1 ))",
+            "ls {PATH}>/dev/null",  # bash looks "ls" up before the redirection
+            "echo {PATH} >/dev/null; ls",  # not glued to the operator
+            "sleep 0 & wait; ls",
+        ],
+    )
     def test_permissive_controls_allowed(self, tmp_path, command):
         result = _policy("permissive", tmp_path).validate(command)
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
@@ -1781,3 +1859,68 @@ class TestSandboxVariableSetters:
     def test_no_sandbox_unchanged(self):
         result = CommandSanitizer(SecurityPolicy.permissive()).validate("read PATH < f\nls")
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+# ---------------------------------------------------------------------------
+# Rev 0.6 review (TASK-5909): awk numbers, awk names, --help/--version
+# ---------------------------------------------------------------------------
+
+
+class TestReviewFixes:
+    """Findings of the rev 0.6 adversarial review not covered by the classes above."""
+
+    @pytest.mark.parametrize("sandboxed_policy", [False, True])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "mawk 'BEGIN { 1system(\"id\") }'",  # mawk reads 1 then system
+            "awk 'BEGIN { x = 0x1system(\"id\") }'",  # gawk reads 0x1 then system
+            "awk 'BEGIN { 1getline x < \"f\" }'",
+            "awk 'BEGIN { y = .5print }'",
+        ],
+    )
+    def test_name_glued_to_number_denied(self, tmp_path, sandboxed_policy, command):
+        result = _policy("permissive", tmp_path if sandboxed_policy else None).validate(command)
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("glues a name to a number" in reason for reason in result.reasons), result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "awk '{ print $1 * 1e3 }' f",
+            "awk '{ print $1 * 1.5E-3 }' f",
+            "awk 'NR > 1.5' f",
+            "awk '{ print .5 + 2. }' f",
+            "awk '{ print 0x1F + $1 }' f",
+        ],
+    )
+    def test_numbers_allowed(self, tmp_path, level, command):
+        result = _policy(level, tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("command", ["cksum -acrc f", "b2sum -l256 f"])
+    def test_checksum_value_letters_allowed(self, tmp_path, command):
+        # "-a crc": the "c" is the value, not --check. Not MODERATE defaults.
+        result = _policy("permissive", tmp_path).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize("name", ["original-awk", "goawk"])
+    def test_other_awk_names_read(self, name):
+        result = _policy("permissive").validate(f"{name} 'BEGIN {{ system(\"id\") }}'")
+        assert result.verdict is CommandVerdict.DENIED
+        assert any("uses 'system'" in reason for reason in result.reasons), result.reasons
+
+    @pytest.mark.parametrize("level", ["moderate", "permissive"])
+    @pytest.mark.parametrize("sandboxed_policy", [False, True])
+    @pytest.mark.parametrize("command", ["sed --help", "sed --version", "awk --help", "awk --version"])
+    def test_help_and_version_allowed(self, tmp_path, level, sandboxed_policy, command):
+        result = _policy(level, tmp_path if sandboxed_policy else None).validate(command)
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+    @pytest.mark.parametrize(
+        "command", ["sed --version 'e id'", "sed --help -e 'e id'", "awk --version 'BEGIN { system(\"id\") }'"]
+    )
+    def test_help_with_a_program_denied(self, command):
+        result = _policy("permissive").validate(command)
+        assert result.verdict is CommandVerdict.DENIED, result.reasons

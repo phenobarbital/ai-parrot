@@ -763,6 +763,8 @@ _REDIRECTION_OPERATORS = frozenset({"<", ">", ">>", "<<", "<<<", "<>", ">|", ">&
 _LEADING_RESERVED_WORDS = frozenset({"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"})
 # A shell variable assignment: an unquoted NAME followed by "=".
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# "{NAME}" glued to a redirection operator: bash stores the descriptor number in NAME.
+_FD_VARIABLE_WORD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 # Unquoted, these make the shell expand a command name into something else.
 _NAME_PATTERN_CHARS = frozenset("*?[{")
 # Builtins whose NAME=value arguments set (and may export) shell variables.
@@ -972,8 +974,9 @@ def _chdir_option_problem(name: str, args: List[str]) -> Optional[str]:
       detects copies and stays allowed).
     - ``make``, ``tar``: ``-C``, ``-C<dir>``, a short-option cluster holding
       ``C``, ``--directory`` (or an abbreviation of it, with or without
-      ``=``), anywhere before ``--`` since both programs permute their
-      arguments; for ``tar`` also an old-style first argument holding ``C``.
+      ``=``), anywhere, since both programs permute their arguments and a
+      ``--`` may be an option's value (``make -o -- -C dir``); for ``tar``
+      also an old-style first argument holding ``C``.
 
     Args:
         name: The program's name.
@@ -995,8 +998,6 @@ def _chdir_option_problem(name: str, args: List[str]) -> Optional[str]:
     if name not in ("make", "tar"):
         return None
     for position, arg in enumerate(args):
-        if arg == "--":
-            return None
         if arg.startswith("--"):
             option = arg.partition("=")[0]
             if len(option) > 2 and "--directory".startswith(option):
@@ -1016,7 +1017,9 @@ def _chdir_option_problem(name: str, args: List[str]) -> Optional[str]:
 class _OptionTable:
     """Options of one program that the sanitizer refuses, read the way getopt reads them.
 
-    Every check stops at ``--``.
+    No check stops at ``--``: it may be an option's value (``tar --exclude --
+    --to-command=id``), so a file operand after it that looks like an option
+    is refused too, fail-closed.
 
     Attributes:
         long: Refused long options, each with the length of its shortest
@@ -1024,24 +1027,46 @@ class _OptionTable:
             ambiguous one fails, so refusing it costs nothing).
         exceptions: Real long options of the program that are prefixes of a
             refused one (``tar --file``, ``tar --checkpoint``).
-        short: Letters (or letter runs) refused anywhere in a short-option word
-            (``-cT``, ``-T-``, zip ``-TT``); a glued value holding one is refused
-            too, fail-closed.
+        short: Letters (or letter runs) refused in a short-option word
+            (``-cT``, ``-T-``, zip ``-TT``), up to the first ``short_values``
+            letter.
+        short_values: Letters whose value is the rest of the word in every
+            implementation the table covers (tar ``-cfFile.tar``): the letters
+            after one are its value, not options.
         old_style: Letters refused in an old-style first argument (``tar cT``).
         single_dash: Single-dash words refused (``find -files0-from``).
-        at_sign: Refuse a word starting with ``@``, a short option holding it
-            and a long option whose value starts with it (zip ``-@``,
-            ``-i@list``; bsdtar ``@archive``).
+        at_operand: Refuse a word starting with ``@`` (bsdtar ``@archive``, zip ``@``).
+        at_options: Refuse a short option holding ``@`` and a long option whose
+            value starts with it (zip ``-@``, ``-i@list``).
         refused: Why the program is refused outright; empty when it is not.
     """
 
     long: Tuple[Tuple[str, int], ...] = ()
     exceptions: FrozenSet[str] = frozenset()
     short: Tuple[str, ...] = ()
+    short_values: str = ""
     old_style: Tuple[str, ...] = ()
     single_dash: Tuple[str, ...] = ()
-    at_sign: bool = False
+    at_operand: bool = False
+    at_options: bool = False
     refused: str = ""
+
+
+def _short_option_letters(arg: str, values: str) -> str:
+    """Return the option letters of a short-option word: up to and including the first letter in ``values``.
+
+    Args:
+        arg: The word, starting with ``-``.
+        values: Letters whose value is the rest of the word.
+
+    Returns:
+        The letters after the ``-`` that are options, not a glued value.
+    """
+    letters = arg[1:]
+    for position, letter in enumerate(letters):
+        if letter in values:
+            return letters[: position + 1]
+    return letters
 
 
 def _refused_option(args: List[str], table: _OptionTable) -> Optional[str]:
@@ -1055,9 +1080,7 @@ def _refused_option(args: List[str], table: _OptionTable) -> Optional[str]:
         The refused word, or ``None``.
     """
     for position, arg in enumerate(args):
-        if arg == "--":
-            return None
-        if table.at_sign and arg.startswith("@"):
+        if table.at_operand and arg.startswith("@"):
             return arg
         if arg.startswith("--"):
             option, _, value = arg.partition("=")
@@ -1065,14 +1088,15 @@ def _refused_option(args: List[str], table: _OptionTable) -> Optional[str]:
                 continue
             if any(len(option) >= shortest and refused.startswith(option) for refused, shortest in table.long):
                 return option
-            if table.at_sign and value.startswith("@"):
+            if table.at_options and value.startswith("@"):
                 return arg
         elif arg.startswith("-") and arg != "-":
             if any(arg.startswith(word) for word in table.single_dash):
                 return arg
-            if table.at_sign and "@" in arg:
+            letters = _short_option_letters(arg, table.short_values)
+            if table.at_options and "@" in letters:
                 return arg
-            if any(letters in arg[1:] for letters in table.short):
+            if any(refused in letters for refused in table.short):
                 return arg
         elif position == 0 and any(letter in arg for letter in table.old_style):
             return arg
@@ -1086,14 +1110,18 @@ def _refused_option(args: List[str], table: _OptionTable) -> Optional[str]:
 # inside the sandbox included: the list is read when the command runs, after
 # validation.
 _FILES0_FROM = _OptionTable(long=(("--files0-from", 3),))
+# "-f ARCHIVE" and "-b BLOCKS" take a value in GNU tar and bsdtar alike.
+_TAR_SHORT_VALUES = "fb"
 _TAR_NAME_LISTS = _OptionTable(
     long=(("--files-from", 3), ("--absolute-names", 3), ("--absolute-paths", 3)),
     exceptions=frozenset({"--file"}),
     short=("T", "P"),
+    short_values=_TAR_SHORT_VALUES,
     old_style=("T", "P"),
-    at_sign=True,
+    at_operand=True,
 )
-_CHECKSUM_LISTS = _OptionTable(long=(("--check", 3),), short=("c",))
+# "-a ALGORITHM" (cksum), "-l BITS" (b2sum, cksum).
+_CHECKSUM_LISTS = _OptionTable(long=(("--check", 3),), short=("c",), short_values="al")
 _SEVEN_ZIP_LISTS = _OptionTable(
     refused="reads file names from @listfiles and from paths glued to its switches ('-i!PATH')"
 )
@@ -1105,8 +1133,8 @@ _NAME_LIST_OPTIONS: Dict[str, _OptionTable] = {
     "tar": _TAR_NAME_LISTS,
     "gtar": _TAR_NAME_LISTS,
     "bsdtar": _TAR_NAME_LISTS,
-    "zip": _OptionTable(long=(("--names-stdin", 3),), at_sign=True),
-    "file": _OptionTable(long=(("--files-from", 3),), short=("f",)),
+    "zip": _OptionTable(long=(("--names-stdin", 3),), at_operand=True, at_options=True),
+    "file": _OptionTable(long=(("--files-from", 3),), short=("f",), short_values="eFmP"),
     **dict.fromkeys(
         ("md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "shasum"),
         _CHECKSUM_LISTS,
@@ -1169,31 +1197,50 @@ def _parts_below(path: Path, root: Path) -> Tuple[str, ...]:
     return parts
 
 
-# Builtins that set shell variables. Next to another command of the line they
-# can rewrite PATH, HOME or IFS for it (``read PATH < f; ls``, ``let PATH=0``,
-# ``for PATH in 0; do ls; done``: the parser reads "for"/"select" as command
-# names). A useful loop expands its variable, which the sandbox check refuses
-# anyway.
-_VARIABLE_SETTERS = frozenset({"read", "mapfile", "readarray", "getopts", "let", "for", "select"})
+# Builtins that set or unset shell variables. Next to another command of the
+# line they can rewrite PATH, HOME or IFS for it (``read PATH < f; ls``,
+# ``let PATH=0``, ``unset PATH; ls``: with PATH unset, bash and dash look a
+# command up in the working directory; ``for PATH in 0; do ls; done``: the
+# parser reads "for"/"select" as command names). A useful loop expands its
+# variable, which the sandbox check refuses anyway.
+_VARIABLE_SETTERS = frozenset({"read", "mapfile", "readarray", "getopts", "let", "for", "select", "unset"})
+# In a function these declare a local variable, unset until assigned ("local PATH").
+_LOCAL_DECLARATIONS = frozenset({"local", "declare", "typeset"})
+_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _variable_setter_problem(name: str, args: List[str], total: int) -> Optional[str]:
-    """Tell whether a builtin sets shell variables that another command of the line uses (``sandbox_dir`` only).
+def _variable_setter_problem(name: str, args: List[str], total: int, sets_variable: bool = False) -> Optional[str]:
+    """Tell whether a command sets shell variables that another command of the line uses (``sandbox_dir`` only).
+
+    Besides ``_VARIABLE_SETTERS``: ``printf -v``, ``wait -p``, a bare name in
+    ``local``/``declare``/``typeset``, and what the word splitter marks
+    (``_ShellWord.sets_variable``): an arithmetic command ``(( PATH = 1 ))``
+    and a ``{NAME}>file`` redirection, which stores a descriptor number in NAME.
 
     Args:
         name: The program's name.
         args: Its arguments, after quote removal.
         total: How many simple commands the line holds.
+        sets_variable: A word of the command is marked ``sets_variable``.
 
     Returns:
         The reason string, or ``None``.
     """
     if total < 2:
         return None
-    if name in _VARIABLE_SETTERS or (name == "printf" and args and args[0].startswith("-v")):
-        shown = f"{name} {args[0]}" if name == "printf" else name
-        return f"'{shown}' sets shell variables (PATH, HOME, ...) that the other commands of the line use"
-    return None
+    if name in _VARIABLE_SETTERS:
+        what = f"'{name}'"
+    elif name == "printf" and args and args[0].startswith("-v"):
+        what = f"'printf {args[0]}'"
+    elif name == "wait" and any(arg.startswith("-") and not arg.startswith("--") and "p" in arg for arg in args):
+        what = "'wait -p'"
+    elif name in _LOCAL_DECLARATIONS and any(_VARIABLE_NAME.fullmatch(arg) for arg in args):
+        what = f"'{name}' with a bare name"
+    elif sets_variable:
+        what = "an arithmetic command '((…))' or a '{NAME}>' redirection"
+    else:
+        return None
+    return f"{what} sets shell variables (PATH, HOME, ...) that the other commands of the line use"
 
 
 # --- Options that run commands (TASK-5908) -------------------------------------
@@ -1212,6 +1259,7 @@ _TAR_EXEC_OPTIONS = _OptionTable(
     ),
     exceptions=frozenset({"--checkpoint"}),
     short=("I", "F"),
+    short_values=_TAR_SHORT_VALUES,
     old_style=("I", "F"),
 )
 _SORT_EXEC_OPTIONS = _OptionTable(long=(("--compress-program", 3),))
@@ -1241,37 +1289,48 @@ _GIT_EXEC_OPERANDS = {"bisect": "run", "submodule": "foreach"}
 _GIT_ANY_EXEC_OPTIONS = _OptionTable(
     long=(("--upload-pack", len("--upl")), ("--receive-pack", len("--rece")), ("--exec", len("--ex")))
 )
+# short_values: the letters whose value is the rest of the word ("git grep -eTODO").
 _GIT_EXEC_OPTIONS: Dict[str, _OptionTable] = {
-    "rebase": _OptionTable(short=("x",)),
-    "grep": _OptionTable(long=(("--open-files-in-pager", 3),), short=("O",)),
-    "clone": _OptionTable(long=(("--template", 3), ("--config", 3)), short=("u", "c")),
+    "rebase": _OptionTable(short=("x",), short_values="Xs"),
+    "grep": _OptionTable(long=(("--open-files-in-pager", 3),), short=("O",), short_values="ef"),
+    "clone": _OptionTable(long=(("--template", 3), ("--config", 3)), short=("u", "c"), short_values="bo"),
     "init": _OptionTable(long=(("--template", 3),)),
 }
-_GIT_CONFIG_READS = _OptionTable(
-    long=(
-        ("--get", 3),
-        ("--get-all", 3),
-        ("--get-regexp", 3),
-        ("--get-urlmatch", 3),
-        ("--get-color", 3),
-        ("--get-colorbool", 3),
-        ("--list", 3),
-    ),
-    short=("l",),
+# git config, read with git's own option rules: a long option is matched
+# exactly (an abbreviation is refused), a short one may be clustered ("-zl")
+# or carry its value glued ("-fFILE").
+_GIT_CONFIG_VALUE_OPTIONS = frozenset({"--file", "--blob", "--type", "--default", "--comment", "--url", "--value"})
+_GIT_CONFIG_SHORT_VALUES = "ft"
+_GIT_CONFIG_READ_OPTIONS = frozenset(
+    {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--list"}
 )
-_GIT_CONFIG_WRITES = _OptionTable(
-    long=(
-        ("--add", 3),
-        ("--unset", 3),
-        ("--unset-all", 3),
-        ("--replace-all", 3),
-        ("--rename-section", 3),
-        ("--remove-section", 3),
-        ("--edit", 3),
-    ),
-    short=("e",),
+# Flags that neither write nor take a value; each also has a "--no-" form.
+_GIT_CONFIG_FLAGS = frozenset(
+    {
+        "--global",
+        "--system",
+        "--local",
+        "--worktree",
+        "--fixed-value",
+        "--bool",
+        "--int",
+        "--bool-or-int",
+        "--bool-or-str",
+        "--path",
+        "--expiry-date",
+        "--null",
+        "--name-only",
+        "--includes",
+        "--show-origin",
+        "--show-scope",
+        "--show-names",
+        "--all",
+        "--regexp",
+    }
 )
-_GIT_CONFIG_READ_WORDS = frozenset({"get", "list"})
+# Subcommands (git 2.46 and later) that only read; anything else may write.
+_GIT_CONFIG_READ_SUBCOMMANDS = frozenset({"get", "list"})
+_GIT_CONFIG_WRITE_SUBCOMMANDS = frozenset({"set", "unset", "rename-section", "remove-section", "edit"})
 # Under a sandbox_dir: options that make git use a repository whose config and
 # hooks need not lie in a ".git" directory, which Layer 5 refuses.
 _GIT_REPOSITORY_OPTIONS: Dict[str, _OptionTable] = {
@@ -1312,9 +1371,14 @@ def _git_config_key_allowed(setting: str) -> bool:
 def _git_config_problem(args: List[str]) -> Optional[str]:
     """Tell whether ``git config`` may write the configuration.
 
-    Only an explicit read form is allowed: ``--get``, ``--get-all``,
-    ``--get-regexp``, ``--get-urlmatch``, ``--get-color(bool)``, ``--list``/``-l``,
-    or the ``get``/``list`` subcommands, with no write form beside it.
+    The arguments are read the way git reads them: the value of ``-f``/``--file``,
+    ``--blob``, ``-t``/``--type``, ``--default``, ``--comment``, ``--url`` and
+    ``--value`` is the glued rest or the next word, whatever it looks like
+    (``--file --get`` names a file). Allowed: a ``get``/``list`` subcommand as
+    the first argument, a read option (``--get``, ``--get-all``,
+    ``--get-regexp``, ``--get-urlmatch``, ``--get-color(bool)``,
+    ``--list``/``-l``), or at most one operand (``git config user.name`` reads
+    it). Every other option, an abbreviation included, is refused.
 
     Args:
         args: The arguments after ``config``.
@@ -1322,16 +1386,52 @@ def _git_config_problem(args: List[str]) -> Optional[str]:
     Returns:
         The reason string, or ``None``.
     """
-    operands = [arg for arg in args if not arg.startswith("-")]
-    first = operands[0] if operands else None
-    write = _refused_option(args, _GIT_CONFIG_WRITES)
-    if write is None and (first in _GIT_CONFIG_READ_WORDS or _refused_option(args, _GIT_CONFIG_READS) is not None):
+
+    def refusal(word: str) -> str:
+        return (
+            f"'git config {word}' may write configuration that makes git run commands; "
+            "only its read forms (--get, --list, get, list, one key) are allowed"
+        )
+
+    if args and args[0] in _GIT_CONFIG_WRITE_SUBCOMMANDS:
+        return refusal(args[0])
+    read = bool(args) and args[0] in _GIT_CONFIG_READ_SUBCOMMANDS
+    index = 1 if read else 0
+    operands: List[str] = []
+    options_done = False
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if options_done or arg == "-" or not arg.startswith("-"):
+            operands.append(arg)
+            continue
+        if arg == "--":
+            options_done = True
+            continue
+        if arg.startswith("--"):
+            option, glued, _ = arg.partition("=")
+            if option in _GIT_CONFIG_VALUE_OPTIONS:
+                index += 0 if glued else 1
+                continue
+            negated = "--" + option[len("--no-") :] if option.startswith("--no-") else ""
+            if not glued and option in _GIT_CONFIG_READ_OPTIONS:
+                read = True
+            elif glued or not (
+                option in _GIT_CONFIG_FLAGS or negated in _GIT_CONFIG_FLAGS or negated in _GIT_CONFIG_VALUE_OPTIONS
+            ):
+                return refusal(arg)
+            continue
+        letters = _short_option_letters(arg, _GIT_CONFIG_SHORT_VALUES)
+        for letter in letters:
+            if letter == "l":
+                read = True
+            elif letter not in "z" + _GIT_CONFIG_SHORT_VALUES:
+                return refusal(arg)
+        if letters[-1] in _GIT_CONFIG_SHORT_VALUES and len(letters) == len(arg) - 1:
+            index += 1  # the value is the next word
+    if read or len(operands) <= 1:
         return None
-    shown = f" {write}" if write else ""
-    return (
-        f"'git config{shown}' may write configuration that makes git run commands; "
-        "only its read forms (--get, --list, get, list) are allowed"
-    )
+    return refusal(" ".join(args[:3]))
 
 
 def _git_exec_problem(args: List[str]) -> Optional[str]:
@@ -1434,7 +1534,12 @@ class _UnclearCommandLine(ValueError):
 # a regular expression or a string ends, the program is refused.
 
 _SED_NAMES = frozenset({"sed", "gsed"})
-_AWK_NAMES = frozenset({"awk", "gawk", "mawk", "nawk"})
+_AWK_NAMES = frozenset({"awk", "gawk", "mawk", "nawk", "original-awk", "goawk"})
+# A numeric constant as awk programs write it: decimal with an optional
+# fraction and exponent (its sign is the next token), or hexadecimal.
+_AWK_NUMBER = re.compile(r"0[xX][0-9A-Fa-f]+|(?:\d+\.?\d*|\.\d+)(?:[eE]\d*)?")
+# The only words with which sed or awk prints a text and exits, running nothing.
+_SED_AWK_INFO_OPTIONS = frozenset({"--help", "--version"})
 # Unquoted, these make the shell replace a script word with file names.
 _SCRIPT_PATTERN_CHARS = frozenset("*?[")
 # How a reader treats "[" inside a regular expression: not at all (the first
@@ -1824,6 +1929,8 @@ def _sed_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
     Returns:
         The reason string, or ``None``.
     """
+    if len(args) == 1 and args[0].text in _SED_AWK_INFO_OPTIONS:
+        return None  # "sed --help" alone prints and exits
     problem, scripts, first_operand, operand_first = _sed_scripts(args, files)
     if problem:
         return problem
@@ -1924,9 +2031,15 @@ def _awk_program_problem(program: str, brackets: str = "", files: bool = True) -
             operand = name in _AWK_OPERAND_KEYWORDS
             continue
         if ch.isdigit() or ch == ".":
+            start = index
             index += 1
             while index < end and (text[index].isalnum() or text[index] in "._"):
                 index += 1
+            run = text[start:index]
+            if run != "." and not _AWK_NUMBER.fullmatch(run):
+                # mawk reads "1system" as 1 then system, gawk "0x1system" as
+                # 0x1 then system: a name glued to a number is not read here.
+                return f"awk program glues a name to a number ('{run}'), which awk implementations read differently"
             operand = False
             continue
         if ch == "@":
@@ -2025,6 +2138,8 @@ def _awk_problem(args: List["_ShellWord"], files: bool = True) -> Optional[str]:
     Returns:
         The reason string, or ``None``.
     """
+    if len(args) == 1 and args[0].text in _SED_AWK_INFO_OPTIONS:
+        return None  # "awk --version" alone prints and exits
     problem, word = _awk_program_word(args, files)
     if problem or word is None:
         return problem
@@ -2215,6 +2330,67 @@ def _pattern_words(name: str, args: List["_ShellWord"]) -> List["_ShellWord"]:
     return []
 
 
+# Options whose value is a name pattern, never a file the program opens or writes.
+_GREP_NAME_PATTERN_OPTIONS = frozenset({"--exclude-dir", "--exclude", "--include"})
+_FIND_NAME_PATTERN_TESTS = frozenset(
+    {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname", "-ilname"}
+)
+_TAR_NAME_PATTERN_OPTIONS = frozenset({"--exclude"})
+_ZIP_PATTERN_LISTS = frozenset({"-x", "-i", "--exclude", "--include"})
+
+
+def _option_value_words(args: List["_ShellWord"], options: FrozenSet[str]) -> List["_ShellWord"]:
+    """Return the value word of each option in ``options``: the word itself when glued (``--x=v``), else the next one."""
+    found: List["_ShellWord"] = []
+    index = 0
+    while index < len(args):
+        option, glued, _ = args[index].text.partition("=")
+        if option in options:
+            if glued:
+                found.append(args[index])
+            elif index + 1 < len(args):
+                index += 1
+                found.append(args[index])
+        index += 1
+    return found
+
+
+def _git_text_words(name: str, args: List["_ShellWord"]) -> List["_ShellWord"]:
+    """Return the words of a command that are printed text or name patterns, for Layer 5's ``.git`` check.
+
+    Such a word may name ``.git`` without the command opening or writing
+    anything there: every argument of ``echo``/``printf``, a grep
+    ``--exclude-dir``/``--exclude``/``--include`` value, a ``find`` name test
+    (``-name .git``), a tar ``--exclude`` value, and the words of a zip
+    ``-x``/``-i`` list. The containment check still applies to them.
+
+    Args:
+        name: The command name (basename).
+        args: The words after it.
+
+    Returns:
+        The words that skip the ``.git`` check, possibly empty.
+    """
+    if name in ("echo", "printf"):
+        return list(args)
+    if name in _GREP_NAMES:
+        return _option_value_words(args, _GREP_NAME_PATTERN_OPTIONS)
+    if name == "find":
+        return _option_value_words(args, _FIND_NAME_PATTERN_TESTS)
+    if name in ("tar", "gtar", "bsdtar"):
+        return _option_value_words(args, _TAR_NAME_PATTERN_OPTIONS)
+    if name == "zip":
+        found: List["_ShellWord"] = []
+        in_list = False
+        for word in args:
+            if word.text.startswith("-"):
+                in_list = word.text in _ZIP_PATTERN_LISTS
+            elif in_list:
+                found.append(word)
+        return found
+    return []
+
+
 @dataclass(frozen=True)
 class _ShellWord:
     """One shell word, after quote removal, as Layer 5 sees it.
@@ -2231,6 +2407,11 @@ class _ShellWord:
             operator (``;``, ``&``, ``|``, ``&&``, ``||``, ``(``, ``)``) or an
             unquoted newline starts the next one. Not part of equality, so the
             same word read twice is still checked once by Layer 5.
+        sets_variable: The word sets a shell variable without an assignment
+            word: it belongs to an arithmetic command (``(( PATH = 1 ))``,
+            opened by an operator run holding ``((``) or is a ``{NAME}`` glued to
+            a redirection (``{PATH}>f`` stores a descriptor number in PATH). Not
+            part of equality.
     """
 
     text: str
@@ -2238,6 +2419,7 @@ class _ShellWord:
     expands: bool = False
     is_path: bool = False
     command: int = field(default=0, compare=False)
+    sets_variable: bool = field(default=False, compare=False)
 
     @classmethod
     def literal_path(cls, path: str) -> "_ShellWord":
@@ -2341,6 +2523,8 @@ def _shell_words(command: str, skip_comments: bool = False, for_commands: bool =
     heredoc_delimiter: Optional[bool] = None
     pending_heredocs: List[Tuple[str, bool]] = []
     arithmetic_seen = False
+    # The current simple command was opened by an operator run holding "((".
+    arithmetic_command = False
     comment_on_line = False
     command_index = 0
     i, n = 0, len(command)
@@ -2354,7 +2538,9 @@ def _shell_words(command: str, skip_comments: bool = False, for_commands: bool =
             elif heredoc_delimiter is not None and for_commands:
                 raise _UnclearCommandLine(f"here-document delimiter '{text}' is not plain")
             else:
-                words.append(_ShellWord(text, tuple(unquoted), expands, redirect_target, command_index))
+                words.append(
+                    _ShellWord(text, tuple(unquoted), expands, redirect_target, command_index, arithmetic_command)
+                )
             heredoc_delimiter = None
             redirect_target = False
         chars, unquoted, expands, quoted, open_word = [], [], False, False, False
@@ -2379,8 +2565,11 @@ def _shell_words(command: str, skip_comments: bool = False, for_commands: bool =
                 pending_heredocs.clear()
                 comment_on_line = False
                 command_index += 1
+                arithmetic_command = False
             continue
         if ch in _SHELL_OPERATOR_CHARS:
+            # A word glued to the operator: "{NAME}>f" when it is a redirection.
+            glued = open_word
             close_word()
             # An operator right after "<<" is a syntax error: drop the pending
             # delimiter so no later line is skipped as a body.
@@ -2395,6 +2584,9 @@ def _shell_words(command: str, skip_comments: bool = False, for_commands: bool =
             if run not in _REDIRECTION_OPERATORS:
                 # A control operator: the next word starts another simple command.
                 command_index += 1
+                arithmetic_command = "((" in run
+            elif glued and words and _FD_VARIABLE_WORD.fullmatch(words[-1].text) and all(words[-1].unquoted):
+                words[-1] = replace(words[-1], sets_variable=True)
             if "((" in run:
                 arithmetic_seen = True
             if "<<" in run and "<<<" not in run:
@@ -2461,8 +2653,8 @@ def _shell_words(command: str, skip_comments: bool = False, for_commands: bool =
     return words
 
 
-def _sandbox_argument_words(command: str) -> List[_ShellWord]:
-    """Return the words Layer 5 checks: every word but the command name.
+def _sandbox_argument_words(command: str) -> Tuple[List[_ShellWord], FrozenSet[_ShellWord]]:
+    """Return the words Layer 5 checks (every word but the command name), and those it reads as text.
 
     The command name is the first word that is not a redirection target; a
     leading ``>/abs`` is still checked. The sed script, awk program and grep
@@ -2473,6 +2665,13 @@ def _sandbox_argument_words(command: str) -> List[_ShellWord]:
     with them dropped as ``/bin/sh`` drops them. The words of both readings
     are checked, so a quote inside a comment (``# it's``) cannot swallow the
     next line, and a ``#`` the shell reads literally still has its line checked.
+
+    Returns:
+        ``(words, text)``: the words to check, without duplicates, and those of
+        them that are only patterns or printed text (``_git_text_words``), which
+        skip the ``.git`` check but not the containment check. Equal words are
+        checked once, so a word counts as text only when every occurrence of it
+        is (``echo .git; cp f .git`` checks ``.git``).
     """
     readings = [_shell_words(command)]
     if "#" in command:
@@ -2482,12 +2681,17 @@ def _sandbox_argument_words(command: str) -> List[_ShellWord]:
     except _UnclearCommandLine:
         read_commands = set()
     checked: List[_ShellWord] = []
+    is_text: Dict[_ShellWord, bool] = {}
     for words in readings:
         name = next((index for index, word in enumerate(words) if not word.is_path), None)
         skipped = _pattern_word_ids(words, read_commands)
-        checked.extend(word for index, word in enumerate(words) if index != name and id(word) not in skipped)
+        text_ids = _pattern_word_ids(words, read_commands, _git_text_words)
+        for index, word in enumerate(words):
+            if index != name and id(word) not in skipped:
+                checked.append(word)
+                is_text[word] = is_text.get(word, True) and id(word) in text_ids
     # The same word from both readings is checked once.
-    return list(dict.fromkeys(checked))
+    return list(dict.fromkeys(checked)), frozenset(word for word, text in is_text.items() if text)
 
 
 def _command_key(words: List[_ShellWord]) -> Tuple[Tuple[str, Tuple[bool, ...], bool], ...]:
@@ -2496,9 +2700,11 @@ def _command_key(words: List[_ShellWord]) -> Tuple[Tuple[str, Tuple[bool, ...], 
 
 
 def _pattern_word_ids(
-    words: List[_ShellWord], read_commands: Set[Tuple[Tuple[str, Tuple[bool, ...], bool], ...]]
+    words: List[_ShellWord],
+    read_commands: Set[Tuple[Tuple[str, Tuple[bool, ...], bool], ...]],
+    select: Callable[[str, List[_ShellWord]], List[_ShellWord]] = _pattern_words,
 ) -> Set[int]:
-    """Return the ``id`` of each pattern word Layer 5 leaves out of one reading.
+    """Return the ``id`` of each word of one reading that ``select`` picks.
 
     Only a simple command that Layer 4b read with the same words counts
     (``read_commands``): its sed/awk reader then ran on exactly these words. A
@@ -2508,9 +2714,12 @@ def _pattern_word_ids(
     Args:
         words: One reading of the line (``_shell_words``).
         read_commands: ``_command_key`` of every command ``_simple_commands`` returned.
+        select: Picks words from a command's name and arguments: the pattern
+            words Layer 5 leaves out (``_pattern_words``), or the text words that
+            skip its ``.git`` check (``_git_text_words``).
 
     Returns:
-        The ``id()`` of each word to leave out.
+        The ``id()`` of each word picked.
     """
     grouped: Dict[int, List[_ShellWord]] = {}
     for word in words:
@@ -2524,7 +2733,7 @@ def _pattern_word_ids(
         if not command_words or command_words[0].expands:
             continue
         name = os.path.basename(command_words[0].text)
-        skipped.update(id(word) for word in _pattern_words(name, command_words[1:]))
+        skipped.update(id(word) for word in select(name, command_words[1:]))
     return skipped
 
 
@@ -2961,7 +3170,8 @@ class CommandSanitizer:
             if cwd_reasons:
                 reasons.extend(cwd_reasons)
                 risk_score = max(risk_score, 0.8)
-            path_reasons, path_risk = self._check_path_sandbox(_sandbox_argument_words(raw), base=base)
+            path_words, git_text = _sandbox_argument_words(raw)
+            path_reasons, path_risk = self._check_path_sandbox(path_words, base=base, git_text=git_text)
             if path_reasons:
                 reasons.extend(path_reasons)
                 risk_score = max(risk_score, path_risk)
@@ -3283,7 +3493,7 @@ class CommandSanitizer:
                 _chdir_option_problem(name, arg_texts),
                 _name_list_problem(name, arg_texts),
                 _git_repository_problem(arg_texts) if name == "git" else None,
-                _variable_setter_problem(name, arg_texts, total),
+                _variable_setter_problem(name, arg_texts, total, any(word.sets_variable for word in words)),
             ):
                 if problem:
                     reasons.append(problem)
@@ -3434,7 +3644,9 @@ class CommandSanitizer:
             return sandbox, [f"cannot resolve working directory '{cwd}'"]
         return resolved, []
 
-    def _check_path_sandbox(self, words: List[_ShellWord], base: Optional[Path] = None) -> Tuple[List[str], float]:
+    def _check_path_sandbox(
+        self, words: List[_ShellWord], base: Optional[Path] = None, git_text: FrozenSet[_ShellWord] = frozenset()
+    ) -> Tuple[List[str], float]:
         """Layer 5: check that the paths a command names resolve inside sandbox_dir.
 
         Each word yields path candidates: the word itself when it names a path
@@ -3466,11 +3678,17 @@ class CommandSanitizer:
         command, ``env -C`` and ``git``/``make``/``tar`` ``-C`` under a
         ``sandbox_dir``; other programs' directory options are not seen.
 
+        A word that names a ``.git`` directory of the sandbox is refused too,
+        unless it is in ``git_text``: printed text or a name pattern
+        (``_git_text_words``). Redirection targets and the working directory
+        are always checked.
+
         Args:
             words: The words to check (``_sandbox_argument_words``, or one
                 ``_ShellWord.literal_path``).
             base: Directory relative path arguments are resolved against: the
                 command's working directory. ``None`` means the sandbox root.
+            git_text: Words of ``words`` that skip the ``.git`` check.
 
         Returns:
             Tuple of (reason strings, max risk score) for out-of-sandbox paths.
@@ -3488,20 +3706,23 @@ class CommandSanitizer:
             risk = 0.8
 
         for word in words:
-            problem = self._word_sandbox_problem(word, base, budget)
+            problem = self._word_sandbox_problem(word, base, budget, word.is_path or word not in git_text)
             if problem:
                 reasons.append(problem[0])
                 risk = max(risk, problem[1])
 
         return reasons, risk
 
-    def _word_sandbox_problem(self, word: _ShellWord, base: Path, budget: _ScanBudget) -> Optional[Tuple[str, float]]:
+    def _word_sandbox_problem(
+        self, word: _ShellWord, base: Path, budget: _ScanBudget, git_check: bool = True
+    ) -> Optional[Tuple[str, float]]:
         """Return the first sandbox violation in one word, or ``None``.
 
         Args:
             word: The shell word to check.
             base: Directory relative paths resolve against.
             budget: Directory entries the command's globs may still examine.
+            git_check: Also refuse a path in a ``.git`` directory of the sandbox.
 
         Returns:
             ``(reason, risk)`` for the first violation found, else ``None``.
@@ -3521,13 +3742,13 @@ class CommandSanitizer:
             candidate = word.text[start:]
             # The shell globs whole words only; a glued value reaches the program as typed.
             unquoted = word.unquoted if start == 0 else (False,) * len(candidate)
-            problem = self._candidate_sandbox_problem(candidate, unquoted, base, budget)
+            problem = self._candidate_sandbox_problem(candidate, unquoted, base, budget, git_check)
             if problem:
                 return problem
         return None
 
     def _candidate_sandbox_problem(
-        self, candidate: str, unquoted: Tuple[bool, ...], base: Path, budget: _ScanBudget
+        self, candidate: str, unquoted: Tuple[bool, ...], base: Path, budget: _ScanBudget, git_check: bool = True
     ) -> Optional[Tuple[str, float]]:
         """Check one path candidate, with its ``~`` and glob readings.
 
@@ -3536,6 +3757,7 @@ class CommandSanitizer:
             unquoted: Per character of ``candidate``, whether the shell sees it unquoted.
             base: Directory relative paths resolve against.
             budget: Directory entries the command's globs may still examine.
+            git_check: Also refuse a path in a ``.git`` directory of the sandbox.
 
         Returns:
             ``(reason, risk)`` for the first violation found, else ``None``.
@@ -3566,17 +3788,17 @@ class CommandSanitizer:
         readings.append((candidate, _glob_pattern(candidate, unquoted) if has_glob else None))
 
         for path_text, pattern in readings:
-            problem = self._path_outside_sandbox(path_text, candidate, base)
+            problem = self._path_outside_sandbox(path_text, candidate, base, git_check)
             if problem:
                 return problem
             if pattern is not None:
-                problem = self._glob_outside_sandbox(pattern, candidate, base, budget)
+                problem = self._glob_outside_sandbox(pattern, candidate, base, budget, git_check)
                 if problem:
                     return problem
         return None
 
     def _glob_outside_sandbox(
-        self, pattern: str, shown: str, base: Path, budget: _ScanBudget
+        self, pattern: str, shown: str, base: Path, budget: _ScanBudget, git_check: bool = True
     ) -> Optional[Tuple[str, float]]:
         """Expand a glob the way the shell would and check every match.
 
@@ -3585,6 +3807,7 @@ class CommandSanitizer:
             shown: The argument as typed, for the reason text.
             base: Directory relative patterns expand against.
             budget: Directory entries the command's globs may still examine.
+            git_check: Also refuse a match in a ``.git`` directory of the sandbox.
 
         Returns:
             ``(reason, risk)`` for the first match outside the sandbox, or when
@@ -3599,36 +3822,43 @@ class CommandSanitizer:
                 0.5,
             )
         for match in matches:
-            problem = self._path_outside_sandbox(match, shown, base)
+            problem = self._path_outside_sandbox(match, shown, base, git_check)
             if problem:
                 return problem
         return None
 
-    def _path_outside_sandbox(self, path_text: str, shown: str, base: Path) -> Optional[Tuple[str, float]]:
+    def _path_outside_sandbox(
+        self, path_text: str, shown: str, base: Path, git_check: bool = True
+    ) -> Optional[Tuple[str, float]]:
         """Resolve one path and check that it stays inside the sandbox.
 
         Args:
             path_text: The path to resolve; a relative one resolves under ``base``.
             shown: The argument as typed, for the reason text.
             base: Directory relative paths resolve against.
+            git_check: Also refuse a path in a ``.git`` directory of the sandbox,
+                as typed or resolved.
 
         Returns:
-            ``(reason, risk)`` when the path leaves the sandbox or cannot be
-            resolved, else ``None``.
+            ``(reason, risk)`` when the path leaves the sandbox, lies in a
+            checked ``.git`` directory or cannot be resolved, else ``None``.
         """
+        sandbox = self._sandbox_resolved
+        if sandbox is None:
+            return None
         try:
             path = Path(path_text)
             typed = path if path.is_absolute() else base / path
             resolved = typed.resolve()
             if resolved == _DEV_NULL:
                 return None
-            inside = resolved.relative_to(self._sandbox_resolved)
+            inside = resolved.relative_to(sandbox)
         except ValueError:
             expansion = f" (expands to '{path_text}')" if path_text != shown else ""
-            return (f"path '{shown}'{expansion} resolves outside sandbox '{self._sandbox_resolved}'", 0.8)
+            return (f"path '{shown}'{expansion} resolves outside sandbox '{sandbox}'", 0.8)
         except (OSError, RuntimeError):
             return (f"cannot resolve path '{shown}'", 0.5)
-        if _has_git_component(inside.parts) or _has_git_component(_parts_below(typed, self._sandbox_resolved)):
+        if git_check and (_has_git_component(inside.parts) or _has_git_component(_parts_below(typed, sandbox))):
             return (f"path '{shown}' lies in a .git directory of the sandbox; {_GIT_DIRECTORY_RISK}", 0.8)
         return None
 
