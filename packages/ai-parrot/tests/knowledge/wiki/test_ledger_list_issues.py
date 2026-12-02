@@ -132,6 +132,11 @@ async def test_bad_or_ambiguous_feature_indexes(service: LedgerService, monkeypa
     (index_dir / "invalid-shape.json").write_text(json.dumps(["not an index"]), encoding="utf-8")
     (index_dir / "invalid.json").write_text("{", encoding="utf-8")
     (index_dir / "invalid-encoding.json").write_bytes(b"\xff")
+    # json.loads raises ValueError (not JSONDecodeError) past the int-digit limit, and RecursionError when deep.
+    (index_dir / "huge-int.json").write_text(
+        '{"feature_id": "FEAT-923", "tasks": [{"id": "TASK-201"}], "n": ' + "1" * 5000 + "}", encoding="utf-8"
+    )
+    (index_dir / "deep.json").write_text("[" * 100_000, encoding="utf-8")
     unreadable = index_dir / "unreadable.json"
     unreadable.write_text(json.dumps({"feature_id": "FEAT-922", "tasks": []}), encoding="utf-8")
 

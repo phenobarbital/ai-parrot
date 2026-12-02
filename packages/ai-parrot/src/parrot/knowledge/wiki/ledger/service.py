@@ -342,7 +342,9 @@ class LedgerService:
         for index_path in index_paths:
             try:
                 data = json.loads(index_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            # ValueError covers JSONDecodeError, UnicodeDecodeError and the int-digit limit; deep nesting
+            # raises RecursionError. A bad index must never fail the listing (spec §2).
+            except (OSError, ValueError, RecursionError):
                 skipped += 1
                 continue
             if not isinstance(data, dict):
