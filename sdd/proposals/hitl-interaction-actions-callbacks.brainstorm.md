@@ -69,6 +69,9 @@ The feature also re-configures `ExpenseApprovalAgent` as the reference implement
   available the confirmation is **skipped with a warning** (decided) and the request proceeds.
 - **Notify configuration is per policy** (decided), not process-wide: two agents with different
   notify settings must coexist in one process.
+- Interactive tiers built by the factories default to a **5-minute (300 s) timeout** (decided).
+  The existing `EscalationTier.timeout` field default (3600 s) is not changed, so tiers built
+  directly keep their current behaviour.
 - In the reference agent the approver addresses are **hardcoded in the tier definitions**
   (decided); no env vars for them.
 - Abstraction scope (decided): a **channel-agnostic approval tool in core `parrot.human`** plus a
@@ -519,7 +522,7 @@ from parrot.core.exceptions import HumanInteractionInterrupt
 - [x] Abstraction scope — *Owner: Jesus Lara*: generic approval tool in core plus a bootstrap helper.
 - [x] Are decision events required? — *Owner: Jesus Lara*: yes, mandatory; approved / rejected for APPROVAL now, single-choice and multi-choice in a follow-up.
 - [ ] How does the tool obtain the requester's email? Two candidates from the owner: (a) AgentTalk extracts it from the session and sends it down (trusted; `_permission_context` is popped before `_execute()` and the handler keeps `self._session['email']`, so a path must be added); (b) the LLM reads it from the user-data context the agent already receives and passes it as a tool argument. The spec must verify what the agent actually receives in that context and pick one — *Owner: Jesus Lara / spec research*
-- [ ] Default timeout for INTERACT tiers built by the factories: keep the model's 3600 s or a shorter approval-oriented default (the agent uses 180 s today)? — *Owner: Jesus Lara*
+- [x] Default timeout for INTERACT tiers built by the factories? — *Owner: Jesus Lara*: 5 minutes (300 s).
 - [x] Approver addresses: hardcoded or env vars? — *Owner: Jesus Lara*: hardcoded in the tier definitions.
 - [x] Async-only callbacks or sync too? — *Owner: Jesus Lara*: async only.
 - [x] Should notify config be per policy instead of process-wide? — *Owner: Jesus Lara*: yes, per policy.
