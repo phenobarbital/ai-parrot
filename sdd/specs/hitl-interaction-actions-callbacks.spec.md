@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-940
 **Date**: 2026-12-02
 **Author**: Jesus Lara (with Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: TBD (next minor)
 
 ---
@@ -44,12 +44,14 @@ tier action (an MS Teams adaptive card to the Tier 1 approver) and wait for the 
   that receives one typed event on every tier transition: entered, approved, rejected, manually
   escalated, timed out, advanced, action executed, action failed, chain exhausted, cancelled.
 - G2. The manager **emits decision events** (approved / rejected) for APPROVAL interactions, and
-  a cancellation event.
+  a cancellation event. Only literal boolean decisions qualify; a consensus conflict is never
+  reported as approval or rejection.
 - G3. Callbacks are **best-effort**: scheduled after the decision is resolved, never awaited by
   the flow; an exception is logged and changes nothing.
 - G4. The requester receives, on MS Teams through the Teams HITL bot, the existing interim
-  notices plus a **final approved / rejected notice**; the address is the email of their
-  authenticated session, resolved server-side.
+  notices plus a **final approved / rejected notice**, or a neutral no-consensus notice for a
+  completed approval with conflicting votes; the address is the email of their authenticated
+  session, resolved server-side. Only the winning terminal transition schedules the notice.
 - G5. Tier factories with defaults (300 s for interactive tiers), automatic level numbering and a
   stable `policy_id`.
 - G6. `from parrot.human.actions.notify import NotifyConfig` gives a ready-to-use, env-driven
@@ -66,6 +68,9 @@ tier action (an MS Teams adaptive card to the Tier 1 approver) and wait for the 
 
 - Changing the default of the existing `EscalationTier.timeout` field (stays 3600 s).
 - Changing the Teams adaptive card, the consensus logic or the suspend/resume protocol.
+- Durable callback/notification delivery or exactly-once transport delivery across process
+  crashes. This feature guarantees one terminal result and at-most-once scheduling of its
+  side effects during the result's retention window; delivery remains best-effort.
 - Option B (subscribers on the manager-wide `on_event` instead of tier callbacks) and Option C
   (event bus) were rejected in the brainstorm — see
   `sdd/proposals/hitl-interaction-actions-callbacks.brainstorm.md`.
@@ -89,7 +94,7 @@ tier action (an MS Teams adaptive card to the Tier 1 approver) and wait for the 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:3a37b81139d9a13eb1175642fb0c77492635f3b8fc4501a534fe02ae0558d80e evaluation_digest=sha256:c15f85d5d3ab39894fb20195b65a9ec632e9679ac3502ecca0eb3ea3f8806b81 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:477979e4d9243477b6096de56ad66a90d19235900930353fb8218a178c028bcd evaluation_digest=sha256:a9cfb199b55e761b6b1baabbfcd766d93c0ff9235642d0b78c07baeb027243c3 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -103,11 +108,23 @@ model travels to Redis inside the interaction, so the callable is excluded from 
 keyed by `(policy_id, tier level)`, with the policy callback as default. `_emit()` stays the
 single emission point: it keeps feeding the manager-wide `on_event` subscriber and additionally
 translates each emission into one `HitlTierEvent`, which it hands to the resolved callback as a
-detached task. Three emissions are added: tier entered at the *starting* tier, decision reached,
-and interaction cancelled.
+detached task. Emissions are added for the starting tier, boolean decision reached, interaction
+cancelled, and the missing source-tier manual advance. Callback lookup uses the mapped event's
+tier level, so a transition leaving tier 1 is delivered to tier 1's callback even after the
+interaction cursor moves to tier 2.
 
-When an APPROVAL interaction completes, the manager also sends the final notice to the requester
-through the existing `_notify_originator()` path.
+When an APPROVAL interaction completes, the manager sends the final notice through the existing
+`_notify_originator()` path. `consolidated_value is True` means approved and `is False` means
+rejected. A conflict dictionary preserves the existing consensus result, emits no decision
+event, and produces a neutral no-consensus notice. No truthiness conversion is permitted.
+
+**Terminal ownership.** `_persist_result()` atomically creates the existing Redis result key
+with `SET ... NX EX 86400` and returns whether this caller won. Every terminal path must use
+that result before resolving a waiter, publishing rehydration, or scheduling terminal events
+and notices. An early `get_result()` check avoids known late responses but is not the concurrency
+guard. Losing attempts preserve the stored winner and cannot emit another terminal outcome.
+This applies across workers and to approval, cancellation, timeout, and terminal hand-off races.
+Callbacks and notices remain best-effort after persistence; a process crash can prevent delivery.
 
 Authoring is simplified by `EscalationTier.interact()` / `EscalationTier.notify()` factories,
 `EscalationPolicy.build()` (numbers the tiers, derives a stable `policy_id` from the name),
@@ -116,7 +133,7 @@ Authoring is simplified by `EscalationTier.interact()` / `EscalationTier.notify(
 **Agent author** — declares tiers with the factories, passes a callback, instantiates
 `HumanApprovalTool` twice (BLOCK / SUSPEND) and calls `setup_hitl_policy()` in `configure()`.
 **Approver** — no change. **Requester** — gets interim notices (existing) and a final approved /
-rejected message on Teams; when the chain ends on the email tier they get the existing
+rejected message on Teams (or a neutral notice for conflicting votes); when the chain ends on the email tier they get the existing
 "responsibles were notified" notice.
 
 **Requester identity.** The approval tool reads the email from the authenticated session at call
@@ -135,11 +152,11 @@ agent.configure()
          ├─ manager.register_policy(policy, notify=...)
          │       ├─ _tier_callbacks[(policy_id, level)] / _policy_callbacks[policy_id]
          │       └─ _policy_actions[policy_id] = NotifyAction(notify_cfg=notify)
-         └─ tool.bind_policy(policy)
+         └─ tool.bind_policy(policy, manager=manager)
 
 HumanApprovalTool._execute()
    ├─ current_context() ─→ resolve_session_email(request)  ─→ originator / notify_recipient
-   └─ manager.request_human_input[_async](interaction, channel)
+   └─ bound_manager.request_human_input[_async](interaction, channel)
 
 HumanInteractionManager
    _resolve_interaction_policy ──┐
@@ -147,7 +164,8 @@ HumanInteractionManager
    _handle_timeout ──────────────┼─→ _emit(name, payload, interaction)
    receive_response (decided) ───┤        ├─→ on_event(name, payload)            (unchanged)
    cancel_pending ───────────────┘        └─→ create_task(callback(HitlTierEvent))  (best-effort)
-   receive_response (decided) ─→ create_task(_notify_originator(final notice))
+   terminal paths ─→ _persist_result(result) [atomic first writer wins]
+                      └─ winner: unblock / publish → terminal event → schedule final notice
 ```
 
 ### Integration Points
@@ -156,7 +174,7 @@ HumanInteractionManager
 |---|---|---|
 | `parrot/human/models.py` | extends | `on_event` on tier and policy, factories, `DEFAULT_INTERACT_TIMEOUT`; stays import-light (no navconfig, no channel import) |
 | `parrot/human/events.py` | extends | `HitlTierEvent`, `TierCallback` |
-| `parrot/human/manager.py` | modifies | registry, `_emit(interaction=)`, three new emissions, final requester notice, per-policy NOTIFY action |
+| `parrot/human/manager.py` | modifies | registry, `_emit(interaction=)`, lifecycle emissions, atomic terminal persistence and guarded effects, boolean/conflict notice classification, per-policy NOTIFY action |
 | `parrot/human/actions/notify.py` | extends | `NotifyConfig`; `NotifyAction` accepts it |
 | `parrot/auth/session_identity.py` | extends | `resolve_session_email()` next to `resolve_user_id()` |
 | `parrot/human/channels/teams.py` (integrations) | uses | `setup_teams_hitl`, `TeamsHitlConfig`, `send_notification` unchanged |
@@ -195,6 +213,7 @@ HumanInteractionManager.register_policy(policy, *, notify=None)
 NotifyConfig()
 resolve_session_email(request, session=None)
 HumanApprovalTool(...)
+HumanApprovalTool.bind_policy(policy, *, manager=None)
 await setup_hitl_policy(policy, *, app=None, manager=None, notify=None, tools=())
 ```
 
@@ -208,16 +227,16 @@ await setup_hitl_policy(policy, *, app=None, manager=None, notify=None, tools=()
 |---|---|---|---|---|---|
 | M1: tier event model | R7 | Pattern of the five `Hitl*Event` models — verified: `packages/ai-parrot/src/parrot/human/events.py:37`. None carries respondent / decision / tier name: Does NOT Exist "a HITL event for decision reached" (query: `grep -n "^class " packages/ai-parrot/src/parrot/human/events.py`) | G1, G2, AC1–AC3 | 1 model, 1 type alias | ~45 |
 | M2: tier/policy callbacks and builders | R7 | `EscalationTier` — verified: `models.py:278`; `EscalationPolicy` — verified: `models.py:325`. No callback field or factory: Does NOT Exist `EscalationTier.on_event` (query: `grep -n "on_event\|classmethod" packages/ai-parrot/src/parrot/human/models.py`) | G1, G5, AC4–AC7 | 2 fields, 1 validator, 3 classmethods, 1 constant | ~95 |
-| M3: manager registry, emissions, final notice | R7 | `_emit` — verified: `manager.py:113`; `_notify_originator` — verified: `manager.py:1272`; `register_policy` — verified: `manager.py:99`. No registry, no decision emission: Does NOT Exist "originator notification on COMPLETED" (query: `grep -n "_notify_originator(\|_emit(" packages/ai-parrot/src/parrot/human/manager.py`) | G1–G4, G6, AC1–AC3, AC8–AC12 | 3 dicts, 3 helpers, 3 emissions, 9 call-site argument additions | ~150 |
+| M3: manager registry, emissions, final notice | R7 | `_emit` — verified: `manager.py:113`; `_notify_originator` — verified: `manager.py:1272`; `register_policy` — verified: `manager.py:99`; `_persist_result` — verified: `manager.py:226` currently overwrites with SETEX. No terminal claim or normal manual-advance emission exists. | G1–G4, G6, AC1–AC3, AC8–AC12, AC30–AC33 | registries, callback/notice helpers, lifecycle emissions, atomic result write and guards at every terminal site | ~250 |
 | M4: `NotifyConfig` | R7 | `NotifyBackend.__init__` keyword set — verified: `actions/backends/notify_provider.py:64`; `navconfig.config` (declared dependency, used at `agents/expense_approval.py:71`). Does NOT Exist `parrot.human.actions.notify.NotifyConfig` (query: `grep -rn "NotifyConfig" packages/*/src`) | G6, AC13–AC14 | 1 model, 1 method, 1 normalisation in `NotifyAction.__init__` | ~55 |
 | M5: session email resolver | R7 | `resolve_session_user` — verified: `packages/ai-parrot/src/parrot/auth/session_identity.py:56`; `_conf` — verified: `session_identity.py:38`. Only the user id is resolved: Does NOT Exist `resolve_session_email` (query: `grep -rn "def resolve_" packages/ai-parrot/src/parrot/auth/session_identity.py`) | G4, AC15 | 1 function | ~30 |
-| M6: `HumanApprovalTool` | R7 | `AbstractTool` — verified: `packages/ai-parrot/src/parrot/tools/abstract.py:418`; wait-strategy flow of `HumanTool._execute` — verified: `tool.py:252`; `current_context` — verified: `packages/ai-parrot/src/parrot/utils/helpers.py:62`. `HumanTool` lets the LLM choose type, targets and policy, so it cannot bind a fixed policy: Does NOT Exist "a generic approval tool in `parrot.human`" (query: `grep -rn "^class .*Tool" packages/ai-parrot/src/parrot/human/`) | G4, G7, AC15–AC18 | 1 class, 5 methods | ~170 |
+| M6: `HumanApprovalTool` | R7 | `AbstractTool` — verified: `packages/ai-parrot/src/parrot/tools/abstract.py:418`; wait-strategy flow of `HumanTool._execute` — verified: `tool.py:252`; `current_context` — verified: `packages/ai-parrot/src/parrot/utils/helpers.py:62`. `HumanTool` lets the LLM choose type, targets and policy, so it cannot bind a fixed policy: Does NOT Exist "a generic approval tool in `parrot.human`" (query: `grep -rn "^class .*Tool" packages/ai-parrot/src/parrot/human/`) | G4, G7, AC15–AC18, AC34 | 1 class, policy/manager binding, conflict-safe result formatting | ~180 |
 | M7: `setup_hitl_policy` | R7 | `setup_teams_hitl` — verified: `packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:713`; `get_default_human_manager` — verified: `packages/ai-parrot/src/parrot/human/__init__.py`. Wiring exists only inline in the agent (`agents/expense_approval.py:488`): Does NOT Exist `parrot.human.bootstrap` (query: `ls packages/ai-parrot/src/parrot/human/`) | G7, AC19–AC20 | 1 function | ~75 |
 | M8: lazy exports | R6 | `_LAZY_EXPORTS` — verified: `packages/ai-parrot/src/parrot/human/__init__.py:40` | G7 | dict and `__all__` entries | ~12 |
 | M9: `ExpenseApprovalAgent` rewrite | R2 | M2, M4, M6, M7 of this spec; `Agent`, `register_agent` — verified: `agents/expense_approval.py:76,78` | G8, AC21–AC25 | net reduction (590 → ~230 lines) | ~230 |
 | M10: wiki page | R7 | `wiki/integrations/hitl-teams-channel.md` (sibling page, exists). No page covers callbacks or builders (query: `grep -rl "EscalationPolicy" wiki`) | AC26 | 1 page | ~120 |
 
-Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 1 · new 8 · deferred 7 · est. new LOC ~980
+Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 1 · new 8 · deferred 7 · est. new LOC ~1090
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -231,7 +250,7 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 |---|---|---|---|
 | M1: tier event model | yes | fields and `kind` literals fixed in the skeleton | |
 | M2: callbacks and builders | yes | field names, exclusion from dumps, validator rule, factory signatures, `policy_id` derivation fixed | |
-| M3: manager | no | | nine emission sites in a 1500-line file with ordering constraints (unblock the waiter first, then notify) |
+| M3: manager | no | | lifecycle emissions and atomic terminal ownership across all result-writing paths, with ordering constraints (claim result, unblock waiter, then notify) |
 | M4: `NotifyConfig` | yes | field names, env keys and defaults fixed | |
 | M5: session email resolver | yes | lookup order fixed | |
 | M6: `HumanApprovalTool` | yes | constructor, methods and result strings fixed | |
@@ -329,7 +348,7 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 
 ### Module 3: Manager registry, emissions and final requester notice
 - **Path**: `packages/ai-parrot/src/parrot/human/manager.py`
-- **Responsibility**: resolve and run callbacks, emit the three missing transitions, send the final requester notice, use a per-policy NOTIFY action.
+- **Responsibility**: resolve and run callbacks, emit missing lifecycle transitions, claim terminal results atomically, send the correct final requester notice only from the winning terminal path, use a per-policy NOTIFY action.
 - **Depends on**: Module 1, Module 2, Module 4
 - **Interface Skeleton**:
   ```python
@@ -363,16 +382,31 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       async def _run_tier_callback(self, callback: TierCallback, event: HitlTierEvent) -> None:
           """Await ``callback(event)``; catch and log any exception with interaction id and kind."""
 
-      def _build_user_decision_message(self, interaction: HumanInteraction, approved: bool) -> str:
-          """Final requester notice. The deciding tier's ``action_metadata["approved_message"]`` /
-          ``["rejected_message"]`` overrides the default Spanish text (same convention as
-          ``user_message`` — verified: manager.py:1232)."""
+      async def _persist_result(self, result: InteractionResult) -> bool:  # modifies manager.py:226
+          """Atomically create ``hitl:result:{interaction_id}`` using Redis SET NX EX 86400.
+          Return True only for the first successful writer; False when a result already exists.
+          Never overwrite or refresh an existing result. Redis errors propagate, so callers do
+          not resolve a new outcome or schedule terminal effects without a successful claim."""
+
+      async def _finish_with_timeout(self, interaction: HumanInteraction, *,
+                                     emit_exhausted: bool = False) -> None:  # modifies manager.py:1348
+          """Claim the terminal timeout, resolve/publish, optionally emit the existing exhausted
+          event, and schedule the timeout notice. Losing attempts honor §7 and emit nothing."""
+
+      def _build_user_decision_message(self, interaction: HumanInteraction,
+                                       approved: Optional[bool]) -> str:
+          """Final requester notice. True / False / None select approved / rejected / no-consensus.
+          The deciding tier's ``action_metadata["approved_message"]`` / ``["rejected_message"]`` /
+          ``["conflict_message"]`` overrides the corresponding default Spanish text (same
+          convention as ``user_message`` — verified: manager.py:1232)."""
   ```
   Behavioural contract (bodies in the task blueprint):
   - every existing `_emit(...)` call passes `interaction=interaction`;
   - `_resolve_interaction_policy` emits `hitl.tier.entered` with `cause="start"` right after it seeds the starting tier;
-  - `receive_response`, for a completed `APPROVAL` interaction, after the waiter is unblocked / rehydration is triggered: emits `hitl.tier.decided` with a `HitlTierEvent` (`approved` when `consolidated_value` is truthy, else `rejected`) and schedules `_notify_originator` with `_build_user_decision_message`;
-  - `cancel_pending` emits `hitl.interaction.cancelled` with a `HitlTierEvent(kind="cancelled", action_metadata={"reason": reason})` when an interaction was found;
+  - `receive_response` returns early when a terminal result already exists, before accumulating a late response, after reconciling any local waiter/timer with that stored winner as required by §7. Once consensus completes, it must win `_persist_result` before terminal effects. For APPROVAL, only `consolidated_value is True` / `is False` emits `hitl.tier.decided` (`approved` / `rejected`) and schedules the corresponding notice after the waiter is unblocked / rehydration is triggered. A conflict dictionary emits neither decision kind and schedules one neutral no-consensus notice with `approved=None`; preserve the dictionary in the result. Any other non-boolean completed approval value follows the same neutral path and logs a warning. Non-APPROVAL interactions keep their existing result semantics and emit no approval decision/notice;
+  - `cancel_pending` first requires an existing interaction or pending future and a successful terminal claim. Only then cancel its timer, resolve its waiter or trigger rehydration, emit `hitl.interaction.cancelled` with `HitlTierEvent(kind="cancelled", action_metadata={"reason": reason})`, and return `True`. Unknown, already terminal, or losing-race calls return `False`, without replacing a result or emitting cancellation;
+  - all terminal writers and result-forwarding paths obey the ownership and ordering contract in §7, including timeout, no-applicable-tier, NOTIFY hand-off and legacy escalation. A check followed by unconditional SETEX, or a process-local lock, is insufficient;
+  - `_escalate_to_next_tier` adds the missing source-tier `hitl.tier.advanced(cause="reject")` on the top-level manual advance, before moving the cursor and before entering the destination or exhausting the chain. The existing off-hours branch must not repeat this emission; timeout and action-failure paths retain their existing single advance emission. See §7 for exact placement and tests;
   - `_escalate_to_next_tier` uses `self._policy_actions[interaction.policy_id]` for a `NOTIFY` tier when present, otherwise `self._actions[...]` as today (verified: manager.py:1095).
 
 ### Module 4: `NotifyConfig`
@@ -445,8 +479,12 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           (``str.format(**kwargs)``). ``context_field`` names the argument used as the
           interaction context (truncated to 500 characters)."""
 
-      def bind_policy(self, policy: EscalationPolicy) -> None:
-          """Store ``policy_id`` and, from the policy's first tier, its targets, timeout and channel."""
+      def bind_policy(self, policy: EscalationPolicy, *,
+                      manager: Optional["HumanInteractionManager"] = None) -> None:
+          """Store ``policy_id`` and the first tier's targets, timeout and channel. Bind the
+          supplied manager, or resolve the default once when omitted. Store that exact instance
+          in ``self._manager``; do not re-resolve it during execution. Rebinding replaces both
+          policy fields and manager. An unbound tool starts with ``self._manager = None``."""
 
       async def _requester_email(self) -> Optional[str]:
           """``resolve_session_email(current_context().request)``; ``None`` (and one warning)
@@ -461,11 +499,16 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       def format_result(result: InteractionResult) -> str:
           """One line starting with ``[approved]``, ``[denied]``, ``[escalated]``, ``[timeout]``,
           ``[cancelled]`` or ``[no-response]``; ``[escalated]`` appends
-          ``result.action_metadata["message"]`` when present."""
+          ``result.action_metadata["message"]`` when present. For completed human decisions,
+          only literal True / False produce ``[approved]`` / ``[denied]``. Conflicts and other
+          non-boolean decision values produce ``[no-response] No se alcanzó un consenso.``;
+          preserve the terminal status/hand-off branches before classifying a decision."""
 
       async def _execute(self, **kwargs: Any) -> str:
-          """Return an actionable error string when there is no default manager, no bound policy,
-          or the bound channel is not registered. SUSPEND: ``request_human_input_async(...,
+          """Use ``self._manager`` for channel checks and both request modes; never fall back to
+          a different default manager. Return an actionable error string when there is no bound
+          manager, no bound policy, or the bound channel is not registered on that manager.
+          SUSPEND: ``request_human_input_async(...,
           schedule_timeout=True)`` then raise ``HumanInteractionInterrupt``. Otherwise
           ``request_human_input`` and ``format_result``."""
   ```
@@ -482,15 +525,19 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
                               tools: Sequence[HumanApprovalTool] = ()) -> bool:
       """Wire ``policy`` on ``manager`` (default: ``get_default_human_manager()``).
 
-      1. No manager ⇒ log a warning, return ``False`` (tools stay unbound and report unavailability).
+      1. Resolve the supplied manager, or ``get_default_human_manager()`` only when the argument
+         is ``None``. No manager ⇒ log a warning, return ``False``; fresh tools stay unbound,
+         and an existing binding is not changed by a failed setup.
       2. When a tier has ``channel_type == "teams"`` and ``"teams"`` is not a registered channel:
          import ``TeamsHitlConfig`` / ``setup_teams_hitl`` from ``parrot.human.channels.teams``,
          and when ``app`` is given and the config has an ``app_id``, register the channel and
          ``await manager.startup()``. ImportError, missing app/app_id or any setup error is logged
          and does not abort.
       3. ``manager.register_policy(policy, notify=notify)``.
-      4. ``tool.bind_policy(policy)`` for each tool.
-      Returns ``True`` when the policy was registered. Idempotent."""
+      4. ``tool.bind_policy(policy, manager=manager)`` for each tool, using the exact instance
+         from step 1 for channel setup, registration, binding and subsequent execution.
+      Returns ``True`` when the policy was registered and tools bound. Idempotent for the same
+      inputs. It does not replace the global default manager."""
   ```
 
 ### Module 8: Lazy exports
@@ -537,7 +584,7 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 
 ### Module 10: Wiki page
 - **Path**: `wiki/integrations/hitl-tier-callbacks.md` (new)
-- **Responsibility**: document callbacks, event kinds, builders, `NotifyConfig`, the approval tool, the bootstrap helper, the multi-worker rule and the expense agent as worked example.
+- **Responsibility**: document callbacks, event kinds, builders, `NotifyConfig`, the approval tool, the bootstrap helper, the multi-worker rule and the expense agent as worked example, including conflict handling, terminal ownership/delivery limits and manager binding.
 - **Depends on**: Modules 1–9
 
 ---
@@ -556,28 +603,39 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 | `test_callback_resolution_order` | M3 | tier callback wins over policy callback; none ⇒ no task |
 | `test_callback_fires_entered_on_start` | M3 | starting tier produces `entered` with `cause="start"` |
 | `test_callback_fires_approved_and_rejected` | M3 | APPROVAL `True` ⇒ `approved`, `False` ⇒ `rejected`, with respondent and tier name |
+| `test_conflicting_approval_is_not_a_decision` | M3 | split ALL_REQUIRED votes and terminal MAJORITY/QUORUM ties retain their conflict dict, emit no approved/rejected event, and schedule the neutral notice; unexpected non-boolean values also stay neutral and log a warning |
+| `test_terminal_result_claim` | M3 | Redis SET uses the existing result key with `nx=True, ex=86400`; first writer returns True, later writes return False without overwriting or extending retention; Redis failure yields no terminal effects |
+| `test_late_response_has_no_terminal_effects` | M3 | FIRST_RESPONSE with two targets: a second respondent after completion cannot change the result, resolve another outcome, publish rehydration, emit a decision or schedule another notice |
+| `test_terminal_paths_respect_claim` | M3 | response, cancellation, timeout, no-applicable-tier, NOTIFY hand-off and legacy escalation honor winning/losing claims; losing calls preserve the stored outcome, including a locally waiting caller |
+| `test_existing_result_reconciles_local_waiter` | M3 | another manager has already completed before the response/cancel/timeout/advance early check; resolve the local BLOCK future with that stored winner and clean up its timer without a new claim, publication, callback or notice; timeout cleanup must not cancel its currently running task |
+| `test_cancel_already_completed_or_unknown` | M3 | returns False with no cancellation event, publication or result overwrite; winning cancellation returns True and emits once |
 | `test_no_decision_event_for_non_approval` | M3 | single-choice completion produces no `approved`/`rejected` |
-| `test_callback_fires_escalated_and_timeout` | M3 | Escalate sentinel ⇒ `escalated`; timeout ⇒ `timeout` |
+| `test_callback_fires_escalated_and_timeout` | M3 | real Escalate-sentinel path ⇒ one `escalated` on the source tier before destination `entered`; timeout ⇒ one `timeout`; do not stub `_escalate_to_next_tier` |
+| `test_manual_advance_skip_and_exhaustion` | M3 | manual advance through an off-hours tier does not duplicate its source event; manual advance from the final tier emits source `escalated` then terminal `exhausted` if its timeout result wins |
+| `test_source_tier_callback_receives_advance` | M3 | distinct tier callbacks: only the source callback receives its `escalated`/`timeout` event; the destination receives its own `entered` |
 | `test_callback_fires_action_and_exhausted` | M3 | NOTIFY tier ⇒ `action_executed`; failing backend ⇒ `action_failed`; end ⇒ `exhausted` |
 | `test_callback_fires_cancelled` | M3 | `cancel_pending` ⇒ `cancelled` with reason |
 | `test_callback_exception_is_swallowed` | M3 | raising callback: result still resolved, error logged |
 | `test_slow_callback_does_not_block_result` | M3 | waiter resolves before a sleeping callback finishes |
 | `test_on_event_still_receives_legacy_events` | M3 | manager-wide subscriber gets the same legacy names plus the new ones |
-| `test_final_notice_on_approval_and_rejection` | M3 | `_notify_originator` called once with the decision message; override keys honoured |
+| `test_final_notice_on_approval_and_rejection` | M3 | winning boolean result schedules `_notify_originator` once after waiter resolution; approved/rejected overrides honoured; losing result schedules nothing |
+| `test_final_notice_on_conflict` | M3 | winning conflict result schedules the neutral notice exactly once after waiter resolution; `conflict_message` override honoured |
 | `test_no_final_notice_without_notify_channel` | M3 | no channel/recipient ⇒ nothing sent |
 | `test_per_policy_notify_action` | M3 | two policies with different `NotifyConfig` use their own backend; policy without one uses the process-wide action |
 | `test_uuid_policy_id_with_callback_warns` | M3 | warning logged |
 | `test_notify_config_env_defaults` | M4 | defaults come from env; explicit args win; `repr` hides options |
 | `test_notify_action_accepts_config_and_dict` | M4 | both forms build the same backend kwargs |
 | `test_resolve_session_email_order` | M5 | identity attr, flat session key, nested session object; non-email and missing ⇒ `None` |
-| `test_approval_tool_unbound_or_no_manager` | M6 | actionable error strings |
+| `test_approval_tool_unbound_or_no_manager` | M6 | actionable error strings for missing bound manager or policy |
 | `test_approval_tool_builds_interaction` | M6 | question template, context truncation, severity fallback, policy and first-tier wiring |
 | `test_approval_tool_requester_from_session` | M6 | email from bound `RequestContext`; LLM-supplied `requestor` never used as recipient |
 | `test_approval_tool_no_email_skips_notify` | M6 | originator fields unset, warning logged, request still sent |
 | `test_approval_tool_block_and_suspend` | M6 | BLOCK returns formatted result; SUSPEND raises `HumanInteractionInterrupt` |
-| `test_format_result_variants` | M6 | each status prefix |
-| `test_setup_hitl_policy_no_manager` | M7 | returns `False`, tools unbound |
+| `test_format_result_variants` | M6 | each status prefix; completed conflict dict produces `[no-response]` and never `[approved]` |
+| `test_bound_manager_is_stable` | M6 | default captured at bind time; later default replacement cannot reroute the tool; explicit rebind replaces policy and manager together |
+| `test_setup_hitl_policy_no_manager` | M7 | returns `False`, fresh tools unbound; failed setup preserves an existing binding |
 | `test_setup_hitl_policy_registers_and_binds` | M7 | policy registered with notify, tools bound, idempotent on second call |
+| `test_setup_hitl_policy_custom_manager` | M6/M7 | supplied manager is used for registration, channel checks and BLOCK/SUSPEND execution both without a default and with a different default; the default is untouched |
 | `test_setup_hitl_policy_teams_unavailable` | M7 | ImportError / missing app id logged, policy still registered |
 | `test_expense_policy_shape` | M9 | three tiers, recipients, 300 s on tiers 1–2, email provider on tier 3, stable id |
 | `test_expense_audit_callback_logs` | M9 | `info` on approved, `warning` on rejected, silent otherwise |
@@ -586,8 +644,18 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 ### Integration Tests
 | Test | Description |
 |---|---|
-| `test_three_tier_chain_end_to_end` | fake channel + fake notify backend: tier 1 timeout → tier 2 timeout → tier 3 email; callback sequence `entered, timeout, entered, timeout, entered, action_executed`; requester gets two interim notices and the handed-off notice |
+| `test_three_tier_chain_end_to_end` | fake channel + fake notify backend: tier 1 timeout → tier 2 timeout → tier 3 email; callback sequence `entered, timeout, entered, timeout, entered, action_executed`; requester gets the tier-2 escalation notice and the terminal handed-off notice |
 | `test_manual_escalation_then_approval` | tier 1 Escalate → tier 2 approves; callback sees `escalated` then `approved` at level 2; requester gets the approved notice |
+| `test_concurrent_terminal_claims` | two manager instances share Redis; synchronize response/response, response/cancel and response/timeout contenders before terminal persistence; exactly one result wins and only the winning path publishes/emits/schedules its terminal effects |
+| `test_custom_manager_bootstrap_to_tool` | bootstrap a supplied manager with policy callbacks and notify config, then execute both tool strategies; all requests reach that same manager, including when another global default exists |
+
+In `test_manual_escalation_then_approval`, assert `escalated` belongs to **level 1**, then
+`entered` and `approved` belong to **level 2**. Check exact source-event counts in both manual
+and timeout chains. The concurrency test belongs in `test_requester_confirmation.py` and uses
+the existing `redis.asyncio` dependency against an isolated test Redis with unique interaction
+IDs and fixture cleanup; two independent managers must contend on the same key. An in-memory
+mock alone is insufficient evidence for the cross-worker claim. If Redis is unavailable, record
+the missing integration evidence rather than reporting the atomicity criterion as passed.
 
 ### Validation Contract
 
@@ -627,8 +695,8 @@ def tier_events():
 ## 5. Acceptance Criteria
 
 - [ ] AC1. A callback on a tier receives a `HitlTierEvent` for each of the ten kinds in the situations listed in §7 "Event mapping".
-- [ ] AC2. For an APPROVAL interaction the manager emits `hitl.tier.decided` with kind `approved` or `rejected`, the respondent and the value; no decision event is emitted for other interaction types.
-- [ ] AC3. `cancel_pending` emits `hitl.interaction.cancelled`; the starting tier emits `hitl.tier.entered` with `cause="start"`.
+- [ ] AC2. For a winning terminal APPROVAL result, literal `True` emits `hitl.tier.decided(kind="approved")` and literal `False` emits `kind="rejected"`, with respondent and value. Conflict/non-boolean results and other interaction types emit neither decision kind.
+- [ ] AC3. Only a winning `cancel_pending` emits `hitl.interaction.cancelled` and returns True; unknown/already-terminal/losing attempts return False. The starting tier emits `hitl.tier.entered` with `cause="start"`.
 - [ ] AC4. A sync callable passed as `on_event` to a tier or a policy raises `ValueError` at construction.
 - [ ] AC5. `on_event` never appears in `model_dump()` / `model_dump_json()` of a tier, a policy or an interaction.
 - [ ] AC6. `EscalationTier.interact(...)` defaults to a 300 s timeout; the `EscalationTier.timeout` field default is still 3600.
@@ -636,15 +704,15 @@ def tier_events():
 - [ ] AC8. A tier callback takes precedence over the policy callback; without either, no task is scheduled.
 - [ ] AC9. A raising or slow callback never changes or delays the interaction result; the failure is logged with the interaction id and event kind.
 - [ ] AC10. The manager-wide `on_event` subscriber still receives every event it received before, with unchanged names and payload types.
-- [ ] AC11. On approval or rejection of an APPROVAL interaction with `notify_channel` and a recipient, the requester receives exactly one final notice, sent after the waiting caller is unblocked; interim escalation notices are unchanged.
+- [ ] AC11. A winning terminal APPROVAL result with `notify_channel` and a recipient schedules one final approved/rejected notice for a literal boolean, or one neutral no-consensus notice for a conflict/non-boolean value, after unblocking the local waiting caller or publishing rehydration. Late/duplicate/losing terminal attempts schedule none. Successful transport delivers one notice; worker crashes or transport failures may prevent delivery, with no exactly-once delivery guarantee. Interim escalation notices retain their existing content and triggers.
 - [ ] AC12. `register_policy(policy, notify=cfg)` makes that policy's NOTIFY tiers use `cfg`; another policy registered with a different config, or with none, is unaffected.
 - [ ] AC13. `from parrot.human.actions.notify import NotifyConfig` works and `NotifyConfig()` is usable with no arguments; `import parrot.human.models` does not import `navconfig`.
 - [ ] AC14. `NotifyAction(notify_cfg=...)` accepts a `NotifyConfig` or a dict.
 - [ ] AC15. The requester address comes from the authenticated session (`current_context()` + `resolve_session_email`), never from a tool argument; without an email the request proceeds, no confirmation is sent and one warning is logged.
 - [ ] AC16. `HumanApprovalTool` lives in core (`parrot.human.approval`) and imports nothing from `parrot.human.channels.teams`.
 - [ ] AC17. `HumanApprovalTool` supports BLOCK (returns a formatted result) and SUSPEND (raises `HumanInteractionInterrupt`).
-- [ ] AC18. An unbound tool, a missing manager or an unregistered channel returns an actionable error string, not an exception.
-- [ ] AC19. `setup_hitl_policy(...)` registers the Teams channel only when a tier needs it and it is absent, registers the policy with its notify config and binds the tools; it is idempotent.
+- [ ] AC18. An unbound tool, a missing bound manager or a channel unregistered on that bound manager returns an actionable error string, not an exception; execution never switches to a different global default.
+- [ ] AC19. `setup_hitl_policy(...)` resolves its manager once, registers the Teams channel only when needed and absent on that manager, registers the policy with its notify config and binds each tool to the same manager. It is idempotent for the same inputs and leaves the global default unchanged.
 - [ ] AC20. A missing integrations package, app or `MSTEAMS_HITL_APP_ID` is logged and does not prevent policy registration.
 - [ ] AC21. `ExpenseApprovalAgent`: tier 1 Teams → `jlara@trocglobal.com`, tier 2 Teams → `jleon@trocglobal.com`, tier 3 email → both; addresses hardcoded in the tier definitions.
 - [ ] AC22. Tier 1 escalates to tier 2 on timeout and on the manual Escalate button; tier 3 fires when tiers 1 and 2 both time out.
@@ -653,8 +721,13 @@ def tier_events():
 - [ ] AC25. `agents/expense_approval.py` no longer defines `_notify_cfg`, `_TeamsApprovalToolBase` or `_build_policy`, and reads no `EXPENSE_TIER*` variable.
 - [ ] AC26. `wiki/integrations/hitl-tier-callbacks.md` exists (`parrot sdd techwiki check`).
 - [ ] AC27. The Validation Contract tests pass.
-- [ ] AC28. No breaking change: existing `EscalationTier(...)`, `EscalationPolicy(...)`, `register_policy(policy)` and `NotifyAction(notify_cfg={...})` calls behave as before.
+- [ ] AC28. Existing `EscalationTier(...)`, `EscalationPolicy(...)`, `register_policy(policy)` and `NotifyAction(notify_cfg={...})` calls retain their public signatures and normal behavior. Repeated terminal writes now preserve the first result; conflicting votes retain their existing consensus result and never become approval through new formatting/events/notices.
 - [ ] AC29. No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies.
+- [ ] AC30. `_persist_result` atomically claims the existing Redis result key with NX and its 24-hour TTL, returns a boolean winner indicator, and never overwrites or refreshes an existing result. All terminal paths and forwarded legacy results honor it before terminal side effects; storage failures cannot produce unpersisted outcomes.
+- [ ] AC31. Sequential late responses and concurrent response/response, response/cancel and response/timeout contenders across two managers preserve one terminal outcome and schedule terminal effects only from its winner. Both a failed claim and an early existing-result check must resolve any local waiter with the stored winner and clean up its local timer, without republishing or notifying; a running timeout must not cancel itself during cleanup.
+- [ ] AC32. ALL_REQUIRED disagreement and terminal MAJORITY/QUORUM ties remain conflict dictionaries, produce no approved/rejected event, use the neutral requester notice (`conflict_message` override), and format as `[no-response]`. The consensus algorithm is unchanged.
+- [ ] AC33. A top-level manual advance emits one source-tier `hitl.tier.advanced(cause="reject")` before destination entry or exhaustion. Source callbacks receive `escalated` at the source level; off-hours handling does not duplicate it and normal timeouts retain exactly one `timeout` callback.
+- [ ] AC34. With no global default or with a different default, bootstrap using `manager=custom` binds both BLOCK and SUSPEND tools to `custom`, including its policy, callbacks, channel registry and notify config. Rebinding updates policy and manager together; replacing the default alone cannot reroute an existing binding.
 
 ---
 
@@ -707,6 +780,8 @@ class HumanInteractionManager:                                 # line 51
     def register_policy(self, policy: EscalationPolicy) -> None                 # line 99
     def set_action(self, action_type, action) -> None                           # line 103
     async def _emit(self, event_name: str, payload: Any) -> None                # line 113
+    async def _persist_result(self, result: InteractionResult) -> None         # line 226; CURRENT unconditional SETEX, changes to bool/SET NX in M3
+    async def _terminate_no_applicable_tier(self, interaction) -> InteractionResult  # line 283
     async def request_human_input(self, interaction, channel=...) -> InteractionResult   # line 321
     async def _resolve_interaction_policy(self, interaction) -> None            # line 378 (called at 339, 488, 524)
     async def _dispatch_to_channel(...)                                         # line 422
@@ -719,6 +794,7 @@ class HumanInteractionManager:                                 # line 51
     def _build_user_escalation_message(self, interaction, tier, landed: str) -> str   # line 1232
     async def _notify_originator(self, interaction, message: str) -> None       # line 1272
     async def _finish_with_timeout(self, interaction) -> None                   # line 1348
+    async def _escalate(self, interaction, channel) -> None                     # line 1371; legacy child-to-parent result forwarding
 
 # packages/ai-parrot/src/parrot/human/events.py
 def _utcnow() -> datetime                                      # line 33
@@ -767,11 +843,14 @@ async def setup_teams_hitl(app, manager, config: TeamsHitlConfig, channel_name: 
 |---|---|---|---|
 | tier callback dispatch | `HumanInteractionManager._emit` | extra `interaction` argument | `manager.py:113` |
 | decision emission + final notice | `receive_response` completion block | after waiter resolution | `manager.py:730` |
-| cancel emission | `cancel_pending` | before each `return True` | `manager.py:747` |
+| terminal ownership | `_persist_result` and every terminal caller | Redis SET NX EX; branch on claim result before terminal side effects | `manager.py:226`; callers at 318, 728, 784, 792, 953, 1219, 1351, 1378, 1428 |
+| cancel emission | `cancel_pending` | only after successful result claim and waiter resolution/rehydration | `manager.py:747` |
+| manual advance | `_escalate_to_next_tier` | source-tier advanced event on top-level `cause="reject"`, before cursor mutation; suppress duplicate in off-hours branch | `manager.py:1003`, `manager.py:1036` |
 | start emission | `_resolve_interaction_policy` | after starting tier is seeded | `manager.py:378` |
 | per-policy notify | `_escalate_to_next_tier` action lookup | dict lookup before `self._actions` | `manager.py:1095` |
 | final notice transport | `_notify_originator` → `TeamsHumanChannel.send_notification` | registered channel `"teams"` | `manager.py:1272`, `teams.py:478` |
 | requester email | `current_context().request` | `resolve_session_email` | `helpers.py:62` |
+| tool manager binding | `setup_hitl_policy` → `HumanApprovalTool.bind_policy` | `manager=resolved_manager`; execution uses the stored instance | new modules M6/M7 |
 | AgentTalk binding | `agent.session(request=self.request, ...)` | already binds the context for the turn | `packages/ai-parrot-server/src/parrot/handlers/agent.py:1997` |
 | session email source | `self._session['email'] = userinfo.get('email')` | navigator session user object | `packages/ai-parrot-server/src/parrot/handlers/agents/abstract.py:506` |
 | model | `"gemini-3.6-flash"` | known Google model | `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:159` |
@@ -789,10 +868,17 @@ async def setup_teams_hitl(app, manager, config: TeamsHitlConfig, channel_name: 
 - ~~user data in the prompt's user context by default~~ — `AbstractBot.get_user_context()` returns `""` (`bots/abstract.py:4611`)
 - ~~`agents/expenses_approval.py`~~ — the file is `agents/expense_approval.py`
 - ~~`HumanInteractionManager._policy_actions` / `_tier_callbacks` / `_policy_callbacks`~~ — created by M3
+- ~~a terminal-result guard in `receive_response`~~ — current per-respondent dedup does not prevent a second respondent from completing again; `_persist_result` currently overwrites with SETEX. M3 must add the atomic ownership contract.
+- ~~a normal manual-advance `hitl.tier.advanced` emission~~ — `advance_chain` delegates without emitting; normal `_escalate_to_next_tier` emits destination `entered` only. M3 must add the source event.
+- ~~a boolean-only `consolidated_value` for APPROVAL~~ — `_evaluate_consensus` returns conflict dictionaries for disagreement/ties (`manager.py:843,855,871`); new decision/notice formatting must handle them explicitly.
 
 ### Edit Sites (Blueprint Anchors)
 
 Verified against: `e3d87139` (origin/dev)
+
+Review additions verified against `f7e407900a`: terminal writers, conflict outcomes, manual
+escalation emissions and streaming context. These anchors describe current code; the M3
+signatures and behavior above describe the required implementation.
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -802,10 +888,16 @@ Verified against: `e3d87139` (origin/dev)
 | `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `        self._on_event: Optional[Callable[[str, Any], Awaitable[None]]] = on_event` | `manager.py:93` | 1 |
 | `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    def register_policy(self, policy: EscalationPolicy) -> None:` | `manager.py:99` | 1 |
 | `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def _emit(self, event_name: str, payload: Any) -> None:` | `manager.py:113` | 1 |
+| `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def _persist_result(self, result: InteractionResult) -> None:` | `manager.py:226` | 1 |
+| `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def _terminate_no_applicable_tier(` | `manager.py:283` | 1 |
 | `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `        # Cancel timeout task in both modes — suspend/resume also schedules one.` | `manager.py:730` | 1 |
 | `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def cancel_pending(` | `manager.py:747` | 1 |
+| `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def _handle_timeout(` | `manager.py:913` | 1 |
+| `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def _escalate_to_next_tier(` | `manager.py:961` | 1 |
 | `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `            action = self._actions[next_tier.action_type]` | `manager.py:1095` | 1 |
 | `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    def _build_user_escalation_message(` | `manager.py:1232` | 1 |
+| `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def _finish_with_timeout(self, interaction: HumanInteraction) -> None:` | `manager.py:1348` | 1 |
+| `packages/ai-parrot/src/parrot/human/manager.py` | MODIFY | `    async def _escalate(` | `manager.py:1371` | 1 |
 | `packages/ai-parrot/src/parrot/human/actions/notify.py` | MODIFY | `        notify_cfg: Optional[Dict[str, Any]] = None,` | `notify.py:52` | 1 |
 | `packages/ai-parrot/src/parrot/auth/session_identity.py` | MODIFY | `def resolve_user_id(request: Any, session: Any = None) -> str | None:` | `session_identity.py:90` | 1 |
 | `packages/ai-parrot/src/parrot/human/__init__.py` | MODIFY | `    "HumanTool": ".tool",` | `__init__.py:40` | 1 |
@@ -821,9 +913,18 @@ Verified against: `e3d87139` (origin/dev)
 | `packages/ai-parrot/tests/human/test_hitl_bootstrap.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/human/test_expense_approval_agent.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/auth/test_session_email.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/human/conftest.py` | MODIFY | shared fixtures | add recording callbacks/channels and isolated Redis fixture for claim races | — |
+| `packages/ai-parrot/tests/human/test_tier_events.py` | MODIFY | existing lifecycle tests | add real manual-advance assertions; update successful `_persist_result` fakes to return True | — |
+| `packages/ai-parrot/tests/human/test_user_notifications.py` | MODIFY | existing notice tests | terminal winner/loser ordering and successful persistence fakes | — |
+| `packages/ai-parrot/tests/human/test_advance_chain_failure.py` | MODIFY | existing failure tests | preserve chain behavior with boolean persistence contract | — |
+| `packages/ai-parrot/tests/test_human_manager.py` | MODIFY | existing manager tests | terminal paths, cancellation and legacy escalation claims; persistence fakes return explicit booleans | — |
 
 The nine existing `_emit(` call sites (`grep -n "_emit(" manager.py`: lines 306, 932, 1014, 1036,
 1063, 1106, 1117, 1134, 1147) each gain `interaction=interaction`; `/sdd-task` re-greps them.
+M3 also audits **every** `_persist_result` caller and terminal side effect, including the legacy
+hot-wait forwarding branch that currently resolves its parent without persisting a parent result.
+An existing fixture returning `None` from `_persist_result` must be changed to return `True` on
+success, or the implementation would incorrectly exercise the losing path in legacy tests.
 
 ---
 
@@ -845,19 +946,83 @@ The nine existing `_emit(` call sites (`grep -n "_emit(" manager.py`: lines 306,
   | `hitl.interaction.cancelled` | `cancelled` | `interaction.current_tier_level` |
 
   For the two new emissions the payload handed to `on_event` is the `HitlTierEvent` itself.
+  `hitl.tier.decided` is emitted only for literal boolean approval outcomes; a completed
+  conflict/non-boolean outcome does not produce either decision kind.
 - `tier_name` is looked up in `interaction.policy.tiers` by level; `originator`, `source_agent`
-  and `question` come from the interaction.
+  and `question` come from the interaction. Resolve the callback by `HitlTierEvent.tier_level`,
+  not by the interaction's possibly advanced cursor.
 - Callback tasks are created with `asyncio.create_task`, kept in `self._callback_tasks` and
   discarded on completion, so they are not garbage-collected mid-flight.
-- Order in `receive_response`: persist result → cancel timeout task → resolve future or trigger
-  rehydration → emit decision → schedule final notice. The existing comment in
-  `_finish_with_timeout` ("Unblock the waiting agent FIRST") is the rule.
+- Order in `receive_response`: check for an existing result → validate/accumulate/evaluate as
+  today → atomically claim result → only the winner cancels the timeout task, resolves its
+  future or triggers rehydration, emits a boolean decision if applicable, and schedules the
+  appropriate final notice. The existing comment in `_finish_with_timeout` ("Unblock the
+  waiting agent FIRST") governs the ordering of terminal effects after the claim.
 - Default notice texts are Spanish, like the existing ones in `_build_user_escalation_message`:
-  approved — "Tu solicitud fue aprobada."; rejected — "Tu solicitud fue rechazada."
+  approved — "Tu solicitud fue aprobada."; rejected — "Tu solicitud fue rechazada.";
+  conflict — "No se alcanzó un consenso sobre tu solicitud.". Tier metadata overrides are
+  `approved_message`, `rejected_message`, and `conflict_message`, respectively.
 - `models.py` must not import `events.py`, `navconfig` or any channel module.
 - `NotifyConfig` reads `navconfig` inside its default factories (lazy), following the reason
   documented at the top of `parrot/human/__init__.py`.
 - `self.logger` for all logging; Google-style docstrings; type hints on every function.
+
+### Atomic terminal transition contract (M3)
+
+- Use the **result key itself** as the atomic claim; do not introduce a separate lock/claim key
+  with a crash window between claiming and writing. `_persist_result` calls
+  `await redis.set(key, result.model_dump_json(), nx=True, ex=86400)` and normalizes its return
+  to `bool`. An existing result is immutable for that key's lifetime. No unconditional terminal
+  write may remain, and the original 24-hour result retention is preserved.
+- Early reads in `receive_response`, `cancel_pending`, timeout and advance paths avoid known
+  late work but do not replace the atomic claim. Every early exit that finds an existing result
+  must first reconcile any local waiter/timer with that stored winner, exactly as for a failed
+  claim below. This includes `_handle_timeout` observing completion by another worker; it must
+  not leave its local BLOCK caller waiting indefinitely. The claim covers terminal ownership, not a
+  redesign of consensus accumulation or transactional execution of external tier actions.
+- A losing terminal path does not publish rehydration, emit a terminal lifecycle event, send
+  a terminal notice, or resolve a locally pending future with its proposed result. If it owns
+  a still-pending local future, load the stored winner, resolve that future with the winner and
+  clean up its local timer; do not cancel `asyncio.current_task()` when that task is the timer
+  performing reconciliation. Do not duplicate the winning worker's side effects. If no winner
+  can be loaded after a failed claim, report the storage inconsistency and do not invent an
+  outcome. `_terminate_no_applicable_tier` returns the stored winner when it loses; cancellation
+  still returns False when another path won.
+- Move the no-applicable-tier `exhausted` emission after its successful result claim. When
+  `_escalate_to_next_tier` exhausts the chain, coordinate its `exhausted` emission with
+  `_finish_with_timeout` so only the winner emits it. Extend `_finish_with_timeout` with an
+  optional `emit_exhausted: bool = False` keyword for those existing exhaustion sites; emit it
+  after claiming and resolving/publishing, before the terminal timeout notice. Preserve which
+  paths previously emitted exhaustion rather than inventing additional exhaustion cases.
+- Move the non-INTERACT terminal hand-off requester notice below `_persist_result` and waiter
+  resolution/rehydration. Its external action still executes before the result is available;
+  this feature does not promise exactly-once email/ticket execution. An `action_executed` or
+  `action_failed` callback reports that actual action, independently of terminal ownership.
+- In legacy `_escalate`, both the no-target terminal path and child-to-parent result forwarding
+  must claim before resolving or publishing. Persist the forwarded result under the original
+  interaction ID for both BLOCK and SUSPEND; retain existing child and public return semantics.
+- Redis persistence errors propagate before new terminal effects. Never unblock with an
+  unpersisted proposed result. Existing logging/error handling may report the failure but may
+  not turn it into a successful claim.
+- Scheduling is at most once while the terminal result key exists. A crash between persistence
+  and side-effect scheduling can lose a callback/notice; there is no outbox or retry guarantee.
+  Legacy manager-wide subscribers retain their existing await behavior and payload types.
+
+### Manual source-tier advance contract (M3)
+
+- In `_escalate_to_next_tier`, after validating that a policy exists and the depth guard permits
+  traversal, capture the current level before mutating the cursor. For `cause == "reject"`
+  and `_depth == 0`, emit `HitlTierAdvancedEvent(from_level=source_level,
+  to_level=source_level + 1, cause="reject")` with the interaction before looking up/entering
+  the next tier. This describes leaving the source tier even if the chain then exhausts.
+- Remove the duplicate for that same manual step from the existing off-hours branch; that
+  branch keeps its existing advancement emission for other causes. Recursion does not repeat
+  the initial manual event. Preserve current off-hours traversal behavior.
+- Keep `_handle_timeout`'s existing source advance emission; do not add another timeout advance
+  in `_escalate_to_next_tier`. Action-failure advancement retains its existing site. Normal
+  manual and timeout transitions must each produce one source callback before destination
+  entry. Legacy names and payload types remain unchanged; normal manual advancement gains the
+  previously missing event.
 
 ### Known Risks / Gotchas
 - **Callback raises or hangs** → logged; flow unaffected (AC9).
@@ -874,8 +1039,12 @@ The nine existing `_emit(` call sites (`grep -n "_emit(" manager.py`: lines 306,
 - **Chain ends on the NOTIFY tier** → requester gets the existing "notify" notice; callback gets
   `action_executed`. No approved/rejected notice is possible because nobody decides.
 - **Email backend fails on tier 3** → existing `action_failed` path; callback sees it.
-- **Duplicate / late answers** → existing dedup and "result already persisted" guards keep the
-  decision event at most once per interaction.
+- **Duplicate / late answers** → existing respondent dedup is insufficient. M3 adds early
+  terminal checks and the cross-worker atomic result claim; every terminal path must honor it.
+- **Conflicting approvals** → a conflict dictionary is truthy but is not approval. Preserve it,
+  emit no boolean decision, and use the neutral notice/result formatting.
+- **Custom manager** → bootstrap binds the exact manager to tools. Replacing the default later
+  must not change an existing tool's routing.
 - **SUSPEND timers** live in the worker that created the interaction (existing behaviour;
   `schedule_timeout=True` as the current agent does). Not changed by this feature.
 - **`NotifyConfig` may hold credentials** → kept only in the manager's in-memory
@@ -889,6 +1058,7 @@ The nine existing `_emit(` call sites (`grep -n "_emit(" manager.py`: lines 306,
 | `pydantic` | existing | models |
 | `navconfig` | existing | `NotifyConfig` env defaults |
 | `async-notify` | existing | NOTIFY tier delivery (unchanged) |
+| `redis` (`redis.asyncio`) | existing | atomic terminal result SET NX EX; isolated Redis integration tests |
 
 No new dependency.
 
@@ -896,7 +1066,7 @@ No new dependency.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:3a37b81139d9a13eb1175642fb0c77492635f3b8fc4501a534fe02ae0558d80e evaluation_digest=sha256:c15f85d5d3ab39894fb20195b65a9ec632e9679ac3502ecca0eb3ea3f8806b81 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:477979e4d9243477b6096de56ad66a90d19235900930353fb8218a178c028bcd evaluation_digest=sha256:a9cfb199b55e761b6b1baabbfcd766d93c0ff9235642d0b78c07baeb027243c3 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -952,10 +1122,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/hitl-interaction-actions-callbacks.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:c15f85d5d3ab39894fb20195b65a9ec632e9679ac3502ecca0eb3ea3f8806b81",
+  "evaluation_digest": "sha256:a9cfb199b55e761b6b1baabbfcd766d93c0ff9235642d0b78c07baeb027243c3",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:3a37b81139d9a13eb1175642fb0c77492635f3b8fc4501a534fe02ae0558d80e",
+  "input_digest": "sha256:477979e4d9243477b6096de56ad66a90d19235900930353fb8218a178c028bcd",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -995,7 +1165,7 @@ Coverage:
 - [x] Q13. Should notify config be per policy instead of process-wide? — *Resolved in brainstorm*: yes, per policy.
 - [x] Q14. How does the tool obtain the requester's email? — *Resolved by spec research*: server-side, candidate (a). `AgentTalk` already wraps the turn in `agent.session(request=self.request, ...)` (`handlers/agent.py:1997`), which binds a `RequestContext` readable anywhere below through `current_context()` (`utils/helpers.py:62`); the tool reads the email from that request's session with the new `resolve_session_email`. No AgentTalk change is needed. Candidate (b) (the LLM copies it from the user context) is not used: `get_user_context()` returns `""` by default, and the value would transit the LLM.
 - [x] Q15. Keep both approval tools (BLOCK and SUSPEND)? — *Resolved in brainstorm*: yes.
-- [ ] Q16. In SUSPEND mode the tool's `_execute` runs inside the AgentTalk turn, so `current_context()` is bound; confirm during implementation that the context is also bound when the tool is invoked through a streaming turn (`ask_stream`, `handlers/agent.py:2912`) — *Owner: implementer (verify, no design change expected)*
+- [x] Q16. Streaming requester context — *Resolved by review against `f7e407900a`*: `agent.session(request=self.request, ...)` at `handlers/agent.py:1997` encloses the awaited `_handle_stream_response` call at lines 2015–2035, which iterates `bot.ask_stream` at line 2912. The streaming tool therefore inherits the bound `RequestContext`; no handler change is required.
 - [ ] Q17. When the chain ends on the email tier, the requester text is the existing "Hemos notificado a los responsables…" notice. Is that wording acceptable as the "no decision" message, or should tier 3 of the expense agent set `user_message`? — *Owner: Jesus Lara (can be decided during implementation)*
 
 ---
@@ -1009,13 +1179,31 @@ Coverage:
 
 Summary: **0** confirmed · **0** rejected · **0** escalated.
 
+### Specification code-review corrections (revision 0.2)
+
+The later code review verified current source contracts at `f7e407900a` and reproduced split
+approval conflicts, repeated completion by a second respondent, and absent normal manual
+advance emissions. The independent reviewer confirmed conflict classification, terminal
+deduplication and custom-manager binding; the manual path was also checked with an executable
+reproduction. This table records specification corrections, **not completed implementation**.
+
+| Finding / ledger issue | Disposition | Binding correction | Required validation |
+|---|---|---|---|
+| Conflicting votes treated as approved — `issue:0a21555fa7a2` | CONFIRM; applied to spec | M3 literal boolean classification, neutral notice; M6 conflict-safe formatting | AC2, AC11, AC32; split ALL_REQUIRED/MAJORITY/QUORUM tests |
+| Missing terminal guard — `issue:a1cbd7fd8160` | CONFIRM; applied to spec | M3 atomic result claim and all terminal writer/side-effect ordering in §7 | AC3, AC30–AC31; sequential late response and cross-manager race tests |
+| Missing manual escalation event — `issue:0ffc62b0be2a` | CONFIRM; applied to spec | M3 source-tier manual advance and callback lookup by event level | AC1, AC33; real sentinel path, timeout count, off-hours and exhaustion tests |
+| Custom manager not bound to tools — `issue:7e1b74cef401` | CONFIRM; applied to spec | M6 `bind_policy(..., manager=...)`; M7 resolves once and passes the exact manager | AC18–AC19, AC34; BLOCK/SUSPEND with absent/different defaults |
+
+No finding is deferred outside FEAT-940. All implementation acceptance criteria remain unchecked
+until the feature tasks implement and validate these contracts.
+
 ---
 
 ## 10. Documentation
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/integrations/hitl-tier-callbacks.md` — create: tier/policy callbacks and the event kinds, policy builders and defaults, `NotifyConfig` (env keys), `HumanApprovalTool`, `setup_hitl_policy`, the stable-`policy_id` rule for multi-worker deployments, requester confirmation, and the expense agent as worked example.
+  - `wiki/integrations/hitl-tier-callbacks.md` — create: tier/policy callbacks and the event kinds, policy builders and defaults, `NotifyConfig` (env keys), `HumanApprovalTool`, `setup_hitl_policy`, the stable-`policy_id` rule for multi-worker deployments, explicit manager binding, literal boolean/conflict handling, atomic terminal ownership and best-effort delivery limits, requester confirmation, and the expense agent as worked example.
 - **API modules**:
   - `parrot.human.models`
   - `parrot.human.events`
@@ -1037,7 +1225,7 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - M10 → M1–M9
   - M1, M2, M4 and M5 have no edge between them and are expected to run concurrently.
 - **Shared files**: `manager.py` is modified only by M3; `models.py` only by M2; `tests/human/conftest.py` gains fixtures used by the M3, M6 and M7 tests (serialize those additions into the M3 task).
-- **Exclusive resources**: none (no lockfile, migration or native build).
+- **Exclusive resources**: no lockfile, migration or native build. Terminal-claim integration tests require isolated Redis keys/interaction IDs shared only by the two contending test managers, with fixture cleanup.
 - **Cross-feature dependencies**: none. FEAT-938 (graph-databasetoolkit) touches no file listed here.
 
 ---
@@ -1047,3 +1235,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial draft from the brainstorm; requester-email path resolved by research |
+| 0.2 | 2026-12-02 | Codex, at Jesus Lara's request | Applied all four code-review findings: conflict-safe decisions, atomic terminal ownership, source-tier manual escalation events, explicit manager binding; aligned tests, acceptance criteria, edit scope and docs; resolved streaming Q16 |
