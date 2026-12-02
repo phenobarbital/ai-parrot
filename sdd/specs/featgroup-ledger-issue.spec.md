@@ -45,7 +45,7 @@ fix them as one coordinated unit of work instead of selecting each issue separat
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:3801c81846c13ecc617930b3744ae93c9398b04c5bb2c542bf7064881d214e31 evaluation_digest=sha256:ed04ccd73fa732ed606bf23fd8e8c3e7726f03d95932b34328e58af0afafee35 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5d512838c7f1b1b9ccf31a4f8e14f4af7203fa158b2cc3b7b8765d7a3d3d0bfa evaluation_digest=sha256:224963e3d0044d444d1c109d902054f8ff41ee7daacc00ae40a6f00e25da9d8b rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -257,6 +257,9 @@ def _task_feature_ids_sync(self, task_ids: Collection[str]) -> dict[str, str]:
   only successful text formatting with the shared renderer. `op_ledger_list`
   sets `OperationResult(text=rendered, data={"issues": rows})`. Remote CLI keeps
   using remote text/JSON transport; it never reads the local ledger or task indexes.
+- Own the required subprocess end-to-end check in §4 within the same new test
+  file. Exercise the installed `wikitoolkit` entry point and parse its stdout;
+  in-process `CliRunner` coverage alone does not satisfy this check.
 - **Interface Skeleton**:
 
 ```python
@@ -355,6 +358,56 @@ transports. Never query the operator's real ledger or invoke live fix workflows.
 Tests belong under the owning distribution. Existing legacy tests listed below
 are regression operands, not new-file locations.
 
+### Required CLI End-to-End Validation
+
+M3 / TASK-5862 must implement
+`test_wikitoolkit_ledger_list_end_to_end` in
+`packages/ai-parrot/tests/knowledge/wiki/test_cli_ledger_groups.py`.
+Run the real installed command as a subprocess with arguments
+`[wikitoolkit_executable, "ledger", "list"]`, capturing stdout, stderr and exit
+status with a 60-second timeout per invocation. Resolve the executable from the
+active environment; fail if it is absent. Do not substitute `CliRunner`, mock the
+service/planner/renderer, or construct expected text with the production renderer.
+
+1. Create a temporary project with local-only wiki configuration, its own ledger,
+   and task indexes. Seed a known nonempty fixture through the real ledger service:
+   two connected open issues with different kinds/severities and source features,
+   a separate open singleton, a claimed issue and a closed issue. Cover direct
+   spec provenance, task/review ownership and unknown provenance. Retain the
+   actual issue IDs returned by seeding and an independent expected feature map.
+2. Set subprocess `cwd` to that project and prevent inherited configuration from
+   selecting a remote backend or the operator's ledger. Preserve the active test
+   environment and pass absolute source paths for the feature checkout so a
+   worktree run cannot silently import the main checkout's implementation.
+3. Execute exactly `wikitoolkit ledger list`. Require exit 0 and parse **every**
+   issue row: full issue ID at the start, existing severity/status/title/kind and
+   claimant content, then terminal `group=<fixgroup:12-lowercase-hex|->` and
+   `feature=<FEAT-digits|->` fields in that order. Compare IDs and features with
+   the seeded expectations. Reject missing/duplicate/unexpected rows, missing
+   fields, truncated IDs, ANSI escapes and wrapped rows. Require the exact §2
+   hint once when at least one group is displayed; separate it from issue rows.
+4. Execute `wikitoolkit ledger plan-fix --json` against the unchanged fixture.
+   Parse its plan and compare each open row's displayed group ID with its actual
+   plan membership. The connected issues must share one ID; the singleton must
+   have a different ID; claimed rows must display `group=-`. Verify that copying
+   the connected group's ID selects exactly all its open members from the plan.
+5. Execute `wikitoolkit ledger list --kind bug` with fixture kinds chosen to hide
+   one connected member. Parse again and require the visible member to retain
+   its original group ID and the hidden member to remain in the selected plan
+   group. Execute `ledger list --status all` and check the closed row's `group=-`.
+6. Execute `wikitoolkit ledger list --json`; parse the entire stdout as the existing
+   `{"issues": [...]}` envelope, compare identifiers with the default text rows,
+   and require JSON nulls to correspond to displayed `-`. No human hint may leak
+   outside JSON. Also run a no-match filter and require `No matching issues.`
+   without a group hint. Empty or skipped fixtures cannot count as a pass.
+
+The existing Validation Contract includes this test's entire file, making it
+mandatory at task and feature validation. Save the pytest result and captured
+commands, exit statuses, stdout/stderr and parsed assertions under
+`artifacts/logs/FEAT-934/TASK-5862/`; include failure diagnostics, without querying
+or mutating the operator's ledger. This is a deterministic subprocess CLI test
+run by pytest; it does not require the separate `parrot e2e` orchestration gate.
+
 ### Validation Contract
 
 tests:
@@ -374,8 +427,9 @@ markers: none
 New test files above are created by M1/M3/M4; existing operands were verified.
 Additional gates: `black --check` and `ruff check` on changed Python files,
 `python scripts/sdd/check_asset_sync.py --check`, and the repository techwiki check
-for §10. Store command logs in `artifacts/logs/FEAT-934/`. No deterministic E2E
-gate applies to this local CLI/projection/workflow-document feature.
+for §10. Store command logs in `artifacts/logs/FEAT-934/`. The required subprocess
+CLI end-to-end validation above runs through pytest; no separate `parrot e2e`
+runner or E2E-plan metadata is introduced.
 
 ---
 
@@ -391,6 +445,7 @@ gate applies to this local CLI/projection/workflow-document feature.
 - [ ] Stale, malformed, ambiguous or conflicting selections cannot claim unintended work.
 - [ ] Existing claims, lane routing, resolution evidence and release behavior remain intact.
 - [ ] Required tests, formatter/linter and packaged-asset checks pass.
+- [ ] A real `wikitoolkit ledger list` subprocess passes the §4 end-to-end parser checks against a known nonempty isolated ledger, including full issue/group/feature IDs, planner membership, filters, nulls and JSON parity; captured evidence is retained.
 - [ ] The §10 wiki page documents all three identifiers and copy-to-fix behavior.
 
 ---
@@ -498,7 +553,7 @@ No new dependency is required.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:3801c81846c13ecc617930b3744ae93c9398b04c5bb2c542bf7064881d214e31 evaluation_digest=sha256:ed04ccd73fa732ed606bf23fd8e8c3e7726f03d95932b34328e58af0afafee35 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5d512838c7f1b1b9ccf31a4f8e14f4af7203fa158b2cc3b7b8765d7a3d3d0bfa evaluation_digest=sha256:224963e3d0044d444d1c109d902054f8ff41ee7daacc00ae40a6f00e25da9d8b rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -550,10 +605,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/featgroup-ledger-issue.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:ed04ccd73fa732ed606bf23fd8e8c3e7726f03d95932b34328e58af0afafee35",
+  "evaluation_digest": "sha256:224963e3d0044d444d1c109d902054f8ff41ee7daacc00ae40a6f00e25da9d8b",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:3801c81846c13ecc617930b3744ae93c9398b04c5bb2c542bf7064881d214e31",
+  "input_digest": "sha256:5d512838c7f1b1b9ccf31a4f8e14f4af7203fa158b2cc3b7b8765d7a3d3d0bfa",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
