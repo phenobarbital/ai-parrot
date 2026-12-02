@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-937 — Gemini 4 Native Client (GeminiClient)
 **Spec**: `sdd/specs/gemini4-carbon-compat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5876
@@ -197,4 +197,15 @@ The feature-wide cached contract is separate from this task's own validation com
 
 ## Completion Note
 
-Written by the task finalizer after implementation and validation.
+
+- Task: TASK-5877
+- Feature: gemini4-carbon-compat
+- Implementation SHA: e2e802e220d6535f8446a6a990805e7c0cd983b5
+- Closed at (UTC): 2026-12-02T22:29:44+00:00
+- Fix commits: e2e802e220d6535f8446a6a990805e7c0cd983b5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 359.5s · Tokens: n/a · Feedback: coder-feedback:330a22b959fba8f79d416101 (fixed in e2e802e220d6, techwiki check ok) |
