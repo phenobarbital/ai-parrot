@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 
 import pandas as pd
 from pydantic import Field, field_validator
@@ -16,6 +16,9 @@ from pydantic import Field, field_validator
 # (~3-6s warm, much more cold), and importing this tool at module load
 # (e.g. from parrot.bots.data) shouldn't pay that cost up front.
 from .abstract import AbstractTool, AbstractToolArgsSchema, ToolResult
+
+if TYPE_CHECKING:  # annotation-only: keeps ruff F821 quiet without importing prophet at load time
+    from prophet import Prophet
 
 
 class ProphetForecastArgs(AbstractToolArgsSchema):

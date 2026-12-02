@@ -38,7 +38,7 @@ def _parrot_source(relative: str) -> Path:
         if _candidate.is_file():
             return _candidate
     raise FileNotFoundError(
-        f"{{relative!r}} not found under any packages/*/src in the workspace"
+        "{relative!r} not found under any packages/*/src in the workspace"
     )
 
 
