@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T17:30:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-02T22:19:09+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -361,7 +361,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "critical",
       "effort": "M",
       "depends_on": [
@@ -370,9 +370,11 @@
       "parallel": false,
       "parallelism_notes": "After TASK-5908: same file (command_sanitizer.py) and test file.",
       "assigned_to": "agent:sdd-fix:34823831",
-      "file": "sdd/tasks/active/TASK-5909-sanitizer-rev06-review-fixes.md",
+      "file": "sdd/tasks/completed/TASK-5909-sanitizer-rev06-review-fixes.md",
       "discovered_from": "issue:16bd7cc9020d",
-      "started_at": "2026-12-02T22:10:00+00:00"
+      "started_at": "2026-12-02T22:10:00+00:00",
+      "completed_at": "2026-12-02T22:19:09+00:00",
+      "verification": "verified"
     }
   ]
 }
