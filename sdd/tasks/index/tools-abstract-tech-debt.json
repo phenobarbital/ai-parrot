@@ -19,7 +19,7 @@
           "packages/ai-parrot/tests/integration/test_guardrails_output.py",
           "packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py",
           "packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py",
-          "packages/ai-parrot/tests/test_feat252_containment.py",
+          "packages/ai-parrot/tests/test_feat252_containment.py::TestLayer2OutputScrubber::test_scrubber_seam_in_execute",
           "packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py",
           "packages/ai-parrot/tests/tools/working_memory/task_memory/test_manager_observer.py",
           "packages/ai-parrot/tests/unit/test_tool_credential_seam.py",
@@ -35,7 +35,7 @@
         ]
       }
     ],
-    "digest": "sha256:e75b4646344215a6a31f1986a1ce7b5694ae90767c9c534fc9d63f27860ee927"
+    "digest": "sha256:3c5e1c01970b2551a1bb3754db20239c886539509fa5864349c7c66cc8b78311"
   },
   "tasks": [
     {

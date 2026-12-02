@@ -88,7 +88,7 @@ clone caller sets them afterwards. The only writer is `AbstractBot.__init__`, on
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:694a607a50a905d2d7a1170779efc1854cdcc83cb25446217db8d5748b74be47 evaluation_digest=sha256:527c0f0e7d7fbbf79425a5b1533e652560492ae01199454d4ed8b3e4d4ceb88a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d96f13e8b66bb277bd99d8b4065b5604c9d0b4517fc7f0a938bc7a00f58b4ba5 evaluation_digest=sha256:3e4c9eebdef1d8a9c6b82322cc64e33693ab83f1584157e2dfd1e42948676196 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -251,7 +251,7 @@ tests:
 - packages/ai-parrot/tests/integration/test_guardrails_output.py
 - packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py
 - packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py
-- packages/ai-parrot/tests/test_feat252_containment.py
+- packages/ai-parrot/tests/test_feat252_containment.py::TestLayer2OutputScrubber::test_scrubber_seam_in_execute
 - packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py
 - packages/ai-parrot/tests/tools/working_memory/task_memory/test_manager_observer.py
 - packages/ai-parrot/tests/unit/test_tool_credential_seam.py
@@ -417,7 +417,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:694a607a50a905d2d7a1170779efc1854cdcc83cb25446217db8d5748b74be47 evaluation_digest=sha256:527c0f0e7d7fbbf79425a5b1533e652560492ae01199454d4ed8b3e4d4ceb88a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d96f13e8b66bb277bd99d8b4065b5604c9d0b4517fc7f0a938bc7a00f58b4ba5 evaluation_digest=sha256:3e4c9eebdef1d8a9c6b82322cc64e33693ab83f1584157e2dfd1e42948676196 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -465,7 +465,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:527c0f0e7d7fbbf79425a5b1533e652560492ae01199454d4ed8b3e4d4ceb88a",
+  "evaluation_digest": "sha256:3e4c9eebdef1d8a9c6b82322cc64e33693ab83f1584157e2dfd1e42948676196",
   "exit_code": 0,
   "findings": [
     {
@@ -520,7 +520,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:694a607a50a905d2d7a1170779efc1854cdcc83cb25446217db8d5748b74be47",
+  "input_digest": "sha256:d96f13e8b66bb277bd99d8b4065b5604c9d0b4517fc7f0a938bc7a00f58b4ba5",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",

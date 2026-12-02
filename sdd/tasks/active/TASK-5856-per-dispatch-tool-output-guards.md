@@ -137,7 +137,7 @@ class ToolManager(MCPToolManagerMixin):
 ## Validation Commands
 
 - `pytest packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py`
-- `pytest packages/ai-parrot/tests/tools/test_toolmanager_full_result.py packages/ai-parrot/tests/integration/test_guardrails_output.py packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py packages/ai-parrot/tests/test_feat252_containment.py packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py`
+- `pytest packages/ai-parrot/tests/tools/test_toolmanager_full_result.py packages/ai-parrot/tests/integration/test_guardrails_output.py packages/ai-parrot/tests/unit/test_guardrails_scan_tool_output.py packages/ai-parrot/tests/unit/test_guardrails_tool_call_hook.py packages/ai-parrot/tests/test_feat252_containment.py::TestLayer2OutputScrubber::test_scrubber_seam_in_execute packages/ai-parrot/tests/tools/test_host_toolkit_param_hook.py`
 - `pytest packages/ai-parrot/tests/tools/working_memory/task_memory/test_manager_observer.py packages/ai-parrot/tests/unit/test_tool_credential_seam.py packages/ai-parrot-server/tests/test_agenttalk_toolkit_overrides.py`
 
 Run from the worktree with `PYTHONPATH=<wt>/packages/ai-parrot/src:<wt>/packages/ai-parrot-server/src`.
