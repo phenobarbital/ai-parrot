@@ -81,7 +81,6 @@ async def _prepare_route(agent: PandasAgent, route: DataToolRoute) -> Any:
         output_mode=None,
         use_tools=True,
         structured_output=None,
-        return_structured=True,
     )
 
 

@@ -509,7 +509,9 @@ class ToolManager(MCPToolManagerMixin):
         """Return the request-local tool first, then the persistent tool.
 
         Never mutates ``self._tools``. An empty or ``None`` overlay falls
-        through to the persistent registry.
+        through to the persistent registry. Raises ``ValueError`` for an
+        overlay key that is not its tool's name; :meth:`_execute_tool_impl`
+        returns that as an error ``ToolResult``.
         """
         if request_tools:
             overlay = self._validate_request_tools(request_tools)
@@ -528,12 +530,12 @@ class ToolManager(MCPToolManagerMixin):
         return dict(request_tools)
 
     def _prepare_request_tool(self, tool: Any) -> None:
-        """Apply registration-time policy to a request-only tool without registering it."""
-        if isinstance(tool, AbstractTool):
-            if self.enable_redaction:
-                tool.enable_redaction = True
-            tool._tool_output_pipeline = self._tool_output_pipeline
-        elif isinstance(tool, ToolDefinition):
+        """Apply registration-time policy to a request-only tool without registering it.
+
+        ``enable_redaction`` and ``_tool_output_pipeline`` are not stamped here: :meth:`_execute_tool_impl` stamps
+        both onto every ``AbstractTool`` it dispatches, request-only or persistent, right before the grant guard.
+        """
+        if isinstance(tool, ToolDefinition):
             self._warn_if_inert_grant(tool)
         self._apply_execution_policy(tool)
 
@@ -1962,6 +1964,8 @@ class ToolManager(MCPToolManagerMixin):
                 the tool twice or bypasses the manager.
             request_tools: Optional request-local tools that take precedence
                 over persistent registrations without mutating ``self._tools``.
+                A key that is not its tool's name returns an error
+                ``ToolResult`` before any guard runs (both modes).
 
         Returns:
             Tool execution result — a raw value/exception by default, or
@@ -1974,7 +1978,11 @@ class ToolManager(MCPToolManagerMixin):
                 dispatch exceptions and ``CancelledError``, which always
                 propagate).
         """
-        resolved_tool = self._resolve_execution_tool(tool_name, request_tools)
+        try:
+            resolved_tool = self._resolve_execution_tool(tool_name, request_tools)
+        except ValueError as exc:
+            # A malformed request_tools overlay is a tool error, enveloped like an unknown tool.
+            return ToolResult(success=False, status="error", error=str(exc), result=None)
         if resolved_tool is None:
             return ToolResult(success=False, status="not_found", error=f"Tool '{tool_name}' not found", result=None)
         # FEAT-536 TASK-2938: only set once the AbstractTool full-result

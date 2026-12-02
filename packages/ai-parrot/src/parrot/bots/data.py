@@ -467,6 +467,10 @@ class DataToolRoute(str, Enum):
     DATA_ANALYSIS = "data_analysis"
 
 
+# Routes answered in prose: ask() drops a requested structured result on these.
+_PROSE_ROUTES = frozenset({DataToolRoute.CONVERSATIONAL, DataToolRoute.NON_DATA_TOOLS})
+
+
 class DataRouteDecision(BaseModel):
     """Structured decision returned by the lightweight DatasetManager router."""
 
@@ -481,19 +485,6 @@ class DataRouteDecision(BaseModel):
         ),
     )
     reason: str = Field(default="", description="Short 1-sentence rationale for logging.")
-
-
-class RoutedRequest(BaseModel):
-    """Request-local outcome of the dataset router for one ask()/ask_stream() call."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    route: Optional[DataToolRoute] = None
-    use_tools: bool
-    return_structured: bool
-    structured_output: Optional[Any] = None
-    request_tools: Optional[List[Any]] = None
-    prompt_addition: Optional[str] = None
 
 
 class PandasAgent(IntentRouterMixin, BasicAgent):
@@ -1621,26 +1612,21 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         output_mode: Any,
         use_tools: bool,
         structured_output: Optional[Any],
-        return_structured: bool,
-    ) -> RoutedRequest:
-        """Apply the dataset-router precedence rules and return this request's options."""
+    ) -> RequestToolPreparation:
+        """Apply the dataset-router precedence rules and return this request's options.
+
+        ``route`` carries the :class:`DataToolRoute` (``None`` when the router did not run); ``ask()`` drops a
+        structured result on :data:`_PROSE_ROUTES`. ``ask_stream()`` uses the same object unchanged.
+        """
         if not self._dataset_router_enabled:
-            return RoutedRequest(
-                use_tools=use_tools,
-                return_structured=return_structured,
-                structured_output=structured_output,
-            )
+            return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
         if not getattr(client, "supports_enforced_request_tools", False):
             raise ValueError(
                 f"{type(self).__name__}: dataset_router=True requires an LLM client with enforced request tools; "
                 f"{type(client).__name__} does not support them. Use a Google client or set dataset_router=False."
             )
         if not use_tools:
-            return RoutedRequest(
-                use_tools=False,
-                return_structured=return_structured,
-                structured_output=structured_output,
-            )
+            return RequestToolPreparation(use_tools=False, structured_output=structured_output)
 
         # Collected before the classifier await. The session DatasetManager and REPL are request-local
         # (session_dataset_manager_scope / session_data_tool_scope), so this is this request's own bundle.
@@ -1653,24 +1639,21 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             client=client,
         )
         if decision.route == DataToolRoute.CONVERSATIONAL:
-            return RoutedRequest(
+            return RequestToolPreparation(
                 route=decision.route,
                 use_tools=False,
-                return_structured=False,
                 structured_output=structured_output,
                 prompt_addition=self._dataset_catalog_summary(),
             )
         if decision.route == DataToolRoute.NON_DATA_TOOLS:
-            return RoutedRequest(
+            return RequestToolPreparation(
                 route=decision.route,
                 use_tools=True,
-                return_structured=False,
                 structured_output=structured_output,
             )
-        return RoutedRequest(
+        return RequestToolPreparation(
             route=DataToolRoute.DATA_ANALYSIS,
             use_tools=True,
-            return_structured=return_structured,
             structured_output=structured_output,
             request_tools=deferred_tools,
         )
@@ -1709,21 +1692,13 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         ctx: Optional[Any] = None,
     ) -> RequestToolPreparation:
         """Apply the dataset router to an inherited ``ask_stream()`` call (same rules as ``ask()``)."""
-        routed = await self._prepare_routed_request(
+        return await self._prepare_routed_request(
             question,
             client=llm,
             rendered_history=rendered_history,
             output_mode=output_mode,
             use_tools=use_tools,
             structured_output=structured_output,
-            return_structured=False,
-        )
-        return RequestToolPreparation(
-            use_tools=routed.use_tools,
-            structured_output=routed.structured_output,
-            request_tools=routed.request_tools,
-            prompt_addition=routed.prompt_addition,
-            route=routed.route.value if routed.route is not None else None,
         )
 
     async def _route_data_tools(
@@ -2239,10 +2214,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 output_mode=output_mode,
                 use_tools=use_tools,
                 structured_output=structured_output,
-                return_structured=return_structured,
             )
             use_tools = routed.use_tools
-            return_structured = routed.return_structured
+            return_structured = return_structured and routed.route not in _PROSE_ROUTES
             structured_output = routed.structured_output
 
             # Build system prompt with DataFrame context (no vector context)

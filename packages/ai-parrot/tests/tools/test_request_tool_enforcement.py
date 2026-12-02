@@ -174,13 +174,40 @@ async def test_request_tool_wins_name_collision_and_empty_overlay_falls_through(
 
 
 @pytest.mark.asyncio
-async def test_mismatched_request_tool_key_is_rejected() -> None:
-    """Every overlay key must equal the supplied tool's name."""
+@pytest.mark.parametrize("return_tool_result", [False, True])
+async def test_mismatched_request_tool_key_is_rejected(return_tool_result: bool) -> None:
+    """A key that is not its tool's name is an error ToolResult, never an exception; the tool never runs."""
     manager = ToolManager()
     tool = _RecordingTool()
 
-    with pytest.raises(ValueError, match="does not match tool name"):
-        await manager.execute_tool(tool.name, {}, request_tools={"wrong_name": tool})
+    result = await manager.execute_tool(
+        tool.name, {}, request_tools={"wrong_name": tool}, return_tool_result=return_tool_result
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.success is False
+    assert result.status == "error"
+    assert "does not match tool name" in result.error
+    assert tool.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_request_tool_resolution_does_not_stamp_the_instance() -> None:
+    """Resolving a request tool leaves it untouched; executing it applies the manager's redaction and pipeline."""
+    manager = ToolManager()
+    manager.enable_redaction = True
+    pipeline = object()
+    manager._tool_output_pipeline = pipeline
+    tool = _RecordingTool()
+    overlay = {tool.name: tool}
+
+    assert manager._resolve_execution_tool(tool.name, overlay) is tool
+    assert tool.enable_redaction is False
+    assert tool._tool_output_pipeline is None
+
+    assert await manager.execute_tool(tool.name, {}, request_tools=overlay) == "executed"
+    assert tool.enable_redaction is True
+    assert tool._tool_output_pipeline is pipeline
 
 
 @pytest.mark.asyncio

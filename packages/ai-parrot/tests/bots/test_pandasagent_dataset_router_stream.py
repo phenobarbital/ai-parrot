@@ -286,6 +286,32 @@ async def test_hook_result_drives_client_kwargs(bot_and_client: tuple[BaseBot, _
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", list(DataToolRoute))
+async def test_prepare_routed_request_returns_request_tool_preparation(route: DataToolRoute) -> None:
+    """ask() and ask_stream() share one RequestToolPreparation; its route is the DataToolRoute member."""
+    client = _RouterStreamingClient()
+    agent = _router_agent(client)
+    agent._route_data_tools = AsyncMock(return_value=DataRouteDecision(route=route, reason="test"))
+    options: Dict[str, Any] = {
+        "rendered_history": None,
+        "output_mode": OutputMode.DEFAULT,
+        "use_tools": True,
+        "structured_output": None,
+    }
+
+    prepared = await agent._prepare_routed_request("question", client=client, **options)
+
+    assert type(prepared) is RequestToolPreparation
+    assert prepared.route is route
+    assert prepared.use_tools is (route is not DataToolRoute.CONVERSATIONAL)
+    assert (prepared.request_tools is not None) is (route is DataToolRoute.DATA_ANALYSIS)
+
+    agent._prepare_routed_request = AsyncMock(return_value=prepared)
+    assert await agent._prepare_stream_request("question", llm=client, **options) is prepared
+    agent._prepare_routed_request.assert_awaited_once_with("question", client=client, **options)
+
+
+@pytest.mark.asyncio
 async def test_router_streaming_public_entrypoint() -> None:
     """The inherited stream entrypoint applies every route without buffering the provider stream."""
     client = _RouterStreamingClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))

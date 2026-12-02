@@ -115,7 +115,8 @@ class RequestToolPreparation:
         structured_output: Structured-output request to forward; the caller's value when unchanged.
         request_tools: Request-only tools sent as the client ``tools=`` overlay. ``None`` = send no overlay key.
         prompt_addition: Extra system-prompt text for this call (e.g. a dataset catalog line), or ``None``.
-        route: Label of the decision, for logging only.
+        route: Label of the decision (a ``str``, or a ``str`` Enum such as PandasAgent's ``DataToolRoute``), or
+            ``None`` when no routing ran. The base ``ask_stream()`` does not read it; subclasses may branch on it.
     """
 
     use_tools: bool
