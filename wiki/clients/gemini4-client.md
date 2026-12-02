@@ -58,10 +58,8 @@ from parrot.clients.google import Gemini4Model
 
 
 async def main() -> None:
-    client = LLMFactory.create(
-        "gemini:gemini-4-carbon",
-        model_args={"thinking_level": "high"},
-    )
+    # Pass Gemini options as keyword arguments: `model_args` only forwards sampling parameters.
+    client = LLMFactory.create("gemini:gemini-4-carbon", thinking_level="high")
     answer = await client.ask("Summarize the design in two sentences.")
     print(answer.response)
 
@@ -94,10 +92,11 @@ async def lookup_exchange_rate(currency: str) -> str:
 
 async def main() -> None:
     client = GeminiClient(model=Gemini4Model.GEMINI_4_CARBON)
+    client.register_tool(lookup_exchange_rate)
     message = await client.ask(
         "Read this invoice and return its total in the source currency.",
         media=[MediaInput(path=Path("invoice.pdf"), resolution="high")],
-        tools=[lookup_exchange_rate],
+        use_tools=True,
         structured_output=InvoiceSummary,
     )
     summary: InvoiceSummary = message.structured_output
@@ -110,6 +109,10 @@ asyncio.run(main())
 `MediaInput` accepts exactly one of a local `path`, in-memory `data`, or `uri`, plus an optional MIME type and
 resolution. Local document support includes PDF, CSV, Microsoft Office, and OpenDocument files. Regular `ask()` and
 `ask_stream()` execute declared function tools; structured output and function tools can be used in one request.
+
+Register `@tool` functions with `client.register_tool()` and enable them with `use_tools=True` (tools are off by
+default). The `tools=` argument takes tool objects exposing a `name` or raw wire dictionaries; a bare decorated
+function passed there is ignored.
 
 ### Preserve continuation recovery data and resume a human-tool interruption
 
