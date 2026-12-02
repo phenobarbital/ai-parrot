@@ -290,7 +290,9 @@ class GeminiClient(GoogleGenAIClient):
             effective_continuation = (
                 self.automatic_continuation if automatic_continuation is None else automatic_continuation
             )
-            environment_value: Any = environment.to_wire_dict() if isinstance(environment, gemini4_io.EnvironmentConfig) else environment
+            environment_value: Any = (
+                environment.to_wire_dict() if isinstance(environment, gemini4_io.EnvironmentConfig) else environment
+            )
             base_payload: Dict[str, Any] = {
                 "model": resolved_model,
                 "input": interaction_input,
@@ -323,7 +325,9 @@ class GeminiClient(GoogleGenAIClient):
                     interaction = await client.aio.interactions.create(timeout=timeout, **current_payload)
                 except genai_errors.ContinuationInterruptedError as exc:
                     partial = getattr(exc, "partial_interaction", None)
-                    partial_text, partial_reasoning, _, _, partial_usage = gemini4_io.extract_interaction_outputs(partial)
+                    partial_text, partial_reasoning, _, _, partial_usage = gemini4_io.extract_interaction_outputs(
+                        partial
+                    )
                     all_usage += partial_usage
                     metadata = {
                         "interaction_id": getattr(exc, "interaction_id", None),

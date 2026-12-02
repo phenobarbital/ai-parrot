@@ -48,7 +48,11 @@ async def test_gemini_client_ask_multiturn_tools_and_structured(monkeypatch: pyt
     second = SimpleNamespace(
         id="interaction-2",
         status="completed",
-        steps=[SimpleNamespace(type="model_output", content=[SimpleNamespace(type="text", text='{"answer":{"value":"done"}}')])],
+        steps=[
+            SimpleNamespace(
+                type="model_output", content=[SimpleNamespace(type="text", text='{"answer":{"value":"done"}}')]
+            )
+        ],
         usage=SimpleNamespace(input_tokens=5, output_tokens=7),
     )
     create = AsyncMock(side_effect=[first, second])
