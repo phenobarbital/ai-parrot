@@ -73,6 +73,30 @@ def test_unresolvable_tilde_forms_denied(sanitizer: CommandSanitizer, command: s
     assert any("cannot expand home-relative path" in r for r in result.reasons)
 
 
+@pytest.mark.parametrize("command", ["cat ~/private://token", "cat ~nosuchuser-feat939://x"])
+def test_tilde_with_url_marker_still_checked(sanitizer: CommandSanitizer, command: str) -> None:
+    """A ``~`` token containing ``://`` is a path for the shell, not a URL to skip."""
+    assert sanitizer.validate(command).verdict is CommandVerdict.DENIED
+
+
+def test_quoted_tilde_literal_symlink_escape_denied(
+    sanitizer: CommandSanitizer, fake_home: Path, tmp_path: Path
+) -> None:
+    """A quoted ``'~/...'`` stays literal in the shell, so its literal reading is checked too.
+
+    ``<sandbox>/~/work`` is a symlink that leaves the sandbox: the expanded reading
+    (``$HOME/work/notes.txt``) is inside, the literal one the shell would open is not.
+    """
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    literal_tilde_dir = fake_home / "work" / "~"
+    literal_tilde_dir.mkdir()
+    (literal_tilde_dir / "work").symlink_to(outside, target_is_directory=True)
+    result = sanitizer.validate("cat '~/work/notes.txt'")
+    assert result.verdict is CommandVerdict.DENIED
+    assert any("resolves outside sandbox" in r for r in result.reasons)
+
+
 def test_tilde_path_inside_sandbox_allowed(sanitizer: CommandSanitizer) -> None:
     """``~/work/...`` expands inside the sandbox and stays allowed."""
     result = sanitizer.validate("cat ~/work/notes.txt")

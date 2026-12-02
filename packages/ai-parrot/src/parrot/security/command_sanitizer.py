@@ -935,11 +935,13 @@ class CommandSanitizer:
     def _check_path_sandbox(self, tokens: List[str]) -> Tuple[List[str], float]:
         """Layer 5: verify all path-like arguments resolve inside sandbox_dir.
 
-        A token that starts with ``~`` is expanded with ``os.path.expanduser``
-        first, because the executing shell expands it before the command runs.
-        A ``~`` form that cannot be expanded here (unknown user, ``~+``, ``~-``,
-        ``~N``) is denied. ``shlex`` has already removed quotes, so a quoted
-        ``'~/x'`` is checked the same way (fail-closed).
+        A token that starts with ``~`` is always treated as a path, even when it
+        has no ``/`` or contains ``://``. The executing shell expands an unquoted
+        leading ``~`` before the command runs but keeps a quoted one literal, and
+        ``shlex`` has already removed the quotes, so both readings are checked:
+        the ``os.path.expanduser`` expansion and the literal token. A ``~`` form
+        that cannot be expanded here (unknown user, ``~+``, ``~-``, ``~N``) is
+        denied.
 
         Args:
             tokens: All shell tokens (index 0 is the command; 1+ are arguments).
@@ -954,44 +956,48 @@ class CommandSanitizer:
         risk = 0.0
 
         for token in tokens[1:]:   # Skip the command itself
-            if token.startswith("-"):
-                continue  # Skip flags
-            if "://" in token:
-                continue  # Skip URLs
-            if token in (".", ".."):
-                continue  # Relative refs — validated at execution time
-
-            path_token = token
             if token.startswith("~"):
-                # /bin/sh expands a leading "~" ("~", "~/x", "~user/x") before the
-                # command runs: check the path the shell will actually use.
-                path_token = os.path.expanduser(token)
-                if path_token.startswith("~"):
+                # /bin/sh expands an unquoted leading "~" ("~", "~/x", "~user/x");
+                # a quoted one stays literal. Check both readings.
+                expanded = os.path.expanduser(token)
+                if expanded.startswith("~"):
                     # Unknown user, or a form only some shells expand ("~+", "~-",
                     # "~N"): the target cannot be known here, so fail closed.
                     reasons.append(f"cannot expand home-relative path '{token}'")
                     risk = max(risk, 0.8)
                     continue
-            elif "/" not in token and not token.startswith(".."):
+                readings = [expanded, token]
+            else:
+                if token.startswith("-"):
+                    continue  # Skip flags
+                if "://" in token:
+                    continue  # Skip URLs
+                if token in (".", ".."):
+                    continue  # Relative refs — validated at execution time
                 # Only check tokens that look like filesystem paths
-                continue
+                if "/" not in token and not token.startswith(".."):
+                    continue
+                readings = [token]
 
-            try:
-                if not Path(path_token).is_absolute():
-                    resolved = (self._sandbox_resolved / path_token).resolve()
-                else:
-                    resolved = Path(path_token).resolve()
-                resolved.relative_to(self._sandbox_resolved)
-            except ValueError:
-                expansion = f" (expands to '{path_token}')" if path_token != token else ""
-                reasons.append(
-                    f"path '{token}'{expansion} resolves outside sandbox "
-                    f"'{self._sandbox_resolved}'"
-                )
-                risk = max(risk, 0.8)
-            except (OSError, RuntimeError):
-                reasons.append(f"cannot resolve path '{token}'")
-                risk = max(risk, 0.5)
+            for path_token in readings:
+                try:
+                    if not Path(path_token).is_absolute():
+                        resolved = (self._sandbox_resolved / path_token).resolve()
+                    else:
+                        resolved = Path(path_token).resolve()
+                    resolved.relative_to(self._sandbox_resolved)
+                except ValueError:
+                    expansion = f" (expands to '{path_token}')" if path_token != token else ""
+                    reasons.append(
+                        f"path '{token}'{expansion} resolves outside sandbox "
+                        f"'{self._sandbox_resolved}'"
+                    )
+                    risk = max(risk, 0.8)
+                    break
+                except (OSError, RuntimeError):
+                    reasons.append(f"cannot resolve path '{token}'")
+                    risk = max(risk, 0.5)
+                    break
 
         return reasons, risk
 
