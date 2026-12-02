@@ -1,0 +1,461 @@
+"""Gemini 4 native asynchronous Interactions client."""
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, Sequence, Union
+
+from google.genai import errors as genai_errors
+
+from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.memory.render import HistoryMessage
+from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolCall
+
+from . import gemini4_io
+from .client import GoogleGenAIClient
+from .models import Gemini4Model
+
+
+class GeminiClient(GoogleGenAIClient):
+    """Gemini 4 native asynchronous Interactions client."""
+
+    client_type: str = "gemini"
+    client_name: str = "gemini"
+    provider_keys: tuple[str, ...] = ("gemini",)
+    models: type[Gemini4Model] = Gemini4Model
+    _default_model: str = Gemini4Model.GEMINI_4_NEON.value
+    _fallback_model: str = Gemini4Model.GEMINI_4_HYDROGEN.value
+    _lightweight_model: str = Gemini4Model.GEMINI_4_HYDROGEN.value
+    supports_enforced_request_tools: bool = True
+
+    def __init__(
+        self,
+        model: Optional[Union[str, Gemini4Model]] = None,
+        *,
+        thinking_level: Optional[Union[str, Any]] = None,
+        thinking_summaries: Optional[Literal["auto", "none"]] = None,
+        automatic_continuation: bool = True,
+        store: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        """Initialize a Gemini-4-only client.
+
+        Args:
+            model: Active Gemini 4 model, or ``None`` for Gemini 4 Neon.
+            thinking_level: Optional Gemini 4 reasoning depth.
+            thinking_summaries: Optional provider thinking-summary setting.
+            automatic_continuation: Default continuation behavior for requests.
+            store: Default provider interaction persistence behavior.
+            **kwargs: Google client configuration.
+        """
+        resolved_model = gemini4_io.validate_gemini4_model(model, default=self._default_model)
+        gemini4_io.build_generation_config(
+            model=resolved_model,
+            thinking_level=thinking_level,
+            thinking_summaries=thinking_summaries,
+        )
+        super().__init__(model=resolved_model, thinking_level=thinking_level, **kwargs)
+        self.thinking_summaries = thinking_summaries
+        self.automatic_continuation = automatic_continuation
+        self.store = store
+
+    @staticmethod
+    def _interaction_dict(value: Any) -> Dict[str, Any]:
+        """Return a JSON-ready representation of an SDK response object."""
+        if isinstance(value, dict):
+            return dict(value)
+        model_dump = getattr(value, "model_dump", None)
+        if callable(model_dump):
+            dumped = model_dump(exclude_none=True)
+            if isinstance(dumped, dict):
+                return dumped
+        values = getattr(value, "__dict__", None)
+        if isinstance(values, dict):
+            return {key: item for key, item in values.items() if not key.startswith("_")}
+        return {"value": str(value)}
+
+    async def _reserve_interaction_budget(
+        self,
+        payload: Dict[str, Any],
+        *,
+        max_tokens: Optional[int],
+    ) -> None:
+        """Reserve the exact serialized native request before it reaches the SDK."""
+        generation_budget = self.generation_budget
+        if generation_budget is None:
+            return
+        request_bytes = len(
+            json.dumps(
+                payload,
+                default=self._budget_json_default,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        )
+        output_tokens = generation_budget.max_output_tokens if max_tokens is None else max_tokens
+        output_tokens = min(output_tokens, generation_budget.max_output_tokens)
+        await generation_budget.reserve(request_bytes=request_bytes, output_tokens=output_tokens)
+
+    async def _build_interaction_input(
+        self,
+        prompt: str,
+        *,
+        history: Optional[Sequence[HistoryMessage]],
+        files: Optional[List[Union[str, Path]]],
+        media: Optional[Sequence[gemini4_io.MediaInput]],
+    ) -> Union[str, List[Dict[str, Any]]]:
+        """Build input without doing local file reads on the event loop."""
+        reads_local_file = bool(files) or any(item.path is not None for item in media or ())
+        if reads_local_file:
+            return await asyncio.to_thread(
+                gemini4_io.build_interaction_input,
+                prompt,
+                history=history,
+                files=files,
+                media=media,
+            )
+        return gemini4_io.build_interaction_input(prompt, history=history, files=files, media=media)
+
+    def _build_response_format(self, output_config: Optional[StructuredOutputConfig]) -> Optional[Dict[str, Any]]:
+        """Return the native JSON Schema response format without changing references."""
+        if output_config is None:
+            return None
+        return {
+            "text": {
+                "mime_type": "application/json",
+                "schema": output_config.get_schema(),
+            }
+        }
+
+    def _build_tools(
+        self,
+        tool_sources: Sequence[Any],
+        *,
+        google_search: bool,
+        code_execution: bool,
+        url_context: bool,
+        file_search_store_names: Optional[List[str]],
+        mcp_servers: Optional[Sequence[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """Convert registered tool objects and preserve caller-provided wire dicts."""
+        object_sources = [source for source in tool_sources if not isinstance(source, dict)]
+        raw_tools = [dict(source) for source in tool_sources if isinstance(source, dict)]
+        converted = gemini4_io.build_interaction_tools(
+            object_sources,
+            sanitize_name=self._register_sanitized_name,
+            prepare_schema=self._prepare_tool_json_schema,
+            google_search=google_search,
+            code_execution=code_execution,
+            url_context=url_context,
+            file_search_store_names=file_search_store_names,
+            mcp_servers=mcp_servers,
+        )
+        return [*converted, *raw_tools]
+
+    def _message_from_interaction(
+        self,
+        *,
+        prompt: str,
+        model: str,
+        interaction: Any,
+        text: str,
+        reasoning: Optional[str],
+        usage: CompletionUsage,
+        tool_calls: List[ToolCall],
+        output_config: Optional[StructuredOutputConfig],
+    ) -> AIMessage:
+        """Normalize a completed or background interaction into an AI message."""
+        scrubbed_text = self._scrubber.scrub(text)
+        output: Any = scrubbed_text
+        structured_value: Any = None
+        if output_config is not None and scrubbed_text:
+            structured_value = None
+            output = scrubbed_text
+        interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
+        status = getattr(interaction, "status", None)
+        return AIMessage(
+            input=prompt,
+            output=output,
+            response=scrubbed_text,
+            data=structured_value,
+            structured_output=structured_value,
+            is_structured=output_config is not None,
+            model=model,
+            provider=self.client_name,
+            usage=usage,
+            reasoning=self._scrubber.scrub(reasoning) if reasoning else None,
+            finish_reason=status,
+            tool_calls=tool_calls,
+            raw_response=self._interaction_dict(interaction),
+            metadata={"interaction_id": interaction_id, "status": status},
+        )
+
+    async def ask(
+        self,
+        prompt: str,
+        model: Optional[Union[str, Gemini4Model]] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        media: Optional[Sequence[gemini4_io.MediaInput]] = None,
+        system_prompt: Optional[str] = None,
+        structured_output: Union[type, StructuredOutputConfig, None] = None,
+        history: Optional[Sequence[HistoryMessage]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        use_tools: Optional[bool] = None,
+        use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        previous_interaction_id: Optional[str] = None,
+        environment: Optional[Union[str, gemini4_io.EnvironmentConfig]] = None,
+        background: bool = False,
+        store: Optional[bool] = None,
+        automatic_continuation: Optional[bool] = None,
+        return_partial_on_interrupt: bool = False,
+        google_search: bool = False,
+        code_execution: bool = False,
+        url_context: bool = False,
+        file_search_store_names: Optional[List[str]] = None,
+        mcp_servers: Optional[Sequence[Dict[str, Any]]] = None,
+        max_iterations: int = 15,
+        stop_tools: Optional[set] = None,
+        timeout: Optional[float] = None,
+        **kwargs: Any,
+    ) -> AIMessage:
+        """Send a prompt through the native asynchronous Interactions API.
+
+        Args:
+            prompt: User prompt for the first request.
+            model: Active Gemini 4 override.
+            max_tokens: Optional output-token ceiling.
+            temperature: Accepted for interface compatibility; Gemini 4 does not send it.
+            files: Local attachment paths.
+            media: Typed multimodal attachments.
+            system_prompt: Provider system instruction.
+            structured_output: Optional structured output schema.
+            history: Already-rendered conversation history.
+            tools: Tools scoped to this request, including an explicit empty list.
+            use_tools: Whether function declarations are available to the model.
+            use_thinking: Retained for caller compatibility.
+            thinking_level: Per-call Gemini 4 thinking level.
+            previous_interaction_id: Interaction to continue.
+            environment: Native environment reference.
+            background: Request server-managed background execution.
+            store: Override interaction persistence.
+            automatic_continuation: Override native continuation behavior.
+            return_partial_on_interrupt: Return rather than re-raise a continuation interruption.
+            google_search: Include the native Google Search tool.
+            code_execution: Include the native code-execution tool.
+            url_context: Include the native URL-context tool.
+            file_search_store_names: Optional file-search store names.
+            mcp_servers: Optional native MCP server definitions.
+            max_iterations: Maximum function-call rounds.
+            stop_tools: Tool names after which declarations are disabled.
+            timeout: SDK request timeout.
+            **kwargs: Additional supported native request fields.
+        """
+        del temperature, use_thinking
+        request_tools_token = self.bind_request_tools(tools)
+        try:
+            resolved_model = gemini4_io.validate_gemini4_model(
+                model if model is not None else self.model,
+                default=self._default_model,
+            )
+            resolved_max_tokens = self._resolve_max_tokens(max_tokens=max_tokens, model=resolved_model)
+            generation_config = gemini4_io.build_generation_config(
+                model=resolved_model,
+                thinking_level=thinking_level if thinking_level is not None else self.thinking_level,
+                thinking_summaries=self.thinking_summaries,
+                max_tokens=resolved_max_tokens,
+            )
+            output_config = self._get_structured_config(structured_output)
+            response_format = self._build_response_format(output_config)
+            interaction_input = await self._build_interaction_input(
+                prompt,
+                history=history,
+                files=files,
+                media=media,
+            )
+            request_tools = list(self._current_request_tools().values())
+            tool_sources: Sequence[Any] = tools if tools is not None else request_tools
+            active_tools = self._build_tools(
+                tool_sources if use_tools is not False else (),
+                google_search=google_search if use_tools is not False else False,
+                code_execution=code_execution if use_tools is not False else False,
+                url_context=url_context if use_tools is not False else False,
+                file_search_store_names=file_search_store_names if use_tools is not False else None,
+                mcp_servers=mcp_servers if use_tools is not False else None,
+            )
+            effective_store = True if background else self.store if store is None else store
+            effective_continuation = (
+                self.automatic_continuation if automatic_continuation is None else automatic_continuation
+            )
+            environment_value: Any = (
+                environment.to_wire_dict() if isinstance(environment, gemini4_io.EnvironmentConfig) else environment
+            )
+            base_payload: Dict[str, Any] = {
+                "model": resolved_model,
+                "input": interaction_input,
+                "store": effective_store,
+                "automatic_continuation": effective_continuation,
+                "background": background,
+            }
+            if active_tools:
+                base_payload["tools"] = active_tools
+            if generation_config is not None:
+                base_payload["generation_config"] = generation_config
+            if response_format is not None:
+                base_payload["response_format"] = response_format
+            if system_prompt is not None:
+                base_payload["system_instruction"] = system_prompt
+            if previous_interaction_id is not None:
+                base_payload["previous_interaction_id"] = previous_interaction_id
+            if environment_value is not None:
+                base_payload["environment"] = environment_value
+            base_payload.update(kwargs)
+
+            client = await self.get_client(model=resolved_model)
+            all_usage = CompletionUsage()
+            all_tool_calls: List[ToolCall] = []
+            current_payload = base_payload
+            tools_enabled = bool(active_tools)
+            for iteration in range(max_iterations + 1):
+                await self._reserve_interaction_budget(current_payload, max_tokens=resolved_max_tokens)
+                try:
+                    interaction = await client.aio.interactions.create(timeout=timeout, **current_payload)
+                except genai_errors.ContinuationInterruptedError as exc:
+                    partial = getattr(exc, "partial_interaction", None)
+                    partial_text, partial_reasoning, _, _, partial_usage = gemini4_io.extract_interaction_outputs(
+                        partial
+                    )
+                    all_usage += partial_usage
+                    metadata = {
+                        "interaction_id": getattr(exc, "interaction_id", None),
+                        "continuation_token": getattr(exc, "continuation_token", None),
+                        "continuation_ids": getattr(exc, "continuation_ids", None),
+                    }
+                    if return_partial_on_interrupt:
+                        message = self._message_from_interaction(
+                            prompt=prompt,
+                            model=resolved_model,
+                            interaction=partial or {},
+                            text=partial_text,
+                            reasoning=partial_reasoning,
+                            usage=all_usage,
+                            tool_calls=all_tool_calls,
+                            output_config=output_config,
+                        )
+                        message.metadata.update(metadata)
+                        return message
+                    exc.state = {**(getattr(exc, "state", None) or {}), **metadata}
+                    raise
+
+                text, reasoning, function_calls, _, round_usage = gemini4_io.extract_interaction_outputs(interaction)
+                all_usage += round_usage
+                all_usage.extra_usage["rounds"] = iteration + 1
+                if background:
+                    return self._message_from_interaction(
+                        prompt=prompt,
+                        model=resolved_model,
+                        interaction=interaction,
+                        text=text,
+                        reasoning=reasoning,
+                        usage=all_usage,
+                        tool_calls=all_tool_calls,
+                        output_config=output_config,
+                    )
+                if not function_calls or not tools_enabled:
+                    message = self._message_from_interaction(
+                        prompt=prompt,
+                        model=resolved_model,
+                        interaction=interaction,
+                        text=text,
+                        reasoning=reasoning,
+                        usage=all_usage,
+                        tool_calls=all_tool_calls,
+                        output_config=output_config,
+                    )
+                    if output_config is not None and message.response:
+                        parsed = await self._parse_structured_output(
+                            message.response,
+                            output_config,
+                            finish_reason=getattr(interaction, "status", None),
+                            model=resolved_model,
+                        )
+                        message.output = parsed
+                        message.data = parsed
+                        message.structured_output = parsed
+                    return message
+                if iteration >= max_iterations:
+                    raise InvokeError(f"Gemini tool loop exceeded {max_iterations} iterations")
+
+                function_results: List[Dict[str, Any]] = []
+                stop_requested = False
+                interaction_id = getattr(interaction, "id", None) or getattr(interaction, "interaction_id", None)
+                for function_call in function_calls:
+                    call_id = str(function_call.get("call_id", ""))
+                    tool_name = str(function_call.get("name", ""))
+                    parameters = function_call.get("arguments", {})
+                    if isinstance(parameters, str):
+                        parameters = json.loads(parameters)
+                    if not isinstance(parameters, dict):
+                        raise InvokeError(f"Gemini function call {tool_name!r} has non-object arguments")
+                    tool_call = ToolCall(id=call_id, name=tool_name, arguments=parameters)
+                    try:
+                        result = await self._execute_tool(tool_name, parameters)
+                    except HumanInteractionInterrupt as exc:
+                        exc.state = {
+                            **(getattr(exc, "state", None) or {}),
+                            "interaction_id": interaction_id,
+                            "provider_interaction_id": interaction_id,
+                            "tool_call_id": call_id,
+                        }
+                        exc.tool_call_id = call_id
+                        raise
+                    except Exception as exc:
+                        tool_call.error = str(exc)
+                        function_results.append(
+                            {
+                                "type": "function_result",
+                                "call_id": call_id,
+                                "name": tool_name,
+                                "result": self._scrubber.scrub(str(exc), tool_name=tool_name),
+                                "is_error": True,
+                            }
+                        )
+                    else:
+                        tool_call.result = self._scrubber.scrub(result, tool_name=tool_name)
+                        function_results.append(
+                            {
+                                "type": "function_result",
+                                "call_id": call_id,
+                                "name": tool_name,
+                                "result": tool_call.result,
+                                "is_error": False,
+                            }
+                        )
+                        stop_requested = stop_requested or tool_name in (stop_tools or set())
+                    all_tool_calls.append(tool_call)
+
+                current_payload = {
+                    "model": resolved_model,
+                    "input": function_results,
+                    "previous_interaction_id": interaction_id,
+                    "store": effective_store,
+                    "automatic_continuation": effective_continuation,
+                    "background": False,
+                }
+                if tools_enabled and not stop_requested:
+                    current_payload["tools"] = active_tools
+                if generation_config is not None:
+                    current_payload["generation_config"] = generation_config
+                if response_format is not None:
+                    current_payload["response_format"] = response_format
+                if system_prompt is not None:
+                    current_payload["system_instruction"] = system_prompt
+                if environment_value is not None:
+                    current_payload["environment"] = environment_value
+                tools_enabled = tools_enabled and not stop_requested
+            raise InvokeError(f"Gemini tool loop exceeded {max_iterations} iterations")
+        finally:
+            self.reset_request_tools(request_tools_token)
