@@ -337,7 +337,9 @@ async def test_callback_fires_action_and_exhausted(hitl_manager, tier_events) ->
     await _drain()
     assert "action_executed" in [event.kind for event in tier_events.events]
 
-    await hitl_manager._escalate_to_next_tier(interaction, "fake")
+    # The NOTIFY hand-off above claimed that interaction's terminal result, so
+    # exhaustion needs a second interaction already sitting on the last tier.
+    await hitl_manager._escalate_to_next_tier(_interaction(policy, level=2), "fake")
     await _drain()
     assert "exhausted" in [event.kind for event in tier_events.events]
 
