@@ -127,7 +127,7 @@
       "feature_id": "FEAT-934",
       "feature": "featgroup-ledger-issue",
       "spec": "sdd/specs/featgroup-ledger-issue.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -139,7 +139,7 @@
       "parallel": true,
       "parallelism_notes": "Documents enrich_issue_listing/render_issue_listing and their exact-output test from TASK-5860, list_issues ownership/null semantics from TASK-5861, local/remote output from TASK-5862, and the copy-to-fix workflow shipped by TASK-5863. Owns only the new wiki page and runs after all documented behavior lands.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-02T21:56:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5864-ledger-fix-groups-documentation.md"
     }
