@@ -21,6 +21,7 @@ Public API:
     - :func:`resolve_user_id`: that object's id as a string.
     - :func:`resolve_session_email`: the authenticated user's email.
 """
+
 from __future__ import annotations
 
 import logging
