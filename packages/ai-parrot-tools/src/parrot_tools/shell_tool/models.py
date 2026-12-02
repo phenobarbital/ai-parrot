@@ -17,6 +17,29 @@ if TYPE_CHECKING:
 
 # ---------- Command spec & args schema ----------
 
+def _expand_work_dir(value: Optional[str]) -> Optional[str]:
+    """Expand a leading ``~`` in a working directory; leave anything else unchanged.
+
+    The path is not resolved: a relative ``work_dir`` must reach ShellTool as
+    written so that, under a sandbox, it is taken relative to the sandbox.
+
+    Args:
+        value: The requested working directory, or ``None``.
+
+    Returns:
+        The directory with a leading ``~`` / ``~user`` expanded.
+
+    Raises:
+        ValueError: If the home directory named by ``~`` cannot be determined.
+    """
+    if not value or not value.startswith("~"):
+        return value
+    try:
+        return str(Path(value).expanduser())
+    except RuntimeError as exc:
+        raise ValueError(f"cannot expand home-relative work_dir {value!r}") from exc
+
+
 class CommandObject(BaseModel):
     """
     Represents a shell command to be executed.
@@ -29,6 +52,11 @@ class CommandObject(BaseModel):
     stdin: Optional[List[str]] = Field(default=None, description="Lines to feed to stdin/PTY (each line ends with \\n)")
     non_interactive: Optional[bool] = Field(default=None, description="If true, do not wait for interactive prompts")
     ignore_errors: Optional[bool] = Field(default=None, description="If true, do not stop pipeline on failure")
+
+    @field_validator("work_dir")
+    @classmethod
+    def _expand_home(cls, v: Optional[str]) -> Optional[str]:
+        return _expand_work_dir(v)
 
 
 class PlanStep(BaseModel):
@@ -45,7 +73,7 @@ class PlanStep(BaseModel):
     command: Optional[Union[str, List[Union[str, CommandObject]]]] = None
     path: Optional[str] = None            # for check_exists/read_file
     max_bytes: Optional[int] = None       # for read_file
-    encoding: Optional[str] = "utf-8"     # for read_file
+    encoding: Optional[str] = "utf-8"     # for read_file + write_file
     # Eval:
     eval_type: Optional[str] = Field(None, description="regex | jsonpath | jq")
     expr: Optional[str] = Field(None, description="Pattern or path for evaluation")
@@ -61,7 +89,6 @@ class PlanStep(BaseModel):
     ignore_errors: Optional[bool] = None
     # File ops:
     content: Optional[str] = None       # for write_file
-    encoding: Optional[str] = "utf-8"   # for write_file + read_file
     append: Optional[bool] = False      # for write_file (append vs overwrite)
     make_dirs: Optional[bool] = True    # for write_file (create parent dirs)
     overwrite: Optional[bool] = True    # for write_file (ignored if append=True)
@@ -70,7 +97,11 @@ class PlanStep(BaseModel):
 
     recursive: Optional[bool] = False   # for delete_file (directories)
     missing_ok: Optional[bool] = True   # for delete_file (ignore if not exists)
-    make_dirs: Optional[bool] = True    # create dest parent dirs if needed
+
+    @field_validator("work_dir")
+    @classmethod
+    def _expand_home(cls, v: Optional[str]) -> Optional[str]:
+        return _expand_work_dir(v)
 
 
 class ShellToolArgs(AbstractToolArgsSchema):
@@ -101,7 +132,8 @@ class ShellToolArgs(AbstractToolArgsSchema):
         default=None,
         description=(
             "Environment variables to add/override. With a sandbox only locale, terminal, color, CI "
-            "and Python output flags are accepted (e.g. LANG, LC_ALL, TERM, NO_COLOR, CI)."
+            "and Python output flags are accepted (e.g. LANG, LC_ALL, TERM, NO_COLOR, CI), and their "
+            "values may not contain '/' (TZ may name a zone such as Europe/Madrid)."
         ),
     )
     non_interactive: bool = Field(False, description="Run without user prompts (do not wait for input)")
@@ -112,9 +144,7 @@ class ShellToolArgs(AbstractToolArgsSchema):
         # Expand "~" but do not resolve: a relative work_dir must reach ShellTool
         # unchanged so that, under a sandbox, it is taken relative to the sandbox
         # (resolving here would anchor it to the process cwd instead).
-        if v is None:
-            return v
-        return str(Path(v).expanduser())
+        return _expand_work_dir(v)
 
 
 @dataclass

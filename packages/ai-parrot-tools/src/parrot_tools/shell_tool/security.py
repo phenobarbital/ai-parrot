@@ -99,7 +99,8 @@ class SecureShellMixin:
     argument the path check never expands. So ``TZ`` must stay below the
     system zoneinfo directory (no absolute path, no ``..``) and every other
     value must contain no ``/`` and not be ``..``. Extend the allowlist on a
-    subclass when a deployment needs more keys.
+    subclass when a deployment needs more keys; if such a key must carry a
+    path or URL, override ``env_value_allowed`` for that key too.
 
     Example:
         >>> class MyShell(SecureShellMixin):
@@ -151,9 +152,9 @@ class SecureShellMixin:
             The resolved sandbox directory, or ``None`` when there is no policy
             or the policy sets no ``sandbox_dir``.
         """
-        if self._sanitizer is None or not self._sanitizer.policy.sandbox_dir:
+        if self._sanitizer is None:
             return None
-        return Path(self._sanitizer.policy.sandbox_dir).resolve()
+        return self._sanitizer.sandbox_root
 
     def validate_command(self, command: str, cwd: Optional[str] = None) -> ValidationResult:
         """Validate a command string against the active security policy.
@@ -221,6 +222,21 @@ class SecureShellMixin:
             )
         return str(target.resolve())
 
+    def env_value_allowed(self, key: str, value: object) -> bool:
+        """Tell whether an allowlisted environment variable may take ``value``.
+
+        Override this on a subclass for an added key whose value is legitimately
+        a path or URL, and defer to ``super()`` for every other key.
+
+        Args:
+            key: The environment variable name (already on the allowlist).
+            value: The value the caller wants to set.
+
+        Returns:
+            ``False`` when the value could name a file (see ``_env_value_names_path``).
+        """
+        return not _env_value_names_path(key, value)
+
     def assert_env_safe(self, env: Optional[Dict[str, str]]) -> None:
         """Refuse environment overrides outside the allowlist under a sandbox.
 
@@ -232,7 +248,7 @@ class SecureShellMixin:
         Raises:
             CommandSecurityError: If any key is neither in ``allowed_env_keys``
                 nor starts with one of ``allowed_env_prefixes``, or if the value
-                of an allowed key could name a file (see ``_env_value_names_path``).
+                of an allowed key is refused by ``env_value_allowed``.
         """
         if not env or self._sandbox_root() is None:
             return
@@ -242,7 +258,7 @@ class SecureShellMixin:
             if key not in self.allowed_env_keys and not key.startswith(self.allowed_env_prefixes):
                 rejected.append(key)
                 reasons.append(f"environment variable '{key}' may not be set under a sandbox_dir policy")
-            elif _env_value_names_path(key, env[key]):
+            elif not self.env_value_allowed(key, env[key]):
                 rejected.append(key)
                 reasons.append(f"value of environment variable '{key}' may not name a path under a sandbox_dir policy")
         if not rejected:

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from parrot.tools.shell_tool import CommandSecurityError, SecurityPolicy, ShellTool
+from parrot.tools.shell_tool.models import CommandObject
 from parrot.tools.shell_tool.security import CommandSanitizer
 
 LEVELS = [
@@ -205,6 +206,86 @@ class TestEnvConfinement:
                 await tool._execute(
                     env={"PATH": str(layout.outside)}, plan=[{"type": "read_file", "path": "notes.txt"}]
                 )
+
+
+class TestReviewFollowUps:
+    """FEAT-939 review follow-ups: plan pre-check, pinned sandbox, ``~`` and env values."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    @pytest.mark.parametrize(
+        "bad_step",
+        [
+            {"type": "read_file", "path": "notes.txt", "work_dir": "/"},
+            {"type": "read_file", "path": "notes.txt", "env": {"HOME": "/x"}},
+            {"type": "run_command", "command": [{"command": "pwd", "work_dir": "/"}]},
+            {"type": "run_command", "command": [{"command": "pwd", "env": {"PATH": "x"}}]},
+        ],
+        ids=["step-work-dir", "step-env", "command-work-dir", "command-env"],
+    )
+    async def test_late_plan_step_denied_before_anything_runs(self, level, layout, bad_step):
+        plan = [{"type": "write_file", "path": "marker", "content": "x"}, bad_step]
+        with pytest.raises(CommandSecurityError):
+            await _tool(level, layout)._execute(plan=plan)
+        assert not (layout.sandbox / "marker").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_planted_ls_never_runs(self, level, layout):
+        planted = layout.sandbox / "ls"
+        planted.write_text("#!/bin/sh\ntouch planted-ran\n")
+        planted.chmod(0o755)
+        with pytest.raises(CommandSecurityError):
+            await _tool(level, layout)._execute(command="ls", env={"PATH": str(layout.sandbox)})
+        assert not (layout.sandbox / "planted-ran").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_relative_sandbox_dir_is_pinned_at_construction(self, level, layout, monkeypatch):
+        monkeypatch.chdir(layout.sandbox.parent)
+        tool = ShellTool(security_policy=level(sandbox_dir=layout.sandbox.name))
+        monkeypatch.chdir(layout.outside)
+        res = _first(await tool._execute(command="pwd"))
+        assert res["ok"], res
+        assert res["stdout"].strip() == str(layout.sandbox)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    @pytest.mark.parametrize("shape", ["command", "plan"])
+    async def test_home_work_dir_override_is_expanded_and_denied(self, level, layout, shape):
+        tool = _tool(level, layout)
+        with pytest.raises(CommandSecurityError):
+            if shape == "command":
+                await tool._execute(command=[{"command": "pwd", "work_dir": "~"}])
+            else:
+                await tool._execute(plan=[{"type": "run_command", "command": "pwd", "work_dir": "~"}])
+
+    @pytest.mark.asyncio
+    async def test_home_work_dir_override_without_sandbox_is_expanded(self, layout):
+        tool = ShellTool(security_policy=None)
+        res = _first(await tool._execute(command=[{"command": "pwd", "work_dir": "~"}]))
+        assert res["ok"], res
+        assert res["work_dir"] == str(layout.home)
+
+    def test_unknown_home_user_in_work_dir_is_a_validation_error(self):
+        with pytest.raises(ValueError, match="cannot expand home-relative work_dir"):
+            CommandObject(command="pwd", work_dir="~no-such-user-feat939")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_subclass_may_allow_a_url_value(self, level, layout):
+        class UrlShell(ShellTool):
+            allowed_env_keys = ShellTool.allowed_env_keys | {"APP_URL"}
+
+            def env_value_allowed(self, key: str, value: object) -> bool:
+                return key == "APP_URL" or super().env_value_allowed(key, value)
+
+        tool = UrlShell(security_policy=level(sandbox_dir=str(layout.sandbox)))
+        url = "https://example.invalid/app"
+        res = _first(await tool._execute(command="printenv APP_URL", env={"APP_URL": url}))
+        assert res["stdout"].strip() == url
+        with pytest.raises(CommandSecurityError):
+            await tool._execute(command="date", env={"CI": "/etc/passwd"})
 
 
 class TestNoSandboxUnchanged:

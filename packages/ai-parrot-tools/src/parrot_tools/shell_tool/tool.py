@@ -202,9 +202,9 @@ class ShellTool(SecureShellMixin, AbstractTool):
             non_interactive=non_interactive, ignore_errors=ignore_errors,
             live_callback=self._live_cb, sanitizer=self._sanitizer,
         )
-        if raw.startswith("ls") or raw == "ls":
+        if raw.startswith("ls"):
             return ListFiles(type_name="list_files", **common)
-        elif raw.endswith(".sh") or raw.startswith("./") or raw.startswith("/"):
+        elif raw.endswith(".sh") or raw.startswith(("./", "/")):
             return ExecFile(type_name="exec_file", **common)
         else:
             return RunCommand(type_name="run_command", **common)
@@ -224,6 +224,29 @@ class ShellTool(SecureShellMixin, AbstractTool):
         }
 
     # ---- plan mode ----
+    def _check_plan_overrides(self, steps: List[PlanStep], work_dir: str, env: Dict[str, str]) -> None:
+        """Check every ``work_dir`` and ``env`` override of a plan before it runs.
+
+        Each step is checked again when it is reached, because an earlier step
+        can change what a directory resolves to.
+
+        Args:
+            steps: The parsed plan steps.
+            work_dir: The already confined tool-level working directory.
+            env: The tool-level environment overrides.
+
+        Raises:
+            CommandSecurityError: If any override is refused by the sandbox.
+        """
+        for step in steps:
+            step_work_dir = self.confine_work_dir(step.work_dir, work_dir)
+            step_env = {**env, **(step.env or {})}
+            self.assert_env_safe(step_env)
+            if step.type in ("run_command", "exec_file", "list_files") and step.command:
+                for spec in self._normalize_to_objects(step.command):
+                    self.confine_work_dir(spec.work_dir, step_work_dir)
+                    self.assert_env_safe({**step_env, **(spec.env or {})})
+
     async def _run_plan(
         self,
         *,
@@ -236,6 +259,8 @@ class ShellTool(SecureShellMixin, AbstractTool):
         non_interactive: bool
     ) -> Dict[str, Any]:
         steps = [PlanStep(**s) if not isinstance(s, PlanStep) else s for s in plan]
+        # A refused work_dir or env on any step must stop the plan before step one.
+        self._check_plan_overrides(steps, work_dir, env)
         results: List[ActionResult] = []
 
         for idx, step in enumerate(steps):
@@ -291,8 +316,8 @@ class ShellTool(SecureShellMixin, AbstractTool):
                     sanitizer=self._sanitizer,
                 )
                 # attach options
-                setattr(rf, "_max_bytes", step.max_bytes)
-                setattr(rf, "_encoding", step.encoding or "utf-8")
+                rf._max_bytes = step.max_bytes
+                rf._encoding = step.encoding or "utf-8"
                 action = rf
             elif step.type == "write_file":
                 target = (step.path or rendered or "").strip()

@@ -1139,6 +1139,15 @@ class CommandSanitizer:
     # Public API
     # ------------------------------------------------------------------
 
+    @property
+    def sandbox_root(self) -> Optional[Path]:
+        """The ``sandbox_dir`` resolved when the sanitizer was built, or ``None``.
+
+        A relative ``sandbox_dir`` is pinned to the working directory of that
+        moment, so a later ``chdir`` does not move the sandbox.
+        """
+        return self._sandbox_resolved
+
     def validate(self, command: str, cwd: Optional[str] = None) -> ValidationResult:
         """Validate a command string through all 6 security layers.
 
@@ -1434,7 +1443,7 @@ class CommandSanitizer:
 
         # Max args check
         if rule.max_args is not None and len(args) > rule.max_args:
-            reasons.append(f"too many arguments for '{rule.name}' " f"({len(args)} > {rule.max_args})")
+            reasons.append(f"too many arguments for '{rule.name}' ({len(args)} > {rule.max_args})")
             risk = max(risk, 0.5)
 
         # Argument denylist

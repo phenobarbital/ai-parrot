@@ -230,14 +230,19 @@ Three pieces, all inert without `sandbox_dir`:
    against it instead of the sandbox root. Callers that pass no `cwd` get today's behaviour.
 2. **`SecureShellMixin` confines `work_dir` and `env`** (`parrot_tools/shell_tool/security.py`):
    - `confine_work_dir(work_dir, base=None)` returns the directory the subprocess must use.
-     Without a sandbox it returns `work_dir or base or os.getcwd()` (today's rule). With one, it
+     Without a sandbox, the tool-level `work_dir` (`base is None`) is resolved against the process
+     cwd, and a per-command or per-step one is `work_dir or base or os.getcwd()`. With one, it
      joins a relative value to `base`, or to the sandbox when `base` is `None`, checks the result
      with `validate_path`, and returns the resolved absolute path or raises `CommandSecurityError`.
      `validate_path` also applies the dangerous-path patterns, so a `work_dir` containing `../` is
      denied, as a `../` argument already is.
    - `assert_env_safe(env)` raises `CommandSecurityError` listing every key that is neither in
      `allowed_env_keys` nor starts with an `allowed_env_prefixes` entry. Both are class attributes,
-     so a deployer extends them on a subclass.
+     so a deployer extends them on a subclass. It also refuses an allowed key whose value
+     `env_value_allowed(key, value)` rejects: by default a value containing `/` or equal to `..`
+     (`TZ` instead refuses an absolute path or a `..` component). A subclass overrides that method
+     for an added key that must carry a path or URL.
+   - The sandbox root is the sanitizer's `sandbox_root`, resolved once when it is built.
    - `validate_command` / `assert_command_safe` forward a new optional `cwd` to the sanitizer.
 3. **ShellTool uses them at every entry point.**
    - `_execute` replaces `work_dir or os.getcwd()` with `confine_work_dir(work_dir)`.
@@ -246,10 +251,12 @@ Three pieces, all inert without `sandbox_dir`:
      action. It now owns the validation, so the separate `assert_command_safe` calls in
      `_run_commands` and `_run_plan` go away. In command mode every action is still built (and so
      validated) before the first one runs.
-   - `_run_plan` confines each step's `work_dir` for every step type, so file steps get it too.
-   - `ShellToolArgs._abs_or_none` keeps `expanduser()` but drops `.resolve()`. Otherwise the schema
-     would resolve a relative `work_dir` against the process cwd before ShellTool sees it. Without a
-     sandbox, a relative value is still resolved against the process cwd, now by the OS.
+   - `_run_plan` checks every step's `work_dir` and `env` overrides before the first step runs,
+     then confines each again when the step is reached, for every step type, so file steps get it
+     too. Command strings are still validated step by step.
+   - `ShellToolArgs`, `CommandObject` and `PlanStep` expand a leading `~` in `work_dir` and do not
+     resolve it. Otherwise the schema would resolve a relative `work_dir` against the process cwd
+     before ShellTool sees it. A `~` whose home cannot be determined is a validation error.
 
 **Default env allowlist** (`SecureShellMixin.allowed_env_keys`): `LANG`, `LANGUAGE`, `LC_ALL`, `TZ`,
 `TERM`, `COLUMNS`, `LINES`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `CI`,
@@ -282,6 +289,8 @@ prefix `LC_`. None of them makes a program load code or read config from a calle
 - `SecureShellMixin.validate_command(command, cwd=None)` / `assert_command_safe(command, cwd=None)`
 - `SecureShellMixin.confine_work_dir(work_dir: Optional[str], base: Optional[str] = None) -> str`
 - `SecureShellMixin.assert_env_safe(env: Optional[Dict[str, str]]) -> None`
+- `SecureShellMixin.env_value_allowed(key: str, value: object) -> bool`
+- `CommandSanitizer.sandbox_root -> Optional[Path]`
 - `SecureShellMixin.allowed_env_keys: frozenset[str]`, `allowed_env_prefixes: Tuple[str, ...]`
 
 Verdicts change only under a `sandbox_dir` policy: for tokens that start with `~` (rev 0.1), and for
@@ -726,3 +735,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | 0.1 | 2026-12-02 | Jesus Lara (with Claude) | Initial spec for FEAT-939 resolving `issue:6f200c0c9ee8` |
 | 0.2 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 2 (TASK-5879) resolving `issue:3620bd888c1c`: ShellTool `work_dir` / `env` confinement and `CommandSanitizer.validate(cwd=...)`; PR #2230 still open |
 | 0.3 | 2026-12-02 | Jesus Lara (with Claude) | Adds Module 3 (TASK-5880) resolving `issue:0cbd4c82688f`, `issue:5ecad43d6fe7`, `issue:7f05aaf6b531` and (after review) `issue:303def078376`: Layer 5 reads shell words, checks glued values, bare `..`, redirection targets, glob matches and bare-name symlinks, denies expansions it cannot predict, bounds glob expansion and skips only unambiguous (quoted, plain) here-document bodies; also `issue:9a24af5f15a8` (NUL bytes) |
+| 0.4 | 2026-12-02 | Jesus Lara (with Claude) | Review follow-ups on TASK-5879: plan overrides checked before step one (`issue:1c09d2c4b5fc`), overridable `env_value_allowed` (`issue:4324c11dfd99`), sandbox root resolved once (`issue:155c9e1f2fc3`), `~` expanded in per-command/step `work_dir` (`issue:1b9d3ad98e71`), spec and tests brought up to date (`issue:cd2690ea3454`); lint and format pass on the changed files |
