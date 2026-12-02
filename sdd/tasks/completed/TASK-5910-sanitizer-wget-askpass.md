@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.7, Module 16)
 **Discovered-from**: `issue:11d7e1d85efa`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5909
@@ -111,4 +111,21 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:8334684d`)
 
 ## Completion Note
 
-_Pending._
+**Completed by**: Claude Opus 5.5 (/sdd-fix session, actor agent:sdd-fix:8334684d)
+**Date**: 2026-12-02
+**Implementing commit**: ebfc57c1a0
+**Resolves**: issue:11d7e1d85efa
+
+- `_wget_exec_problem(args)`, called from `_exec_option_problem` for `wget` (every level, launched forms
+  included): `--use-askpass` down to `--use-`, `--config` down to `--conf`, and an `-e`/`--execute`
+  (down to `--exe`) value whose wgetrc command name normalises to `useaskpass`. A short-option word is
+  read from its first `e`; the rest of the word or the next word is the value, so a misread can only
+  over-deny.
+- The scan does not stop at `--` (`wget -O -- -e use_askpass=id` is refused).
+- Tests: `TestWgetExec` in the new `tests/security/test_command_sanitizer_exec_env.py` (115 cases). Every
+  deny case was ALLOWED on `6fdf16340d` at MODERATE/PERMISSIVE (with and without a `sandbox_dir`) and at
+  RESTRICTIVE with `wget` allowlisted, checked by loading that commit's module; the exception is
+  `timeout 5 wget …` at MODERATE, already DENIED there because `timeout` is not allowlisted (the test
+  asserts the wget reason, so it still fails on that commit).
+- Validation: the new file and `test_command_sanitizer_core.py` pass (1674 with the rest of
+  `tests/security/`); ruff and black clean.
