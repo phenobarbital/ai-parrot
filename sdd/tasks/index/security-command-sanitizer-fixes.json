@@ -171,7 +171,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "critical",
       "effort": "S",
       "depends_on": [
@@ -180,8 +180,10 @@
       "parallel": true,
       "parallelism_notes": "After TASK-5899: uses the launcher table's chdir options; same files.",
       "assigned_to": "agent:sdd-fix:d668a899",
-      "file": "sdd/tasks/active/TASK-5900-sanitizer-directory-changes.md",
-      "discovered_from": "issue:289c322ea84c"
+      "file": "sdd/tasks/completed/TASK-5900-sanitizer-directory-changes.md",
+      "discovered_from": "issue:289c322ea84c",
+      "completed_at": "2026-12-02T19:36:38+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-5901",

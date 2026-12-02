@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.5, Module 7)
 **Discovered-from**: `issue:289c322ea84c`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5899
@@ -53,7 +53,8 @@ Under a `sandbox_dir`, in `_check_simple_command` (so a launched command counts 
 
 ```python
 # command_sanitizer.py (after TASK-5899)
-    def _check_simple_command(self, words: List[_ShellWord], depth: int = 0, total: int = 1) -> Tuple[List[str], float]:
+    def _check_simple_command(self, words: List[_ShellWord], depth: int = 0, base: Optional[Path] = None) -> Tuple[List[str], float]:
+#   (TASK-5899 shipped `base`, not `total`; this task adds `total: int = 1` after `base`)
 _LAUNCHERS["env"].chdir_options  # {"-C", "--chdir"}
 ```
 
@@ -114,4 +115,19 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:d668a899`)
 
 ## Completion Note
 
-*(filled in at close)*
+**Completed**: 2026-12-02 by `agent:sdd-fix:d668a899` — code commit `11506e6220`.
+
+- `_DIRECTORY_CHANGERS`, `_GIT_VALUE_OPTIONS` (git global options whose value is the next word, so
+  `git -c a=b -C x` is still seen) and `_chdir_option_problem(name, args)` for `git`/`make`/`tar`.
+  `make`/`tar` are scanned up to `--` (both permute arguments); `--directory` abbreviations
+  (`--dir`) count, since getopt accepts them.
+- `_check_simple_command(words, depth=0, base=None, total=1)`: the contract named `total` without
+  `base`; TASK-5899 had shipped `base`, so `total` was added after it (contract corrected above).
+  `_check_simple_commands` passes `len(simple_commands)`, and `_check_launched` passes it on, so
+  `builtin cd sub; cat x` is refused too. `env -C`/`--chdir` is refused in `_check_launched`.
+- A `#` line is read twice by `_simple_commands`, so `cd sub # note` counts as two commands and is
+  refused (fail-closed over-deny, accepted).
+- Layer 5 docstring updated: these directory changes are refused; other programs' directory options
+  are not seen.
+- Tests: `TestSandboxDirectoryChanges` (48 cases). All 36 deny cases were ALLOWED on `305dfe0c67`.
+  Validation: `test_command_sanitizer_core.py` 429 passed, `test_sandbox.py` 15 passed; `ruff`/`black` clean.
