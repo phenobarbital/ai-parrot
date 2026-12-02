@@ -101,6 +101,21 @@ async function sendVoiceNoteViaUi() {
 }
 
 describe("voice-gating", () => {
+  it("keeps the transcript and reply when the server echoes messageId", async () => {
+    sendVoiceNote.mockImplementation(async (_agent, _blob, options) => ({
+      input: "Describe your capabilities",
+      response: "I can triage vulnerabilities.",
+      metadata: { session_id: options.sessionId, turn_id: options.messageId },
+    }));
+    render(AgentChat, { agentId: "bot-1", variant: "compact", enableVoiceNotes: true });
+    await screen.findByLabelText("Record a voice note");
+    await sendVoiceNoteViaUi();
+
+    expect(await screen.findByText("I can triage vulnerabilities.")).toBeInTheDocument();
+    expect(screen.getByText("Describe your capabilities")).toBeInTheDocument();
+    await waitFor(() => expect(chatService.updateConversationTitle).toHaveBeenCalled());
+  });
+
   it("hides the mic and toasts once after the first 404 from the voice endpoint", async () => {
     sendVoiceNote.mockRejectedValue(
       Object.assign(new Error("Not Found"), { status: 404 }),

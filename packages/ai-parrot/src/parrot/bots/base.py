@@ -5,9 +5,10 @@ This module provides BaseBot, a concrete implementation of the AbstractBot
 abstract base class. It implements all required abstract methods.
 """
 
-from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Tuple
+from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Sequence, Tuple
 from collections.abc import Callable
-from contextvars import Token
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from datetime import UTC, datetime
 import functools
 import inspect
@@ -105,6 +106,26 @@ class CallIdentityTokens(NamedTuple):
     tenant: Optional[Token]
 
 
+@dataclass
+class RequestToolPreparation:
+    """Request-local tool/output options a bot decides before a streamed LLM call is built (FEAT-931).
+
+    Attributes:
+        use_tools: Effective tool switch for this call (drives ``tools_enabled`` and the client kwarg).
+        structured_output: Structured-output request to forward; the caller's value when unchanged.
+        request_tools: Request-only tools sent as the client ``tools=`` overlay. ``None`` = send no overlay key.
+        prompt_addition: Extra system-prompt text for this call (e.g. a dataset catalog line), or ``None``.
+        route: Label of the decision (a ``str``, or a ``str`` Enum such as PandasAgent's ``DataToolRoute``), or
+            ``None`` when no routing ran. The base ``ask_stream()`` does not read it; subclasses may branch on it.
+    """
+
+    use_tools: bool
+    structured_output: Any = None
+    request_tools: Optional[List[Any]] = None
+    prompt_addition: Optional[str] = None
+    route: Optional[str] = None
+
+
 def with_call_identity(method: Callable[..., Any]) -> Callable[..., Any]:
     """Bind agent and tenant identity around a coroutine entry point."""
     signature = inspect.signature(method)
@@ -139,6 +160,9 @@ def with_call_identity(method: Callable[..., Any]) -> Callable[..., Any]:
 
 #: FEAT-611 linked-surface results and FEAT-753 ``render_mermaid_diagram`` results share the dict-lift shape.
 _LIFTABLE_SURFACE_ARTIFACT_TYPES = frozenset({"a2ui_linked_surface", "a2ui_surface"})
+
+
+_skill_direct_response: ContextVar[Optional[str]] = ContextVar("_skill_direct_response", default=None)
 
 
 class BaseBot(AbstractBot):
@@ -636,6 +660,7 @@ class BaseBot(AbstractBot):
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -1112,17 +1137,75 @@ class BaseBot(AbstractBot):
             return [*system_prompt, CacheableSegment(text=addition, cacheable=False)]
         return system_prompt + addition
 
+    _TOOL_ACTIVITY_HISTORY_GUARD = (
+        "\n\nHISTORY FORMAT NOTE:\n"
+        "- Earlier assistant turns in conversation history may include `<tool-activity>...</tool-activity>`, "
+        "`<tool-output-omitted .../>`, or `Omitted content can be recovered...` notes.\n"
+        "- Those tags are system-generated read-only logs of past tool executions. "
+        "NEVER write `<tool-activity>`, `<tool-output-omitted>`, or recovery-note text in your reply.\n"
+        "- When you need data or calculations, invoke the declared tools via real function calls and answer in normal prose."
+    )
+
+    @classmethod
+    def _with_tool_activity_guard(
+        cls,
+        system_prompt: Any,
+        rendered_history: Optional[Sequence[Any]],
+    ) -> Any:
+        """Append an anti-mimicry rule when history contains ``<tool-activity>`` logs."""
+        if not rendered_history:
+            return system_prompt
+        if any("<tool-activity>" in (getattr(msg, "content", "") or "") for msg in rendered_history):
+            return cls._with_prompt_addition(system_prompt, cls._TOOL_ACTIVITY_HISTORY_GUARD)
+        return system_prompt
+
     async def _skill_turn_for(self, question: str) -> Tuple[str, str]:
         """Return model-facing text and routing tail, failing open without a resolver."""
+        _skill_direct_response.set(None)
         resolver = getattr(self, "_resolve_skill_turn", None)
         if resolver is None:
             return question, ""
         try:
             turn = await resolver(question)
+            _skill_direct_response.set(getattr(turn, "direct_response", None))
             return turn.question, turn.routed_context
         except Exception as exc:
+            _skill_direct_response.set(None)
             self.logger.debug("Skill resolution failed: %s", exc)
             return question, ""
+
+    @staticmethod
+    def _consume_direct_skill_response() -> Optional[str]:
+        """Return and clear any direct listing reply produced by ``_skill_turn_for``."""
+        direct = _skill_direct_response.get()
+        if direct is not None:
+            _skill_direct_response.set(None)
+        return direct
+
+    @staticmethod
+    def _build_direct_skill_response(
+        *,
+        question: str,
+        content: str,
+        user_id: str,
+        session_id: str,
+        turn_id: str,
+    ) -> AIMessage:
+        """Build a zero-token AIMessage for deterministic slash commands like ``/skills``."""
+        return AIMessage(
+            input=question,
+            output=content,
+            response=content,
+            model="system",
+            provider="skills",
+            usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            user_id=user_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            finish_reason="completed",
+            stop_reason="completed",
+            metadata={"skill_command": True},
+        )
 
     async def _on_post_ask(
         self,
@@ -1399,17 +1482,26 @@ class BaseBot(AbstractBot):
                     output_mode = self._apply_default_output_mode(output_mode)
             # After output-mode routing: its internal LLM call must not take the /trigger skill.
             _skill_question, _routed_skill_context = await self._skill_turn_for(question)
+            _direct_skill_reply = self._consume_direct_skill_response()
             # Retain transport identity before the history-only anonymous fallback.
             _memory_user_id = user_id
             # Generate session ID if not provided
             session_id = session_id or str(uuid.uuid4())
             user_id = user_id or "anonymous"
+            turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
+            if _direct_skill_reply is not None:
+                return self._build_direct_skill_response(
+                    question=question,
+                    content=_direct_skill_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
             # FEAT-538: bracket the whole turn. Inert (returns None) when
             # task memory is disabled; the matching reset lives in this
             # method's existing `finally`, so scope cannot survive an
             # exception or a cancelled stream.
             _task_turn = self._enter_task_turn(user_id, session_id)
-            turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
             _memory_scope = self._memory_request_scope(
                 user_id=_memory_user_id,
                 session_id=session_id,
@@ -1644,6 +1736,7 @@ class BaseBot(AbstractBot):
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
             self.logger.debug(
                 "[%s] ask timing: create_system_prompt_ms=%.1f system_prompt_chars=%d",
                 self.name,
@@ -2138,6 +2231,24 @@ class BaseBot(AbstractBot):
                 current_user_id.reset(_user_token)
             current_agent_name.reset(_agent_token)  # FEAT-228
 
+    async def _prepare_stream_request(
+        self,
+        question: str,
+        *,
+        llm: Any,
+        rendered_history: Any,
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Any,
+        ctx: Optional[RequestContext] = None,
+    ) -> RequestToolPreparation:
+        """Decide request-local tool and output options for one ``ask_stream()`` call.
+
+        Called after the effective client, the rendered history and the output mode are resolved and
+        before the system prompt is built. The default returns the caller's options unchanged.
+        """
+        return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
+
     async def ask_stream(
         self,
         question: str,
@@ -2194,6 +2305,7 @@ class BaseBot(AbstractBot):
             if _enter is not None:
                 _tenant_token = _enter(tenant, ctx)
             _skill_question, _routed_skill_context = await self._skill_turn_for(question)
+            _direct_skill_reply = self._consume_direct_skill_response()
             # Agent-level default output mode (constructor output_mode=...)
             # applies when the caller did not specify one. ask_stream has no
             # router pass, so the agent default is the only fallback here.
@@ -2201,6 +2313,18 @@ class BaseBot(AbstractBot):
             _memory_user_id = user_id
             session_id = session_id or str(uuid.uuid4())
             user_id = user_id or "anonymous"
+            # Maintain turn identifier generation for parity with ask()
+            _turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
+            if _direct_skill_reply is not None:
+                yield _direct_skill_reply
+                yield self._build_direct_skill_response(
+                    question=question,
+                    content=_direct_skill_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=_turn_id,
+                )
+                return
             # FEAT-538: bracket the whole turn. Inert (returns None) when
             # task memory is disabled; the matching reset lives in this
             # method's existing `finally`, so scope cannot survive an
@@ -2211,8 +2335,6 @@ class BaseBot(AbstractBot):
             _user_token = current_user_id.set(user_id)
             _session_token = current_session_id.set(session_id)
             _memkey_token = current_memory_key_id.set(self.memory_key_id)
-            # Maintain turn identifier generation for parity with ask()
-            _turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
             _memory_scope = self._memory_request_scope(
                 user_id=_memory_user_id,
                 session_id=session_id,
@@ -2341,6 +2463,21 @@ class BaseBot(AbstractBot):
                 else:
                     user_context += OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
 
+            llm = self._llm
+            if new_llm := kwargs.pop("llm", None):
+                llm = self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
+            _prep = await self._prepare_stream_request(
+                question,
+                llm=llm,
+                rendered_history=rendered_history,
+                output_mode=output_mode,
+                use_tools=use_tools,
+                structured_output=structured_output,
+                ctx=ctx,
+            )
+            use_tools = _prep.use_tools
+            structured_output = _prep.structured_output
+
             system_prompt_addition = system_prompt
             system_prompt = await self.create_system_prompt(
                 kb_context=kb_context,
@@ -2352,6 +2489,9 @@ class BaseBot(AbstractBot):
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            if _prep.prompt_addition:
+                system_prompt = self._with_prompt_addition(system_prompt, _prep.prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
             self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
@@ -2364,10 +2504,6 @@ class BaseBot(AbstractBot):
                 memory_context=_routed_skill_context,
                 vector_metadata=vector_metadata,
             )
-
-            llm = self._llm
-            if new_llm := kwargs.pop("llm", None):
-                llm = self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
 
             async with llm as client:
                 # FEAT-266: forward caller identity to the tool manager so
@@ -2394,6 +2530,9 @@ class BaseBot(AbstractBot):
                         "use_tools": use_tools,
                     }
 
+                    if _prep.request_tools is not None:
+                        llm_kwargs["tools"] = _prep.request_tools
+
                     if "tool_type" in kwargs:
                         llm_kwargs["tool_type"] = kwargs["tool_type"]
 
@@ -2406,16 +2545,21 @@ class BaseBot(AbstractBot):
                         elif isinstance(structured_output, StructuredOutputConfig):
                             llm_kwargs["structured_output"] = structured_output
 
+                    # Forward turn_id when the client accepts it so streamed envelopes
+                    # echo the caller's turn/message ID rather than a fresh random UUID.
+                    _stream_sig = inspect.signature(client.ask_stream)
+                    if "turn_id" in _stream_sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in _stream_sig.parameters.values()
+                    ):
+                        llm_kwargs["turn_id"] = _turn_id
+
                     # Owner designation for streaming path
                     from ..clients.budget_scope import current_budget_scope
 
                     _scope = current_budget_scope()
                     if _scope is not None and _scope.is_root and not _scope.owner_designated:
                         _scope.designate_owner(_scope.owner_call_id)
-                        import inspect
-
-                        sig = inspect.signature(client.ask_stream)
-                        if "budget_scope" in sig.parameters:
+                        if "budget_scope" in _stream_sig.parameters:
                             llm_kwargs["budget_scope"] = _scope
 
                     full_response = ""

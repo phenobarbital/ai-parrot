@@ -2,7 +2,8 @@
 
 This module provides the ``PolicyRuleConfig`` Pydantic model for declaring
 access rules at the bot/agent level. Rules are converted to the policy dict
-format expected by ``PolicyEvaluator.load_policies()``.
+format consumed by ``PolicyLoader.load_from_dict()``. The resulting
+``ResourcePolicy`` objects can then be passed to ``PolicyEvaluator.load_policies()``.
 
 Typical usage::
 
@@ -115,7 +116,7 @@ class PolicyRuleConfig(BaseModel):
     def to_resource_policy(self, agent_name: str) -> dict:
         """Convert this rule to a navigator-auth policy dict.
 
-        Produces the dict format expected by ``PolicyEvaluator.load_policies()``,
+        Produces a policy entry for ``PolicyLoader.load_from_dict()``,
         which mirrors the YAML policy schema used in ``policies/agents.yaml``.
 
         Args:

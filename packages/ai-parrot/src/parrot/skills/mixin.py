@@ -17,7 +17,7 @@ import inspect
 import logging
 from contextvars import Token
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Dict, Iterable, List, Optional, TYPE_CHECKING, Union
 from parrot.utils.tenancy import select_request_tenant
 
 from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport
@@ -412,6 +412,40 @@ class SkillRegistryMixin:
             return None
         return Path(AGENTS_DIR)
 
+    @staticmethod
+    def _unique_skill_paths(
+        skill_paths: Iterable[Union[str, Path]],
+        already_loaded: Iterable[Path],
+        logger: logging.Logger,
+    ) -> List[Path]:
+        """Drop ``skill_paths`` entries that would load a directory a second time.
+
+        An entry is skipped when it resolves to a directory the file registry
+        has already loaded (``AGENTS_DIR/{agent_id}/skills`` and its
+        ``learned/`` subdirectory) or to an earlier entry. Loading the same
+        directory twice makes :class:`~parrot.skills.file_registry.SkillFileRegistry`
+        reject every skill in it as a duplicate name.
+
+        Args:
+            skill_paths: The bot's declared ``skill_paths``.
+            already_loaded: Directories the registry has already loaded.
+            logger: Logger for the skipped entries.
+
+        Returns:
+            The remaining entries, in their declared order.
+        """
+        seen = {Path(p).expanduser().resolve() for p in already_loaded}
+        unique: List[Path] = []
+        for entry in skill_paths:
+            path = Path(entry)
+            key = path.expanduser().resolve()
+            if key in seen:
+                logger.debug("skill_paths entry %s is already loaded; skipping it", path)
+                continue
+            seen.add(key)
+            unique.append(path)
+        return unique
+
     async def _configure_skill_registry(self) -> None:
         """Configure skill registry during agent configure()."""
         if not self.enable_skill_registry:
@@ -549,7 +583,12 @@ class SkillRegistryMixin:
                 await self._load_tenant_skill_trees(agents_dir / agent_id)
 
         # --- FEAT-188 extensions: run regardless of agents_dir ---
-        skill_paths = list(getattr(self, "skill_paths", []))
+        registry = self._skill_file_registry
+        skill_paths = self._unique_skill_paths(
+            getattr(self, "skill_paths", []),
+            already_loaded=[registry.skills_dir, registry.learned_dir] if registry is not None else [],
+            logger=logger,
+        )
         if skill_paths:
             # Ensure a registry exists even when agents_dir is absent
             if self._skill_file_registry is None:

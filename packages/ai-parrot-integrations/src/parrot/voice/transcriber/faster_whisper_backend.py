@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .backend import AbstractTranscriberBackend
+from .backend import AbstractTranscriberBackend, primary_language_subtag
 from .models import TranscriptionResult
 
 
@@ -92,7 +92,8 @@ class FasterWhisperBackend(AbstractTranscriberBackend):
             audio_path: Path to the audio file to transcribe.
                 Supported formats: WAV, OGG, MP3, M4A, WebM.
             language: Optional language hint (ISO 639-1 code, e.g., "en", "es").
-                If None, the language is auto-detected.
+                A BCP-47 tag ("es-ES") is reduced to its primary subtag, the
+                only form Whisper accepts. If None, the language is auto-detected.
 
         Returns:
             TranscriptionResult containing the transcribed text, detected
@@ -109,7 +110,7 @@ class FasterWhisperBackend(AbstractTranscriberBackend):
 
         # Run CPU-bound transcription in thread pool to avoid blocking
         result = await asyncio.to_thread(
-            self._transcribe_sync, audio_path, language
+            self._transcribe_sync, audio_path, primary_language_subtag(language)
         )
 
         processing_time_ms = int((time.perf_counter() - start_time) * 1000)

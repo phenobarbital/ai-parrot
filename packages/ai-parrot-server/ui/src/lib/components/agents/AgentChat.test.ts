@@ -13,13 +13,14 @@
 // through to the generic error bubble with Retry.
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentConversation, AgentMessage } from "$lib/types/agent";
 
 const { chatService, wsService, streamChatWithAgent, streamChatWithBot, chatWithAgent } =
   vi.hoisted(() => ({
     chatService: {
-      getConversations: vi.fn(async () => []),
-      getMessages: vi.fn(async () => []),
-      saveMessage: vi.fn(async () => {}),
+      getConversations: vi.fn(async (): Promise<AgentConversation[]> => []),
+      getMessages: vi.fn(async (): Promise<AgentMessage[]> => []),
+      saveMessage: vi.fn(async (_message: AgentMessage) => {}),
       createConversation: vi.fn(async () => ({ id: "c1" })),
       updateConversationTitle: vi.fn(async () => {}),
       deleteConversation: vi.fn(async () => {}),
@@ -83,11 +84,13 @@ vi.mock("$lib/stores/connections.svelte", () => ({
 
 import AgentChat from "./AgentChat.svelte";
 import * as chatLayout from "$lib/stores/agentchat-layout.svelte";
+import { toastStore } from "$lib/stores/toast.svelte";
 
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   chatService.getConversations.mockResolvedValue([]);
+  chatService.getMessages.mockResolvedValue([]);
   chatService.createConversation.mockResolvedValue({ id: "c1" });
 });
 
@@ -142,6 +145,74 @@ describe("AgentChat — non-streaming fallback", () => {
     await waitFor(() =>
       expect(screen.getByText("Non-stream reply")).toBeInTheDocument(),
     );
+  });
+});
+
+describe("AgentChat — server echoes the client turn ID", () => {
+  it.each([
+    { userId: "legacy-turn", storedTurnId: "", expectedTurnId: "legacy-turn" },
+    { userId: "u_backend-user-message", storedTurnId: "durable-turn", expectedTurnId: "durable-turn" },
+  ])("retries stored user message $userId with its raw turn ID", async ({ userId, storedTurnId, expectedTurnId }) => {
+    localStorage.setItem("navigator:agentchat:lastSession:bot-1", "s1");
+    chatService.getConversations.mockResolvedValue([{
+      id: "s1", agent_name: "bot-1", title: "Existing", created_at: new Date(), updated_at: new Date(),
+    }]);
+    const metadata = { session_id: "s1", model: "system", provider: "", turn_id: storedTurnId, response_time: 0 };
+    chatService.getMessages.mockResolvedValue([
+      { id: userId, role: "user", content: "retry this question", timestamp: new Date(), metadata },
+      { id: "failed", role: "assistant", content: "**Error:** failed", timestamp: new Date(), metadata },
+    ]);
+    chatWithAgent.mockImplementation(async (_agent, request) => ({
+      response: "Retried successfully",
+      metadata: { ...metadata, turn_id: request.message_id },
+    }));
+
+    const { container } = render(AgentChat, { agentId: "bot-1", variant: "compact" });
+    await fireEvent.click(await screen.findByTitle("Retry request"));
+    expect(await screen.findByText("Retried successfully")).toBeInTheDocument();
+    const bubbleId = userId === expectedTurnId ? `u_${userId}` : userId;
+    expect(container.querySelectorAll(`[data-msg-id="${bubbleId}"]`)).toHaveLength(1);
+    expect(container.querySelector(`[data-msg-id="${bubbleId}"]`)).toHaveTextContent("retry this question");
+    expect(chatWithAgent.mock.calls[0][1].message_id).toBe(expectedTurnId);
+  });
+
+  it.each([false, true])("keeps both messages when streaming=%s", async (streaming) => {
+    if (streaming) enableStreamingFor("bot-1");
+    const reply = (request: { session_id: string; message_id: string }) => ({
+      response: "I can triage CVEs.",
+      output: "I can triage CVEs.",
+      metadata: { session_id: request.session_id, turn_id: request.message_id },
+      sources: [],
+      tool_calls: [],
+    });
+    chatWithAgent.mockImplementation(async (_agent, request) => reply(request));
+    streamChatWithAgent.mockImplementation(async function* (_agent, request) {
+      yield { type: "done", message: reply(request) };
+    });
+
+    render(AgentChat, { agentId: "bot-1", variant: "compact" });
+    await sendMessage("what are you able to do?");
+
+    await screen.findByText("I can triage CVEs.");
+    expect(screen.getByText("what are you able to do?")).toBeInTheDocument();
+    await waitFor(() => expect(chatService.updateConversationTitle).toHaveBeenCalled());
+    const saved = chatService.saveMessage.mock.calls.map(([message]) => message);
+    const user = saved.find((message) => message.role === "user");
+    const assistant = saved.find((message) => message.role === "assistant");
+    expect(user?.id).not.toBe(assistant?.id);
+    expect(user?.metadata?.turn_id).toBe(assistant?.metadata?.turn_id);
+
+    // Regeneration reuses the turn ID too; it must replace the answer.
+    const api = streaming ? streamChatWithAgent : chatWithAgent;
+    const originalTurnId = api.mock.calls[0][1].message_id;
+    await fireEvent.click(screen.getByTitle("More actions"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Regenerate Response" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(chatService.updateConversationTitle).toHaveBeenCalledTimes(2));
+    expect(api.mock.calls[1][1].message_id).toBe(originalTurnId);
+    expect(screen.getAllByText("I can triage CVEs.")).toHaveLength(1);
+    expect(screen.getAllByText("what are you able to do?")).toHaveLength(1);
   });
 });
 
@@ -417,5 +488,89 @@ describe("AgentChat — suggestions trailer (stream)", () => {
     await waitFor(() => expect(screen.getAllByText("Final answer")).toHaveLength(1));
     expect(screen.queryByTestId("suggestion-chips")).toBeNull();
     await waitFor(() => expect(chatService.saveMessage).toHaveBeenCalled());
+  });
+});
+
+describe("AgentChat — long-running skill notification", () => {
+  it("notifies the user while a slash-command skill is running and clears on completion", async () => {
+    let resolveReply!: (value: any) => void;
+    chatWithAgent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    render(AgentChat, { agentId: "pokemon_finance", variant: "compact" });
+    await sendMessage("/pnl_summary");
+
+    const notice = await screen.findByTestId("skill-long-running-notice");
+    expect(notice).toHaveTextContent("/pnl_summary");
+    expect(notice).toHaveTextContent(/long-running/i);
+    expect(toastStore.info).toHaveBeenCalledWith(
+      expect.stringContaining("/pnl_summary"),
+      8000,
+    );
+
+    resolveReply({
+      response: "Summary complete",
+      metadata: { session_id: "s1", turn_id: "t1" },
+      sources: [],
+      tool_calls: [],
+    });
+
+    await screen.findByText("Summary complete");
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-long-running-notice")).toBeNull(),
+    );
+  });
+
+  it("does not show the skill notice for ordinary non-slash prompts", async () => {
+    let resolveReply!: (value: any) => void;
+    chatWithAgent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    render(AgentChat, { agentId: "pokemon_finance", variant: "compact" });
+    await sendMessage("What is staffing revenue this month?");
+
+    await waitFor(() => expect(chatWithAgent).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("skill-long-running-notice")).toBeNull();
+
+    resolveReply({
+      response: "Staffing revenue is $1,200,000.00.",
+      metadata: { session_id: "s1", turn_id: "t2" },
+      sources: [],
+      tool_calls: [],
+    });
+    await screen.findByText("Staffing revenue is $1,200,000.00.");
+  });
+
+  it.each(["/skills", "/help"])("does not show the long-running notice for built-in %s command", async (cmd) => {
+    let resolveReply!: (value: any) => void;
+    chatWithAgent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    render(AgentChat, { agentId: "pokemon_finance", variant: "compact" });
+    await sendMessage(cmd);
+
+    await waitFor(() => expect(chatWithAgent).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("skill-long-running-notice")).toBeNull();
+    expect(toastStore.info).not.toHaveBeenCalled();
+
+    resolveReply({
+      response: "Available skills:\n- /pnl_summary: Monthly P&L summary.",
+      metadata: { session_id: "s1", turn_id: "t3" },
+      sources: [],
+      tool_calls: [],
+    });
+    await screen.findByText(/Available skills/);
   });
 });

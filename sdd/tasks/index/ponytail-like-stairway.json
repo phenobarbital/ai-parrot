@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-11-17T16:01:14+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-02T01:52:42+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -53,16 +53,17 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: edits only sdd/templates/spec.md and its packaged copy; no code dependency on other tasks",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5741-spec-template-ladder-sections.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T16:41:27+00:00",
+      "file": "sdd/tasks/completed/TASK-5741-spec-template-ladder-sections.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5742",
@@ -71,16 +72,17 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: edits only the three sdd-spec twins and their packaged copies; names template headings fixed by the spec, not by TASK-5741's file",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5742-sdd-spec-ladder-gate.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T17:24:21+00:00",
+      "file": "sdd/tasks/completed/TASK-5742-sdd-spec-ladder-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5743",
@@ -89,16 +91,17 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: edits only synthesis.prompt.md, proposal.md and the sdd-proposal twins (+ packaged copies)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5743-sdd-proposal-if-not-built.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T17:25:04+00:00",
+      "file": "sdd/tasks/completed/TASK-5743-sdd-proposal-if-not-built.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5744",
@@ -107,16 +110,17 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: edits only brainstorm.md and the sdd-brainstorm twins (+ packaged copies); the /sdd-spec mapping row it pairs with is text, not a file dependency",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5744-sdd-brainstorm-deferred-capabilities.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T17:25:24+00:00",
+      "file": "sdd/tasks/completed/TASK-5744-sdd-brainstorm-deferred-capabilities.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5745",
@@ -125,16 +129,17 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: edits only the sdd-task twins and sdd/templates/task.md (+ packaged copies)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5745-sdd-task-ladder-binding.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T16:41:48+00:00",
+      "file": "sdd/tasks/completed/TASK-5745-sdd-task-ladder-binding.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5746",
@@ -143,16 +148,17 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: edits only the three code-reviewer copies and one packaged copy; .claude/agents write needs the host (sandbox denyWrite)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5746-code-reviewer-ladder-red-flags.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T16:44:09+00:00",
+      "file": "sdd/tasks/completed/TASK-5746-code-reviewer-ladder-red-flags.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5747",
@@ -161,16 +167,17 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: edits only sdd/CONVENTIONS.md, the three codebase-conventions copies and the packaged seed",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5747-conventions-reuse-first.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T16:48:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5747-conventions-reuse-first.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5748",
@@ -179,7 +186,7 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -194,9 +201,10 @@
       "parallel": true,
       "parallelism_notes": "asserts text each text task writes: TASK-5741 (sdd/templates/spec.md), TASK-5742 (.claude/commands/sdd-spec.md), TASK-5743 (sdd/templates/proposal.md), TASK-5744 (sdd/templates/brainstorm.md), TASK-5745 (sdd/templates/task.md), TASK-5746 (.claude/agents/code-reviewer.md), TASK-5747 (sdd/CONVENTIONS.md)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5748-necessity-ladder-contract-test.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T17:27:15+00:00",
+      "file": "sdd/tasks/completed/TASK-5748-necessity-ladder-contract-test.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5749",
@@ -205,7 +213,7 @@
       "feature_id": "FEAT-908",
       "feature": "ponytail-like-stairway",
       "spec": "sdd/specs/ponytail-like-stairway.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -214,9 +222,10 @@
       "parallel": true,
       "parallelism_notes": "modifies tests/sdd_scripts/test_necessity_ladder_contract.py created by TASK-5748 (adds the wiki test method); documents TASK-5741..5747 transitively through it",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5749-docs-necessity-ladder-page.md"
+      "started_at": "2026-11-17T16:26:37+00:00",
+      "completed_at": "2026-11-17T17:28:24+00:00",
+      "file": "sdd/tasks/completed/TASK-5749-docs-necessity-ladder-page.md",
+      "verification": "verified"
     }
   ]
 }

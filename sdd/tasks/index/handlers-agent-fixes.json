@@ -1,0 +1,77 @@
+{
+  "feature": "handlers-agent-fixes",
+  "feature_id": "FEAT-928",
+  "spec": "sdd/specs/handlers-agent-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T17:00:00+00:00",
+  "completed_at": "2026-12-01T17:10:20.009945+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_agent_uploads.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_voice.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_voice_integration.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_voice_stt_only.py",
+          "packages/ai-parrot-server/tests/handlers/test_comm_center_handler.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f9587d59eccf119fe3ca60ed96d8687ad79b9a7fb9f49a90b67e779ba1f475ce"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5831",
+      "slug": "secure-upload-paths",
+      "title": "Force unique upload paths in affected handlers",
+      "feature": "handlers-agent-fixes",
+      "feature_id": "FEAT-928",
+      "spec": "sdd/specs/handlers-agent-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns upload-policy changes; no prerequisite task.",
+      "assigned_to": "codex",
+      "started_at": "2026-12-01T17:10:00+00:00",
+      "completed_at": "2026-12-01T17:10:03+00:00",
+      "file": "sdd/tasks/completed/TASK-5831-secure-upload-paths.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5832",
+      "slug": "serialize-agent-tool-scope",
+      "title": "Serialize HTTP agent tool scope through complete execution",
+      "feature": "handlers-agent-fixes",
+      "feature_id": "FEAT-928",
+      "spec": "sdd/specs/handlers-agent-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5831"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-5831: both modify agent.py and test_agent_uploads.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-01T17:10:03+00:00",
+      "file": "sdd/tasks/completed/TASK-5832-serialize-agent-tool-scope.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -265,8 +265,10 @@ class OpenAIWhisperBackend(AbstractTranscriberBackend):
         data.add_field("model", self.model)
         data.add_field("response_format", _RESPONSE_FORMATS.get(self.model, "json"))
 
-        if language:
-            data.add_field("language", language)
+        # The API accepts only ISO 639-1 codes; "es-ES" or "spanish" become "es".
+        language_code = _iso_language(language)
+        if language_code:
+            data.add_field("language", language_code)
 
         headers = {"Authorization": f"Bearer {self.api_key}"}
 

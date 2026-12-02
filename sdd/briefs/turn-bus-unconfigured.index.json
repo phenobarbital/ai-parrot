@@ -1,0 +1,31 @@
+{
+  "feature": "turn-bus-unconfigured",
+  "feature_id": "BRIEF-turn-bus-unconfigured",
+  "spec": "sdd/briefs/turn-bus-unconfigured.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-01",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "tasks": [
+    {
+      "id": "HOTFIX-turn-bus-unconfigured-1",
+      "slug": "disabled-warning",
+      "title": "An unconfigured turn bus logs one WARNING instead of an ERROR",
+      "feature_id": "BRIEF-turn-bus-unconfigured",
+      "feature": "turn-bus-unconfigured",
+      "spec": "sdd/briefs/turn-bus-unconfigured.brief.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "turn_bus.py + manager.py + wiki page + their two test files",
+      "assigned_to": null,
+      "started_at": "2026-12-01T20:37:30+00:00",
+      "completed_at": "2026-12-01T20:43:30+00:00",
+      "file": "sdd/briefs/turn-bus-unconfigured/tasks/HOTFIX-turn-bus-unconfigured-1-disabled-warning.md"
+    }
+  ]
+}

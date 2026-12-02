@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-927
 **Date**: 2026-12-01
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: Next development release; release number unassigned
 
 ## 1. Motivation & Business Requirements

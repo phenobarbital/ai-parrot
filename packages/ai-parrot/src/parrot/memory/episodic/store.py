@@ -6,10 +6,16 @@ a unified API for recording, recalling, and maintaining agent episodes.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import json
 import logging
+import unicodedata
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
@@ -44,6 +50,10 @@ from .visibility import recall_scopes, visible_to_scope
 
 logger = logging.getLogger(__name__)
 
+_QUERY_EMBEDDINGS: ContextVar[dict[tuple[int, str], asyncio.Task[list[float] | None]] | None] = ContextVar(
+    "episodic_query_embeddings", default=None
+)
+
 # Citations kept in process only for backends that cannot persist them; least recently cited go first.
 _MAX_LOCAL_CITATIONS = 1024
 _LEXICAL_PAGE_SIZE = 256
@@ -64,6 +74,25 @@ _KNOWN_ERROR_TYPES = {
     "connection",
     "validation",
 }
+
+# Domain tag of the digest a text-redacted tool episode keeps in place of its failure signature.
+_ERROR_SIGNATURE_DIGEST_TAG = "parrot.episodic.error_signature.v1"
+
+
+def _error_signature_digest(signature: str) -> str:
+    """Return the domain-tagged SHA-256 hex digest of an error signature.
+
+    The signature is normalized exactly as ``ReviewSignal`` normalizes ``error_signature`` (NFKC, lowercase,
+    whitespace collapsed, first 200 characters), so a recorded digest matches the signal of the same failure.
+
+    Args:
+        signature: Raw or already-normalized failure signature.
+
+    Returns:
+        The 64-character hexadecimal digest.
+    """
+    normalized = " ".join(unicodedata.normalize("NFKC", signature).lower().split())[:200]
+    return hashlib.sha256(f"{_ERROR_SIGNATURE_DIGEST_TAG}\x00{normalized}".encode("utf-8")).hexdigest()
 
 
 def _auto_importance(
@@ -186,6 +215,52 @@ class EpisodicMemoryStore:
         self._released_citations: OrderedDict[str, None] = OrderedDict()
         self._review_revisions: dict[str, int] = {}
         self._review_expected_revisions: dict[str, int] = {}
+
+    @asynccontextmanager
+    async def recall_context(self) -> AsyncIterator[None]:
+        """Reuse query embeddings only within one invocation, including concurrent scope searches."""
+        pending: dict[tuple[int, str], asyncio.Task[list[float] | None]] = {}
+        token = _QUERY_EMBEDDINGS.set(pending)
+        try:
+            yield
+        finally:
+            _QUERY_EMBEDDINGS.reset(token)
+            for task in pending.values():
+                if not task.done():
+                    task.cancel()
+            if pending:
+                await asyncio.gather(*pending.values(), return_exceptions=True)
+
+    async def _embed_query(self, query: str) -> list[float] | None:
+        """Share in-flight inference and degrade to lexical retrieval if inference fails."""
+        if self._embedding is None:
+            return None
+
+        async def generate() -> list[float] | None:
+            try:
+                return await self._embedding.embed(query)
+            except Exception as exc:
+                logger.warning("Episodic query embedding failed; using lexical recall: %s", type(exc).__name__)
+                return None
+
+        pending = _QUERY_EMBEDDINGS.get()
+        if pending is None:
+            return await generate()
+        key = (id(self), query)
+        if key not in pending:
+            pending[key] = asyncio.create_task(generate())
+        return await asyncio.shield(pending[key])
+
+    @staticmethod
+    def _merge_recall_results(*groups: list[EpisodeSearchResult]) -> list[EpisodeSearchResult]:
+        """Keep the strongest score per episode when merging semantic and lexical candidates."""
+        merged: dict[str, EpisodeSearchResult] = {}
+        for group in groups:
+            for result in group:
+                previous = merged.get(result.episode_id)
+                if previous is None or result.score > previous.score:
+                    merged[result.episode_id] = result
+        return list(merged.values())
 
     # ── Recording API ──
 
@@ -312,6 +387,9 @@ class EpisodicMemoryStore:
             try:
                 text = EpisodeEmbeddingProvider.get_searchable_text(episode)
                 episode.embedding = await self._embedding.embed(text)
+                identity = getattr(self._embedding, "identity", None)
+                if isinstance(identity, str):
+                    episode.metadata["embedding_identity"] = identity
             except Exception as e:
                 logger.warning("Embedding generation failed: %s", e)
 
@@ -668,7 +746,7 @@ class EpisodicMemoryStore:
             grade = select_grade(
                 signal,
                 attribution="cited",
-                memory_error_signature=episode.error_message or episode.error_type,
+                memory_error_signature=self._grading_signature(episode, signal),
                 verified_recovery=bool(signal.recovery_refs),
             )
             provisional = ReviewCommand(
@@ -846,6 +924,31 @@ class EpisodicMemoryStore:
         )
 
     @staticmethod
+    def _grading_signature(episode: EpisodicMemory, signal: ReviewSignal) -> str | None:
+        """Return the memory signature a review grades against; never raw text of a redacted episode.
+
+        A text-redacted tool episode keeps only a digest of its failure signature. It is graded against the
+        signal's own signature when that hashes to the stored digest, and against nothing otherwise, so its
+        redacted label can never match by coincidence (issue:c7ba5f8de8ab). Any other episode is graded
+        against its recorded error message or type, as before.
+
+        Args:
+            episode: The cited episode under review.
+            signal: The verified outcome evidence.
+
+        Returns:
+            The signature passed to ``select_grade``, or ``None`` when the episode cannot match.
+        """
+        if not episode.metadata.get("text_redacted"):
+            return episode.error_message or episode.error_type
+        digest = episode.metadata.get("error_signature_digest")
+        if not isinstance(digest, str) or not signal.error_signature:
+            return None
+        if hmac.compare_digest(digest, _error_signature_digest(signal.error_signature)):
+            return signal.error_signature
+        return None
+
+    @staticmethod
     def _signal_matches_namespace(signal: ReviewSignal, namespace: MemoryNamespace) -> bool:
         """Compare the outcome's trusted scope with every episodic namespace dimension."""
         return (
@@ -889,6 +992,7 @@ class EpisodicMemoryStore:
         *,
         redact_text: bool = False,
         error_class: str | None = None,
+        error_signature: str | None = None,
     ) -> EpisodicMemory:
         """Record an episode from a tool execution.
 
@@ -898,7 +1002,9 @@ class EpisodicMemoryStore:
         that sets neither is recorded as ``PARTIAL`` with
         ``metadata["outcome_verified"] = False`` rather than as a success.
         When redaction is requested, it keeps only the exception class and
-        classified error type from tool text.
+        classified error type from tool text, plus a digest of the failure
+        signature so a recurring failure can still be graded AGAIN
+        (issue:c7ba5f8de8ab).
 
         Args:
             namespace: Scoping dimensions.
@@ -909,6 +1015,8 @@ class EpisodicMemoryStore:
             episode_id: Stable id for the episode, so a retried attempt is written once.
             redact_text: Whether to omit the result and raw error text from the episode.
             error_class: Exception class retained in a redacted error message.
+            error_signature: Failure signature the runtime review signal carries for this attempt; a
+                redacted episode stores only its digest under ``metadata["error_signature_digest"]``.
 
         Returns:
             The stored episode.
@@ -949,6 +1057,8 @@ class EpisodicMemoryStore:
         metadata: dict[str, Any] = {"outcome_verified": outcome_verified}
         if redact_text:
             metadata["text_redacted"] = True
+            if error_signature:
+                metadata["error_signature_digest"] = _error_signature_digest(error_signature)
 
         return await self.record_episode(
             namespace=namespace,
@@ -1039,7 +1149,7 @@ class EpisodicMemoryStore:
         exclude_session_id: str | None = None,
         null_dimensions: tuple[str, ...] = (),
     ) -> list[EpisodeSearchResult]:
-        """Recall nonfailure interactions lexically, independent of vector/index candidate limits.
+        """Recall nonfailure interactions with scoped semantic and lexical candidates.
 
         Args:
             query: Natural language query to search for.
@@ -1072,6 +1182,21 @@ class EpisodicMemoryStore:
             interaction_mode=True,
             exclude_session_id=exclude_session_id,
         )
+        semantic_search = getattr(self._backend, "search_semantic", None)
+        if self._embedding is not None and callable(semantic_search):
+            embedding = await self._embed_query(query)
+            if embedding is not None:
+                semantic = await semantic_search(
+                    embedding=embedding,
+                    namespace_filter=namespace.build_filter(null_dimensions=null_dimensions),
+                    top_k=top_k,
+                    score_threshold=score_threshold,
+                    interaction_mode=True,
+                    exclude_session_id=exclude_session_id,
+                    embedding_identity=getattr(self._embedding, "identity", None),
+                )
+                results = self._merge_recall_results(results, semantic)
+        results = _exclude_retracted(results)
         ranked = rank_episodes(results, namespace=namespace, states=await self._resolve_dynamics_states(results))
         return [result for result in ranked if isinstance(result, EpisodeSearchResult)][:top_k]
 
@@ -1104,9 +1229,14 @@ class EpisodicMemoryStore:
             List of episodes ranked by similarity score.
         """
         ns_filter = namespace.build_filter(null_dimensions=null_dimensions)
+        if top_k < 0 or not 0.0 <= score_threshold <= 1.0:
+            raise ValueError("top_k must be non-negative and score_threshold must be between zero and one")
+        if top_k == 0:
+            return []
         effective_top_k = top_k * 2 if category else top_k  # over-fetch for post-filter
-        if self._embedding is None:
-            logger.info("No embedding provider; using local lexical recall fallback")
+        embedding = await self._embed_query(query)
+        if embedding is None:
+            logger.debug("No query embedding; using local lexical recall fallback")
             results = await self._fallback_lexical_search(
                 query,
                 namespace,
@@ -1116,7 +1246,6 @@ class EpisodicMemoryStore:
                 null_dimensions=null_dimensions,
             )
         else:
-            embedding = await self._embedding.embed(query)
             if self._recall_strategy is not None:
                 # Use pluggable recall strategy
                 results = await self._recall_strategy.search(
@@ -1128,6 +1257,24 @@ class EpisodicMemoryStore:
                     score_threshold=score_threshold,
                     include_failures_only=include_failures_only,
                 )
+            elif callable(semantic_search := getattr(self._backend, "search_semantic", None)):
+                semantic = await semantic_search(
+                    embedding=embedding,
+                    namespace_filter=ns_filter,
+                    top_k=effective_top_k,
+                    score_threshold=score_threshold,
+                    include_failures_only=include_failures_only,
+                    embedding_identity=getattr(self._embedding, "identity", None),
+                )
+                lexical = await self._fallback_lexical_search(
+                    query,
+                    namespace,
+                    top_k=effective_top_k,
+                    score_threshold=score_threshold,
+                    include_failures_only=include_failures_only,
+                    null_dimensions=null_dimensions,
+                )
+                results = self._merge_recall_results(semantic, lexical)
             else:
                 # Default: direct backend call (unchanged behavior)
                 results = await self._backend.search_similar(
@@ -1184,7 +1331,10 @@ class EpisodicMemoryStore:
         # Full-scope cached failures fall back to full-scope recent retrieval.
         try:
             recent_failures: list[EpisodicMemory] | None = None
-            if self._cache is not None:
+            # The cache holds an episode only under the exact namespace it was recorded with, while a session-unset
+            # namespace's backend filter also matches every session-scoped episode: only a session-bound read may
+            # take the cached answer as complete (issue:48cced521c2d).
+            if self._cache is not None and namespace.session_id is not None:
                 recent_failures = await self._cache.get_failures(namespace, limit=max_warnings)
             if recent_failures is None:
                 recent_failures = await self._read_matching(namespace, failures_only=True)

@@ -2,8 +2,9 @@
 Abstract Tool base class for all function-calling tools.in ai-parrot framework.
 """
 
-from typing import TYPE_CHECKING, ClassVar, Dict, Any, Union, Optional, Type
+from typing import TYPE_CHECKING, ClassVar, Dict, Any, Generator, NamedTuple, Union, Optional, Type
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from datetime import datetime
@@ -93,6 +94,140 @@ def current_a2ui_surface_state() -> Optional[Any]:
         turn.
     """
     return _A2UI_SURFACE_STATE_VAR.get()
+
+
+class ToolOutputGuards(NamedTuple):
+    """TOOL_OUTPUT guard settings one ``ToolManager`` dispatch applies to a tool's result.
+
+    Attributes:
+        enable_redaction: Whether the legacy secret/PII redaction opt-in is on
+            for this call.
+        pipeline: The owning bot's TOOL_OUTPUT ``GuardrailPipeline``, or
+            ``None`` (the default ``SecretsGuardrail`` fallback applies).
+    """
+
+    enable_redaction: bool
+    pipeline: Optional[Any]
+
+
+# FEAT-932: per-dispatch TOOL_OUTPUT guard state. A tool instance is shared by
+# reference across managers (`ToolManager.clone()`, per-user sessions), so the
+# dispatching manager's redaction flag and pipeline cannot live on the instance:
+# `execute()` reads them after awaiting the tool body, by which time a
+# concurrent dispatch through another manager could have replaced them.
+# `ToolManager._call_tool_execute()` binds them here for the duration of one
+# `tool.execute()`; outside a dispatch (direct calls) the instance's own
+# `enable_redaction` / `_tool_output_pipeline` apply.
+_TOOL_OUTPUT_GUARDS_VAR: ContextVar[Optional[ToolOutputGuards]] = ContextVar("_parrot_tool_output_guards", default=None)
+
+
+def current_tool_output_guards() -> Optional[ToolOutputGuards]:
+    """Return the dispatching manager's TOOL_OUTPUT guards for the running call.
+
+    Returns:
+        The guards bound by ``ToolManager`` for the current ``tool.execute()``,
+        or ``None`` outside a manager dispatch.
+    """
+    return _TOOL_OUTPUT_GUARDS_VAR.get()
+
+
+@contextmanager
+def tool_output_guards_scope(guards: ToolOutputGuards) -> Generator[ToolOutputGuards, None, None]:
+    """Bind ``guards`` for the enclosed ``tool.execute()`` call.
+
+    Enter and exit in the same task (``ToolManager._call_tool_execute()`` wraps
+    the awaited ``tool.execute()``); the previous value is restored with the
+    ``set()`` token, so a nested dispatch through another manager restores the
+    outer manager's guards on exit.
+
+    Args:
+        guards: The dispatching manager's guards for this call.
+
+    Yields:
+        ``guards``, unchanged.
+    """
+    token = _TOOL_OUTPUT_GUARDS_VAR.set(guards)
+    try:
+        yield guards
+    finally:
+        _TOOL_OUTPUT_GUARDS_VAR.reset(token)
+
+
+class ToolExecutionRoute(NamedTuple):
+    """Where one tool call runs: the remote executor and the envelope settings it receives.
+
+    Attributes:
+        executor: The executor the call is handed to.
+        remote_timeout_seconds: The envelope's ``timeout_seconds``.
+        webhook_callback_url: The envelope's ``webhook_callback_url``, or ``None``.
+    """
+
+    executor: "AbstractToolExecutor"
+    remote_timeout_seconds: int
+    webhook_callback_url: Optional[str]
+
+
+class _ToolRouteBinding:
+    """One dispatch's route decision for one tool instance (FEAT-933).
+
+    ``active`` is cleared when the dispatch ends. A task the tool body spawns
+    copies the context, and so this binding; clearing the flag (rather than
+    relying on the token reset, which only touches the dispatching task's
+    context) makes such a task fall back to the registration route once the
+    dispatch has returned.
+
+    Attributes:
+        tool: The dispatched tool instance; only it reads the binding.
+        route: The dispatch's route, or ``None`` to run in-process.
+        active: ``True`` while the dispatch runs.
+    """
+
+    __slots__ = ("tool", "route", "active")
+
+    def __init__(self, tool: "AbstractTool", route: Optional[ToolExecutionRoute]) -> None:
+        self.tool = tool
+        self.route = route
+        self.active = True
+
+
+# FEAT-933: per-dispatch execution routing. A ToolManager dispatch resolves the route for the tool
+# (its own policy's route when that policy matches, otherwise the tool's registration fallback) and
+# binds it here around one ``tool.execute()``; a ``None`` route means in-process. The binding names
+# the dispatched instance, so a nested direct ``execute()`` of another tool inside the body does not
+# inherit a route chosen for this one.
+_TOOL_EXECUTION_ROUTE_VAR: ContextVar[Optional[_ToolRouteBinding]] = ContextVar(
+    "_parrot_tool_execution_route", default=None
+)
+
+
+@contextmanager
+def tool_execution_route_scope(
+    tool: "AbstractTool", route: Optional[ToolExecutionRoute]
+) -> Generator[Optional[ToolExecutionRoute], None, None]:
+    """Bind a dispatch's route decision for ``tool`` around the enclosed ``tool.execute()``.
+
+    Enter and exit in the same task (``ToolManager._call_tool_execute()`` wraps
+    the awaited ``tool.execute()``); the previous binding is restored with the
+    ``set()`` token, so a nested dispatch through another manager restores the
+    outer one on exit. Only ``tool`` itself reads the binding
+    (:meth:`AbstractTool._execution_route`), and only while the dispatch runs:
+    on exit the binding is deactivated, so a task spawned inside the dispatch
+    that calls ``tool`` afterwards uses its registration route.
+
+    Args:
+        tool: The tool instance this dispatch runs.
+        route: The dispatching manager's route, or ``None`` to run in-process.
+
+    Yields:
+        ``route``, unchanged.
+    """
+    binding = _ToolRouteBinding(tool, route)
+    token = _TOOL_EXECUTION_ROUTE_VAR.set(binding)
+    try:
+        yield route
+    finally:
+        binding.active = False
+        _TOOL_EXECUTION_ROUTE_VAR.reset(token)
 
 
 # FEAT-252 (TASK-1612) — lazy import to avoid circular deps at module level
@@ -306,16 +441,27 @@ class AbstractTool(EventEmitterMixin, ABC):
     # Tools without this attribute (default None) are unaffected.
     credential_provider: Optional[str] = None
     # FEAT-252 follow-up: secret/PII redaction is OPT-IN per agent. The owning
-    # agent (via ToolManager) stamps this flag on its tools when the agent is
-    # created with ``enable_redaction=True``; unflagged agents skip scrubbing.
+    # agent (via ToolManager) stamps this flag on its tools at registration
+    # when the agent is created with ``enable_redaction=True``; unflagged
+    # agents skip scrubbing. FEAT-932: this instance value is the default for
+    # direct ``execute()`` calls only — a ToolManager dispatch binds its own
+    # flag per call (`tool_output_guards_scope`) and never writes it here.
     enable_redaction: bool = False
     # FEAT-396 (TASK-2029, corrected post-review): the owning bot's
-    # TOOL_OUTPUT GuardrailPipeline, stamped by ToolManager alongside
-    # enable_redaction above (tools have no bot back-reference by design —
-    # see `parrot.bots.guardrails`). ``None`` for tools not owned by a
-    # guardrails-aware bot (e.g. constructed standalone); the FEAT-252 hook
-    # falls back to `_default_secrets_guardrail()` in that case.
+    # TOOL_OUTPUT GuardrailPipeline, stamped by ToolManager at registration
+    # alongside enable_redaction above (tools have no bot back-reference by
+    # design — see `parrot.bots.guardrails`). ``None`` for tools not owned by
+    # a guardrails-aware bot (e.g. constructed standalone); the FEAT-252 hook
+    # falls back to `_default_secrets_guardrail()` in that case. FEAT-932:
+    # like enable_redaction, a ToolManager dispatch uses its own pipeline
+    # per call; this value applies to direct ``execute()`` calls.
     _tool_output_pipeline: Optional[Any] = None
+    # FEAT-933: the route ExecutionPolicy.apply_to_tool chose at registration. A direct
+    # ``execute()`` outside any ToolManager dispatch uses it, and so does a dispatch through a
+    # manager whose policy has no rule for this tool (the fail-safe fallback); a manager whose
+    # policy matches uses its own route. Never an explicit executor: ``self.executor`` holds only
+    # the constructor's ``executor=``.
+    _policy_route: Optional["ToolExecutionRoute"] = None
     # FEAT-391: opt-in lazy resource lifecycle. When True, execute() calls
     # _ensure_open() (which calls _open() at most once) before the first
     # _execute(). Tools that don't manage external resources leave this
@@ -573,16 +719,17 @@ class AbstractTool(EventEmitterMixin, ABC):
 
         ``ToolManager.execute_tool(..., return_tool_result=True)``
         (FEAT-536 Module 1) serializes complete-result calls to the SAME
-        ``AbstractTool`` instance — from pipeline stamping
-        (``enable_redaction``/``_tool_output_pipeline``, stamped by the
-        manager just before dispatch) through ``execute()`` (which sets
-        the shared, unlocked :attr:`_current_pctx`) through result
-        copying — because managers created via :meth:`ToolManager.clone`
+        ``AbstractTool`` instance — through ``execute()`` (which sets the
+        shared, unlocked :attr:`_current_pctx`) through result copying —
+        because managers created via :meth:`ToolManager.clone`
         share the same tool *instances* by reference (per-user session
         isolation clones the manager, not its tools). Different tool
         instances are never serialized against each other, and ordinary
         (non-opt-in) calls never touch this lock at all — concurrency
-        semantics there are unchanged.
+        semantics there are unchanged. The TOOL_OUTPUT guards
+        (``enable_redaction``/``_tool_output_pipeline``) need no lock: since
+        FEAT-932 the manager binds them per call
+        (:func:`tool_output_guards_scope`) instead of stamping the instance.
 
         Lazily created (not a class attribute, not eagerly built in
         ``__init__``): only instances that actually receive an opt-in
@@ -893,6 +1040,42 @@ class AbstractTool(EventEmitterMixin, ABC):
         except Exception:
             return 0
 
+    def _execution_route(self) -> Optional[ToolExecutionRoute]:
+        """The route the current call takes (FEAT-933).
+
+        In order: the constructor's ``executor=`` (explicit configuration always
+        wins); inside an active ``ToolManager`` dispatch of THIS instance, the
+        dispatch's decision (bound by :func:`tool_execution_route_scope`, ``None``
+        meaning in-process); otherwise — a direct ``execute()`` call, including one
+        from a task that outlived the dispatch that spawned it — the
+        registration-time ``_policy_route``.
+
+        Returns:
+            The effective :class:`ToolExecutionRoute`, or ``None`` to run in-process.
+        """
+        if self.executor is not None:
+            return ToolExecutionRoute(self.executor, int(self.remote_timeout_seconds), self.webhook_callback_url)
+        bound = _TOOL_EXECUTION_ROUTE_VAR.get()
+        if bound is not None and bound.active and bound.tool is self:
+            return bound.route
+        return self._policy_route
+
+    def _output_guards(self) -> ToolOutputGuards:
+        """The TOOL_OUTPUT guards that apply to the current call.
+
+        Inside a ``ToolManager`` dispatch, the dispatching manager's guards
+        (bound by :func:`tool_output_guards_scope`); otherwise — a direct
+        ``execute()`` call — this instance's own ``enable_redaction`` and
+        ``_tool_output_pipeline`` (FEAT-932).
+
+        Returns:
+            The effective :class:`ToolOutputGuards`.
+        """
+        guards = _TOOL_OUTPUT_GUARDS_VAR.get()
+        if guards is not None:
+            return guards
+        return ToolOutputGuards(self.enable_redaction, self._tool_output_pipeline)
+
     def _has_tool_output_guardrails(self) -> bool:
         """Whether the owning bot registered real TOOL_OUTPUT guardrails.
 
@@ -902,9 +1085,10 @@ class AbstractTool(EventEmitterMixin, ABC):
         still run in that case, not only when `enable_redaction` is True.
 
         Returns:
-            True if `self._tool_output_pipeline` is set and non-empty.
+            True if the effective pipeline (:meth:`_output_guards`) is set
+            and non-empty.
         """
-        pipeline = self._tool_output_pipeline
+        pipeline = self._output_guards().pipeline
         return pipeline is not None and pipeline.has_guardrails
 
     # ── Core execution ────────────────────────────────────────────────────────
@@ -987,16 +1171,27 @@ class AbstractTool(EventEmitterMixin, ABC):
         )
         _lc_t0 = time.perf_counter()
 
+        # FEAT-932: resolve the TOOL_OUTPUT guards ONCE, before the body runs —
+        # the dispatching manager's (scoped per call) or, for a direct call,
+        # this instance's own. Both scrub paths below use this captured value;
+        # nothing is read back from `self` after the await.
+        _guards = self._output_guards()
+        _guards_active = _guards.enable_redaction or (_guards.pipeline is not None and _guards.pipeline.has_guardrails)
+        # FEAT-933: resolve the execution route ONCE as well — the constructor
+        # executor, the dispatching manager's decision for this instance, or the
+        # registration fallback of a direct call (see `_execution_route`).
+        _route = self._execution_route()
+
         # ── Normal execution ─────────────────────────────────────────────────
         try:
             # FEAT-391: lazy resource acquisition (opt-in via auto_open).
-            # Skipped when a remote executor is configured — _execute()
+            # Skipped when the call is routed to a remote executor — _execute()
             # runs inside the worker process in that case (see the
-            # `self.executor is not None` branch below), so opening
+            # `_route is not None` branch below), so opening
             # resources here (the caller/local process) would be both
             # pointless and wrong. The worker opens its own resources via
             # run_envelope_inprocess() (executors/runner.py) instead.
-            if self.auto_open and self.executor is None:
+            if self.auto_open and _route is None:
                 await self._ensure_open()
 
             self.logger.info("Executing tool: %s", self.name)
@@ -1056,12 +1251,12 @@ class AbstractTool(EventEmitterMixin, ABC):
                 if _turn is not None:
                     _turn.mark_body_started()
 
-                # ── Remote execution dispatch (executor=) ─────────────────────
-                # When an executor is configured we package the call as an
+                # ── Remote execution dispatch (executor= or policy route) ─────
+                # When the call is routed to an executor we package it as an
                 # envelope and hand it off; permission checks, lifecycle
                 # events and result normalisation continue to run here so
                 # remote and local tools look identical to the agent loop.
-                if self.executor is not None and not args:
+                if _route is not None and not args:
                     from .executors.abstract import build_envelope_from_tool
 
                     envelope = build_envelope_from_tool(
@@ -1069,10 +1264,10 @@ class AbstractTool(EventEmitterMixin, ABC):
                         arguments=resolved_kwargs,
                         permission_context=pctx,
                         trace_context=tool_tc,
-                        timeout_seconds=self.remote_timeout_seconds,
-                        webhook_callback_url=self.webhook_callback_url,
+                        timeout_seconds=_route.remote_timeout_seconds,
+                        webhook_callback_url=_route.webhook_callback_url,
                     )
-                    raw_result = await self.executor.execute(envelope)
+                    raw_result = await _route.executor.execute(envelope)
                 elif hasattr(validated_args, "model_dump"):
                     raw_result = await self._execute(*args, **resolved_kwargs)
                 else:
@@ -1120,15 +1315,16 @@ class AbstractTool(EventEmitterMixin, ABC):
             # can register a custom TOOL_OUTPUT guardrail WITHOUT also
             # setting the legacy enable_redaction flag; gating on that flag
             # alone would silently skip it).
-            # `_run_tool_output_guardrails()` resolves this tool's OWNING
-            # BOT's real TOOL_OUTPUT `GuardrailPipeline`
-            # (`self._tool_output_pipeline`, stamped by `ToolManager`) —
-            # honoring per-bot `guardrails=[...]` config — falling back to
-            # the process-wide default `SecretsGuardrail` only when no
-            # pipeline was stamped (tool used outside a bot context).
-            if self.enable_redaction or self._has_tool_output_guardrails():
+            # `_run_tool_output_guardrails()` resolves the OWNING BOT's real
+            # TOOL_OUTPUT `GuardrailPipeline` — the dispatching manager's,
+            # bound per call (FEAT-932), or this instance's registration
+            # stamp for a direct call — honoring per-bot `guardrails=[...]`
+            # config, and falls back to the process-wide default
+            # `SecretsGuardrail` only when there is none (tool used outside
+            # a bot context). Both come from `_guards`, captured above.
+            if _guards_active:
                 try:
-                    _pipeline = self._tool_output_pipeline
+                    _pipeline = _guards.pipeline
                     # FEAT-396 code review fix: FLAG reports were computed
                     # by the TOOL_OUTPUT pipeline and then discarded — no
                     # caller ever surfaced them, unlike the OUTPUT stage's
@@ -1222,9 +1418,9 @@ class AbstractTool(EventEmitterMixin, ABC):
             self.logger.error("%s", error_msg)
             self.logger.debug("%s", traceback.format_exc())
 
-            if self.enable_redaction or self._has_tool_output_guardrails():
+            if _guards_active:
                 try:
-                    error_msg, _ = await _run_tool_output_guardrails(self._tool_output_pipeline, error_msg, _tool_name)
+                    error_msg, _ = await _run_tool_output_guardrails(_guards.pipeline, error_msg, _tool_name)
                 except Exception:
                     pass
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from parrot.memory.episodic.backends.sqlite import SQLiteEpisodeBackend
+from parrot.memory.episodic.local_embedding import SharedEpisodeEmbeddingProvider
 from parrot.memory.episodic.models import MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.memory.unified.manager import SkillRegistry, UnifiedMemoryManager
@@ -32,20 +33,33 @@ class _ManagedResource:
 class _OwnedEpisodicMemoryStore(EpisodicMemoryStore):
     """Close a backend only when this factory acquired it."""
 
-    def __init__(self, backend: SQLiteEpisodeBackend, *, owns_backend: bool) -> None:
+    def __init__(
+        self,
+        backend: SQLiteEpisodeBackend,
+        *,
+        owns_backend: bool,
+        embedding_provider: SharedEpisodeEmbeddingProvider | None = None,
+    ) -> None:
         """Build an episodic store with explicit backend ownership.
 
         Args:
             backend: SQLite backend used by this episodic store.
             owns_backend: Whether this store is responsible for closing the backend.
+            embedding_provider: Acquired provider whose ownership is transferred to this store.
         """
-        super().__init__(backend)
+        super().__init__(backend, embedding_provider=embedding_provider)
         self._owned_backend = backend if owns_backend else None
+        self._owned_embedding = embedding_provider
 
     async def close(self) -> None:
         """Release the backend only when this store owns its lifecycle."""
-        if self._owned_backend is not None:
-            await self._owned_backend.close()
+        try:
+            if self._owned_backend is not None:
+                await self._owned_backend.close()
+        finally:
+            if self._owned_embedding is not None:
+                provider, self._owned_embedding = self._owned_embedding, None
+                await provider.close()
 
 
 def _configured_path(config: AgentMemoryConfig) -> Path:
@@ -183,10 +197,17 @@ async def create_memory_manager(
 
     try:
         if config.effective_episodic_memory:
+            embedding_provider = None
+            if config.episodic_embedding is not None:
+                embedding_provider = SharedEpisodeEmbeddingProvider.acquire(config.episodic_embedding)
+                resources.append(_ManagedResource(resource=embedding_provider, owned=True))
+                await embedding_provider.preload()
             backend = SQLiteEpisodeBackend(path)
             resources.append(_ManagedResource(resource=backend, owned=True))
             await backend.configure()
-            episodic_store = _OwnedEpisodicMemoryStore(backend, owns_backend=True)
+            episodic_store = _OwnedEpisodicMemoryStore(
+                backend, owns_backend=True, embedding_provider=embedding_provider
+            )
 
         if config.enable_user_memory:
             user_options: dict[str, Any] = {}

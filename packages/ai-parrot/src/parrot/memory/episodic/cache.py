@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any
+from urllib.parse import quote
 
 from .models import EpisodicMemory, MemoryNamespace
 
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 _RECENT_SUFFIX = ":recent"
 _FAILURES_SUFFIX = ":failures"
 _EPISODE_VERSION = "v1"
+# Leading scope segment of every key; keys written before the escaped encoding are never read again.
+_KEY_SCHEMA = "v2"
 
 
 class EpisodeRedisCache:
@@ -55,20 +58,35 @@ class EpisodeRedisCache:
         return f"{self._key_prefix}:{self._scope_prefix(namespace)}{suffix}"
 
     def _episode_key(self, namespace: MemoryNamespace, episode_id: str) -> str:
-        """Build a version-aware Redis key for a single episode."""
-        return f"{self._key_prefix}:{self._scope_prefix(namespace)}:{episode_id}:{_EPISODE_VERSION}"
+        """Build a version-aware Redis key for a single episode, escaping the episode id."""
+        return f"{self._key_prefix}:{self._scope_prefix(namespace)}:{quote(episode_id, safe='')}:{_EPISODE_VERSION}"
 
     @staticmethod
     def _scope_prefix(namespace: MemoryNamespace) -> str:
-        """Extend the established prefix with dimensions it does not encode."""
-        parts = [namespace.redis_prefix]
-        if namespace.room_id is not None and namespace.user_id is not None:
-            parts.append(f"user:{namespace.user_id}")
-        if namespace.session_id is not None:
-            parts.append(f"session:{namespace.session_id}")
-        if namespace.crew_id is not None:
-            parts.append(f"crew:{namespace.crew_id}")
-        return ":".join(parts)
+        """Encode every set namespace dimension as an escaped, tagged key segment.
+
+        Each value is percent-encoded with no safe characters, so it holds neither ``:`` nor ``=``, and
+        every segment reads ``<tag>=<value>``. Two namespaces share a prefix only when every dimension is
+        equal, whatever characters their identifiers contain (issue:8daa67f90657).
+
+        Args:
+            namespace: The namespace whose dimensions the key encodes.
+
+        Returns:
+            The schema segment followed by one tagged segment per set dimension.
+        """
+        dimensions = (
+            ("t", namespace.tenant_id),
+            ("a", namespace.agent_id),
+            ("m", namespace.model_id),
+            ("u", namespace.user_id),
+            ("r", namespace.room_id),
+            ("s", namespace.session_id),
+            ("c", namespace.crew_id),
+        )
+        segments = [_KEY_SCHEMA]
+        segments.extend(f"{tag}={quote(value, safe='')}" for tag, value in dimensions if value is not None)
+        return ":".join(segments)
 
     async def cache_episode(self, namespace: MemoryNamespace, episode: EpisodicMemory) -> None:
         """Cache an episode in Redis.

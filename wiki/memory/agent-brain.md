@@ -22,11 +22,11 @@ Phase 2 (page versions, dynamics, promotion) is gated on FEAT-571.
 
 ## Public API
 
-- [`BrainService`](ref:parrot.memory.dream.BrainService) — the single facade the memory mixin builds
-- [`BrainRegistry`](ref:parrot.memory.dream.BrainRegistry) — one store per tenant scope
-- [`SchedulerLease`](ref:parrot.memory.dream.SchedulerLease) — one scheduler per agent across processes
-- [`is_eligible`](ref:parrot.memory.dream.is_eligible) — which episodes may be consolidated
-- [`BrainAdminToolkit`](ref:parrot.memory.dream.BrainAdminToolkit) — superuser-only inspection tools
+- [`BrainService`](ref:parrot.memory.dream.service) — the single facade the memory mixin builds
+- [`BrainRegistry`](ref:parrot.memory.dream.scope) — one store per tenant scope
+- [`SchedulerLease`](ref:parrot.memory.dream.lease) — one scheduler per agent across processes
+- [`is_eligible`](ref:parrot.memory.dream.eligibility) — which episodes may be consolidated
+- [`BrainAdminToolkit`](ref:parrot.memory.dream.toolkit) — superuser-only inspection tools
 
 ## Configuration & Parameters
 

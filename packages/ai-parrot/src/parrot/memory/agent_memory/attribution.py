@@ -195,6 +195,31 @@ def validate_citation(
     return citation
 
 
+def tool_error_signature(attempt: ToolAttempt) -> str | None:
+    """Return the normalized failure signature a runtime review signal carries for this attempt.
+
+    The tool-episode recorder stores a digest of this same value on a text-redacted episode, so both sides of a
+    review derive it in one place (issue:c7ba5f8de8ab).
+
+    Args:
+        attempt: One runtime-observed tool attempt.
+
+    Returns:
+        The signature of a raised attempt or an explicit ``ToolResult`` failure; ``None`` for a cancelled attempt
+        or a returned value that set no failure field.
+    """
+    if attempt.terminal == "raised":
+        return (
+            _normalize_signature(attempt.exception_message)
+            or _normalize_signature(attempt.exception_class)
+            or "exception"
+        )
+    if attempt.terminal == "cancelled" or not _returned_explicit_failure(attempt.returned):
+        return None
+    result = attempt.returned
+    return _normalize_signature(result.error) or _normalize_signature(result.status) or "failed"
+
+
 def build_tool_signal(
     attempt: ToolAttempt,
     *,
@@ -202,23 +227,13 @@ def build_tool_signal(
     evidence_ref: str,
 ) -> ReviewSignal | None:
     """Translate one runtime-observed attempt into the accepted evidence schema."""
-    if attempt.terminal == "raised":
-        outcome: Literal["failure", "cancelled", "incomplete"] = "failure"
-        error_signature = _normalize_signature(attempt.exception_message)
-        if error_signature is None:
-            error_signature = _normalize_signature(attempt.exception_class) or "exception"
-    elif attempt.terminal == "cancelled":
+    outcome: Literal["failure", "cancelled", "incomplete"]
+    if attempt.terminal == "cancelled":
         outcome = "cancelled"
         error_signature = None
-    elif _returned_explicit_failure(attempt.returned):
-        outcome = "failure"
-        result = attempt.returned
-        error_signature = _normalize_signature(result.error)
-        if error_signature is None:
-            error_signature = _normalize_signature(result.status) or "failed"
     else:
-        outcome = "incomplete"
-        error_signature = None
+        error_signature = tool_error_signature(attempt)
+        outcome = "failure" if error_signature is not None else "incomplete"
 
     return ReviewSignal(
         outcome_id=attempt.call_id,

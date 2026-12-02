@@ -37,6 +37,13 @@ def launch() -> None:
 @click.option("--no-upstream", is_flag=True, default=False)
 @click.option("--no-gh-token", is_flag=True, default=False, help="Do not resolve GH_TOKEN from the host's gh.")
 @_host_option()
+@click.option(
+    "--env",
+    "env_assignments",
+    multiple=True,
+    metavar="NAME[=VALUE]",
+    help="Set a variable in the worker's environment; a bare NAME forwards its current value. Repeatable.",
+)
 @click.argument("claude_args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_context
 def worker(
@@ -49,6 +56,7 @@ def worker(
     no_upstream: bool,
     no_gh_token: bool,
     host: str,
+    env_assignments: tuple[str, ...],
     claude_args: tuple[str, ...],
 ) -> None:
     """Prepare FEATURE and launch its sdd-worker console."""
@@ -60,6 +68,7 @@ def worker(
     from parrot.flows.dev_loop import feature_launcher  # noqa: PLC0415
 
     try:
+        extra_env = feature_launcher.parse_env_assignments(env_assignments, base_env) if env_assignments else {}
         code = feature_launcher.launch(
             feature,
             tmux=use_tmux,
@@ -71,6 +80,7 @@ def worker(
             base_env=base_env,
             gh_token=not no_gh_token,
             host=host,
+            extra_env=extra_env,
         )
     except feature_launcher.LaunchError as exc:
         click.echo(f"launch-worker: {exc}", err=True)

@@ -21,11 +21,14 @@ class TranscriberBackend(str, Enum):
     - OPENAI_WHISPER: Cloud-based transcription using OpenAI Whisper API
     - MOONSHINE: Opt-in sub-second local transcription using Moonshine ONNX
       models (added in FEAT-231)
+    - GEMINI: Cloud-based transcription with a Gemini model through
+      ``GoogleGenAIClient.transcribe_audio``
     """
 
     FASTER_WHISPER = "faster_whisper"
     OPENAI_WHISPER = "openai_whisper"
     MOONSHINE = "moonshine"
+    GEMINI = "gemini"
 
 
 class VoiceTranscriberConfig(BaseModel):
@@ -47,9 +50,16 @@ class VoiceTranscriberConfig(BaseModel):
         default="small",
         description="Whisper model size (tiny, base, small, medium, large-v3)"
     )
+    model: Optional[str] = Field(
+        default=None,
+        description="Model id for the gemini backend (e.g. 'gemini-3.8-flash'). None = backend default"
+    )
     language: Optional[str] = Field(
         default=None,
-        description="Force language (ISO 639-1 code, e.g., 'en', 'es'). None = auto-detect"
+        description=(
+            "Force language (ISO 639-1 code such as 'en', or a BCP-47 tag such as 'es-ES'; "
+            "Whisper backends use only the primary subtag). None = auto-detect"
+        )
     )
     show_transcription: bool = Field(
         default=True,

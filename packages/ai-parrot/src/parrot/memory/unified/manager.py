@@ -17,7 +17,12 @@ import uuid
 from typing import Any, Optional, Protocol, runtime_checkable
 
 from parrot.memory.abstract import ConversationMemory
-from parrot.memory.agent_memory.attribution import ToolAttempt, build_tool_signal, validate_citation
+from parrot.memory.agent_memory.attribution import (
+    ToolAttempt,
+    build_tool_signal,
+    tool_error_signature,
+    validate_citation,
+)
 from parrot.memory.agent_memory.models import (
     MemoryEvent,
     MemoryRequestScope,
@@ -386,7 +391,9 @@ class UnifiedMemoryManager:
         outcome and is skipped. The situation is the tool's name, never the user's question, and the
         tool's arguments are not part of the observed attempt. Neither the tool's result nor its error
         message is stored: only the exception class and classified error type are retained, so text a
-        tool echoes from its input never reaches readers that serve other users (issue:80222ad2ca22).
+        tool echoes from its input never reaches readers that serve other users (issue:80222ad2ca22). A
+        digest of the attempt's failure signature is kept so a cited episode whose failure recurs still
+        earns an AGAIN review (issue:c7ba5f8de8ab).
 
         Args:
             event: A ``tool`` event carrying the observed ``ToolAttempt``.
@@ -420,6 +427,7 @@ class UnifiedMemoryManager:
                 episode_id=self._tool_episode_id(event),
                 redact_text=True,
                 error_class=error_class,
+                error_signature=tool_error_signature(attempt),
             )
         except Exception as exc:  # noqa: BLE001 - memory recording never changes the tool result
             self.logger.warning("tool episode recording failed: %s", type(exc).__name__)
@@ -799,6 +807,17 @@ class UnifiedMemoryManager:
             return ""
 
     async def _get_episodic_candidates(
+        self,
+        query: str,
+        scope: MemoryRequestScope,
+    ) -> list[MemoryCandidate]:
+        """Share query inference across warnings and interaction searches for this invocation."""
+        if isinstance(self.episodic, EpisodicMemoryStore):
+            async with self.episodic.recall_context():
+                return await self._collect_episodic_candidates(query, scope)
+        return await self._collect_episodic_candidates(query, scope)
+
+    async def _collect_episodic_candidates(
         self,
         query: str,
         scope: MemoryRequestScope,

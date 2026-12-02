@@ -1,0 +1,107 @@
+{
+  "feature": "executors-policy-fixes",
+  "feature_id": "FEAT-933",
+  "spec": "sdd/specs/executors-policy-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-02T01:37:06+00:00",
+  "completed_at": "2026-12-02T02:14:13+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/tools/test_execution_policy_dispatch.py",
+          "tests/tools/executors/test_execution_policy.py",
+          "tests/tools/executors/test_tool_executor_dispatch.py",
+          "tests/tools/executors/test_agent_tool_envelope.py",
+          "tests/tools/executors/test_envelope.py",
+          "packages/ai-parrot/tests/tools/test_tool_connection_lifecycle.py",
+          "packages/ai-parrot/tests/tools/test_tool_output_guards_dispatch.py",
+          "packages/ai-parrot/tests/tools/test_toolmanager_full_result.py",
+          "packages/ai-parrot/tests/tools/test_request_tool_enforcement.py",
+          "packages/ai-parrot-server/tests/test_agenttalk_toolkit_overrides.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d9a565bf5c913679135abec25f119512fed9ca039ca388be545dc68fd6c266e9"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5857",
+      "slug": "per-dispatch-execution-routing",
+      "title": "Per-dispatch execution-policy routing on shared tool instances; clone() carries the policy",
+      "feature_id": "FEAT-933",
+      "feature": "executors-policy-fixes",
+      "spec": "sdd/specs/executors-policy-fixes.spec.md",
+      "status": "done",
+      "assigned_to": "claude-code:sdd-fix",
+      "started_at": "2026-12-02T01:37:52+00:00",
+      "completed_at": "2026-12-02T01:46:06+00:00",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "root task: creates ToolExecutionRoute / route_for / _execution_route_for in tools/abstract.py, executors/policy.py, tools/manager.py",
+      "discovered_from": "issue:3c281eae1bbd",
+      "file": "sdd/tasks/completed/TASK-5857-per-dispatch-execution-routing.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5858",
+      "slug": "docs-executor-policy-routing",
+      "title": "Documentation — wiki/flows/executors/docker-executor.md (per-dispatch execution-policy routing)",
+      "feature_id": "FEAT-933",
+      "feature": "executors-policy-fixes",
+      "spec": "sdd/specs/executors-policy-fixes.spec.md",
+      "status": "done",
+      "assigned_to": null,
+      "started_at": "2026-12-02T01:46:44Z",
+      "completed_at": "2026-12-02T01:47:14+00:00",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5857"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents ExecutionPolicy.route_for and clone()/close_executors behavior created by TASK-5857 (executors/policy.py, tools/manager.py); validation re-runs tests/tools/executors/test_execution_policy.py (updated by TASK-5857)",
+      "discovered_from": "issue:3c281eae1bbd",
+      "file": "sdd/tasks/completed/TASK-5858-docs-executor-policy-routing.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5859",
+      "slug": "policy-routing-review-followups",
+      "title": "Policy routing review follow-ups — fail-safe fallback, session paths, dispatch-bound binding",
+      "feature_id": "FEAT-933",
+      "feature": "executors-policy-fixes",
+      "spec": "sdd/specs/executors-policy-fixes.spec.md",
+      "status": "done",
+      "assigned_to": null,
+      "started_at": "2026-12-02T02:03:52Z",
+      "completed_at": "2026-12-02T02:10:10+00:00",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5857",
+        "TASK-5858"
+      ],
+      "parallel": false,
+      "parallelism_notes": "codex review follow-ups on TASK-5857/5858: touches the same abstract.py/manager.py/policy.py, the spec and the wiki page, plus pythonpandas.py and handlers/agent.py",
+      "discovered_from": "issue:3c281eae1bbd",
+      "file": "sdd/tasks/completed/TASK-5859-policy-routing-review-followups.md",
+      "verification": "verified"
+    }
+  ]
+}

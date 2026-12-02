@@ -67,7 +67,8 @@ not install new hooks or resend. Updating an existing installation's managed
 worker asset is required to obtain the receipt instruction; launch a new session.
 
 The launch captures only PATH, HOME, DISPLAY, WAYLAND_DISPLAY,
-DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR from the operator environment.
+DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR from the operator environment; any of
+them that was forwarded with `--env` is omitted from the captured values.
 Host delivery runs outside the worker's Bash sandbox; sandbox permissions and
 socket grants stay unchanged. A changed HEAD invalidates a recorded receipt.
 
@@ -75,13 +76,78 @@ socket grants stay unchanged. A changed HEAD invalidates a recorded receipt.
 
 | Path | How | Policy source |
 |---|---|---|
-| Interactive worker | `parrot sdd launch worker <FEAT-ID\|slug> [--tmux] [--detach] [--sandbox MODE] [--sandbox-allow-domain HOST]... [--no-upstream] [-- claude args]` | Resolves the feature, runs `ensure_worktree`, prepares the upstream (refusing a diverged branch unless `--no-upstream`), then launches `run <FEAT-ID>`. `--tmux` uses session `sdd-<feat-id>-<slug>` (lower-cased, e.g. `sdd-feat-2-simple-agent`, so FEAT ids that restart in every repository never collide on the shared tmux server; a live pre-fix `sdd-<FEAT-ID>` session started inside this checkout is still reattached or refused); its `-e` options preserve the prepared `PARROT_SDD_*`, `PATH`, and virtual-environment variables in the tmux server. |
+| Interactive worker | `parrot sdd launch worker <FEAT-ID\|slug> [--tmux] [--detach] [--sandbox MODE] [--sandbox-allow-domain HOST]... [--no-upstream] [--env NAME[=VALUE]]... [-- claude args]` | Resolves the feature, runs `ensure_worktree`, prepares the upstream (refusing a diverged branch unless `--no-upstream`), then launches `run <FEAT-ID>`. `--tmux` uses session `sdd-<feat-id>-<slug>` (lower-cased, e.g. `sdd-feat-2-simple-agent`, so FEAT ids that restart in every repository never collide on the shared tmux server; a live pre-fix `sdd-<FEAT-ID>` session started inside this checkout is still reattached or refused); its `-e` options preserve the prepared `PARROT_SDD_*`, `PATH`, and virtual-environment variables in the tmux server; variables named with `--env` never travel through `-e` (they use the private handoff described in [Worker environment variables](#worker-environment-variables---env)). |
 | Deprecated interactive alias | `scripts/sdd/launch_worker.sh [--sandbox-allow-domain HOST]... [claude args]` from inside the feature worktree | Prints a deprecation warning, then compiles policy for `$PWD` and passes it as `--settings` with `--agent sdd-worker --setting-sources project,local`. It remains for brief worktrees and direct current-worktree launches. |
 | Dev-loop dispatcher (`ClaudeCodeDispatcher`, SDK-bundled CLI) | `ClaudeCodeDispatchProfile(subagent="sdd-worker" \| "sdd-coder", sandbox_allowed_domains=[...])` | compiled for the dispatch cwd; `PARROT_SDD_SANDBOX_BACKEND=claude-native` and a per-dispatch cache dir are set for the child |
 
 A bare `claude --agent sdd-worker` is **not** a qualified native launch: it loads the `user` setting
 source (competing hooks) and carries no compiled policy. Always start workers (features **and** briefs) with
 `parrot sdd launch worker <FEAT-ID|KEY>`.
+
+### Worker environment variables (`--env`)
+
+#### Purpose and configuration
+
+Use repeatable `--env NAME=VALUE` to set a variable for one worker.
+Use `--env NAME` to forward a variable already exported by the launching shell.
+Bare names read the snapshot captured before importing parrot; values loaded later
+from a project `.env` are unavailable. An unset bare name exits 2.
+Empty values and values containing equals signs are accepted; the last assignment wins.
+Invalid input exits 2 with a name-only diagnostic, never the supplied value.
+The option exists on `launch worker` only (not `launch brief` or `launch fix`), works for
+features and briefs and for both hosts (Claude and AGY), and has no persistent configuration.
+
+#### Usage examples
+
+    parrot sdd launch worker FEAT-ID --tmux --detach --env SCRATCH_DSN --env SITE_ROOT=/srv/project
+
+Export `SCRATCH_DSN` through your normal secret-management mechanism first.
+Bare forwarding avoids putting its value in shell history. Explicit `NAME=VALUE`
+still appears in the original parrot invocation; the private handoff protects the
+subsequent tmux transport, not shell history or the original command line.
+
+#### Reserved names
+
+The `PARROT_SDD_` prefix and these names are reserved:
+`PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONSAFEPATH`,
+`CLAUDE_CODE_SHELL_PREFIX`, `UV_NO_SYNC`, `PYTHONDONTWRITEBYTECODE`,
+`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `TIKTOKEN_CACHE_DIR`, `TMUX` and `TMUX_PANE`.
+They control launcher policy, worktree imports, interpreter startup or session state.
+Use `--sandbox` for `PARROT_SDD_SANDBOX_MODE`. `PATH`, `VIRTUAL_ENV`, `GH_TOKEN`,
+`SITE_ROOT` and `SCRATCH_DSN` remain allowed.
+
+#### Transport and reach
+
+The launcher reports sorted names only. Foreground workers receive a merged copy;
+the host environment is not changed by `--env`. For tmux, a private 0600 `env.json`
+inside a new 0700 directory carries values to the child, which validates and
+deletes it before starting Claude or AGY; the child refuses a symlink, foreign-owned,
+group/other-accessible or malformed file and launches nothing. Forwarded names are
+excluded from every tmux client the launcher creates (probes, polls, new-session,
+switch and attach), from `-e` assignments and from the derived notification metadata,
+even when already exported by the operator; new sessions also mark them removed by
+name. Values are not installed in the new session environment. Existing unrelated
+server state is not scrubbed. Reattaching to a running worker with `--env` warns and
+ignores the new overrides; relaunch to change them.
+
+Worker Bash commands, hooks and stdio MCP servers inherit the worker environment.
+Coder-seat propagation depends on the server/dispatcher chain; it is not guaranteed.
+
+#### Public API
+
+- [Assignment parser](ref:parrot.flows.dev_loop.feature_launcher)
+- [Handoff writer](ref:parrot.flows.dev_loop.feature_launcher)
+- [Handoff reader](ref:parrot.flows.dev_loop.feature_launcher)
+- [Worker launcher](ref:parrot.flows.dev_loop.feature_launcher)
+
+#### Gotchas
+
+Legacy Bubblewrap has a private `/tmp`. Paths outside native writable roots remain
+read-only; `--env` grants no filesystem permissions. A bad `SITE_ROOT` fails inside
+the worker, not during option parsing. An early child crash may leave an owned
+handoff until best-effort cleanup or runtime-directory expiry; fallback temporary
+directories may persist longer. Forwarded desktop values are omitted from
+notification metadata, which can reduce notification availability.
 
 ### Hook backends (`PARROT_SDD_SANDBOX_BACKEND`)
 

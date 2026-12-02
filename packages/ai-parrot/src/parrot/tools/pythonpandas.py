@@ -244,6 +244,9 @@ class PythonPandasTool(PythonREPLTool):
             webhook_callback_url=getattr(self, "webhook_callback_url", None),
             remote_timeout_seconds=getattr(self, "remote_timeout_seconds", 300),
         )
+        # FEAT-933: an execution-policy route lives in the private registration fallback, not in
+        # ``executor``; the clone is swapped into a ToolManager without being registered, so carry it.
+        clone._policy_route = getattr(self, "_policy_route", None)
 
         # ── Copy PythonPandasTool-specific config ──
         clone.args_schema = self.args_schema

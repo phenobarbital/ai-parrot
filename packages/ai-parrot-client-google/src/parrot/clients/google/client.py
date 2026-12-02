@@ -1,8 +1,10 @@
 from __future__ import annotations
+from contextvars import ContextVar
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Union
 from collections import defaultdict
 from enum import Enum
 import base64
+import contextlib
 import copy
 import difflib
 import json
@@ -154,15 +156,25 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         "gemini-4-argon",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-pro",
         "gemini-3.1-flash-lite",
     )
+    # FEAT-931: models where even a tool-less server-side response_schema stalls TTFT (27-40s measured on
+    # 3.7/3.8 Flash). They get response_mime_type="application/json" plus a schema instruction in the prompt.
+    # Override per instance via the ``prompt_schema_prefixes`` constructor kwarg; ``()`` disables the gate.
+    _default_prompt_schema_prefixes: tuple[str, ...] = (
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+    )
     _sensitive_tool_result_names: frozenset[str] = frozenset({"python_repl", "python_repl_pandas"})
+    # FEAT-931: ask()/ask_stream()/invoke() bind per-call tools in the client-owned ContextVar and dispatch
+    # them through ToolManager enforcement (see AbstractClient.supports_enforced_request_tools).
+    supports_enforced_request_tools: bool = True
+    # Upper bound on tool rounds inside invoke(); the combined path has always used 10.
+    _invoke_max_tool_rounds: int = 10
     # Default model used to reformat tool-using responses into structured
     # output for models that cannot combine tools + response_schema in one
     # call (e.g., gemini-2.0-flash). Override per-instance via the
@@ -172,7 +184,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     # ``data``. Whitelisted Gemini 3.x models (configured via
     # ``combined_call_prefixes``) bypass this reformat step — see
     # ``_supports_combined_tools_and_schema``.
-    _default_reformat_model: str = GoogleModel.GEMINI_3_5_FLASH.value
+    _default_reformat_model: str = GoogleModel.GEMINI_3_6_FLASH.value
     # FEAT-181: Gemini requires ≥4096 tokens for CachedContent resources
     _min_cache_tokens: int = 4096
     # Default TTL for CachedContent resources (5 minutes)
@@ -184,6 +196,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         model_garden: bool = False,
         reformat_model: Optional[Union[str, GoogleModel]] = None,
         combined_call_prefixes: Optional[tuple[str, ...]] = None,
+        prompt_schema_prefixes: Optional[tuple[str, ...]] = None,
         generation_budget: Optional[GenerationBudget] = None,
         thinking_level: Optional[Union[str, Any]] = None,
         **kwargs,
@@ -218,6 +231,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             tuple(combined_call_prefixes)
             if combined_call_prefixes is not None
             else self._default_combined_call_prefixes
+        )
+        self._prompt_schema_prefixes: tuple[str, ...] = (
+            tuple(prompt_schema_prefixes)
+            if prompt_schema_prefixes is not None
+            else self._default_prompt_schema_prefixes
         )
         # The live E2E runner owns and shares this optional per-run budget.
         # ``None`` deliberately preserves every legacy caller's behavior.
@@ -542,6 +560,28 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         if not model:
             return False
         return model.startswith(("gemini-3-flash-preview",))
+
+    @staticmethod
+    def _uses_prompt_json_schema(
+        model: "str | GoogleModel | None",
+        prefixes: "tuple[str, ...]",
+    ) -> bool:
+        """Return True when ``model`` should use JSON mode plus a prompt schema."""
+        model = GoogleGenAIClient._as_model_str(model)
+        if not model or not prefixes:
+            return False
+        return any(model.startswith(prefix) for prefix in prefixes)
+
+    def _build_prompt_schema_instruction(self, output_config: StructuredOutputConfig) -> Optional[str]:
+        """Render a compact JSON Schema instruction for prompt-guided JSON mode."""
+        try:
+            schema = output_config.get_schema()
+        except Exception as exc:
+            self.logger.error(f"Failed to generate prompt JSON schema for Gemini: {exc}")
+            return None
+        return "Respond with a single JSON object that validates against this JSON Schema: " + json.dumps(
+            schema, separators=(",", ":")
+        )
 
     @staticmethod
     def _supports_combined_tools_and_schema(
@@ -1498,6 +1538,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return None
 
         generation_config["response_mime_type"] = "application/json"
+        if self._uses_prompt_json_schema(
+            model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+        ):
+            # JSON mode only: the schema travels in the prompt (see _build_prompt_schema_instruction).
+            return raw_schema
         if self._is_gemini4_model(model):
             generation_config["response_json_schema"] = raw_schema
             return raw_schema
@@ -1618,6 +1663,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             contents=[{"role": "user", "parts": [{"text": format_prompt}]}],
             config=structured_generation_config,
         )
+        self._record_invoke_response_usage(structured_response)
         _reformat_elapsed = time.perf_counter() - _reformat_start
         self.logger.info(
             "Structured output reformatting complete in %.2fs",
@@ -1722,7 +1768,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             #      live only for the duration of this call. Win on collisions.
             #   2. ``self.tool_manager.all_tools()`` — persistent tools.
             declarations_by_category = defaultdict(list)
-            request_tools = getattr(self, "_request_tools", None) or {}
+            request_tools = self._current_request_tools()
             seen_names: set = set()
             tool_sources = []
             tool_sources.extend(request_tools.values())
@@ -2182,7 +2228,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         return None
 
     def _has_registered_tool(self, tool_name: str) -> bool:
-        """Return True if ``tool_name`` is registered in the ToolManager."""
+        """Return True if ``tool_name`` is visible in this request's tool scope."""
+        if tool_name in self._current_request_tools():
+            return True
         tm = getattr(self, "tool_manager", None)
         if tm is None:
             return False
@@ -2325,15 +2373,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         parameters: Dict[str, Any],
         tool_context: Optional[Dict[str, Any]] = None,
     ) -> Any:
-        """Resolve and execute a tool.
-
-        Request-scoped tools (passed via ``ask(tools=[...])`` and held in
-        ``self._request_tools`` for the duration of one call) are checked
-        first and executed directly via ``AbstractTool.execute()`` — they
-        are not registered in the ToolManager. If the name is not found
-        in the overlay, fall through to the base implementation which
-        dispatches via ``self.tool_manager``.
-        """
+        """Translate Google tool names, then dispatch through the ToolManager."""
         # Translate any Gemini-sanitized alias back to the real tool name so
         # request-scoped and ToolManager lookups (keyed by the original name)
         # succeed. Identity entries make this a no-op for already-valid names.
@@ -2350,39 +2390,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             parameters = self._adapt_computer_use_args(tool_name, dict(parameters or {}))
             tool_name = mapped
 
-        request_tools = getattr(self, "_request_tools", None) or {}
-        if tool_name in request_tools:
-            tool = request_tools[tool_name]
-            ctx = tool_context or getattr(self, "_tool_context", None)
-            if ctx:
-                # Filter ctx keys to those the tool actually declares —
-                # request-scoped tools that don't accept ``user_id`` /
-                # ``session_id`` would otherwise raise ``TypeError``.
-                accepted = self._tool_param_names(tool_name)
-                if accepted is None:
-                    filtered_ctx = ctx
-                else:
-                    filtered_ctx = {k: v for k, v in ctx.items() if k in accepted}
-                merged = {**filtered_ctx, **parameters}
-            else:
-                merged = dict(parameters)
-            perm_ctx = getattr(self, "_permission_context", None)
-            if perm_ctx is not None:
-                merged["_permission_context"] = perm_ctx
-            try:
-                result = await tool.execute(**merged)
-                if isinstance(result, ToolResult):
-                    if result.status == "error":
-                        raise ValueError(result.error)
-                    return result.result
-                return result
-            except Exception as exc:
-                self.logger.error(
-                    "Error executing request-scoped tool %s: %s",
-                    tool_name,
-                    exc,
-                )
-                raise
         return await super()._execute_tool(tool_name, parameters, tool_context)
 
     async def _handle_multiturn_function_calls(
@@ -3429,6 +3436,57 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return self._scrubber.scrub(result, tool_name="gemini_client")
         return result
 
+    @staticmethod
+    def _extract_manifest_tool_names(tools: Sequence[Any]) -> List[str]:
+        """Extract concise tool names from Gemini SDK ``types.Tool`` wrappers.
+
+        ``types.Tool`` containers do not define ``.name``; falling back to
+        ``str(tool)`` dumps the full Python ``repr`` of every embedded
+        ``FunctionDeclaration`` into ``system_instruction``. Unpack
+        ``function_declarations`` and known builtin tool slots instead.
+
+        Args:
+            tools: Sequence of ``types.Tool`` instances or callable/named tool objects.
+
+        Returns:
+            Deduplicated list of concise tool names.
+        """
+        names: List[str] = []
+        seen: set[str] = set()
+        builtin_slots = (
+            "google_search",
+            "google_maps",
+            "code_execution",
+            "computer_use",
+            "file_search",
+            "url_context",
+            "enterprise_web_search",
+            "retrieval",
+        )
+        for tool in tools:
+            decls = getattr(tool, "function_declarations", None)
+            matched = False
+            if isinstance(decls, (list, tuple)):
+                for fd in decls:
+                    fd_name = getattr(fd, "name", None)
+                    if isinstance(fd_name, str) and fd_name and fd_name not in seen:
+                        seen.add(fd_name)
+                        names.append(fd_name)
+                        matched = True
+            if types is not None and isinstance(tool, types.Tool):
+                for slot in builtin_slots:
+                    if getattr(tool, slot, None) is not None:
+                        if slot not in seen:
+                            seen.add(slot)
+                            names.append(slot)
+                        matched = True
+            if not matched:
+                direct_name = getattr(tool, "name", None) or getattr(tool, "__name__", None)
+                if isinstance(direct_name, str) and direct_name and direct_name not in seen:
+                    seen.add(direct_name)
+                    names.append(direct_name)
+        return names
+
     def _build_closed_tool_manifest(self, tool_names: Optional[List[str]] = None) -> str:
         """Build the closed tool manifest instruction for the system prompt.
 
@@ -3658,6 +3716,53 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         stop_tools: Optional[set] = None,
         **kwargs,
     ) -> AIMessage:
+        """Ask Google while keeping request-only tools scoped to this call."""
+        _request_tools_token = self.bind_request_tools(tools)
+        try:
+            return await self._ask_with_request_tools(
+                prompt,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                files=files,
+                system_prompt=system_prompt,
+                structured_output=structured_output,
+                history=history,
+                tools=tools,
+                use_tools=use_tools,
+                use_thinking=use_thinking,
+                thinking_level=thinking_level,
+                deep_research=deep_research,
+                file_search_store_names=file_search_store_names,
+                lazy_loading=lazy_loading,
+                max_iterations=max_iterations,
+                stop_tools=stop_tools,
+                **kwargs,
+            )
+        finally:
+            self.reset_request_tools(_request_tools_token)
+
+    async def _ask_with_request_tools(
+        self,
+        prompt: str,
+        model: Union[str, GoogleModel] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        system_prompt: Optional[str] = None,
+        structured_output: Union[type, StructuredOutputConfig] = None,
+        history: Optional[Sequence[HistoryMessage]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        use_tools: Optional[bool] = None,
+        use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        deep_research: bool = False,
+        file_search_store_names: Optional[List[str]] = None,
+        lazy_loading: bool = False,
+        max_iterations: int = 15,
+        stop_tools: Optional[set] = None,
+        **kwargs,
+    ) -> AIMessage:
         """
         Ask a question to Google's Generative AI with support for parallel tool calls.
 
@@ -3724,7 +3829,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         model = self._as_model_str(model) or model
 
         # Generate unique turn ID for tracking
-        turn_id = str(uuid.uuid4())
+        turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
         original_prompt = prompt
         ask_started = time.perf_counter()
 
@@ -3747,13 +3852,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             }.items()
             if v is not None
         }
-
-        # Per-call overlay of request-scoped tools. Tools passed via
-        # ``tools=[...]`` are NOT registered into the persistent ToolManager —
-        # they are combined with manager tools only when building this call's
-        # function declarations and when looking up a tool to execute.
-        # Indexed by tool name; request-scoped tools win on collisions.
-        self._request_tools = {getattr(t, "name", None): t for t in (tools or []) if getattr(t, "name", None)}
 
         # FEAT-524: the bot supplies the rendered history. Two shapes are
         # needed here: `history` as google.genai Content objects for
@@ -3956,9 +4054,20 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # FEAT-252 (TASK-1613): append closed tool manifest to system prompt so the
         # model knows exactly which tools are available and cannot hallucinate default_api.
         if _use_tools and tools:
-            _tool_names = [getattr(t, "name", None) or getattr(t, "__name__", str(t)) for t in tools]
+            _tool_names = self._extract_manifest_tool_names(tools)
             _manifest = self._build_closed_tool_manifest(_tool_names)
             system_prompt = f"{system_prompt}\n\n{_manifest}" if system_prompt else _manifest
+
+        if (
+            not _use_tools
+            and output_config
+            and self._uses_prompt_json_schema(
+                model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+            )
+        ):
+            instruction = self._build_prompt_schema_instruction(output_config)
+            if instruction and instruction not in (system_prompt or ""):
+                system_prompt = f"{system_prompt}\n\n{instruction}" if system_prompt else instruction
 
         final_config = GenerateContentConfig(
             system_instruction=system_prompt,
@@ -4231,7 +4340,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         self._apply_structured_output_schema(structured_config, schema_config)
                     # Use a fast model for the reformatting call — this is
                     # just JSON conversion, not reasoning. The default is
-                    # ``_default_reformat_model`` (GEMINI_3_FLASH_PREVIEW);
+                    # ``_default_reformat_model`` (GEMINI_3_6_FLASH);
                     # override per-instance via the ``reformat_model``
                     # constructor kwarg. DO NOT downgrade to flash-lite:
                     # small models hallucinate rows when extracting tabular
@@ -4370,8 +4479,31 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         elif output_config and not use_tools:
             try:
                 final_output = await self._parse_structured_output(assistant_response_text, output_config)
-            except Exception:
+            except Exception as exc:
+                self.logger.warning(
+                    "No-tool structured parse raised %s for %s — falling back to a reformat call.",
+                    type(exc).__name__,
+                    model,
+                )
                 final_output = assistant_response_text
+            if isinstance(final_output, str):
+                self.logger.warning(
+                    "No-tool structured parse returned raw text for %s — falling back to a reformat call.",
+                    model,
+                )
+                final_output = await self._reformat_to_structured(
+                    assistant_response_text,
+                    output_config,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    generation_budget=generation_budget,
+                    history=history,
+                )
+                if isinstance(final_output, str):
+                    raise InvokeError(
+                        "GoogleGenAIClient.ask(): structured output requested but "
+                        f"{model} returned unparseable text even after reformat recovery."
+                    )
         else:
             final_output = assistant_response_text
 
@@ -4427,10 +4559,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         # Override provider to distinguish from Vertex AI
         ai_message.provider = "google_genai"
-
-        # Drop the per-call request-tools overlay so its bound state does
-        # not leak into subsequent calls.
-        self._request_tools = {}
 
         # FEAT-176: lifecycle event — AfterClientCallEvent
         _lc_google_usage = getattr(ai_message, "usage", None)
@@ -4568,6 +4696,90 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         structured_output: Union[type, StructuredOutputConfig] = None,
         history: Optional[Sequence[HistoryMessage]] = None,
         retry_config: Optional[StreamingRetryConfig] = None,
+        on_max_tokens: Optional[str] = "retry",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        use_tools: Optional[bool] = None,
+        use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        deep_research: bool = False,
+        agent_config: Optional[Dict[str, Any]] = None,
+        lazy_loading: bool = False,
+        max_iterations: int = 15,
+        **kwargs,
+    ) -> AsyncIterator[Union[str, AIMessage]]:
+        """Stream Google output with request-only tools isolated to its producer task."""
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
+
+        async def _produce() -> None:
+            _request_tools_token = self.bind_request_tools(tools)
+            cancelled = False
+            try:
+                async with contextlib.aclosing(self._ask_stream_with_request_tools(
+                    prompt,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    files=files,
+                    system_prompt=system_prompt,
+                    structured_output=structured_output,
+                    history=history,
+                    retry_config=retry_config,
+                    on_max_tokens=on_max_tokens,
+                    tools=tools,
+                    use_tools=use_tools,
+                    use_thinking=use_thinking,
+                    thinking_level=thinking_level,
+                    deep_research=deep_research,
+                    agent_config=agent_config,
+                    lazy_loading=lazy_loading,
+                    max_iterations=max_iterations,
+                    **kwargs,
+                )) as stream:
+                    async for item in stream:
+                        await queue.put(("item", item))
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except BaseException as exc:
+                await queue.put(("error", exc))
+            finally:
+                self.reset_request_tools(_request_tools_token)
+                if cancelled:
+                    # The consumer is gone: never block on a queue nobody drains.
+                    with contextlib.suppress(asyncio.QueueFull):
+                        queue.put_nowait(("done", None))
+                else:
+                    await queue.put(("done", None))
+
+        producer = asyncio.create_task(_produce())
+        try:
+            while True:
+                kind, value = await queue.get()
+                if kind == "item":
+                    yield value
+                elif kind == "error":
+                    raise value
+                else:
+                    return
+        finally:
+            if not producer.done():
+                producer.cancel()
+            try:
+                await producer
+            except asyncio.CancelledError:
+                pass
+
+    async def _ask_stream_with_request_tools(
+        self,
+        prompt: str,
+        model: Union[str, GoogleModel] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        files: Optional[List[Union[str, Path]]] = None,
+        system_prompt: Optional[str] = None,
+        structured_output: Union[type, StructuredOutputConfig] = None,
+        history: Optional[Sequence[HistoryMessage]] = None,
+        retry_config: Optional[StreamingRetryConfig] = None,
         on_max_tokens: Optional[str] = "retry",  # "retry", "notify", "ignore"
         tools: Optional[List[Dict[str, Any]]] = None,
         use_tools: Optional[bool] = None,
@@ -4598,7 +4810,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         if isinstance(model, (list, tuple)):
             model = model[0]
 
-        turn_id = str(uuid.uuid4())
+        turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
 
         # FEAT-176: lifecycle event — BeforeClientCallEvent for stream
         from parrot.core.events.lifecycle.events import ClientStreamChunkEvent as _GoogleStreamChunkEvent
@@ -4661,9 +4873,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         _use_tools = use_tools if use_tools is not None else getattr(self, "enable_tools", False)
 
-        # Per-call overlay
-        self._request_tools = {getattr(t, "name", None): t for t in (tools or []) if getattr(t, "name", None)}
-
         try:
             if _use_tools:
                 if temperature is None and not self._is_gemini4_model(model):
@@ -4717,6 +4926,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 generation_config_args["temperature"] = getattr(self, "temperature", 0.0)
             if thinking_config:
                 generation_config_args["thinking_config"] = thinking_config
+            if _use_tools and gemini_tools:
+                _tool_names = self._extract_manifest_tool_names(gemini_tools)
+                _manifest = self._build_closed_tool_manifest(_tool_names)
+                system_prompt = f"{system_prompt}\n\n{_manifest}" if system_prompt else _manifest
             if system_prompt:
                 generation_config_args["system_instruction"] = system_prompt
             if gemini_tools:
@@ -4762,6 +4975,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 )
                 if schema_config:
                     self._apply_structured_output_schema(generation_config_args, schema_config, model=model)
+                    if not _use_tools and self._uses_prompt_json_schema(
+                        model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+                    ):
+                        instruction = self._build_prompt_schema_instruction(schema_config)
+                        if instruction and instruction not in (system_prompt or ""):
+                            system_prompt = f"{system_prompt}\n\n{instruction}" if system_prompt else instruction
+                            generation_config_args["system_instruction"] = system_prompt
                     if combined_mode and model.startswith("gemini-3.1-flash-lite"):
                         self.logger.debug(
                             "Combined tools+schema mode on %s: upstream evaluation flagged "
@@ -4776,6 +4996,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
             all_assistant_text = []
             all_tool_calls_history = []
+            accumulated_usage: Optional[CompletionUsage] = None
+            hallucinated_tool_activity_retried = False
+            _TOOL_ACTIVITY_MARKER = "<tool-activity>"
 
             while keep_looping and retry_count <= retry_config.max_retries and iteration < max_iterations:
                 keep_looping = False
@@ -4786,8 +5009,19 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     assistant_content_chunk = ""
                     max_tokens_reached = False
                     collected_function_calls = []
+                    round_usage_metadata = None
+                    # Guard against models mimicking FEAT-525 `<tool-activity>` history logs
+                    # as plain text instead of invoking real tools. Normal responses flush
+                    # immediately on the first non-matching token.
+                    guard_prefix = not all_tool_calls_history and not hallucinated_tool_activity_retried
+                    prefix_buf = ""
+                    prefix_resolved = not guard_prefix
+                    hallucinated_tool_activity = False
 
                     async for chunk in await chat.send_message_stream(current_message_content):
+                        _chunk_um = getattr(chunk, "usage_metadata", None)
+                        if _chunk_um is not None:
+                            round_usage_metadata = _chunk_um
                         if hasattr(chunk, "candidates") and chunk.candidates:
                             candidate = chunk.candidates[0]
                             if (
@@ -4814,8 +5048,27 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
                         chunk_text = self._safe_extract_text(chunk, is_stream_chunk=True)
                         if chunk_text:
-                            assistant_content_chunk += chunk_text
-                            all_assistant_text.append(chunk_text)
+                            if hallucinated_tool_activity:
+                                continue
+                            emit_text = chunk_text
+                            if not prefix_resolved:
+                                prefix_buf += chunk_text
+                                stripped = prefix_buf.lstrip()
+                                if not stripped:
+                                    continue
+                                if stripped.startswith("<tool-activity") or _TOOL_ACTIVITY_MARKER in stripped:
+                                    hallucinated_tool_activity = True
+                                    prefix_resolved = True
+                                    prefix_buf = ""
+                                    continue
+                                if _TOOL_ACTIVITY_MARKER.startswith(stripped):
+                                    continue
+                                prefix_resolved = True
+                                emit_text = prefix_buf
+                                prefix_buf = ""
+
+                            assistant_content_chunk += emit_text
+                            all_assistant_text.append(emit_text)
                             # FEAT-176: per-chunk event
                             if _lc_has_chunk_subs_google:
                                 await self.events.emit(
@@ -4824,13 +5077,46 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                                         client_name="google",
                                         model=str(model) if model else "",
                                         chunk_index=_lc_chunk_idx_google,
-                                        chunk_size_bytes=len(chunk_text.encode("utf-8")),
+                                        chunk_size_bytes=len(emit_text.encode("utf-8")),
                                         source_type="client",
                                         source_name="google",
                                     )
                                 )
                                 _lc_chunk_idx_google += 1
-                            yield chunk_text
+                            yield emit_text
+
+                    if round_usage_metadata is not None:
+                        _round_usage = CompletionUsage.from_gemini(
+                            {
+                                "prompt_token_count": getattr(round_usage_metadata, "prompt_token_count", 0) or 0,
+                                "candidates_token_count": getattr(round_usage_metadata, "candidates_token_count", 0) or 0,
+                                "total_token_count": getattr(round_usage_metadata, "total_token_count", 0) or 0,
+                            }
+                        )
+                        accumulated_usage = (
+                            _round_usage if accumulated_usage is None else accumulated_usage + _round_usage
+                        )
+
+                    if not prefix_resolved and prefix_buf and not hallucinated_tool_activity:
+                        assistant_content_chunk += prefix_buf
+                        all_assistant_text.append(prefix_buf)
+                        yield prefix_buf
+                        prefix_buf = ""
+
+                    if hallucinated_tool_activity and not collected_function_calls and not hallucinated_tool_activity_retried:
+                        self.logger.warning(
+                            "Streaming response echoed a <tool-activity> log block without calling tools; "
+                            "retrying once with a corrective instruction."
+                        )
+                        hallucinated_tool_activity_retried = True
+                        current_message_content = (
+                            "Your previous output printed a `<tool-activity>` history block as plain text instead "
+                            "of answering the user or invoking tools. Never emit `<tool-activity>` or "
+                            "`<tool-output-omitted>` tags. If data or calculations are needed, invoke the declared "
+                            "tool(s) via real function calls and then answer directly in plain prose."
+                        )
+                        keep_looping = True
+                        continue
 
                     if max_tokens_reached and on_max_tokens == "retry" and retry_config.auto_retry_on_max_tokens:
                         if retry_count < retry_config.max_retries:
@@ -5094,6 +5380,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 images=[],
                 code=None,
             )
+            if accumulated_usage is not None:
+                ai_message.usage = accumulated_usage
             ai_message.provider = "google_genai"
             # FEAT-176: lifecycle event — AfterClientCallEvent (stream)
             _lc_google_s_usage = getattr(ai_message, "usage", None)
@@ -5119,8 +5407,6 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 exc=_lc_stream_exc,
             )
             raise
-        finally:
-            self._request_tools = {}
 
     async def batch_ask(self, requests: List[Dict[str, Any]]) -> List[AIMessage]:
         """Process multiple requests in batch. Delegates to ask_batch for efficiency."""
@@ -6257,7 +6543,106 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         return ai_message
 
+    def _invoke_usage_contextvar(self) -> "ContextVar[Optional[CompletionUsage]]":
+        """Return this instance's invocation-usage accumulator ContextVar."""
+        var = self.__dict__.get("_invoke_usage_var")
+        if var is None:
+            var = ContextVar(f"parrot_google_invoke_usage_{id(self)}", default=None)
+            self.__dict__["_invoke_usage_var"] = var
+        return var
+
+    def _record_invoke_response_usage(self, response: Any) -> None:
+        """Add a provider response's usage to the active invocation accumulator."""
+        accumulator = self._invoke_usage_contextvar()
+        current_usage = accumulator.get()
+        usage_metadata = getattr(response, "usage_metadata", None)
+        if current_usage is None or usage_metadata is None:
+            return
+        response_usage = CompletionUsage.from_gemini(
+            {
+                "prompt_token_count": getattr(usage_metadata, "prompt_token_count", 0),
+                "candidates_token_count": getattr(usage_metadata, "candidates_token_count", 0),
+                "total_token_count": getattr(usage_metadata, "total_token_count", 0),
+            }
+        )
+        accumulator.set(current_usage + response_usage)
+
+    async def _run_invoke_tool_loop(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        gen_config: GenerateContentConfig,
+        raise_on_exhaustion: bool,
+    ) -> Any:
+        """Run invoke()'s bounded chat/tool loop and return the final model response.
+
+        Every returned function call is executed through ``self._execute_tool`` (ToolManager
+        enforcement) and its result is sent back before the next round. When ``raise_on_exhaustion``
+        is True and the model still requests tools after ``_invoke_max_tool_rounds`` rounds, raise
+        ``InvokeError`` — an unfinished tool request is never a final answer.
+        """
+        chat = self.client.aio.chats.create(model=model)
+        current_response = await chat.send_message(prompt, config=gen_config)
+        self._record_invoke_response_usage(current_response)
+        for _ in range(self._invoke_max_tool_rounds):
+            fcs = self._get_function_calls_from_response(current_response)
+            if not fcs:
+                return current_response
+            results = await asyncio.gather(
+                *(self._execute_tool(fc.name, dict(fc.args) if hasattr(fc.args, "items") else fc.args) for fc in fcs),
+                return_exceptions=True,
+            )
+            response_parts = []
+            for fc, res in zip(fcs, results, strict=False):
+                payload = self._process_tool_result_for_api(res, tool_name=fc.name)
+                fr_kwargs: Dict[str, Any] = {"name": fc.name, "response": payload}
+                fc_id = getattr(fc, "id", None)
+                if fc_id:
+                    fr_kwargs["id"] = fc_id
+                response_parts.append(Part(function_response=types.FunctionResponse(**fr_kwargs)))
+            current_response = await chat.send_message(response_parts, config=gen_config)
+            self._record_invoke_response_usage(current_response)
+        if raise_on_exhaustion and self._get_function_calls_from_response(current_response):
+            raise InvokeError(
+                f"GoogleGenAIClient.invoke(): {model} still requested tools after "
+                f"{self._invoke_max_tool_rounds} rounds; refusing to structure an unfinished tool request."
+            )
+        return current_response
+
     async def invoke(
+        self,
+        prompt: str,
+        *,
+        output_type: Optional[type] = None,
+        structured_output: Optional[StructuredOutputConfig] = None,
+        model: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        use_tools: bool = False,
+        tools: Optional[list] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+    ) -> InvokeResult:
+        """Invoke Google with a request-tool overlay scoped to this call."""
+        _request_tools_token = self.bind_request_tools(tools if use_tools else None)
+        try:
+            return await self._invoke_with_request_tools(
+                prompt,
+                output_type=output_type,
+                structured_output=structured_output,
+                model=model,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                use_tools=use_tools,
+                tools=tools,
+                thinking_level=thinking_level,
+            )
+        finally:
+            self.reset_request_tools(_request_tools_token)
+
+    async def _invoke_with_request_tools(
         self,
         prompt: str,
         *,
@@ -6275,10 +6660,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         Uses ``generation_config`` with ``response_mime_type="application/json"``
         and ``response_schema`` for structured output.  When ``use_tools=True``
-        and ``output_type`` are both set, a two-call strategy is used:
-
-        1. First call: tools enabled, no structured output — gets tool results.
-        2. Second call: raw result as input, structured output — parses into schema.
+        and ``output_type`` are both set on a model that cannot combine tools
+        with a response schema, tools run in a bounded chat loop first. The
+        loop's final text is parsed locally and only malformed text falls back
+        to the reformat model.
 
         Reasoning is switched off (``thinking_budget=0``) for structured
         extraction and for flash-lite models — see
@@ -6305,11 +6690,23 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         Raises:
             :class:`InvokeError`: On provider errors.
         """
+        usage_token = self._invoke_usage_contextvar().set(CompletionUsage())
         try:
             resolved_prompt = self._resolve_invoke_system_prompt(system_prompt)
             config = self._build_invoke_structured_config(output_type, structured_output)
             resolved_model = self._resolve_invoke_model(model)
             max_tokens = self._resolve_max_tokens(max_tokens, resolved_model, for_invoke=True)
+
+            if (
+                config
+                and not use_tools
+                and self._uses_prompt_json_schema(
+                    resolved_model, getattr(self, "_prompt_schema_prefixes", self._default_prompt_schema_prefixes)
+                )
+            ):
+                instruction = self._build_prompt_schema_instruction(config)
+                if instruction and instruction not in (resolved_prompt or ""):
+                    resolved_prompt = f"{resolved_prompt}\n\n{instruction}" if resolved_prompt else instruction
 
             # Per-loop cache contract (wiki/clients/per-loop-cache.md): build the client instead of
             # demanding the caller opened one — an async context manager is no longer required.
@@ -6324,128 +6721,76 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             )
             needs_two_call = bool(use_tools and config is not None and not combined_mode)
 
-            # Expose any per-call tools during tool building and execution.
-            prev_request_tools = getattr(self, "_request_tools", None)
-            if tools:
-                self._request_tools = {getattr(t, "name", None): t for t in tools if getattr(t, "name", None)}
-            try:
-                if needs_two_call:
-                    # --- Legacy two-call path for non-whitelisted models ---
-                    tool_defs = self._build_tools("custom_functions", model=resolved_model) or self._prepare_tools()
-                    first_thinking = self._invoke_thinking_config(
-                        resolved_model, structured=False, thinking_level=thinking_level
+            if needs_two_call:
+                # --- Split path: tools first (no response schema), then parse / reformat ---
+                tool_defs = self._build_tools("custom_functions", model=resolved_model) or self._prepare_tools()
+                first_thinking = self._invoke_thinking_config(
+                    resolved_model, structured=False, thinking_level=thinking_level
+                )
+                first_kwargs: Dict[str, Any] = {
+                    "system_instruction": resolved_prompt,
+                    "max_output_tokens": max_tokens,
+                    "tools": tool_defs or None,
+                }
+                if resolved_temp is not None:
+                    first_kwargs["temperature"] = resolved_temp
+                if first_thinking is not None:
+                    first_kwargs["thinking_config"] = first_thinking
+                if tool_defs:
+                    first_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+                first_config = GenerateContentConfig(**first_kwargs)
+                final_response = await self._run_invoke_tool_loop(
+                    model=resolved_model,
+                    prompt=prompt,
+                    gen_config=first_config,
+                    raise_on_exhaustion=True,
+                )
+                raw_text = self._safe_extract_text(final_response)
+
+            else:
+                # --- Single call (or combined tools + structured output on Gemini 3.x/4.x) ---
+                gen_config_kwargs: Dict[str, Any] = {
+                    "system_instruction": resolved_prompt,
+                    "max_output_tokens": max_tokens,
+                }
+                if resolved_temp is not None:
+                    gen_config_kwargs["temperature"] = resolved_temp
+                if config:
+                    self._apply_structured_output_schema(gen_config_kwargs, config, model=resolved_model)
+                sdk_tools = None
+                if use_tools:
+                    sdk_tools = self._build_tools("custom_functions", model=resolved_model)
+                    if sdk_tools:
+                        gen_config_kwargs["tools"] = sdk_tools
+                        gen_config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
+                            disable=True
+                        )
+
+                thinking = self._invoke_thinking_config(
+                    resolved_model, structured=config is not None, thinking_level=thinking_level
+                )
+                if thinking is not None:
+                    gen_config_kwargs["thinking_config"] = thinking
+
+                gen_config = GenerateContentConfig(**gen_config_kwargs)
+                if sdk_tools:
+                    # Combined tools (+ optional structured output) chat loop so function
+                    # calls are actually executed before parsing the final response.
+                    final_response = await self._run_invoke_tool_loop(
+                        model=resolved_model,
+                        prompt=prompt,
+                        gen_config=gen_config,
+                        raise_on_exhaustion=False,
                     )
-                    first_kwargs: Dict[str, Any] = {
-                        "system_instruction": resolved_prompt,
-                        "max_output_tokens": max_tokens,
-                        "tools": tool_defs or None,
-                    }
-                    if resolved_temp is not None:
-                        first_kwargs["temperature"] = resolved_temp
-                    if first_thinking is not None:
-                        first_kwargs["thinking_config"] = first_thinking
-                    first_config = GenerateContentConfig(**first_kwargs)
-                    first_response = await self.client.aio.models.generate_content(
+                else:
+                    final_response = await self.client.aio.models.generate_content(
                         model=resolved_model,
                         contents=[{"role": "user", "parts": [{"text": prompt}]}],
-                        config=first_config,
+                        config=gen_config,
                     )
-                    # Extract raw text from first response safely
-                    first_text = self._safe_extract_text(first_response)
-
-                    # --- Second call: structured output, no tools ---
-                    second_prompt = (
-                        f"Based on this information:\n{first_text}\n\n"
-                        f"Original request: {prompt}\n\nProvide structured output."
-                    )
-                    second_thinking = self._invoke_thinking_config(
-                        resolved_model, structured=True, thinking_level=thinking_level
-                    )
-                    second_kwargs: Dict[str, Any] = {
-                        "system_instruction": resolved_prompt,
-                        "max_output_tokens": max_tokens,
-                    }
-                    if resolved_temp is not None:
-                        second_kwargs["temperature"] = resolved_temp
-                    self._apply_structured_output_schema(second_kwargs, config, model=resolved_model)
-                    if second_thinking is not None:
-                        second_kwargs["thinking_config"] = second_thinking
-                    second_config = GenerateContentConfig(**second_kwargs)
-                    second_response = await self.client.aio.models.generate_content(
-                        model=resolved_model,
-                        contents=[{"role": "user", "parts": [{"text": second_prompt}]}],
-                        config=second_config,
-                    )
-                    # Extract raw text from second response safely
-                    raw_text = self._safe_extract_text(second_response)
-
-                    final_response = second_response
-
-                else:
-                    # --- Single call (or combined tools + structured output on Gemini 3.x/4.x) ---
-                    gen_config_kwargs: Dict[str, Any] = {
-                        "system_instruction": resolved_prompt,
-                        "max_output_tokens": max_tokens,
-                    }
-                    if resolved_temp is not None:
-                        gen_config_kwargs["temperature"] = resolved_temp
-                    if config:
-                        self._apply_structured_output_schema(gen_config_kwargs, config, model=resolved_model)
-                    sdk_tools = None
-                    if use_tools:
-                        sdk_tools = self._build_tools("custom_functions", model=resolved_model)
-                        if sdk_tools:
-                            gen_config_kwargs["tools"] = sdk_tools
-                            gen_config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
-                                disable=True
-                            )
-
-                    thinking = self._invoke_thinking_config(
-                        resolved_model, structured=config is not None, thinking_level=thinking_level
-                    )
-                    if thinking is not None:
-                        gen_config_kwargs["thinking_config"] = thinking
-
-                    gen_config = GenerateContentConfig(**gen_config_kwargs)
-                    if sdk_tools:
-                        # Combined tools (+ optional structured output) chat loop so function
-                        # calls are actually executed before parsing the final response.
-                        chat = self.client.aio.chats.create(model=resolved_model)
-                        current_response = await chat.send_message(prompt, config=gen_config)
-                        for _ in range(10):
-                            fcs = self._get_function_calls_from_response(current_response)
-                            if not fcs:
-                                break
-                            results = await asyncio.gather(
-                                *(
-                                    self._execute_tool(fc.name, dict(fc.args) if hasattr(fc.args, "items") else fc.args)
-                                    for fc in fcs
-                                ),
-                                return_exceptions=True,
-                            )
-                            response_parts = []
-                            for fc, res in zip(fcs, results, strict=False):
-                                payload = self._process_tool_result_for_api(res, tool_name=fc.name)
-                                fr_kwargs: Dict[str, Any] = {"name": fc.name, "response": payload}
-                                fc_id = getattr(fc, "id", None)
-                                if fc_id:
-                                    fr_kwargs["id"] = fc_id
-                                response_parts.append(Part(function_response=types.FunctionResponse(**fr_kwargs)))
-                            current_response = await chat.send_message(response_parts, config=gen_config)
-                        final_response = current_response
-                    else:
-                        final_response = await self.client.aio.models.generate_content(
-                            model=resolved_model,
-                            contents=[{"role": "user", "parts": [{"text": prompt}]}],
-                            config=gen_config,
-                        )
-                    # Extract raw text from final response safely
-                    raw_text = self._safe_extract_text(final_response)
-            finally:
-                if prev_request_tools is None:
-                    self._request_tools = {}
-                else:
-                    self._request_tools = prev_request_tools
+                    self._record_invoke_response_usage(final_response)
+                # Extract raw text from final response safely
+                raw_text = self._safe_extract_text(final_response)
 
             # Parse output
             output: Any = raw_text
@@ -6500,18 +6845,12 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             )
 
             # Extract usage
-            usage_dict: Dict[str, Any] = {}
-            if hasattr(final_response, "usage_metadata") and final_response.usage_metadata:
-                um = final_response.usage_metadata
-                usage_dict = {
-                    "prompt_token_count": getattr(um, "prompt_token_count", 0),
-                    "candidates_token_count": getattr(um, "candidates_token_count", 0),
-                    "total_token_count": getattr(um, "total_token_count", 0),
-                }
-            usage = CompletionUsage.from_gemini(usage_dict)
+            usage = self._invoke_usage_contextvar().get() or CompletionUsage()
 
             return self._build_invoke_result(output, output_type, resolved_model, usage, final_response)
         except InvokeError:
             raise
         except Exception as exc:
             raise self._handle_invoke_error(exc)
+        finally:
+            self._invoke_usage_contextvar().reset(usage_token)

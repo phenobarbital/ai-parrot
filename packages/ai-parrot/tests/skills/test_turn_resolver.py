@@ -110,9 +110,17 @@ async def test_resolver_sets_active_skill_and_strips(tmp_path: Path) -> None:
     set_active_skill(None)
     listing_turn = await resolver.resolve("/help")
     assert listing_turn.question.startswith("Available skills:\n")
+    assert listing_turn.direct_response == listing_turn.question
     assert listing_turn.routed == []
     assert listing_turn.routed_context == ""
     assert router.calls == [("informe Q4", {"resumen"})]
+
+    skills_turn = await resolver.resolve("/skills")
+    assert skills_turn.direct_response == "Available skills:\n- /resumen: resumen description"
+    assert skills_turn.triggered is None
+
+    normal_turn = await resolver.resolve("/resumen   informe Q4")
+    assert normal_turn.direct_response is None
 
 
 @pytest.mark.asyncio

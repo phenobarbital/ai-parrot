@@ -29,6 +29,8 @@ def load_bank(plane_dir: Path) -> dict[str, Any] | None:
     try:
         with (plane_dir / BANK_NAME).open("r", encoding="utf-8") as bank_file:
             bank = json.load(bank_file)
+    except FileNotFoundError:
+        return None
     except Exception:  # noqa: BLE001 — glossary lookup must never fail because a bank is unreadable
         logger.debug("Unable to read glossary bank from %s", plane_dir, exc_info=True)
         return None

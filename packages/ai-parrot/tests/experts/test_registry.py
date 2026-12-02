@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from navigator_auth.abac.policies.abstract import PolicyEffect
+from navigator_auth.abac.policies.resources import ResourceType
 
 import parrot.experts.registry as registry_module
 from parrot.experts.models import DuplicateExpertError
@@ -149,9 +151,9 @@ async def test_registry_pushes_deny_rule_to_evaluator(expert_bundle: Path) -> No
     registry = _registry(expert_bundle, InMemoryWikiStore(expert_bundle / "wiki"), agent_registry=agent_registry)
     assert await registry.load() == 1
     policy = agent_registry.evaluator.load_policies.call_args.args[0][0]
-    assert policy["effect"] == "deny"
-    assert policy["actions"] == ["tool:execute"]
-    assert policy["resources"] == ["tool:spawn_sub_agent"]
+    assert policy.effect == PolicyEffect.DENY
+    assert policy.covers_action("tool:execute")
+    assert policy.covers_resource(ResourceType.TOOL, "spawn_sub_agent")
 
 
 @pytest.mark.asyncio
@@ -165,9 +167,7 @@ async def test_unknown_toolkit_name_is_skipped(expert_bundle: Path, caplog: pyte
 
 
 @pytest.mark.asyncio
-async def test_get_with_tenant_warns_and_returns_global(
-    expert_bundle: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_get_with_tenant_warns_and_returns_global(expert_bundle: Path, caplog: pytest.LogCaptureFixture) -> None:
     """A tenant is accepted but ignored in phase one, with a warning."""
     store = InMemoryWikiStore(expert_bundle / "wiki")
     registry = _registry(expert_bundle, store)
