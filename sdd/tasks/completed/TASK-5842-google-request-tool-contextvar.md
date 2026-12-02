@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-931 — PandasAgent Latency Reduction & Optional DatasetManager Router
 **Spec**: `sdd/specs/pandas-agent-latency-and-dataset-router.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5841
@@ -266,10 +266,15 @@ See the CREATE block. Provider responses must be mocked; no credentials, no bill
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-5842
+- Feature: pandas-agent-latency-and-dataset-router
+- Implementation SHA: 298e98851236dcc54f4e433bfc2cd08d2c93bace
+- Closed at (UTC): 2026-12-01T22:14:17+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: n/a · Tokens: n/a |

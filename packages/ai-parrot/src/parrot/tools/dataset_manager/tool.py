@@ -689,7 +689,25 @@ class DatasetManager(AbstractToolkit):
     #: FEAT-593 — JSON Schema source for Agent Studio; datasources are replayed in memory.
     config_model = DatasetManagerConfig
     secret_params = frozenset({"dsn", "credentials", "api_key", "access_token"})
-    exclude_tools = ("setup", "add_dataset", "list_available", "replay_datasources")
+    _BASE_EXCLUDED_TOOLS: Tuple[str, ...] = ("setup", "add_dataset", "list_available", "replay_datasources")
+    #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
+    #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
+    _ADMIN_AND_INTERNAL_TOOLS: Tuple[str, ...] = (
+        "add_airtable_source",
+        "add_deltatable_source",
+        "add_iceberg_source",
+        "add_mongo_source",
+        "add_smartsheet_source",
+        "add_table_source",
+        "create_deltatable_from_parquet",
+        "create_iceberg_from_dataframe",
+        "get_active_dataframes_lazy",
+        "get_datasets_summary",
+        "load_data",
+        "materialize",
+        "set_filters",
+    )
+    exclude_tools = _BASE_EXCLUDED_TOOLS + _ADMIN_AND_INTERNAL_TOOLS
 
     #: Universal decision rules for any agent driving a DatasetManager. Injected
     #: into the system prompt via ``get_usage_rules()`` so the LLM commits to one
@@ -729,8 +747,14 @@ class DatasetManager(AbstractToolkit):
         policy_guard: Optional["DatasetPolicyGuard"] = None,
         dataplane_guard: Optional["DataPlanePolicyGuard"] = None,
         usage_rules: Optional[str] = None,
+        expose_admin_tools: bool = False,
         **kwargs,
     ):
+        # FEAT-931: opt back in to LLM-driven source registration. Instance-level override; the class
+        # default stays trimmed. Must be set before tools are generated.
+        self.expose_admin_tools: bool = expose_admin_tools
+        if expose_admin_tools:
+            self.exclude_tools = self._BASE_EXCLUDED_TOOLS
         super().__init__(**kwargs)
         # None → fall back to DEFAULT_USAGE_RULES; "" disables the block entirely.
         self._usage_rules: Optional[str] = usage_rules

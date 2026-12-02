@@ -130,6 +130,10 @@ def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequ
     return pending[0] if pending else None
 
 
+def _ignore_dataset_change() -> None:
+    """DatasetManager change callback that does nothing, used while a request rewires a session DatasetManager."""
+
+
 @is_authenticated()
 @user_session()
 class AgentTalk(SafeUploadMixin, BaseView):
@@ -844,16 +848,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
         return method
 
     @staticmethod
-    def _sync_session_pandas(agent, session_tool, dm):
-        """Sync callback for session-scoped PythonPandasTool."""
-        active_dfs = dm.get_active_dataframes()
-        alias_map = dm._get_alias_map()
-        session_tool.register_dataframes(active_dfs, alias_map=alias_map)
-        # Also update agent-level state for ProphetForecastTool etc.
-        agent.dataframes = active_dfs
-        agent.df_metadata = {name: agent._build_metadata_entry(name, df) for name, df in active_dfs.items()}
-        agent._sync_prophet_tool()
-        agent._define_prompt()
+    def _sync_session_pandas(session_tool, dm):
+        """Register the session DatasetManager's active frames into this request's REPL clone.
+
+        Nothing on the shared agent is written: inside ``session_dataset_manager_scope`` the agent's
+        ``dataframes``, ``df_metadata``, Prophet frames and prompt catalog read the bound session
+        DatasetManager per call, so concurrent requests never see each other's catalog.
+        """
+        session_tool.register_dataframes(dm.get_active_dataframes(), alias_map=dm._get_alias_map())
 
     async def _execute_agent_method(
         self,
@@ -1877,7 +1879,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
         _ws_originals = {}
         original_tool_manager = agent.tool_manager
         original_enable_tools = agent.enable_tools
-        original_dataset_manager = None
         user_dataset_manager = None
         original_pandas_tool = None
         session_pandas_tool = None
@@ -1922,21 +1923,25 @@ class AgentTalk(SafeUploadMixin, BaseView):
             from ..bots.data import PandasAgent
 
             if isinstance(agent, PandasAgent):
-                original_dataset_manager = getattr(agent, "_dataset_manager", None)
                 user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
                     request_session, agent, agent_name=agent.name
                 )
                 if user_dataset_manager:
                     # PBAC dataset filtering — remove denied datasets before agent receives them
                     await self._filter_datasets_for_user(user_dataset_manager)
-                    agent.attach_dm(user_dataset_manager)
+                    # Bind the session DatasetManager to this request only. Attaching it to the shared agent
+                    # let a concurrent request read it, or restore the agent's own over it mid-turn.
+                    turn_scope.enter_context(agent.session_dataset_manager_scope(user_dataset_manager))
+                    # Its callbacks still target the previous turn's discarded REPL clone; silence them for the
+                    # eviction below. This request's callbacks are wired once its clone exists.
+                    user_dataset_manager.set_on_change(_ignore_dataset_change)
                     # Evict table source DataFrames from the previous turn.
                     # Table sources hold query-specific data (columns/filters vary
                     # per SQL) so the LLM must call fetch_dataset again with a
                     # fresh SQL appropriate to the new question.
                     evicted = user_dataset_manager.evict_table_sources()
                     self.logger.debug(
-                        "Attached session DatasetManager to agent '%s' "
+                        "Bound session DatasetManager to this request on agent '%s' "
                         "(%d datasets, evicted %d stale table sources).",
                         agent.name,
                         len(user_dataset_manager.list_dataframes()),
@@ -1952,16 +1957,30 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     session_pandas_tool = original_pandas_tool.create_session_clone(
                         dataset_manager=dm,
                     )
-                    # Swap in the ToolManager
-                    agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
+                    if getattr(agent, "_dataset_router_enabled", False):
+                        # FEAT-931: router-enabled agents keep data tools out of the persistent registry.
+                        # The clone is bound to this request only and restored when turn_scope closes.
+                        turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
+                    else:
+                        # Swap in the ToolManager
+                        agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
                     # Point the sync callback and repl_locals at the session tool
                     if dm:
-                        dm.set_on_change(lambda: self._sync_session_pandas(agent, session_pandas_tool, dm))
+                        dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
                         dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
                     self.logger.debug(
                         "Created session-isolated PythonPandasTool for agent '%s'.",
                         agent.name,
                     )
+                if user_dataset_manager:
+                    # Load this session's frames into the request's REPL clone. dataframes, df_metadata, Prophet and
+                    # the prompt catalog already read the bound session DatasetManager; the shared agent is untouched.
+                    if session_pandas_tool is not None:
+                        self._sync_session_pandas(session_pandas_tool, user_dataset_manager)
+                    else:
+                        # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
+                        user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
+                        user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
@@ -2166,7 +2185,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return web.json_response(paused.model_dump(), status=200)
         finally:
             # Restore session-isolated PythonPandasTool
-            if original_pandas_tool and session_pandas_tool:
+            if original_pandas_tool and session_pandas_tool and not getattr(agent, "_dataset_router_enabled", False):
                 agent.tool_manager._tools[original_pandas_tool.name] = original_pandas_tool
                 self.logger.debug(
                     "Restored agent '%s' original PythonPandasTool.",
@@ -2182,16 +2201,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     "Restored agent '%s' original tool_manager.",
                     agent.name,
                 )
-            # Restore agent's original DatasetManager for PandasAgent
-            if user_dataset_manager:
-                if original_dataset_manager is None:
-                    agent._dataset_manager = None
-                else:
-                    agent.attach_dm(original_dataset_manager)
-                self.logger.debug(
-                    "Restored agent '%s' original DatasetManager.",
-                    agent.name,
-                )
+            # The session DatasetManager needs no restore here: its scope on turn_scope unbinds it below.
             # Restore WebSearchAgent flags
             for key, original_value in _ws_originals.items():
                 setattr(agent, key, original_value)
