@@ -122,7 +122,7 @@
       "feature_id": "FEAT-937",
       "feature": "gemini4-carbon-compat",
       "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -132,8 +132,9 @@
       "parallelism_notes": "TASK-5868 completes gemini4_io input/output helpers and models consumed by GeminiClient; its chain supplies TASK-5865 enums.",
       "assigned_to": null,
       "started_at": "2026-12-02T16:31:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5869-gemini4-client-ask.md"
+      "completed_at": "2026-12-02T17:18:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5869-gemini4-client-ask.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5870",
