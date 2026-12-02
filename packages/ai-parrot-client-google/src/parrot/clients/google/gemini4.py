@@ -496,7 +496,12 @@ class GeminiClient(GoogleGenAIClient):
                         )
                         message.metadata.update(metadata)
                         return message
-                    exc.state = {**(getattr(exc, "state", None) or {}), **metadata}
+                    exc.state = {
+                        **(getattr(exc, "state", None) or {}),
+                        **metadata,
+                        "partial_text": self._maybe_scrub(partial_text, tool_name="gemini_client"),
+                        "usage": all_usage.model_dump(mode="json"),
+                    }
                     self.logger.warning("Gemini continuation interrupted; resume with interaction metadata.")
                     raise
 
@@ -1416,7 +1421,7 @@ class GeminiClient(GoogleGenAIClient):
                     "interaction_id": getattr(exc, "interaction_id", None),
                     "continuation_token": getattr(exc, "continuation_token", None),
                     "continuation_ids": getattr(exc, "continuation_ids", None),
-                    "partial_text": partial_text,
+                    "partial_text": self._maybe_scrub(partial_text, tool_name="gemini_client"),
                     "usage": partial_usage.model_dump(mode="json"),
                 }
                 self.logger.warning("Gemini managed-agent continuation interrupted; resume with interaction metadata.")

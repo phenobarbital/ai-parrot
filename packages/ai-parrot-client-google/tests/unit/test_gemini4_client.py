@@ -148,6 +148,8 @@ async def test_gemini_client_ask_continuation_interrupted(monkeypatch: pytest.Mo
     with pytest.raises(genai_errors.ContinuationInterruptedError) as caught:
         await client.ask("Continue")
     assert caught.value.state["interaction_id"] == "provider-interaction"
+    assert caught.value.state["partial_text"] == "partial answer"
+    assert caught.value.state["usage"]["prompt_tokens"] == 3
     assert client._request_tools_contextvar().get() is None
 
 
