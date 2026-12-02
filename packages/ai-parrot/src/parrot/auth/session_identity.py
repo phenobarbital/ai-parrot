@@ -19,6 +19,7 @@ normalize it to ``str``, which :func:`resolve_user_id` does.
 Public API:
     - :func:`resolve_session_user`: the ``AuthUser``/``Identity`` object.
     - :func:`resolve_user_id`: that object's id as a string.
+    - :func:`resolve_session_email`: the authenticated user's email.
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from typing import Any
 
 logger = logging.getLogger("parrot.auth.session_identity")
 
-__all__ = ["resolve_session_user", "resolve_user_id"]
+__all__ = ["resolve_session_user", "resolve_user_id", "resolve_session_email"]
 
 # Attribute names carrying an id on an ``Identity``/``AuthUser``, most
 # canonical first. ``id`` is ``Identity``'s own required column; the rest
@@ -131,3 +132,42 @@ def resolve_user_id(request: Any, session: Any = None) -> str | None:
     if user_id in (None, ""):
         return None
     return str(user_id)
+
+
+def resolve_session_email(request: Any, session: Any = None) -> str | None:
+    """Return the authenticated user's email, or ``None``.
+
+    Order: ``email`` attribute of ``resolve_session_user(request)``; then, when ``session`` is
+    ``None``, ``getattr(request, "session", None)``; then ``session["email"]``; then
+    ``session[AUTH_SESSION_OBJECT]["email"]`` (key from ``_conf("AUTH_SESSION_OBJECT", "session")``).
+    A value without ``"@"`` is treated as absent. Never raises (fail-open, debug log).
+
+    Args:
+        request: The incoming aiohttp request (may be ``None``).
+        session: An already-resolved session, when the caller has one.
+
+    Returns:
+        The email address, or ``None`` when none can be resolved.
+    """
+
+    def _valid(value: Any) -> str | None:
+        return value if isinstance(value, str) and "@" in value else None
+
+    try:
+        user = resolve_session_user(request) if request is not None else None
+        email = _valid(_first_attr(user, ("email",))) if user is not None else None
+        if email:
+            return email
+        if session is None:
+            session = getattr(request, "session", None)
+        if session is None:
+            return None
+        email = _valid(session.get("email"))
+        if email:
+            return email
+        nested = session.get(_conf("AUTH_SESSION_OBJECT", "session"))
+        if isinstance(nested, dict):
+            return _valid(nested.get("email"))
+    except (AttributeError, TypeError, KeyError) as exc:
+        logger.debug("session email lookup failed (fail-open): %s", exc)
+    return None
