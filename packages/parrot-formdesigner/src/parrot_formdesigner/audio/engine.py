@@ -309,7 +309,7 @@ class AudioFormSession:
         ``q:<uid>:reject`` segment is synthesised when its text is new for the key; the Synthesize
         goes out BEFORE the AnswerRejected, so its audio reaches the client first.
         """
-        error = self.narrator.render("no_match")
+        error = v1_error = self.narrator.render("no_match")  # v1 clients keep the plain phrase
         keys = ["sys:no_match"]
         out: list[Outbound] = []
         options = self.narrator.reject_options(q, meta, self.cfg)
@@ -322,7 +322,9 @@ class AudioFormSession:
                     out.append(Synthesize(keys=[key], texts={key: text}))
             keys.append(key)
             error = f"{error} {text}"
-        return out + [AnswerRejected(field_id=field_id, error=error, code="NO_MATCH", audio_keys=keys)]
+        return out + [
+            AnswerRejected(field_id=field_id, error=error, code="NO_MATCH", audio_keys=keys, v1_error=v1_error)
+        ]
 
     def _synthesize_request(self, field_ids: list[str], *, include_system: bool) -> Synthesize:
         """One Synthesize for the narration segments of ``field_ids`` (+ sys:* phrases on first plan)."""

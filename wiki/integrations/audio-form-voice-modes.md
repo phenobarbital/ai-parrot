@@ -778,7 +778,7 @@ NAV-10726 (v2): a `NO_MATCH` rejection is spoken. `audio_keys` lists the segment
 
 The rejection policy does not follow the question's narration: with `enumerate: auto` and a form-level `enumerate_options = false`, the question says only "There are N options on screen.", but a rejection for a list of 6 or fewer still reads the labels. A rep who answers by ear needs the labels at that point.
 
-`error` carries the same words as text. A client plays only the keys it received audio for, then opens the mic again (hands-free), the same way it does after a question. v1 clients never see `audio_keys`.
+`error` carries the same words as text. A client plays only the keys it received audio for, then opens the mic again (hands-free), the same way it does after a question. v1 clients never see `audio_keys`, and their `error` stays the plain no-match phrase, without the options.
 
 ```json
 {"type": "answer_rejected", "field_id": "field_02", "code": "NO_MATCH",

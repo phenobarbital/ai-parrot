@@ -375,6 +375,8 @@ class AnswerRejected(_Wire):
     code: str | None = None
     value: Any = None  # FEAT-653: best-effort candidate of a rejected spoken value (v2 only; never for sensitive)
     audio_keys: list[str] | None = None  # NAV-10726: segments to play (already sent as audio_segment)
+    # NAV-10726: the error a v1 client gets when it differs from ``error``; never on the wire itself.
+    v1_error: str | None = Field(default=None, exclude=True)
 
 
 class CommandAck(_Wire):

@@ -379,6 +379,35 @@ class TestRejectionAndReviewOverTheSocket:
         assert fr[-1]["type"] == "answer_rejected" and "audio_keys" not in fr[-1]
         await ws.close()
 
+    async def test_v1_rejection_error_text_is_unchanged(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        await ws.send_json({"type": "start_session", "form_uid": str(env.form.form_uid)})
+        await until(ws, "question", "error")
+        await ws.send_json({"type": "answer_text", "field_id": "name", "value": "Ann"})
+        await until(ws, "question")
+        fr = await say(ws, env, "purple elephant", 0.95, "answer_rejected", "error")
+        rej = fr[-1]
+        # A v1 client gets exactly the pre-NAV-10726 text: the no_match phrase, no spoken options.
+        assert rej == {
+            "type": "answer_rejected",
+            "field_id": "color",
+            "error": Narrator("en").render("no_match"),
+            "code": "NO_MATCH",
+        }
+        await ws.close()
+
+    async def test_v2_rejection_error_text_says_the_options(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        await start(ws, env)
+        await ws.send_json({"type": "answer_text", "field_id": "name", "value": "Ann"})
+        await until(ws, "question")
+        rej = (await say(ws, env, "purple elephant", 0.95, "answer_rejected", "error"))[-1]
+        assert rej["error"] == f'{Narrator("en").render("no_match")} The options are: Red, Green, Blue.'
+        assert "v1_error" not in rej  # the v1 text is adapter-only, never a v2 wire key
+        await ws.close()
+
     async def test_every_review_key_is_announced_before_the_review_prompt(self, aiohttp_client) -> None:
         env = _Env(_voice_form(), FakeLLM())
         ws = await connect(await aiohttp_client(env.app), env)
