@@ -106,3 +106,86 @@ def test_state_restored_after_fixtures():
 
     assert ix.ENABLED_FEATURES == frozenset()
     assert "drill" not in CHART_SCHEMA["properties"]
+
+
+# --- TASK-5963: export of the reaction functions -----------------------------------------------
+
+import jsonschema  # noqa: E402
+
+from parrot.outputs.a2ui.catalog.base import FunctionDefinition  # noqa: E402
+from parrot.outputs.a2ui.catalog.basic import load_spec, schema_registry  # noqa: E402
+from parrot.outputs.a2ui.catalog.export import export_catalog_definition, function_document  # noqa: E402
+
+
+class _FakeExecutor:
+    def __init__(self, names):
+        self._functions = [
+            FunctionDefinition(name=n, catalog_id=DEFAULT_CATALOG_ID, args_schema={"type": "object"}) for n in names
+        ]
+
+    def list_functions(self):
+        return self._functions
+
+
+def _exported_reactions(doc):
+    return set(doc["functions"]) & set(ix.DEFINED_REACTIONS)
+
+
+def test_all_seven_registered_only_enabled_exported(monkeypatch):
+    basic = set(load_spec("catalog")["functions"])
+    default = export_catalog_definition()
+    assert _exported_reactions(default) == set()
+    assert basic <= set(default["functions"])
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"cross-filter"}))
+    p1 = export_catalog_definition()
+    assert _exported_reactions(p1) == {"setFilter", "clear"} and basic <= set(p1["functions"])
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset(ix.FEATURE_REACTIONS))
+    full = export_catalog_definition()
+    assert _exported_reactions(full) == set(ix.DEFINED_REACTIONS) and basic <= set(full["functions"])
+    schema = load_spec("catalog_definition")
+    cls = jsonschema.validators.validator_for(schema)
+    cls(schema, registry=schema_registry()).validate(full)
+
+
+def test_function_document_wrapper_shared(phase1):
+    doc = export_catalog_definition()["functions"]["setFilter"]
+    assert doc["properties"]["call"] == {"const": "setFilter"}
+    assert doc["required"] == ["call", "args"]
+    assert doc["properties"]["catalogId"] == {"const": DEFAULT_CATALOG_ID}
+    assert doc["additionalProperties"] is False
+
+
+def _instance_ok(doc, instance):
+    return jsonschema.Draft202012Validator(
+        {k: v for k, v in doc.items() if k in ("type", "properties", "required", "additionalProperties")}
+    ).is_valid(instance)
+
+
+def test_function_call_instance_parity(phase1):
+    fns = export_catalog_definition()["functions"]
+    sf, cl = fns["setFilter"], fns["clear"]
+    good = {"call": "setFilter", "args": {"column": "state", "values": ["TX"]}}
+    assert _instance_ok(sf, good)
+    assert _instance_ok(sf, {**good, "catalogId": DEFAULT_CATALOG_ID})
+    assert not _instance_ok(sf, {**good, "catalogId": "https://other/v1"})
+    assert not _instance_ok(sf, {"call": "setFilter"})
+    assert not _instance_ok(sf, {"call": "setFilter", "args": {"column": "state"}})
+    assert not _instance_ok(sf, {"call": "setFilter", "args": {"column": "s", "values": ["a"], "bogus": 1}})
+    assert _instance_ok(cl, {"call": "clear"})
+    assert _instance_ok(cl, {"call": "clear", "args": {}})
+    assert _instance_ok(cl, {"call": "clear", "args": {"scope": "filters", "column": "x"}})
+    assert not _instance_ok(cl, {"call": "clear", "args": {"scope": "selection"}})
+
+
+def test_function_document_rejects_bad_activation_policy():
+    with pytest.raises(ValueError):
+        function_document(
+            "x", {}, catalog_id="c", return_type="void", allowed_callers="rendererOrAgent",
+            requires_user_activation=True,
+        )
+
+
+@pytest.mark.parametrize("name", list(ix.DEFINED_REACTIONS))
+def test_executor_name_collision(name):
+    with pytest.raises(ValueError):
+        export_catalog_definition(executor=_FakeExecutor([name]))

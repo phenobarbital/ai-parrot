@@ -23,6 +23,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from jsonschema import Draft202012Validator
+
 from parrot.outputs.a2ui.catalog import (
     catalog_instructions,
     list_components,
@@ -42,6 +44,7 @@ __all__ = [
     "agent_capabilities",
     "export_catalog_definition",
     "export_functions",
+    "function_document",
     "write_catalog_definition",
 ]
 
@@ -98,7 +101,43 @@ def _sanitize_uax31_name(name: str) -> str:
     return candidate
 
 
-def export_functions(executor: FunctionExecutor) -> dict[str, dict[str, Any]]:
+def function_document(
+    name: str,
+    args_schema: dict[str, Any],
+    *,
+    catalog_id: str,
+    return_type: str,
+    allowed_callers: str,
+    requires_user_activation: bool,
+) -> dict[str, Any]:
+    """Build one catalog function entry (``FunctionCallValidationSchema`` wrapper).
+
+    Shared by :func:`export_functions` and the catalog-function loop of
+    :func:`export_catalog_definition`, so both produce identical entries.
+    ``catalogId`` is optional but, when present, must equal ``catalog_id``;
+    ``args`` is required whenever ``{}`` does not validate against
+    ``args_schema``.
+
+    Raises:
+        ValueError: If ``requires_user_activation`` is set with a caller other
+            than ``rendererOnly``.
+    """
+    if requires_user_activation and allowed_callers != "rendererOnly":
+        raise ValueError(f"{name}: requiresUserActivation forces allowedCallers=rendererOnly")
+    args = dict(args_schema) if args_schema else {"type": "object"}
+    required = ["call"] if Draft202012Validator(args).is_valid({}) else ["call", "args"]
+    return {
+        "type": "object",
+        "properties": {"call": {"const": name}, "catalogId": {"const": catalog_id}, "args": args},
+        "required": required,
+        "additionalProperties": False,
+        "returnType": return_type,
+        "allowedCallers": allowed_callers,
+        "requiresUserActivation": requires_user_activation,
+    }
+
+
+def export_functions(executor: FunctionExecutor, *, catalog_id: str = DEFAULT_CATALOG_ID) -> dict[str, dict[str, Any]]:
     """Export ``executor``'s tools as A2UI ``functions`` (spec §2/G4).
 
     Names are sanitized to UAX #31 identifiers when needed (a warning is
@@ -176,18 +215,14 @@ def export_functions(executor: FunctionExecutor) -> dict[str, dict[str, Any]]:
         # level (verified: `{"type":"object","properties":{"location":...}}}`
         # alone fails `oneOf` — confirmed against the Basic Catalog's own
         # `openUrl`, which wraps its args the same way).
-        functions[sanitized] = {
-            "type": "object",
-            "properties": {
-                "call": {"const": sanitized},
-                "args": dict(definition.args_schema) if definition.args_schema else {"type": "object"},
-            },
-            "required": ["call"],
-            "additionalProperties": False,
-            "returnType": definition.return_type,
-            "allowedCallers": allowed_callers,
-            "requiresUserActivation": definition.requires_user_activation,
-        }
+        functions[sanitized] = function_document(
+            sanitized,
+            definition.args_schema,
+            catalog_id=catalog_id,
+            return_type=definition.return_type,
+            allowed_callers=allowed_callers,
+            requires_user_activation=definition.requires_user_activation,
+        )
 
     return functions
 
@@ -242,6 +277,12 @@ def export_catalog_definition(
         ValueError: If ``executor`` is given and a tool function name
             collides with an existing catalog function.
     """
+    from parrot.outputs.a2ui.catalog.parrot._interactions import (
+        DEFINED_REACTIONS,
+        offered_schema,
+        shipped_reactions,
+    )
+
     components: dict[str, Any] = {}
     functions: dict[str, Any] = {}
 
@@ -261,6 +302,8 @@ def export_catalog_definition(
         if definition.catalog_id != catalog_id or definition.is_primitive:
             continue
         schema: dict[str, Any] = dict(definition.schema_) if definition.schema_ else {"type": "object"}
+        if catalog_id == DEFAULT_CATALOG_ID:
+            schema = offered_schema(definition.name, schema)  # lazy phase gating (D16)
         if definition.allowed_parents is not None:
             schema["allowedParents"] = list(definition.allowed_parents)
         if definition.allowed_children is not None:
@@ -270,15 +313,19 @@ def export_catalog_definition(
     for fn_definition in list_functions():
         if fn_definition.catalog_id != catalog_id:
             continue
-        functions[fn_definition.name] = {
-            **(dict(fn_definition.args_schema) if fn_definition.args_schema else {"type": "object"}),
-            "returnType": fn_definition.return_type,
-            "allowedCallers": fn_definition.allowed_callers,
-            "requiresUserActivation": fn_definition.requires_user_activation,
-        }
+        if fn_definition.name in DEFINED_REACTIONS and fn_definition.name not in shipped_reactions():
+            continue  # defined, not offered (D16)
+        functions[fn_definition.name] = function_document(
+            fn_definition.name,
+            fn_definition.args_schema,
+            catalog_id=catalog_id,
+            return_type=fn_definition.return_type,
+            allowed_callers=fn_definition.allowed_callers,
+            requires_user_activation=fn_definition.requires_user_activation,
+        )
 
     if executor is not None:
-        for name, spec in export_functions(executor).items():
+        for name, spec in export_functions(executor, catalog_id=catalog_id).items():
             if name in functions:
                 raise ValueError(
                     f"A2UI function name collision: tool function {name!r} collides with an "
