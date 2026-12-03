@@ -352,3 +352,6 @@ Review: coder-review:841026a2303f86c9c21002d8
 
 **Re-verified at eb630b7b73** (after TASK-5931): merge-tier validation `8be53e1d:TASK-5931:merge` ran the spec's
 whole test contract with outcome `completed` — 180 passed, 0 failed, 0 skipped. Verification raised from partial to verified.
+
+
+Feature code review correction: JSON schema generation with callable fields (test_models_with_callbacks_still_generate_json_schema) — fix 3bc29635fe. Feedback: coder-feedback:99124ffc4ea958e0f7639116

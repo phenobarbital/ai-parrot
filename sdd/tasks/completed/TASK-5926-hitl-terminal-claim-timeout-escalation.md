@@ -288,3 +288,6 @@ the skip is the module-level skip in `tests/agents/test_expense_approval.py`
 
 **Re-verified at eb630b7b73** (after TASK-5931): merge-tier validation `8be53e1d:TASK-5931:merge` ran the spec's
 whole test contract with outcome `completed` — 180 passed, 0 failed, 0 skipped. Verification raised from partial to verified.
+
+
+Feature code review correction: exhausted effects lost to waiter cancellation (test_exhausted_effects_survive_waiter_cancellation); advance_chain waiter reconcile also fixed — fix 3bc29635fe. Feedback: coder-feedback:78c1c42c0b0d927ac30175d0

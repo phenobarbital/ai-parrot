@@ -245,3 +245,6 @@ the skip is the module-level skip in `tests/agents/test_expense_approval.py`
 
 **Re-verified at eb630b7b73** (after TASK-5931): merge-tier validation `8be53e1d:TASK-5931:merge` ran the spec's
 whole test contract with outcome `completed` — 180 passed, 0 failed, 0 skipped. Verification raised from partial to verified.
+
+
+Feature code review correction: duplicate timeout callback on off-hours skip (test_timeout_into_off_hours_tier_reports_one_timeout) — fix 3bc29635fe. Feedback: coder-feedback:d294f6aac376db52c9d27617
