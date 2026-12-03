@@ -6,7 +6,8 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -35,7 +36,7 @@ _ACTIVE_VALID_SELECT = (
     "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
     "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)"
 )
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _EPISODE_REF_PREFIXES = ("episode:", "episode/v1/")
 _ID_BATCH = 500
 EvidenceTenantResolver = Callable[[ChatStorageEvidenceRef], Awaitable[str | None]]
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS user_knowledge (
     valid_from TEXT,
     expires_at TEXT,
     searchable_text TEXT NOT NULL,
+    embedding TEXT,
+    embedding_model TEXT,
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_user_knowledge_scope_updated
@@ -98,6 +101,34 @@ CREATE TABLE IF NOT EXISTS user_knowledge_suppressions (
     PRIMARY KEY (tenant_id, agent_id, user_id, claim_key)
 );
 CREATE TABLE IF NOT EXISTS user_derivative_forgets {_DERIVATIVE_FORGETS_COLUMNS};
+CREATE TABLE IF NOT EXISTS user_intentions (
+    intention_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL, agent_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    due_at TEXT NOT NULL, expires_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_intentions_scope_due
+    ON user_intentions (tenant_id, agent_id, user_id, due_at);
+CREATE TABLE IF NOT EXISTS user_schemas (
+    schema_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL, agent_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    status TEXT NOT NULL, context_key TEXT NOT NULL, updated_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_schemas_scope_status
+    ON user_schemas (tenant_id, agent_id, user_id, status);
+CREATE TABLE IF NOT EXISTS user_schema_evidence (
+    schema_id TEXT NOT NULL, knowledge_id TEXT NOT NULL,
+    PRIMARY KEY (schema_id, knowledge_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_schema_evidence_knowledge
+    ON user_schema_evidence (knowledge_id);
+CREATE TABLE IF NOT EXISTS memory_gate_receipts (
+    tenant_id TEXT NOT NULL, agent_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    run_id TEXT NOT NULL, stage TEXT NOT NULL, reason TEXT NOT NULL,
+    counts TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, user_id, run_id, stage)
+);
 """
 
 
@@ -671,6 +702,27 @@ class UserMemoryStore:
                 await self._rollback(database)
                 raise
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Yield the configured connection inside ``BEGIN IMMEDIATE`` under the lifecycle lock.
+
+        Commits on normal exit and rolls back (via ``_rollback``) on any ``BaseException``.
+        The lock is not re-entrant: a caller must never invoke another public method of this
+        store inside the block.
+
+        Yields:
+            The store's open connection, inside an immediate transaction.
+        """
+        async with self._lock:
+            database = await self._configure_locked()
+            await database.execute("BEGIN IMMEDIATE")
+            try:
+                yield database
+                await database.execute("COMMIT")
+            except BaseException:
+                await self._rollback(database)
+                raise
+
     async def derivative_forget_principals(self) -> tuple[ForgetPrincipal, ...]:
         """Return every principal with derived-page invalidations still queued.
 
@@ -775,6 +827,7 @@ class UserMemoryStore:
             await database.execute("BEGIN IMMEDIATE")
             try:
                 await self._migrate_derivative_forgets(database)
+                await self._migrate_embedding_columns(database)
                 await database.execute(
                     "INSERT INTO user_memory_schema (component, version) VALUES ('user_knowledge', ?) "
                     "ON CONFLICT(component) DO UPDATE SET version = excluded.version "
@@ -843,6 +896,24 @@ class UserMemoryStore:
                 "user memory schema 3: dropped %d queued derived-page invalidation(s) no forget suppression cites",
                 unproven,
             )
+
+    async def _migrate_embedding_columns(self, database: aiosqlite.Connection) -> None:
+        """Add missing embedding columns to a schema-3 ``user_knowledge`` table.
+
+        Runs inside the caller's migration transaction and checks the current columns first,
+        making an already-migrated database a no-op.
+
+        Args:
+            database: Connection holding an immediate transaction.
+        """
+        cursor = await database.execute("PRAGMA table_info(user_knowledge)")
+        try:
+            columns = {str(row[1]) for row in await cursor.fetchall()}
+        finally:
+            await self._close_cursor(cursor)
+        for column in ("embedding", "embedding_model"):
+            if column not in columns:
+                await database.execute(f"ALTER TABLE user_knowledge ADD COLUMN {column} TEXT")
 
     @staticmethod
     async def _evidence_citers(database: aiosqlite.Connection) -> dict[tuple[str, str], set[tuple[str, str]]]:
