@@ -62,7 +62,7 @@
       "feature": "dream-runner-fixes",
       "feature_id": "FEAT-944",
       "spec": "sdd/specs/dream-runner-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -72,7 +72,7 @@
       "parallelism_notes": "TASK-5938 modifies the same DreamCycleRunner.run_cycle file; serialize these edits.",
       "assigned_to": "agent:sdd-fix:794d88fb",
       "assigned_at": null,
-      "started_at": null,
+      "started_at": "2026-12-03T02:28:58.914913+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5939-dream-retry-fairness.md"
     }
