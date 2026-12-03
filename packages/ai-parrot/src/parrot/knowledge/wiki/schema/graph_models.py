@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TableRef(BaseModel):
@@ -74,6 +76,132 @@ class GraphError(Exception):
         self.message = message
         self.details = dict(details or {})
         super().__init__(message)
+
+
+class FacetStatus(BaseModel):
+    """Known empty is distinct from unsupported or failed metadata."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    state: Literal["verified", "unsupported", "failed"]
+    reason: str | None = None
+
+
+class ColumnFact(BaseModel):
+    """Physical catalog facts; values are never sampled implicitly."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ref: ColumnRef
+    data_type: str
+    nullable: bool
+    ordinal: int
+    comment: str | None = None
+    default: str | None = None
+
+
+class Evidence(BaseModel):
+    """Record provenance and support references, never sampled values."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["catalog", "name", "type", "constraint", "comment", "llm", "human", "sample"]
+    source_refs: tuple[str, ...]
+    detail: str
+    model: str | None = None
+    prompt_digest: str | None = None
+
+
+class RelationRecord(BaseModel):
+    """Preserve ordered composite pairs and distinguish evidence from permission."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    relation_id: str
+    source: TableRef
+    target: TableRef
+    kind: Literal["declared-key", "inferred-key", "same-category"]
+    column_pairs: tuple[tuple[ColumnRef, ColumnRef], ...]
+    confidence: float = Field(ge=0, le=1)
+    evidence: tuple[Evidence, ...]
+    state: Literal["eligible", "ambiguous", "rejected", "stale"]
+    cardinality: Literal["one-to-one", "many-to-one", "many-to-many", "unknown"]
+    enforced: bool | None = None
+
+    @model_validator(mode="after")
+    def _validate_column_partitions(self) -> "RelationRecord":
+        """Require every ordered pair to refer to its declared table endpoints."""
+        for source_column, target_column in self.column_pairs:
+            if source_column.table != self.source or target_column.table != self.target:
+                raise ValueError("Relation column pairs must match the source and target tables.")
+        return self
+
+
+class TableNode(BaseModel):
+    """Immutable physical metadata plus derived descriptions; no raw samples."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ref: TableRef
+    node_id: str
+    object_kind: str
+    columns: tuple[ColumnFact, ...]
+    primary_keys: tuple[ColumnRef, ...]
+    unique_keys: tuple[tuple[ColumnRef, ...], ...]
+    facets: dict[str, FacetStatus]
+    structural_hash: str
+    comment: str | None
+    description: str
+    category_ids: tuple[str, ...]
+    enrichment_state: str
+
+    @model_validator(mode="after")
+    def _validate_column_partitions(self) -> "TableNode":
+        """Require physical facts and keys to remain in this node's table partition."""
+        references = (
+            *(column.ref for column in self.columns),
+            *self.primary_keys,
+            *(column for key in self.unique_keys for column in key),
+        )
+        if any(reference.table != self.ref for reference in references):
+            raise ValueError("Table metadata references must belong to the node table.")
+        return self
+
+
+class QueryParameter(BaseModel):
+    """Validate exact declared type and typed null; never text interpolation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    type: Literal["string", "int64", "float64", "bool", "date", "timestamp", "numeric"]
+    value: str | int | float | bool | date | datetime | Decimal | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_value_type(cls, data: object) -> object:
+        """Reject coercion between declared parameter types before Pydantic parsing."""
+        if not isinstance(data, dict):
+            return data
+
+        value = data.get("value")
+        parameter_type = data.get("type")
+        if value is None:
+            return data
+
+        expected_types = {
+            "string": str,
+            "int64": int,
+            "float64": float,
+            "bool": bool,
+            "date": date,
+            "timestamp": datetime,
+            "numeric": Decimal,
+        }
+        expected_type = expected_types.get(parameter_type)
+        if expected_type is not None and type(value) is not expected_type:
+            raise ValueError(f"Parameter value does not match declared type {parameter_type!r}.")
+        return data
 
 
 def encode_table_id(ref: TableRef) -> str:
