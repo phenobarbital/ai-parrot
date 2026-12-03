@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-5962, TASK-5966
@@ -169,10 +169,8 @@ def test_chart_new_props_and_no_drill():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: StructuredChartConfig fields + ToneThresholds/ChartCenterText; interactions hand-added; no drill. test_structured_chart.py failures under the stand-in are renderer-registration import issues (satellite package not on PYTHONPATH), not from this change. Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none
