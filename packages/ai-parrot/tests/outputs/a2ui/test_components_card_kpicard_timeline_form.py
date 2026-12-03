@@ -291,3 +291,36 @@ class TestKPICardSentiment:
         # would silently be painted as though rising were good.
         assert self._sentiment_of(self._lowered(trend="down")) == "bad"
         assert self._sentiment_of(self._lowered(trend="down", higherIsBetter=None)) == "neutral"
+
+
+# --- InfoCard (TASK-5965) -------------------------------------------------------------------
+
+from parrot.outputs.a2ui.catalog.parrot.infocard import (  # noqa: E402
+    INFOCARD_INSTRUCTIONS,
+    INFOCARD_SCHEMA,
+    InfoCardComponent,
+)
+
+
+def _lower_info(**props):
+    return InfoCardComponent().lower(Component(id="i", component="InfoCard", **props), {})
+
+
+def test_infocard_schema_new_props():
+    p = INFOCARD_SCHEMA["properties"]
+    assert p["eyebrow"]["maxLength"] == 48 and p["asOfLabel"]["maxLength"] == 32
+    assert p["variant"]["enum"] == ["default", "hero"]
+    assert "asOf" in p
+
+
+def test_infocard_prose_names_props():
+    for tok in ("`variant`", "`eyebrow`", "`asOf`", "`asOfLabel`"):
+        assert tok in INFOCARD_INSTRUCTIONS
+
+
+def test_infocard_lower_backward_compatible_and_static_content():
+    base = _lower_info(title="T", body="B")
+    assert base.model_dump() == _lower_info(title="T", body="B", variant="hero", asOfLabel="As of").model_dump()
+    tree = _lower_info(title="T", eyebrow="E", asOf="2026-12-03")
+    roles = [c.metadata.extensions.model_dump()["parrot_role"] for c in tree.child.children]
+    assert roles == ["eyebrow", "title", "asof"]
