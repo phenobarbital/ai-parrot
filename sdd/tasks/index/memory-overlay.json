@@ -57,7 +57,7 @@
       "feature_id": "FEAT-942",
       "feature": "memory-overlay",
       "spec": "sdd/specs/memory-overlay.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -65,8 +65,9 @@
       "parallelism_notes": "No dependencies: first writer of memory/user/store.py; TASK-5954 and TASK-5955 consume its transaction() and schema-4 tables.",
       "assigned_to": null,
       "started_at": "2026-12-03T18:10:20+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5952-user-store-schema-v4.md"
+      "completed_at": "2026-12-03T18:18:31+00:00",
+      "file": "sdd/tasks/completed/TASK-5952-user-store-schema-v4.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5953",
