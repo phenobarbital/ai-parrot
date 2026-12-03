@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-5974, TASK-5971
@@ -149,10 +149,8 @@ def test_revendor_shared_golden(tmp_path):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: scripts/a2ui/revendor.py (table-driven layout, SOURCE.md marker merge, fixtures rendered from EXAMPLES with expected.json valid entries that preserve other keys, lowered goldens copied, shared golden byte-identical, never runs git). Report-builder requires --subdir. degrades is {phase1: 0} for fixtures whose requires fit phase 1 and {} for deferred ones (they are not rendered in phase 1). 19/19 tests pass in test_export_artifact.py. Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none
