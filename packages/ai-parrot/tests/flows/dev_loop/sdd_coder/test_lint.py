@@ -66,8 +66,9 @@ async def test_merge_autofixes_formats_and_commits(git_sandbox_feature, noop_pro
     assert result.lint is not None
     assert result.lint.formatter == "ruff"
     assert result.lint.fixed_files == ["pkg/t1.py"] and result.lint.commit
-    assert result.lint.errors == [] and result.lint.residual_count == 0
-    assert (worktree / "pkg/t1.py").read_text() == 'x = {"a": 1}\n'
+    assert result.lint.errors == [] and result.lint.residual_count == 1
+    assert any(r.startswith("pkg/t1.py:1:") and "F401" in r for r in result.lint.residual)
+    assert (worktree / "pkg/t1.py").read_text() == 'import os\n\nx = {"a": 1}\n'
     _rc, log, _err = await _git("log", "--oneline", feature_branch, cwd=worktree)
     assert "TASK-0001 — engine lint autofix" in log
     assert (await _git("status", "--porcelain", cwd=worktree))[1].strip() == ""
@@ -270,3 +271,71 @@ async def test_file_added_by_the_task_is_formatted_whole(tmp_path):
 
     assert report.fixed_files == ["new.py"] and report.tool_error == ""
     assert (repo / "new.py").read_text() == 'y = {"b": 2}\nx = {"a": 1}\n'
+
+
+# --- FEAT-946: the autofix never applies F401 (intentional re-exports survive) -------------
+
+
+async def _repo_with_python_file(tmp_path: Path, ruff_cfg: str, content: str) -> Path:
+    """A throwaway repo whose HEAD commits ``ruff.toml`` and ``t.py`` with ``content``."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert (await _git("init", "-q", "-b", "main", cwd=repo))[0] == 0
+    await _git("config", "user.email", "test@example.com", cwd=repo)
+    await _git("config", "user.name", "Test", cwd=repo)
+    await _write_and_commit(repo, "ruff.toml", ruff_cfg, "ruff config")
+    await _write_and_commit(repo, "t.py", content, "add t.py")
+    return repo
+
+
+def test_lint_config_autofix_unfixable_default():
+    assert LintConfig().autofix_unfixable == ["F401"]
+
+
+async def test_autofix_keeps_unused_import_and_reports_it(tmp_path):
+    repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
+
+    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(), commit_message="style")
+
+    # The re-export-shaped import survives; formatting (incl. the blank line after imports) is committed.
+    assert (repo / "t.py").read_text() == 'from os import path\n\nx = {"a": 1}\n'
+    assert report.fixed_files == ["t.py"] and report.commit and report.tool_error == ""
+    assert report.errors == []
+    assert any(r.startswith("t.py:1:") and "F401" in r for r in report.residual)
+
+
+async def test_autofix_unfixable_empty_restores_removal(tmp_path):
+    repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
+
+    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(autofix_unfixable=[]), commit_message="style")
+
+    assert (repo / "t.py").read_text() == 'x = {"a": 1}\n'
+    assert report.commit and report.tool_error == ""
+    assert not any("F401" in r for r in report.residual)
+
+
+async def test_autofix_unfixable_keeps_repo_unfixable(tmp_path):
+    # No [format] table: detect_formatter() returns "none", so only `ruff check --fix` can touch t.py.
+    cfg = '[lint]\nselect = ["F401", "F541"]\nunfixable = ["F541"]\n'
+    content = 'from os import path\ny = f"a"\n'
+    repo = await _repo_with_python_file(tmp_path, cfg, content)
+
+    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(), commit_message="style")
+
+    # `--unfixable F401` adds to the repo's `unfixable = ["F541"]`; it never re-enables the F541 fix.
+    assert (repo / "t.py").read_text() == content
+    assert report.formatter == "none" and report.commit == "" and report.tool_error == ""
+    assert {r.split(": ")[1].split(" ")[0] for r in report.residual} == {"F401", "F541"}
+
+
+async def test_autofix_unknown_unfixable_code_is_reported(tmp_path):
+    repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
+
+    report = await run_lint_pass(
+        str(repo), ["t.py"], config=LintConfig(autofix_unfixable=["BOGUS"]), commit_message="style"
+    )
+
+    # ruff rejects the selector and fixes nothing: the pass records it instead of reporting a clean run.
+    assert "ruff --fix exit 2" in report.tool_error
+    assert "from os import path" in (repo / "t.py").read_text()
+    assert any(r.startswith("t.py:1:") and "F401" in r for r in report.residual)
