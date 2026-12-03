@@ -748,7 +748,13 @@ scheduler = [
 security = [
     { name = "huggingface-hub" },
     { name = "onnxruntime" },
+    { name = "transformers" },
+]
+security-torch = [
+    { name = "huggingface-hub" },
+    { name = "onnxruntime" },
     { name = "pytector" },
+    { name = "transformers" },
 ]
 server = [
     { name = "ai-parrot-server", extra = ["all"] },
@@ -812,6 +818,7 @@ requires-dist = [
     { name = "ai-parrot", extras = ["agents-lite", "integrations", "llms"], marker = "extra == 'all-fast'", editable = "packages/ai-parrot" },
     { name = "ai-parrot", extras = ["bookstore", "graphindex"], marker = "extra == 'manuals'", editable = "packages/ai-parrot" },
     { name = "ai-parrot", extras = ["graphindex", "leiden", "wiki-languages", "wiki-structural"], marker = "extra == 'wiki'", editable = "packages/ai-parrot" },
+    { name = "ai-parrot", extras = ["security"], marker = "extra == 'security-torch'", editable = "packages/ai-parrot" },
     { name = "ai-parrot-client-amazon", marker = "extra == 'bedrock-native'", editable = "packages/ai-parrot-client-amazon" },
     { name = "ai-parrot-client-amazon", marker = "extra == 'llms'", editable = "packages/ai-parrot-client-amazon" },
     { name = "ai-parrot-client-anthropic", marker = "extra == 'anthropic'", editable = "packages/ai-parrot-client-anthropic" },
@@ -1040,7 +1047,7 @@ requires-dist = [
     { name = "pyowm", marker = "extra == 'agents-lite'", specifier = "==3.3.0" },
     { name = "pyowm", marker = "extra == 'mcp'", specifier = "==3.3.0" },
     { name = "pyshacl", marker = "extra == 'ontology-store'", specifier = ">=0.26" },
-    { name = "pytector", marker = "extra == 'security'", specifier = "==0.2.0" },
+    { name = "pytector", marker = "extra == 'security-torch'", specifier = "==0.2.0" },
     { name = "pytesseract", marker = "extra == 'ocr'", specifier = ">=0.3.13" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
@@ -1095,6 +1102,7 @@ requires-dist = [
     { name = "torchvision", marker = "extra == 'images'", specifier = ">=0.23.0,<0.24" },
     { name = "tqdm", specifier = ">=4.66.5" },
     { name = "transformers", marker = "extra == 'images'", specifier = ">=5.3.0" },
+    { name = "transformers", marker = "extra == 'security'", specifier = ">=5.3.0" },
     { name = "tree-sitter", marker = "extra == 'graphindex'", specifier = ">=0.23" },
     { name = "tree-sitter", marker = "extra == 'wiki-languages'", specifier = ">=0.23" },
     { name = "tree-sitter-javascript", marker = "extra == 'wiki-languages'", specifier = ">=0.23" },
@@ -1125,7 +1133,7 @@ requires-dist = [
     { name = "zeep", extras = ["async"], marker = "extra == 'agents-lite'", specifier = "==4.3.3" },
     { name = "zeep", extras = ["async"], marker = "extra == 'mcp'", specifier = "==4.3.3" },
 ]
-provides-extras = ["notify-all", "db", "bigquery", "pdf", "ocr", "audio", "duckdb", "finance", "flowtask", "graphindex", "graphindex-postgres", "ontology-store", "wiki-languages", "wiki-structural", "leiden", "wiki", "techwiki", "bookstore", "manuals", "scheduler", "wikitoolkit-server", "server", "reddit", "jira", "retrieval", "tokenizer", "msgraph", "gdrive", "agents", "charts", "agents-lite", "mcp", "images", "anthropic", "bedrock", "bedrock-native", "claude-agent", "codex-agent", "openai", "google", "groq", "zai", "grok", "gemma4", "hf", "nvidia", "moonshot", "openrouter", "local", "vllm", "meta", "jev", "llms", "integrations", "grpc", "eda", "security", "needle", "xai", "deploy", "docling", "filesystem-transport", "filesystem-transport-full", "messaging", "otel", "observability", "observability-openlit", "observability-traceloop", "observability-prometheus", "dev", "remote-tools", "visualizations", "rust", "all", "all-fast"]
+provides-extras = ["notify-all", "db", "bigquery", "pdf", "ocr", "audio", "duckdb", "finance", "flowtask", "graphindex", "graphindex-postgres", "ontology-store", "wiki-languages", "wiki-structural", "leiden", "wiki", "techwiki", "bookstore", "manuals", "scheduler", "wikitoolkit-server", "server", "reddit", "jira", "retrieval", "tokenizer", "msgraph", "gdrive", "agents", "charts", "agents-lite", "mcp", "images", "anthropic", "bedrock", "bedrock-native", "claude-agent", "codex-agent", "openai", "google", "groq", "zai", "grok", "gemma4", "hf", "nvidia", "moonshot", "openrouter", "local", "vllm", "meta", "jev", "llms", "integrations", "grpc", "eda", "security", "security-torch", "needle", "xai", "deploy", "docling", "filesystem-transport", "filesystem-transport-full", "messaging", "otel", "observability", "observability-openlit", "observability-traceloop", "observability-prometheus", "dev", "remote-tools", "visualizations", "rust", "all", "all-fast"]
 
 [[package]]
 name = "ai-parrot-advisors"

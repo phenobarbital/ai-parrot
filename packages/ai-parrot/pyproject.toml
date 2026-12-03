@@ -761,15 +761,17 @@ eda = [
 ]
 
 security = [
-    # `gguf` extra dropped: it pulls llama-cpp-python (native compile) only to
-    # load GGUF models via llama.cpp, but we only use the deBERTa detector
-    # (torch/transformers). See abstract.py PromptInjectionDetector("deberta").
-    "pytector==0.2.0",
-    # ONNX Runtime backend for the model-backed guardrails (prompt-injection
-    # classifier today; the NLI groundedness tier later). Runtime only: it
-    # loads a pre-exported graph, it never produces one (see the `dev` extra
-    # for the exporter). The transformers tokenizer it needs already arrives
-    # with pytector.
+    # Model-backed guardrails on the ONNX Runtime engine (prompt-injection
+    # classifier today; the NLI groundedness tier later). Torch-free by
+    # design: the torch-based pytector fallback is opt-in through the
+    # `security-torch` extra below. Runtime only: it loads a pre-exported
+    # graph, it never produces one (see the `dev` extra for the exporter).
+    #
+    # Without `security-torch`, the guardrail scores with ONNX only when the
+    # graph is available locally — call `warmup_injection_model()` at deploy
+    # time or point `PARROT_INJECTION_ONNX_DIR` at an exported model.
+    # Otherwise it degrades to the regex floor (never downloads on the
+    # request path).
     #
     # Why: measured 2026-08-20 on `protectai/deberta-v3-base-prompt-injection`
     # (what pytector's "deberta" alias resolves to), ONNX fp32 runs the SAME
@@ -783,14 +785,29 @@ security = [
     # `intra_op_num_threads` / `inter_op_num_threads` on the SessionOptions.
     # Prior art: `voice/tts/supertonic_inference.py:462-472`.
     "onnxruntime>=1.16",
+    # Tokenizer for the ONNX engine (`_engine_chassis.load_tokenizer` uses
+    # `AutoTokenizer`). Declared explicitly: it used to arrive only
+    # transitively through pytector. transformers does not require torch.
+    "transformers>=5.3.0",
     # FEAT-439: declared explicitly — the ONNX engine-resolution path
     # (offline cache probing via `try_to_load_from_cache`) and
     # `warmup_injection_model()`'s `snapshot_download` both call into this
-    # directly. It arrived transitive-only via transformers/pytector until
-    # now. `>=1.3.0` matches the floor transformers>=5.3.0 needs (the
+    # directly. `>=1.3.0` matches the floor transformers>=5.3.0 needs (the
     # CVE-2026-4372 fix); `snapshot_download`/`try_to_load_from_cache` keep
     # their `allow_patterns`/`local_files_only` arguments in 1.x.
     "huggingface_hub>=1.3.0",
+]
+
+# Opt-in torch fallback for the prompt-injection guardrail: pytector hard-
+# depends on torch, so it is kept out of `security`. When installed, the
+# engine resolution falls back to it if no ONNX graph is available locally
+# (ONNX -> pytector -> regex).
+security-torch = [
+    "ai-parrot[security]",
+    # `gguf` extra dropped: it pulls llama-cpp-python (native compile) only to
+    # load GGUF models via llama.cpp, but we only use the deBERTa detector
+    # (torch/transformers). See abstract.py PromptInjectionDetector("deberta").
+    "pytector==0.2.0",
 ]
 
 # FEAT-590: Needle 3 on-device tool-call delegate backend (NeedleDelegate).
