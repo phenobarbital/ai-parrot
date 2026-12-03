@@ -385,12 +385,26 @@ class EscalationTier(BaseModel):
         provider: str = "email",
         cc_originator: bool = False,
         subject_template: Optional[str] = None,
+        user_message: Optional[str] = None,
         on_event: Optional[Callable[[Any], Awaitable[None]]] = None,
     ) -> "EscalationTier":
         """Build a one-way notification tier with provider metadata.
 
         The placeholder level is renumbered by ``EscalationPolicy.build`` and
         the timeout retains the model field's default.
+
+        Args:
+            name: Tier name.
+            to: Recipients of the notification.
+            provider: Async-notify provider that delivers it.
+            cc_originator: Whether the requester is copied.
+            subject_template: Optional subject, formatted with the interaction fields.
+            user_message: Optional text shown to the requester when the chain lands on this tier; it
+                replaces the manager's built-in "responsibles were notified" notice.
+            on_event: Optional tier lifecycle callback.
+
+        Returns:
+            The notification tier.
         """
         metadata: Dict[str, Any] = {
             "kind": "notify",
@@ -400,6 +414,8 @@ class EscalationTier(BaseModel):
         }
         if subject_template is not None:
             metadata["subject_template"] = subject_template
+        if user_message is not None:
+            metadata["user_message"] = user_message
         return cls(
             level=1,
             name=name,

@@ -67,7 +67,7 @@ on those two kinds only. Every event also carries `interaction_id`, `policy_id`,
 | Builder | Defaults |
 |---|---|
 | `EscalationTier.interact(name, targets)` | `channel="teams"`, `timeout=300` s (`DEFAULT_INTERACT_TIMEOUT`) |
-| `EscalationTier.notify(name, to)` | `provider="email"`, `cc_originator=False`, optional `subject_template` |
+| `EscalationTier.notify(name, to)` | `provider="email"`, `cc_originator=False`, optional `subject_template` and `user_message` |
 | `EscalationPolicy.build(name, tiers)` | levels renumbered 1..n in list order; `policy_id` derived from the name |
 
 The `EscalationTier.timeout` field default is unchanged (3600 s); only `interact()` uses 300 s. The `policy_id` from
@@ -171,6 +171,7 @@ logger = logging.getLogger(__name__)
 
 TIER1_APPROVER = "jlara@trocglobal.com"
 TIER2_APPROVER = "jleon@trocglobal.com"
+TIER3_USER_MESSAGE = "All approval routes have been exhausted and the responsible approvers have been notified."
 
 
 class ExpenseArgs(AbstractToolArgsSchema):
@@ -199,6 +200,7 @@ def build_expense_policy() -> EscalationPolicy:
                 [TIER1_APPROVER, TIER2_APPROVER],
                 provider="email",
                 subject_template="Expense escalation: {question}",
+                user_message=TIER3_USER_MESSAGE,
             ),
         ],
         on_event=audit_expense_decision,
@@ -253,7 +255,7 @@ class ExpenseApprovalAgent(Agent):
 - **Action events report actions.** `action_executed` and `action_failed` describe the email or ticket attempt
   itself, whether or not that worker then wins the terminal result.
 - **Chain ending on a NOTIFY tier.** Nobody decides, so there is no `approved` or `rejected`. The callback gets
-  `action_executed` and the requester gets the "responsibles were notified" notice (override with `user_message`).
+  `action_executed` and the requester gets the "responsibles were notified" notice (override with the tier's `user_message`, as the expense agent does).
 - **SUSPEND timers** live in the worker that created the interaction.
 - **First tier needs a channel.** `HumanApprovalTool` sends through the first tier's `channel_type`;
   `EscalationTier.interact` sets `teams` by default. A first tier that names no channel works only when the
