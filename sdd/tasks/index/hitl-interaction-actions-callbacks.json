@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T22:31:22Z",
-  "completed_at": null,
+  "completed_at": "2026-12-03T01:00:25+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -50,16 +50,17 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: creates HitlTierEvent/TierCallback in parrot/human/events.py and creates tests/human/test_tier_callbacks.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5920-hitl-tier-event-model.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T22:51:26+00:00",
+      "file": "sdd/tasks/completed/TASK-5920-hitl-tier-event-model.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5921",
@@ -68,16 +69,17 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: touches only parrot/human/models.py and creates tests/human/test_policy_builders.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5921-hitl-tier-policy-builders.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T22:51:27+00:00",
+      "file": "sdd/tasks/completed/TASK-5921-hitl-tier-policy-builders.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5922",
@@ -86,16 +88,17 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: touches only parrot/human/actions/notify.py and creates tests/human/actions/test_notify_config.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5922-hitl-notify-config.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T22:51:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5922-hitl-notify-config.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5923",
@@ -104,16 +107,17 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: touches only parrot/auth/session_identity.py and creates tests/auth/test_session_email.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5923-session-email-resolver.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T22:51:30+00:00",
+      "file": "sdd/tasks/completed/TASK-5923-session-email-resolver.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5924",
@@ -122,7 +126,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -133,9 +137,10 @@
       "parallel": false,
       "parallelism_notes": "Imports HitlTierEvent from TASK-5920 (events.py), EscalationTier/EscalationPolicy.on_event from TASK-5921 (models.py) and NotifyConfig from TASK-5922 (actions/notify.py); modifies test_tier_callbacks.py created by TASK-5920. Exclusive: adds shared fixtures to tests/human/conftest.py, loaded by every tests/human test module.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5924-hitl-manager-callback-registry.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T23:03:45+00:00",
+      "file": "sdd/tasks/completed/TASK-5924-hitl-manager-callback-registry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5925",
@@ -144,7 +149,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -153,9 +158,10 @@
       "parallel": false,
       "parallelism_notes": "Modifies manager.py after TASK-5924 (same file) and uses its InMemoryRedis/FakeHumanChannel conftest fixtures. Exclusive: adds the isolated_redis fixture to tests/human/conftest.py, loaded by every tests/human test module.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5925-hitl-terminal-claim-response-cancel.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T23:15:34+00:00",
+      "file": "sdd/tasks/completed/TASK-5925-hitl-terminal-claim-response-cancel.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5926",
@@ -164,7 +170,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -173,9 +179,10 @@
       "parallel": true,
       "parallelism_notes": "Modifies manager.py and test_requester_confirmation.py after TASK-5925 (same files); reuses its _reconcile_local_waiter helper.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5926-hitl-terminal-claim-timeout-escalation.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T23:31:23+00:00",
+      "file": "sdd/tasks/completed/TASK-5926-hitl-terminal-claim-timeout-escalation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5927",
@@ -184,7 +191,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -193,9 +200,10 @@
       "parallel": true,
       "parallelism_notes": "Modifies manager.py, test_tier_callbacks.py and test_requester_confirmation.py after TASK-5926 (same files); the final notice relies on its claim-guarded terminal paths.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5927-hitl-decision-events-final-notice.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T23:49:59+00:00",
+      "file": "sdd/tasks/completed/TASK-5927-hitl-decision-events-final-notice.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5928",
@@ -204,7 +212,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -213,9 +221,10 @@
       "parallel": true,
       "parallelism_notes": "Modifies manager.py, test_tier_events.py, test_tier_callbacks.py and test_requester_confirmation.py after TASK-5927 (same files); event mapping from TASK-5924 is exercised through it.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5928-hitl-manual-source-tier-advance.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T23:59:09+00:00",
+      "file": "sdd/tasks/completed/TASK-5928-hitl-manual-source-tier-advance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5929",
@@ -224,7 +233,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -234,9 +243,10 @@
       "parallel": true,
       "parallelism_notes": "Tests build policies with EscalationTier.interact/notify and EscalationPolicy.build from TASK-5921 (models.py); _requester_email calls resolve_session_email from TASK-5923 (auth/session_identity.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5929-hitl-human-approval-tool.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-02T23:31:24+00:00",
+      "file": "sdd/tasks/completed/TASK-5929-hitl-human-approval-tool.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5930",
@@ -245,7 +255,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -255,9 +265,10 @@
       "parallel": true,
       "parallelism_notes": "bind_policy target HumanApprovalTool comes from TASK-5929 (approval.py); register_policy(policy, notify=) and the full claim/notice path its integration test exercises end in TASK-5928 (manager.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5930-hitl-bootstrap-and-exports.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-03T00:12:25+00:00",
+      "file": "sdd/tasks/completed/TASK-5930-hitl-bootstrap-and-exports.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5931",
@@ -266,7 +277,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -275,9 +286,10 @@
       "parallel": true,
       "parallelism_notes": "Imports setup_hitl_policy and the lazy exports HumanApprovalTool/EscalationPolicy/EscalationTier/HitlTierEvent from TASK-5930 (bootstrap.py, human/__init__.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5931-expense-approval-agent-rewrite.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-03T00:19:34+00:00",
+      "file": "sdd/tasks/completed/TASK-5931-expense-approval-agent-rewrite.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5932",
@@ -286,7 +298,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -295,9 +307,10 @@
       "parallel": true,
       "parallelism_notes": "Documents the agent worked example written by TASK-5931 (agents/expense_approval.py) and appends to test_tier_callbacks.py, last modified upstream by TASK-5928.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5932-hitl-tier-callbacks-docs.md"
+      "started_at": "2026-12-02T22:41:58+00:00",
+      "completed_at": "2026-12-03T01:00:25+00:00",
+      "file": "sdd/tasks/completed/TASK-5932-hitl-tier-callbacks-docs.md",
+      "verification": "verified"
     }
   ]
 }

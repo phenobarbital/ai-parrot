@@ -1,14 +1,16 @@
 """Core data models for the Human-in-the-Loop system."""
 from __future__ import annotations
 
+import inspect
 import re
 from datetime import datetime, time, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 import pytz
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 __all__ = [
@@ -23,6 +25,7 @@ __all__ = [
     "BusinessHours",
     "EscalationTier",
     "EscalationPolicy",
+    "DEFAULT_INTERACT_TIMEOUT",
     "HumanInteraction",
     "HumanResponse",
     "InteractionResult",
@@ -166,7 +169,7 @@ def _parse_days(days_str: str) -> List[int]:
         if start <= end:
             return list(range(start, end + 1))
         # Wrap-around (e.g., "fri-mon")
-        return list(range(start, 7)) + list(range(0, end + 1))
+        return list(range(start, 7)) + list(range(end + 1))
     else:
         result: List[int] = []
         for day in days_str.split(","):
@@ -226,8 +229,8 @@ class BusinessHours(BaseModel):
     def _validate_tz(cls, v: str) -> str:
         try:
             pytz.timezone(v)
-        except pytz.UnknownTimeZoneError:
-            raise ValueError(f"Unknown timezone {v!r}. Use an IANA timezone name.")
+        except pytz.UnknownTimeZoneError as err:
+            raise ValueError(f"Unknown timezone {v!r}. Use an IANA timezone name.") from err
         return v
 
     @field_validator("days")
@@ -275,6 +278,17 @@ class EscalationActionType(str, Enum):
     TICKET = "ticket"  # Open a ticket in an external system
 
 
+DEFAULT_INTERACT_TIMEOUT: float = 300.0
+"""Seconds an interactive tier built by ``EscalationTier.interact`` waits before escalating."""
+
+
+def _ensure_async_callback(value: Any) -> Any:
+    """Return ``value`` for an async callback or ``None``; raise otherwise."""
+    if value is None or inspect.iscoroutinefunction(value):
+        return value
+    raise ValueError("on_event must be an async callable (async def); sync callables are not supported")
+
+
 class EscalationTier(BaseModel):
     """Definition of a single level in an escalation policy."""
 
@@ -308,6 +322,22 @@ class EscalationTier(BaseModel):
             "When set, the tier is only entered if 'now' falls within the window."
         ),
     )
+    on_event: SkipJsonSchema[Optional[Callable[[Any], Awaitable[None]]]] = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+    )
+    """Async callback for this tier's transitions.
+
+    The callback is never serialized. A tier loaded from Redis has
+    ``on_event=None`` and the manager resolves callbacks from its registry.
+    """
+
+    @field_validator("on_event")
+    @classmethod
+    def _check_on_event_is_async(cls, v: Any) -> Any:
+        """Require ``on_event`` to be ``None`` or an ``async def`` callable."""
+        return _ensure_async_callback(v)
 
     @model_validator(mode="after")
     def _check_interact_has_targets(self) -> "EscalationTier":
@@ -321,6 +351,63 @@ class EscalationTier(BaseModel):
             )
         return self
 
+    @classmethod
+    def interact(
+        cls,
+        name: str,
+        targets: List[str],
+        *,
+        channel: str = "teams",
+        timeout: float = DEFAULT_INTERACT_TIMEOUT,
+        on_event: Optional[Callable[[Any], Awaitable[None]]] = None,
+    ) -> "EscalationTier":
+        """Build an interactive tier with a placeholder level for policy assembly.
+
+        ``EscalationPolicy.build`` renumbers the tier. Empty ``targets`` are
+        rejected by the existing ``_check_interact_has_targets`` validator.
+        """
+        return cls(
+            level=1,
+            name=name,
+            channel_type=channel,
+            target_humans=list(targets),
+            timeout=timeout,
+            action_type=EscalationActionType.INTERACT,
+            on_event=on_event,
+        )
+
+    @classmethod
+    def notify(
+        cls,
+        name: str,
+        to: List[str],
+        *,
+        provider: str = "email",
+        cc_originator: bool = False,
+        subject_template: Optional[str] = None,
+        on_event: Optional[Callable[[Any], Awaitable[None]]] = None,
+    ) -> "EscalationTier":
+        """Build a one-way notification tier with provider metadata.
+
+        The placeholder level is renumbered by ``EscalationPolicy.build`` and
+        the timeout retains the model field's default.
+        """
+        metadata: Dict[str, Any] = {
+            "kind": "notify",
+            "provider": provider,
+            "to": list(to),
+            "cc_originator": cc_originator,
+        }
+        if subject_template is not None:
+            metadata["subject_template"] = subject_template
+        return cls(
+            level=1,
+            name=name,
+            action_type=EscalationActionType.NOTIFY,
+            action_metadata=metadata,
+            on_event=on_event,
+        )
+
 
 class EscalationPolicy(BaseModel):
     """A series of tiered levels for escalating human-in-the-loop requests."""
@@ -328,6 +415,18 @@ class EscalationPolicy(BaseModel):
     policy_id: str = Field(default_factory=lambda: str(uuid4()))
     name: str
     tiers: List[EscalationTier] = Field(default_factory=list)
+    on_event: SkipJsonSchema[Optional[Callable[[Any], Awaitable[None]]]] = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+    )
+    """Default async callback for tiers that do not declare one."""
+
+    @field_validator("on_event")
+    @classmethod
+    def _check_on_event_is_async(cls, v: Any) -> Any:
+        """Require ``on_event`` to be ``None`` or an ``async def`` callable."""
+        return _ensure_async_callback(v)
 
     @model_validator(mode="after")
     def _check_tier_levels(self) -> "EscalationPolicy":
@@ -340,6 +439,32 @@ class EscalationPolicy(BaseModel):
                 f"Tier levels must be contiguous starting at 1, got {levels}"
             )
         return self
+
+    @classmethod
+    def build(
+        cls,
+        name: str,
+        tiers: List[EscalationTier],
+        *,
+        on_event: Optional[Callable[[Any], Awaitable[None]]] = None,
+    ) -> "EscalationPolicy":
+        """Build a stable policy with tiers renumbered in their supplied order.
+
+        The policy id is the lower-cased name with runs of non-alphanumeric
+        characters replaced by dashes. Empty tiers or an empty id are invalid.
+        """
+        if not tiers:
+            raise ValueError("EscalationPolicy.build requires at least one tier")
+        policy_id = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if not policy_id:
+            raise ValueError(f"Cannot derive a policy_id from name {name!r}")
+        renumbered = [tier.model_copy(update={"level": index}) for index, tier in enumerate(tiers, start=1)]
+        return cls(
+            policy_id=policy_id,
+            name=name,
+            tiers=renumbered,
+            on_event=on_event,
+        )
 
     def select_starting_tier(
         self,

@@ -97,7 +97,7 @@ async def test_advance_chain_on_action_failed_chain_exhausted_terminates():
 
     finish_called = []
 
-    async def fake_finish(inter):
+    async def fake_finish(inter, *, emit_exhausted=False):
         finish_called.append(inter.interaction_id)
 
     fut = asyncio.get_event_loop().create_future()

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-940 — HITL Tier Lifecycle Callbacks, Requester Confirmation and Simplified Multi-Tier Definition
 **Spec**: `sdd/specs/hitl-interaction-actions-callbacks.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5930
@@ -402,10 +402,16 @@ See the test block and FILL IN checklist above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-5931
+- Feature: hitl-interaction-actions-callbacks
+- Implementation SHA: eb630b7b7353ec0933dc70734e753229c66738a6
+- Closed at (UTC): 2026-12-03T00:19:34+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 307s · Tokens: n/a |
+| validation | merge tier 8be53e1d:TASK-5931:merge outcome=completed, 180 passed, 0 skipped |

@@ -148,6 +148,18 @@ def nodeid_from_testcase(file_attr: str | None, classname: str, name: str, *, ru
     return "::".join((file_attr, *class_segments, name))
 
 
+def _module_skip_nodeid(file_attr: str | None, classname: str, name: str) -> str | None:
+    """Return the module node id of a module-level skip, or ``None`` for any other testcase shape.
+
+    pytest reports ``pytest.skip(allow_module_level=True)`` with an empty ``classname`` and the dotted
+    module path as ``name`` (issue:b4c8d0c4c57b). Only skips are mapped this way: a collection error has
+    the same shape and must stay unmapped, so the verdict keeps failing closed on it.
+    """
+    if classname or not file_attr or not file_attr.endswith(".py") or _outside_rootdir(file_attr):
+        return None
+    return file_attr if name == file_attr[:-3].replace("/", ".") else None
+
+
 def suite_name(invocation: Invocation) -> str:
     """Record key for one invocation: ``<dist>``, ``<dist>[contract]`` or ``<dist>[markers]``."""
     if invocation.runner != "pytest":
@@ -209,6 +221,12 @@ def parse_junit_report(
                 testcase.attrib.get("name", ""),
                 runner=runner,
             )
+            if nodeid is None and runner == "pytest" and testcase_status == "skipped":
+                nodeid = _module_skip_nodeid(
+                    testcase.attrib.get("file"),
+                    testcase.attrib.get("classname", ""),
+                    testcase.attrib.get("name", ""),
+                )
             if nodeid is None:
                 unmapped += 1
                 if runner == "pytest" and _outside_rootdir(testcase.attrib.get("file")):

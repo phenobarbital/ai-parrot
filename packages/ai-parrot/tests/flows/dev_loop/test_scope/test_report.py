@@ -563,3 +563,24 @@ def test_gate_stale_rerun_outranks_not_run():
     output = report.render_markdown({}, [], final_head="final", rerun=rerun, rerun_skip_reason=None)
     assert "Gate: ⚠️ final HEAD re-run is stale" in output
     assert NOT_RUN not in output
+
+
+def test_module_level_skip_is_mapped_to_its_module(tmp_path) -> None:
+    """A module-level skip is attributable; a collection error of the same shape is not."""
+    from parrot.flows.dev_loop.test_scope.report import parse_junit_report
+
+    junit = tmp_path / "junit.xml"
+    junit.write_text(
+        '<testsuites><testsuite tests="2" errors="1" failures="0" skipped="1">'
+        '<testcase classname="" name="tests.test_skipped" file="tests/test_skipped.py">'
+        '<skipped message="collection skipped">x</skipped></testcase>'
+        '<testcase classname="" name="tests.test_broken" file="tests/test_broken.py">'
+        '<error message="collection failure">x</error></testcase>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+
+    report = parse_junit_report(junit, runner="pytest", suite="s", exit_code=1, duration_s=0.1)
+
+    assert report.nodes == (("tests/test_skipped.py", "skipped"),)
+    assert report.unmapped == 1

@@ -86,6 +86,7 @@ def _wire_escalate(mgr, interaction, *, action_result=None, action_raises=None):
     persisted = []
     async def fake_persist_result(result):
         persisted.append(result)
+        return True
     mgr._persist_result = fake_persist_result
 
     if action_raises:
@@ -125,7 +126,7 @@ class TestEventEmission:
 
     @pytest.mark.asyncio
     async def test_emits_tier_advanced_on_advance_chain(self, mgr_with_events, events_log):
-        """hitl.tier.advanced is emitted when advance_chain is called."""
+        """A manual advance emits its source event before entering tier two."""
         mgr = mgr_with_events
         policy = _make_policy(_notify_tier(1), _notify_tier(2))
         interaction = HumanInteraction(
@@ -139,19 +140,15 @@ class TestEventEmission:
         # Restore the side effect (it was overwritten by _wire_escalate)
         mgr._redis.get = AsyncMock(side_effect=[serialised, None])
 
-        # Stub _escalate_to_next_tier so we only see the advance emission
-        escalated = []
-        async def stub_escalate(inter, ch, cause="timeout", _depth=0):
-            escalated.append(cause)
-        mgr._escalate_to_next_tier = stub_escalate
-
         await mgr.advance_chain(interaction.interaction_id, cause="reject")
 
-        # NOTE: advance_chain no longer emits hitl.tier.advanced itself (Issue 8
-        # fix removed the duplicate emission). The event is emitted inside
-        # _escalate_to_next_tier. Since we stubbed that method, no event is
-        # emitted here — just verify advance_chain called the stub.
-        assert "reject" in escalated, "Expected _escalate_to_next_tier called with cause=reject"
+        advanced = [event for name, event in events_log if name == "hitl.tier.advanced"]
+        assert len(advanced) == 1
+        assert isinstance(advanced[0], HitlTierAdvancedEvent)
+        assert (advanced[0].from_level, advanced[0].to_level, advanced[0].cause) == (1, 2, "reject")
+
+        event_names = [name for name, _ in events_log]
+        assert event_names.index("hitl.tier.advanced") < event_names.index("hitl.tier.entered")
 
     @pytest.mark.asyncio
     async def test_emits_action_executed_after_success(self, mgr_with_events, events_log):
