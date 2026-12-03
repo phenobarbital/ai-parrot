@@ -861,6 +861,8 @@ tests:
 - packages/ai-parrot-integrations/tests/test_teams_channel.py
 markers: none
 
+### Validation Notes
+
 New files above are planned operands, not claims that tests already exist. Freeze exact
 fixture setup and node IDs during task decomposition; these file operands are binding. No real LLM calls are needed.
 This feature does not invoke the repository deterministic E2E CLI; no `e2e` plan is declared.
