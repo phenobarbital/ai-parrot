@@ -160,7 +160,9 @@ async def test_non_superuser_cannot_override_identity_or_server_context(monkeypa
     monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
 
     response = await handler.stream_sse(request)
-    frames = [json.loads(block[6:]) for block in bytes(response.body).decode().split("\n\n") if block.startswith("data: {")]
+    frames = [
+        json.loads(block[6:]) for block in bytes(response.body).decode().split("\n\n") if block.startswith("data: {")
+    ]
 
     assert response.status == 200
     assert response.headers["X-Session-Id"] == "session-a"
@@ -201,7 +203,9 @@ async def test_unauthenticated_and_pbac_denied_requests_fail_before_streaming(mo
 
     handler, request, bot, _ = _handler_request({"prompt": "hello"})
     request.app["security"] = object()
-    request.app["abac"] = SimpleNamespace(_evaluator=SimpleNamespace(check_access=lambda **kwargs: SimpleNamespace(allowed=False)))
+    request.app["abac"] = SimpleNamespace(
+        _evaluator=SimpleNamespace(check_access=lambda **kwargs: SimpleNamespace(allowed=False))
+    )
 
     async def eval_context(_: web.Request) -> object:
         """Return a PBAC context without requiring a session backend."""

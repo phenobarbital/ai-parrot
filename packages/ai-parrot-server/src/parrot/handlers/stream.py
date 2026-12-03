@@ -384,7 +384,14 @@ class StreamHandler(BaseHandler):
             raise
         except Exception as e:
             logger.error("SSE stream error: %s", e, exc_info=True)
-            error = {"type": "error", "data": {"message": "Internal streaming error", "session_id": context.session_id, "turn_id": context.turn_id}}
+            error = {
+                "type": "error",
+                "data": {
+                    "message": "Internal streaming error",
+                    "session_id": context.session_id,
+                    "turn_id": context.turn_id,
+                },
+            }
             await response.write(f"data: {json_encoder(error)}\n\n".encode("utf-8"))
             await response.write(b"data: [DONE]\n\n")
         finally:
@@ -449,9 +456,17 @@ class StreamHandler(BaseHandler):
             raise
         except Exception as e:
             logger.error("NDJSON stream error: %s", e, exc_info=True)
-            error_line = json_encoder(
-                {"type": "error", "error": "Internal streaming error", "session_id": context.session_id, "turn_id": context.turn_id}
-            ) + "\n"
+            error_line = (
+                json_encoder(
+                    {
+                        "type": "error",
+                        "error": "Internal streaming error",
+                        "session_id": context.session_id,
+                        "turn_id": context.turn_id,
+                    }
+                )
+                + "\n"
+            )
             await response.write(error_line.encode("utf-8"))
             await response.write(json_encoder({"done": True}).encode("utf-8") + b"\n")
         finally:

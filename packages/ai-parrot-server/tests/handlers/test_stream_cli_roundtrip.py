@@ -44,6 +44,7 @@ class _FakeBot:
 
 
 class _BotManager:
+
     async def get_user_bot(self, request: web.Request, bot_id: str) -> None:
         """Keep the tests on the system-bot resolution path."""
         return None
