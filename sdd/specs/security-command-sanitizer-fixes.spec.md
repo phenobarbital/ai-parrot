@@ -882,7 +882,9 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
   `secure_pager_environment()` (`LESSSECURE=1`: no shell, pipe, editor, log files or `LESSOPEN`), after the
   caller's variables, at every level; `env -u LESSSECURE` is refused at every level (assigning or
   `unset`ting it is refused already). `env -i` keeps its rev 0.7 verdict: refused under a `sandbox_dir`,
-  allowed without one, so without a `sandbox_dir` `env -i less f` still drops secure mode (re-filed).
+  allowed without one. Without a `sandbox_dir` `env -i` drops `LESSSECURE`, but also `SHELL` (assigning
+  `SHELL` is refused since rev 0.7), and `less` did not run `!cmd` that way in testing (`env -i less f`,
+  with `TERM=xterm`, with an extra Enter first): not re-filed.
   Resolves `issue:6bfbae368128`.
 - **Interface Skeleton**:
   ```python
@@ -1537,4 +1539,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | 0.6 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 10–15 (TASK-5903–5908) resolving `issue:5a16bd2cd057` (`source`/`.`), `issue:bdef9404cd5a` (awk at every level, RESTRICTIVE default rules), `issue:ecec1c099eb7` (sed at every level), `issue:7cde092900f9` (pattern words), `issue:5182993c8f59` (name lists) and `issue:16bd7cc9020d` (options that run commands, git config, builtins); re-files `issue:a06075fae131`, files `issue:11d7e1d85efa` |
 | 0.7 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 16–18 (TASK-5910–5912) resolving `issue:11d7e1d85efa` (`wget` askpass and wgetrc commands), `issue:855b5230e161` (variables that make a program run a command, at every level) and the hardening part of `issue:a06075fae131` (git's environment and built-in subcommands under a `sandbox_dir`); re-files the rest |
 | 0.8 | 2026-12-03 | Jesus Lara (with Claude) | Adds Modules 19–20 (TASK-5933–5934) resolving `issue:96ae06853ba1` (under a `sandbox_dir` PERMISSIVE denies interpreters, build runners and the issue's programs; their command options and the vi family are refused at every level; no `ExecFile` under a sandbox) and `issue:27b2917b3493` (ShellTool checks where git's repository is and what its config runs before a command that runs git, one action at a time per sandbox; git lines hold only output filters; background `&` and `setsid` refused under a sandbox) |
-| 0.9 | 2026-12-03 | Jesus Lara (with Claude) | Review of rev 0.8: the git check also reads every nested repository of the work tree (TASK-5934); Module 21 (TASK-5935) adds the code runners, launchers and multiplexers PERMISSIVE missed under a `sandbox_dir` (`issue:96ae06853ba1`); Module 22 (TASK-5936) runs every command with `LESSSECURE=1` and refuses `env -u LESSSECURE` (`issue:6bfbae368128`); re-files `env -i less` without a `sandbox_dir` |
+| 0.9 | 2026-12-03 | Jesus Lara (with Claude) | Review of rev 0.8: the git check also reads every nested repository of the work tree (TASK-5934); Module 21 (TASK-5935) adds the code runners, launchers and multiplexers PERMISSIVE missed under a `sandbox_dir` (`issue:96ae06853ba1`); Module 22 (TASK-5936) runs every command with `LESSSECURE=1` and refuses `env -u LESSSECURE` (`issue:6bfbae368128`) |

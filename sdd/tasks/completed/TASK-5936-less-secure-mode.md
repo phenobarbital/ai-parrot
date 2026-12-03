@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.9, Module 22)
 **Discovered-from**: `issue:6bfbae368128`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5935
@@ -31,8 +31,7 @@ already refused (rev 0.7, `LESS*` variables); `env -u LESSSECURE` is ALLOWED at 
   `test_shell_tool_confinement.py`.
 
 **NOT in scope**: `env -i` without a `sandbox_dir` (a rev 0.7 decision, pinned by
-`test_unchanged_without_sandbox`): it still drops secure mode and is re-filed; `more` (did not run `!cmd`
-when probed); `top`.
+`test_unchanged_without_sandbox`); `more` (did not run `!cmd` when probed); `top`.
 
 ## Files to Create / Modify
 
@@ -119,4 +118,23 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:821158fb`)
 
 ## Completion Note
 
-_To be filled in when the task closes._
+**Closed**: 2026-12-03 by `agent:sdd-fix:821158fb` (verified). **Resolves**: `issue:6bfbae368128`.
+**Commit**: `905aab2516`.
+
+**Origin**: found while checking the rev 0.8 review's `less`/`more` claim. ShellTool passes a command's
+`pty` and `stdin` from the agent's request (`tool.py:211-223`), and on `30fc6b19e8` `less f` with
+`stdin: ["!touch …", "", "q"]` ran the command at MODERATE and PERMISSIVE with a `sandbox_dir`. Filed as
+`issue:6bfbae368128` and claimed with this session's actor before fixing.
+
+**Tests**: `TestLessSecureMode` in both test files and `test_secure_pager_environment`; all ten Validation
+Contract files, 2954 passed, 11 skipped; ruff and black clean. Old-code check on `30fc6b19e8`: the three
+ShellTool cases ran the command, and all 16 `env -u LESSSECURE` verdicts (4 commands x MODERATE/PERMISSIVE x
+with/without a `sandbox_dir`) were ALLOWED.
+
+**Deviation**: in secure mode `less` reads the rest of a refused `!` line as its own keys (`h` opens help), so
+the test input ends with three `q` lines to leave both screens; the spec's "the result is `ok`" holds with it.
+
+**Not re-filed**: the planned residual, `env -i less f` without a `sandbox_dir`, did not reproduce. `env -i`
+also drops `SHELL`, assigning `SHELL` is refused since rev 0.7, and `less` did not run `!cmd` in four
+variants (with `TERM=xterm`, with an extra Enter first). Spec Module 22 says so now. `more` did not run
+`!cmd` when probed; `top` (inspect entries from a planted toprc) is unverified and recorded in the issue.
