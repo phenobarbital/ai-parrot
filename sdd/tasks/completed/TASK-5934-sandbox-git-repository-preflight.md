@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.9, Module 20)
 **Discovered-from**: `issue:27b2917b3493`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: L (4–6h)
 **Depends-on**: TASK-5933
@@ -201,4 +201,25 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:821158fb`)
 
 ## Completion Note
 
-_To be filled in when the task closes._
+**Closed**: 2026-12-03 by `agent:sdd-fix:821158fb` (verified). **Resolves**: `issue:27b2917b3493`.
+
+**Commits**: `30fc6b19e8` (rev 0.8: git-line rules, background `&`, `setsid`, `command_programs`,
+`git_config_problem`, per-sandbox action lock, repository preflight) and `4b5c75585d` (rev 0.9: nested
+repositories).
+
+**Review of rev 0.8** (adversarial Claude subagent; every claim re-run by hand before acting): the preflight
+read only the repository found from `work_dir`, but git's child processes read a nested repository's own
+config. The reviewer's repro was `git diff --submodule=diff` running a nested `diff.external`; probing showed
+it is wider: plain `git status`, `git diff` and `git commit -am m` in the outer repository ran a nested
+`filter.<d>.clean`. The probe also showed that the environment pins do reach those child processes (a nested
+`core.fsmonitor` did not run), so only the driver keys needed the extra check. Fixed by running both checks in
+every nested repository (`_nested_repositories`, spec Module 20 "Rev 0.9").
+
+**Tests**: all ten Validation Contract files, 2725 passed, 11 skipped; ruff and black clean on the changed
+files. Old-code check: the new nested tests run against `30fc6b19e8` (baseline tree) fail 14 of 16; the two
+that pass are the clean-nested-repository controls.
+
+**Notes**: the Codebase Contract line numbers above are at `f5fe016825`; spec §6 "Rev 0.9 contract" has them
+at `30fc6b19e8`. `CommandSecurityError`'s message names only the command, so the tests read
+`exc.result.reasons`. Accepted non-goals stay as in the spec (OS containment, writers outside ShellTool,
+self-daemonizing programs, programs other than git that run git, git without a `sandbox_dir`).
