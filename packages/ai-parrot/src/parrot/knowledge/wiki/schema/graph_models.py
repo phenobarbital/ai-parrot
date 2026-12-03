@@ -512,7 +512,8 @@ class GraphContext(BaseModel):
             if any(table.ref.connection_id != self.connection_id for table in self.tables):
                 raise ValueError("Context tables must belong to its connection.")
             if any(
-                relation.source.connection_id != self.connection_id or relation.target.connection_id != self.connection_id
+                relation.source.connection_id != self.connection_id
+                or relation.target.connection_id != self.connection_id
                 for relation in self.relations
             ):
                 raise ValueError("Context relations must belong to its connection.")
@@ -525,13 +526,17 @@ class GraphContext(BaseModel):
         if any(member_id not in table_ids for community in self.communities for member_id in community.member_ids):
             raise ValueError("Context community members must reference context tables.")
         if any(
-            relation_id not in relation_id_set for community in self.communities for relation_id in community.relation_ids
+            relation_id not in relation_id_set
+            for community in self.communities
+            for relation_id in community.relation_ids
         ):
             raise ValueError("Context community relations must reference context relations.")
 
         object.__setattr__(self, "tables", tuple(table.model_copy(deep=True) for table in self.tables))
         object.__setattr__(self, "relations", tuple(relation.model_copy(deep=True) for relation in self.relations))
-        object.__setattr__(self, "communities", tuple(community.model_copy(deep=True) for community in self.communities))
+        object.__setattr__(
+            self, "communities", tuple(community.model_copy(deep=True) for community in self.communities)
+        )
         return self
 
 

@@ -387,7 +387,9 @@ def test_grants_default_to_deny() -> None:
             subject_id="user-42",
             policy_revision="policy-v1",
             connection_ids=frozenset({"warehouse"}),
-            table_grants={table_id: {models.encode_column_id(models.ColumnRef(table=_table_ref("users"), path=("id",))): {}}},
+            table_grants={
+                table_id: {models.encode_column_id(models.ColumnRef(table=_table_ref("users"), path=("id",))): {}}
+            },
             allowed_functions=frozenset(),
         )
 
