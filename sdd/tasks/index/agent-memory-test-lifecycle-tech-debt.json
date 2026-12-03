@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-03T02:54:02+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-03T03:02:50+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -38,7 +38,7 @@
       "feature_id": "FEAT-947",
       "feature": "agent-memory-test-lifecycle-tech-debt",
       "spec": "sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -46,9 +46,10 @@
       "parallelism_notes": "No edges: creates only tests/memory/agent_memory/test_agent_end_to_end.py, a file no other task declares.",
       "assigned_to": "agent:sdd-fix:987ded11",
       "started_at": "2026-12-03T02:54:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5943-agent-end-to-end-memory-tests.md",
-      "discovered_from": "issue:cfd8fc592cad"
+      "completed_at": "2026-12-03T03:02:50+00:00",
+      "file": "sdd/tasks/completed/TASK-5943-agent-end-to-end-memory-tests.md",
+      "discovered_from": "issue:cfd8fc592cad",
+      "verification": "verified"
     },
     {
       "id": "TASK-5944",

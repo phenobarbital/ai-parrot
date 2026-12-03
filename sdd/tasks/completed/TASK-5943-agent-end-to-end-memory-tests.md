@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-947 — Agent memory test gaps — end-to-end ask, child-process crash, real review checks
 **Spec**: `sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -350,8 +350,23 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: Claude (`/sdd-fix fixgroup:bdef32bab214`, `agent:sdd-fix:987ded11`)
+**Date**: 2026-12-03
+**Notes**: New `test_agent_end_to_end.py` with an offline `_RecordingClient` (records each call's prompt and
+kwargs; its `ask()` runs a registered tool through the real `AbstractClient._execute_tool`). The client double is
+the only stand-in: the hooks, exposure commit, tool capture/flush and SQLite store are the production ones.
+- `test_episodic_tool_failure_reaches_fresh_agent`: session A's failing `check_inventory` is stored as exactly one
+  `tool_execution`/`failure` episode for alice/session-a. A second `configure()` keeps the same manager and the
+  same memory tool names, each registered once. A fresh agent in session B receives `check_inventory` in its
+  `system_prompt`. One exposure is committed carrying that episode's ref, and after the turn the manager holds no
+  stored or active exposure.
+- `test_user_fact_reaches_fresh_agent_session`: "respuestas cortas" from session A (extracted in the background,
+  drained by `cleanup()`) is in a fresh agent's session-B `system_prompt`, never in its user prompt, and never in
+  bob's.
+Commit `3aa849349c`. All three Validation Contract modules together: 9 passed; ruff/black clean.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: the agent sends the memory block in the `system_prompt` kwarg. The tests observe the
+committed exposure by wrapping `manager.commit_memory_exposure` on the instance (it records and returns the
+production result). Session B's question is the short "Retry check_inventory": episodic recall scores the share of
+query terms an episode matches (≥ 0.5 keeps a hit). A long question that mentions "inventory" once scores 1/6 and
+recalls no warning; this is relevance thresholding by design, not a defect.
