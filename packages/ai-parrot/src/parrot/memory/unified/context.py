@@ -147,6 +147,8 @@ class ContextAssembler:
             "episodic": [],
             "skills": [],
             "brain": [],
+            "pending_intentions": [],
+            "user_schemas": [],
             "user_knowledge": [],
         }
         section_for_type = {
@@ -156,16 +158,26 @@ class ContextAssembler:
             "user": "user_knowledge",
         }
         user_sources = {"user", "user_memory", "user_knowledge"}
+        fixed_sections = {"user_intention": "pending_intentions", "user_schema": "user_schemas"}
+        fixed_enabled = {
+            "pending_intentions": self.config.enable_intentions,
+            "user_schemas": self.config.enable_user_schemas,
+        }
 
         for candidate in candidates:
             if candidate.scope != scope or not candidate.text:
                 continue
-            section = (
-                "user_knowledge" if candidate.source in user_sources else section_for_type[candidate.candidate_type]
-            )
+            section = fixed_sections.get(candidate.source)
+            if section is not None:
+                if scope.user_id is None or not fixed_enabled[section]:
+                    continue
+            elif candidate.source in user_sources:
+                section = "user_knowledge"
+            else:
+                section = section_for_type[candidate.candidate_type]
             if section == "user_knowledge" and scope.user_id is None:
                 continue
-            if section not in self.config.normalized_section_weights:
+            if section not in fixed_enabled and section not in self.config.normalized_section_weights:
                 continue
             section_candidates[section].append(candidate)
 
@@ -174,7 +186,8 @@ class ContextAssembler:
                 key=lambda candidate: (
                     -(
                         candidate.relevance
-                        if section == "user_knowledge" or candidate.ranking_score is None
+                        if section in {"pending_intentions", "user_schemas", "user_knowledge"}
+                        or candidate.ranking_score is None
                         else candidate.ranking_score
                     ),
                     candidate.memory_id,
@@ -191,6 +204,8 @@ class ContextAssembler:
             "episodic": [],
             "skills": [],
             "brain": [],
+            "pending_intentions": [],
+            "user_schemas": [],
             "user_knowledge": [],
         }
         tokens_used = 0
@@ -252,11 +267,17 @@ class ContextAssembler:
                 return pack_episodic(section_budget)
             return pack_section(section, section_budget)
 
+        for fixed_section, fixed_cap in (
+            ("pending_intentions", self.config.intention_context_tokens),
+            ("user_schemas", self.config.schema_context_tokens),
+        ):
+            tokens_used += pack_section(fixed_section, min(fixed_cap, budget - tokens_used))
+
         if self.config.user_priority == "high" and "user_knowledge" in weights:
             user_cap = self.config.user_context_tokens
             if user_cap is None:
                 user_cap = int(budget * weights["user_knowledge"])
-            user_budget = min(user_cap, budget)
+            user_budget = min(user_cap, budget - tokens_used)
             user_tokens = pack_with_budget("user_knowledge", user_budget)
             tokens_used += user_tokens
 
@@ -281,7 +302,7 @@ class ContextAssembler:
             tokens_used += section_tokens
             rollover = section_budget - section_tokens
 
-        ordered_sections = ("episodic", "skills", "brain", "user_knowledge")
+        ordered_sections = ("pending_intentions", "user_schemas", "episodic", "skills", "brain", "user_knowledge")
         delivered_refs = [
             self._candidate_ref(candidate) for section in ordered_sections for candidate in accepted_candidates[section]
         ]
@@ -297,6 +318,8 @@ class ContextAssembler:
             episodic_recall=packed_sections.get("episodic_recall", ""),
             relevant_skills=packed_sections.get("skills", ""),
             semantic_knowledge=packed_sections.get("brain", ""),
+            pending_intentions=packed_sections.get("pending_intentions", ""),
+            user_schemas=packed_sections.get("user_schemas", ""),
             user_knowledge=packed_sections.get("user_knowledge", ""),
             tokens_used=tokens_used,
             tokens_budget=self.config.max_context_tokens,
