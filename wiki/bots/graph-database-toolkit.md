@@ -7,190 +7,234 @@ summary: Discover SQL tables and evidenced joins, then validate and execute gove
 
 ## Purpose
 
-The Graph Database Toolkit enables agents to discover SQL tables and their relationships, validate queries, and execute governed read operations. It extends the existing `SchemaStore` with graph capabilities, providing a structured way to explore database schemas, infer relationships, and execute queries within defined access controls.
+The Graph Database Toolkit lets an agent answer database questions through a governed schema graph for
+PostgreSQL or BigQuery. A host builds the graph explicitly into a SQLite catalog (`SchemaStore`). At run time
+the agent discovers authorized tables and evidenced join paths, then validates and executes bounded read
+queries. Identity, grants, credentials and limits always come from the host, never from the question.
+
+It ships with the existing dependencies of `ai-parrot` (the runtime and service) and `ai-parrot-tools`
+(the toolkit); engine access uses the drivers you already install for PostgreSQL or BigQuery.
 
 ## Public API
 
-- [`GraphDatabaseToolkit`](ref:parrot_tools.graph_database.GraphDatabaseToolkit) — Main toolkit exposing five governed tools for agents.
-- [`GraphQueryRuntime`](ref:parrot.knowledge.wiki.schema.graph_runtime.GraphQueryRuntime) — Runtime for retrieval, validation, and execution.
-- [`DatabaseGraphService`](ref:parrot.knowledge.wiki.schema.graph_service.DatabaseGraphService) — Host-only service for building and refreshing graph snapshots.
-- [`GraphRetriever`](ref:parrot.knowledge.wiki.schema.graph_retrieval.GraphRetriever) — Authorized graph retrieval and context generation.
-- [`GraphEnricher`](ref:parrot.knowledge.wiki.schema.graph_enrichment.GraphEnricher) — Ontology enrichment and relationship inference.
-- [`PgGraphAdapter`](ref:parrot.knowledge.wiki.schema.graph_adapters.PgGraphAdapter) — PostgreSQL-specific adapter for scanning and execution.
-- [`BigQueryGraphAdapter`](ref:parrot.knowledge.wiki.schema.graph_adapters.BigQueryGraphAdapter) — BigQuery-specific adapter for scanning and execution.
+- [`GraphDatabaseToolkit`](ref:parrot_tools.graph_database) — the five agent tools.
+- [`DatabaseAgent(graph_runtime=...)`](ref:parrot.bots.database.agent) — agent graph mode.
+- [`GraphQueryRuntime`](ref:parrot.knowledge.wiki.schema.graph_runtime) — retrieval, validation and execution.
+- [`DatabaseGraphService`](ref:parrot.knowledge.wiki.schema.graph_service) — host-only build and refresh.
+- [`GraphEnricher`](ref:parrot.knowledge.wiki.schema.graph_enrichment) — categories, relation inference, communities.
+- [`migrate_schema_graph`](ref:parrot.knowledge.wiki.schema.graph_migration) — host-only catalog migration.
+- [Graph models](ref:parrot.knowledge.wiki.schema.graph_models) — connection, limit, grant and result models.
+- [Engine adapters](ref:parrot.knowledge.wiki.schema.graph_adapters) — PostgreSQL and BigQuery scan and execution.
+
+### The five tools
+
+| Tool | Does |
+|---|---|
+| `graphdb_search_tables` | Finds authorized tables for a question; asks for clarification when the connection is ambiguous. |
+| `graphdb_describe_table` | Describes the visible columns and usage permissions of one table. It samples no rows. |
+| `graphdb_plan_join` | Returns evidenced join paths between tables. Ambiguous paths are not presented as executable. |
+| `graphdb_validate_query` | Validates SQL without executing it. The report never authorizes a later execution. |
+| `graphdb_execute_query` | Revalidates, then runs one bounded read. |
 
 ## Configuration & Parameters
 
-### Host Configuration
+### Connection and identity (`ConnectionSpec`)
 
-The toolkit requires explicit host configuration for connections, limits, and access controls. Configuration is provided via a JSON policy file and environment variables.
+| Field | Meaning |
+|---|---|
+| `connection_id` | Stable name of the connection; part of every table identity. |
+| `driver` | `"pg"` or `"bigquery"`. |
+| `database` | Database name, or BigQuery project. |
+| `schemas` | Non-empty tuple of schemas (BigQuery datasets). |
+| `credentials_env` | Name of the environment variable holding the credentials. Never the secret itself. |
+| `generation` | Host-managed generation; queries must carry the generation they were planned against. |
+| `billing_project`, `location` | Required for BigQuery, together with `GraphLimits.max_bytes_billed`. |
 
-#### Connection Specification (`ConnectionSpec`)
+### Budgets (`GraphLimits`)
 
-- `connection_id`: Unique identifier for the connection.
-- `driver`: Either `"pg"` or `"bigquery"`.
-- `database`: Name of the database (or project for BigQuery).
-- `schema_name`: Schema name (or dataset for BigQuery).
-- `credentials_env`: Environment variable name containing the database credentials.
-- `generation`: Generation identifier for the connection.
-- `billing_project`: (BigQuery only) Billing project identifier.
-- `location`: (BigQuery only) Location identifier.
+Every limit is required and positive: `max_tables`, `max_columns_per_table`, `max_candidates_per_table`,
+`max_context_tables`, `max_hops`, `max_context_chars`, `max_rows`, `max_result_bytes`, `timeout_seconds`,
+`max_concurrency`, `max_llm_calls`, `max_llm_output_tokens`, and `max_bytes_billed` for BigQuery.
+Retrieval can return `empty` with `truncated=True`, or fail with `catalog_limit_exceeded`, when the authorized
+graph does not fit.
 
-#### Graph Limits (`GraphLimits`)
+### Grants (`GraphAccess`, `ColumnGrant`)
 
-- `max_tables`: Maximum number of tables to consider.
-- `max_columns_per_table`: Maximum number of columns per table.
-- `max_candidates_per_table`: Maximum number of candidate relationships per table.
-- `max_context_tables`: Maximum number of tables in the context.
-- `max_hops`: Maximum number of hops for relationship traversal.
-- `max_context_chars`: Maximum number of characters in the context.
-- `max_rows`: Maximum number of rows to return.
-- `max_result_bytes`: Maximum number of bytes in the result.
-- `timeout_seconds`: Maximum timeout for operations.
-- `max_concurrency`: Maximum number of concurrent operations.
-- `max_llm_calls`: Maximum number of LLM calls.
-- `max_llm_output_tokens`: Maximum number of tokens in LLM output.
-- `max_bytes_billed`: (BigQuery only) Maximum bytes billed.
+`GraphAccess` carries `subject_id`, `policy_revision` (a string), `connection_ids`, `table_grants` and
+`allowed_functions`. `table_grants` maps an encoded table id (`encode_table_id`) to encoded column ids
+(`encode_column_id`) to a `ColumnGrant`:
 
-#### Access Control (`GraphAccess`)
+- `project` — the column may appear in the result.
+- `use` — the column may be used outside the result: joins, filters, grouping, ordering.
+- `sample` — the column may be sampled, only when it also has `project` and the host enables sampling.
 
-- `subject_id`: Subject identifier.
-- `policy_revision`: Revision of the access policy.
-- `connection_ids`: List of authorized connection identifiers.
-- `table_grants`: Dictionary of table and column grants.
-- `allowed_functions`: Set of allowed SQL functions.
+Unknown means denied. `allowed_functions` uses the names the engine dialect renders (for PostgreSQL,
+`current_timestamp`, not `now`). Retrieval filters by grants before applying caps, and shows stored
+descriptions only when the caller can project every column involved.
 
-### Environment Variables
+### Sampling
 
-- `POSTGRES_GRAPH_CONFIG`: Path to the host-owned JSON policy file for PostgreSQL.
-- `NAVIGATOR_GRAPH_CONFIG`: Path to the host-owned JSON policy file for Navigator.
-- `NAVIGATOR_GRAPH_MODULE_SLUG`: Module slug for the Navigator demo.
+Graph builds are metadata-only unless the host passes `SamplePolicy(enabled=True, columns=..., max_rows=...,
+max_bytes=...)`. No agent tool can enable sampling, and both demos keep it off.
+
+### Taxonomy, inference and communities
+
+`Taxonomy` is versioned and lists the categories, with `fuzzy_threshold` (85.0), `relation_threshold` (0.80) and
+`ambiguity_margin` (0.15). Relations come from declared keys, or are inferred from keys, names, types and
+comments. Only declared relations and inferred relations in state `eligible` can back a join. Communities are a
+deterministic projection of eligible relations. Without an LLM client (`client=None`) the build records
+`failures["enrichment"] == "llm_unavailable"` and continues.
+
+### Migrating a legacy schema catalog
+
+`migrate_schema_graph(store, mapping, backup_path=...)` is host-only and never exposed as a tool. It needs:
+
+- an existing catalog;
+- `mapping` naming exactly the unowned legacy origins, each with its `ConnectionSpec`;
+- a `backup_path` that does not exist yet.
+
+It writes a consistent SQLite backup before changing anything, applies the migration in one transaction, and
+removes stored samples. Rerunning a completed mapping with its original backup is idempotent. Migrated origins
+reject legacy writes and have no graph until you run an explicit build; the report lists tables in
+`rebuild_required` and `failures`. Nothing is repaired implicitly. To roll back, stop every writer and restore the
+backup file over the catalog.
 
 ## Usage Examples
 
-### Building a Graph Snapshot
+The host loads the policy values (`connection`, `limits`, `taxonomy`, `access`) from its own configuration.
+
+### Build the graph (host only)
 
 ```python
+from parrot.knowledge.wiki.schema.graph_enrichment import GraphEnricher
+from parrot.knowledge.wiki.schema.graph_models import SamplePolicy
 from parrot.knowledge.wiki.schema.graph_service import DatabaseGraphService
-from parrot.knowledge.wiki.schema.graph_models import ConnectionSpec, GraphLimits, GraphAccess
 from parrot.knowledge.wiki.schema.store import SchemaStore
 
-# Initialize the store and service
-store = SchemaStore("/path/to/schema.db")
-connection = ConnectionSpec(
-    connection_id="navigator",
-    driver="pg",
-    database="navigator",
-    schema_name="public",
-    credentials_env="NAVIGATOR_DSN",
-    generation=1,
-)
-limits = GraphLimits(
-    max_tables=100,
-    max_columns_per_table=50,
-    max_candidates_per_table=10,
-    max_context_tables=20,
-    max_hops=3,
-    max_context_chars=10000,
-    max_rows=1000,
-    max_result_bytes=1000000,
-    timeout_seconds=30,
-    max_concurrency=5,
-    max_llm_calls=3,
-    max_llm_output_tokens=2000,
-)
-access = GraphAccess(
-    subject_id="demo",
-    policy_revision=1,
-    connection_ids=["navigator"],
-    table_grants={},
-    allowed_functions=frozenset(["count", "sum", "avg"]),
-)
-
-# Build the graph snapshot
+store = SchemaStore(store_path)
+enricher = GraphEnricher(taxonomy, limits, client=None, model=None)
 service = DatabaseGraphService(store, (connection,), limits, enricher)
-report = await service.build("navigator", sample_policy=SamplePolicy(), access=access)
+sampling = SamplePolicy(enabled=False, max_rows=limits.max_rows, max_bytes=limits.max_result_bytes)
+
+report = await service.build(connection.connection_id, sample_policy=sampling, access=access)
+# After schema changes, refresh explicitly (optionally for some tables only):
+report = await service.refresh(connection.connection_id, sample_policy=sampling, access=access)
+await service.close()
 ```
 
-### Retrieving Authorized Context
+`build` and `refresh` need a subject, a policy revision and the connection in `access.connection_ids`.
+Check `report.failures` before relying on the result.
+
+### Retrieve, validate and execute
 
 ```python
+from parrot.knowledge.wiki.schema.graph_models import QueryParameter, QueryRequest, RetrievalRequest
 from parrot.knowledge.wiki.schema.graph_runtime import GraphQueryRuntime
-from parrot.knowledge.wiki.schema.graph_models import RetrievalRequest
 
-# Initialize the runtime
+
+async def access_provider():
+    return access  # resolved by the host for the current subject
+
+
 runtime = GraphQueryRuntime(store, (connection,), limits, access_provider)
+context = await runtime.context(RetrievalRequest(question="modules and their groups"))
 
-# Retrieve context for a question
-request = RetrievalRequest(question="Which tables are related to modules?")
-context = await runtime.context(request)
+if context.status == "ready":
+    request = QueryRequest(
+        connection_id=context.connection_id,
+        sql="SELECT m.module_slug FROM navigator.modules AS m WHERE m.module_slug = :slug",
+        parameters=(QueryParameter(name="slug", type="string", value="mso_jobs"),),
+        revision=context.revision,
+        generation=context.generation,
+    )
+    report = await runtime.validate(request)
+    if report.valid:
+        result = await runtime.execute(request)  # revalidates before running
+await runtime.close()
 ```
 
-### Validating and Executing a Query
-
-```python
-from parrot.knowledge.wiki.schema.graph_models import QueryRequest
-
-# Validate a query
-query = QueryRequest(
-    connection_id="navigator",
-    sql="SELECT * FROM modules WHERE slug = :slug",
-    parameters=[QueryParameter(name="slug", type="string", value="mso_jobs")],
-    revision=1,
-    generation=1,
-)
-validation = await runtime.validate(query)
-
-# Execute the query
-result = await runtime.execute(query)
-```
-
-### Using the Toolkit in an Agent
+### Use it from an agent
 
 ```python
 from parrot.bots.database import DatabaseAgent
-from parrot_tools.graph_database import GraphDatabaseToolkit
 
-# Initialize the agent with the graph runtime
-agent = DatabaseAgent(
-    name="GraphAgent",
-    graph_runtime=runtime,
-)
-
-# Ask a question
-response = await agent.ask("Which tables are related to modules?")
+agent = DatabaseAgent(name="graph-agent", graph_runtime=runtime)  # add your usual llm settings
+await agent.configure()
+try:
+    response = await agent.ask("Which tables are related to modules?")
+finally:
+    await agent.cleanup()  # also closes the runtime
 ```
+
+In graph mode:
+
+- `graph_runtime` cannot be combined with `toolkits` or `schema_plane`.
+- Only the five `graphdb_*` tools are registered.
+- `ask()` forwards only an allowlist of options; others, such as `system_prompt`, `llm` or `tool_type`, are
+  ignored with a warning. Retrieval from vector stores is disabled.
+- Caller `context` and `database` text is added as escaped, untrusted information and grants nothing.
+- A closed agent, including one whose `configure()` failed, cannot be configured again.
+
+To register the tools on another agent, pass the toolkit: `GraphDatabaseToolkit(runtime)`.
+
+### Demos
+
+```bash
+POSTGRES_GRAPH_CONFIG=/path/policy.json python -m examples.database.postgres_agent "your question"
+NAVIGATOR_GRAPH_CONFIG=/path/policy.json python -m examples.database.navigator_graph_agent <module-slug>
+```
+
+Run them from `packages/ai-parrot`. The module headers document the policy file. The question or slug can also
+come from `POSTGRES_GRAPH_QUESTION` or `NAVIGATOR_GRAPH_MODULE_SLUG`. They exit 0 when unconfigured and 1 when a
+configured run fails. Neither demo has a simulated-client mode.
+
+The Navigator demo asks who has explicit access to a module (every link of the access chain active, one row per
+internal user) and lists active superusers separately as implicit access, using the operator-confirmed
+`superuser_group_id`. A slug that exists in several program or client contexts requires clarification. The answer
+is reported as verified only when the rescan had no blocking failures and the operator's `expected_people` appear
+in it; that check counts names and does not separate the two lists.
 
 ## Gotchas
 
-### Drift and Freshness
+### Supported SQL
 
-- The graph snapshot is built explicitly and does not auto-refresh. Ensure you call `build` or `refresh` after schema changes.
-- Validation and execution always check the current snapshot revision. Stale snapshots will cause validation failures.
+- One `SELECT` over schema-qualified base tables with scalar columns.
+- Non-recursive CTEs, derived tables in `FROM`/`JOIN`, and scalar subqueries in the root projection only.
+- Only `INNER` and `LEFT` joins, with an `ON` condition backed by an eligible relation.
+- Rejected: set operations, `USING`, `NATURAL`, comma or cross joins, `LATERAL`, `UNNEST`, set-returning
+  functions, and subqueries in predicates or `ORDER BY`.
+- Parameters are `:name` only and must match the declared list. Values are never interpolated.
+- Array, enum or user-defined, `json`/`jsonb`, `interval` and `inet` columns are denied.
+- Lineage that cannot be resolved is denied (`unresolved_lineage`).
 
-### Unsupported SQL
+### Freshness
 
-- Only a subset of SQL is supported: single `SELECT` statements with explicit joins (`INNER`/`LEFT`), aggregates, and non-recursive CTEs.
-- Predicate subqueries, set operations (`UNION`, `INTERSECT`, `EXCEPT`), and lateral joins are not supported.
-- Functions outside the `allowed_functions` set are denied.
+The graph never refreshes by itself. A request carries `revision` and `generation`; stale evidence or a changed
+schema is rejected (`stale_context`, `schema_changed`). Run `refresh` and retrieve a new context.
 
-### Cancellation and Timeouts
+### Engines
 
-- Query cancellation is not guaranteed to be immediate. Some operations may continue until the next checkpoint.
-- Timeouts are enforced at the operation level, not per individual step.
+- PostgreSQL declares enforced keys. BigQuery foreign keys are recorded as not enforced.
+- BigQuery execution does a dry run against `max_bytes_billed` first.
+- A cancelled or timed-out BigQuery job whose final state cannot be confirmed raises `cancel_unconfirmed`, and
+  the adapter stays unreconciled for that job. Do not assume it stopped.
 
-### Sample Provenance
+### Errors
 
-- Samples are metadata-only by default. Ensure you have the appropriate grants to project and sample columns.
-- Sample data is not persisted and is generated on-demand.
+Failures raise `GraphError` with a stable code, for example `access_denied`, `projection_denied`,
+`usage_denied`, `join_unverified`, `function_denied`, `invalid_parameter`, `unsupported_sql`,
+`unsupported_source`, `capacity_exceeded`, `execution_timeout` or `adapter_closed`.
 
-### Live Test Limits
+### What has and has not been tested
 
-- The Navigator demo requires explicit configuration and credentials. It does not run in simulated mode.
-- Live tests require the `GRAPH_DATABASE_TEST_PG_DSN` and `GRAPH_DATABASE_REQUIRE_PG` environment variables.
+- The Navigator acceptance tests use synthetic rows over the documented table shapes; they are not a production
+  validation and grant no access.
+- CI runs the real-PostgreSQL connector contracts with `GRAPH_DATABASE_TEST_PG_DSN` and
+  `GRAPH_DATABASE_REQUIRE_PG`; without them those cases skip.
+- A check against a live Navigator database is a separate, operator-gated step.
 
 ## Related
 
-- [Database Agent](database-agent.md) — Overview of the Database Agent architecture.
-- [PostgreSQL Agent Example](https://github.com/your-repo/ai-parrot/tree/main/packages/ai-parrot/examples/database/postgres_agent.py) — Example of using the PostgreSQL agent.
-- [Navigator Graph Agent Example](https://github.com/your-repo/ai-parrot/tree/main/packages/ai-parrot/examples/database/navigator_graph_agent.py) — Example of using the Navigator graph agent.
+- [Database Agent](database-agent.md) — the legacy toolkit-based mode.
+- `packages/ai-parrot/examples/database/postgres_agent.py`
+- `packages/ai-parrot/examples/database/navigator_graph_agent.py`
