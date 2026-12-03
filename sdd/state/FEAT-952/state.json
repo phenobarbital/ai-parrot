@@ -1,0 +1,132 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-952",
+  "feature_slug": "agent-talk-streaming-sse",
+  "started_at": "2026-12-04T00:01:00Z",
+  "updated_at": "2026-12-04T01:10:00Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "raw_path": "sdd/state/FEAT-952/source.md",
+    "fetched_at": "2026-12-04T00:01:00Z",
+    "summary_oneline": "Dar soporte a Server-Sent Events (SSE) a AgentTalk en el modo streaming HTTP"
+  },
+  "mode": "auto",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-04T00:01:00Z",
+      "completed_at": "2026-12-04T00:01:00Z"
+    },
+    "plan": {
+      "status": "completed",
+      "queries_total": 25,
+      "approved_by_user": true,
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-952/research_plan.json"
+    },
+    "research": {
+      "status": "completed",
+      "queries_executed": 25,
+      "queries_skipped": 0,
+      "depth_reached": 2,
+      "files_read": 13,
+      "grep_calls": 14,
+      "git_calls": 10,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": true,
+        "fallback_reason": null,
+        "lanes": {
+          "codebase": {
+            "status": "completed",
+            "completed_at": "2026-12-04T00:25:00Z",
+            "duration_seconds": 181,
+            "findings_count": 10,
+            "queries_executed": 15,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "git": {
+            "status": "completed",
+            "completed_at": "2026-12-04T00:25:00Z",
+            "duration_seconds": 65,
+            "findings_count": 3,
+            "queries_executed": 3,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "wiki": {
+            "status": "completed",
+            "completed_at": "2026-12-04T00:25:00Z",
+            "duration_seconds": 161,
+            "findings_count": 9,
+            "queries_executed": 7,
+            "queries_skipped": 0,
+            "error": null
+          }
+        },
+        "merge": {
+          "input_count": 22,
+          "output_count": 14,
+          "merged_count": 8,
+          "audit_dir": "findings/.audit"
+        }
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "synthesis_path": "sdd/state/FEAT-952/synthesis.json",
+      "thinking_path": null,
+      "overall_confidence": "medium",
+      "claims_total": 12,
+      "claims_high_conf": 7,
+      "claims_medium_conf": 2,
+      "claims_low_conf": 3,
+      "unknowns_count": 4,
+      "lint_passed": true,
+      "lint_iterations": 1,
+      "citation_probe": {
+        "checks": 39,
+        "verified": 39,
+        "stale": 0,
+        "missing": 0
+      },
+      "review_gate": "validated"
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 4,
+      "questions_answered": 4,
+      "skipped_reason": null
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/agent-talk-streaming-sse.proposal.md",
+      "commit_sha": null,
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Localization is high-confidence and confined to one handler; the remaining forks are four product decisions answered in Q&A, not architectural alternatives needing a brainstorm."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 13,
+    "grep_calls": 14,
+    "git_calls": 10,
+    "wall_seconds": 181
+  },
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-952"
+  },
+  "detected_mode": "enrichment"
+}
