@@ -54,6 +54,14 @@ class HumanApprovalTool(AbstractTool):
         interaction context (truncated to 500 characters).
         """
         super().__init__(name=name, description=description, **kwargs)
+        self._init_kwargs.update(
+            args_schema=args_schema,
+            question_template=question_template,
+            context_field=context_field,
+            wait_strategy=wait_strategy,
+            notify_channel=notify_channel,
+            source_agent=source_agent,
+        )
         self.args_schema = args_schema
         self.question_template = question_template
         self.context_field = context_field
@@ -94,6 +102,20 @@ class HumanApprovalTool(AbstractTool):
             first.channel_type,
             manager,
         )
+
+    def clone(self) -> "HumanApprovalTool":
+        """Return a new instance with the same configuration and policy binding."""
+        clone = self.__class__(**self._get_clone_kwargs())
+        clone._manager, clone._policy_id = self._manager, self._policy_id
+        clone._targets, clone._timeout, clone._channel = list(self._targets), self._timeout, self._channel
+        return clone
+
+    def _resolve_channel(self) -> Optional[str]:
+        """Return the first tier's channel, or the manager's only channel when the tier names none."""
+        if self._channel is not None:
+            return self._channel
+        channels = list(getattr(self._manager, "channels", {}))
+        return channels[0] if len(channels) == 1 else None
 
     async def _requester_email(self) -> Optional[str]:
         """Return the authenticated requester's email, warning once when absent."""
@@ -185,9 +207,15 @@ class HumanApprovalTool(AbstractTool):
             )
         if self._policy_id is None:
             return f"{self.name}: approval system not configured — no escalation policy is bound."
-        if self._channel not in getattr(self._manager, "channels", {}):
+        channel = self._resolve_channel()
+        if channel is None:
             return (
-                f"{self.name}: approval channel '{self._channel}' is not connected on the bound "
+                f"{self.name}: the first approval tier names no channel and the bound manager does not "
+                "have exactly one. Please contact an administrator."
+            )
+        if channel not in getattr(self._manager, "channels", {}):
+            return (
+                f"{self.name}: approval channel '{channel}' is not connected on the bound "
                 "manager. Please contact an administrator."
             )
 
@@ -196,7 +224,7 @@ class HumanApprovalTool(AbstractTool):
         if self.wait_strategy == WaitStrategy.SUSPEND:
             interaction_id = await self._manager.request_human_input_async(
                 interaction,
-                channel=self._channel,
+                channel=channel,
                 schedule_timeout=True,
             )
             self.logger.info(
@@ -213,6 +241,6 @@ class HumanApprovalTool(AbstractTool):
 
         result = await self._manager.request_human_input(
             interaction,
-            channel=self._channel,
+            channel=channel,
         )
         return self.format_result(result)

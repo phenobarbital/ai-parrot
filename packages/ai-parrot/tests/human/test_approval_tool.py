@@ -355,3 +355,39 @@ async def test_suspend_interrupt_survives_the_tool_manager(
         )
 
     assert exc_info.value.interaction_id == "iid"
+
+
+def test_clone_keeps_configuration_and_binding(
+    make_tool: Callable[..., HumanApprovalTool], policy: EscalationPolicy, fake_manager: MagicMock
+) -> None:
+    """A clone carries the same wiring and the same policy/manager binding."""
+    original = make_tool()
+    original.bind_policy(policy, manager=fake_manager)
+
+    clone = original.clone()
+
+    assert clone is not original
+    assert clone.args_schema is original.args_schema
+    assert clone.question_template == original.question_template
+    assert clone._manager is fake_manager
+    assert clone._policy_id == policy.policy_id
+
+
+@pytest.mark.asyncio
+async def test_first_tier_without_channel_uses_the_only_channel(
+    make_tool: Callable[..., HumanApprovalTool],
+    policy: EscalationPolicy,
+    fake_manager: MagicMock,
+    requester_context: str,
+) -> None:
+    """A tier that names no channel works with a single-channel manager and explains itself otherwise."""
+    policy.tiers[0].channel_type = None
+    tool = make_tool()
+    tool.bind_policy(policy, manager=fake_manager)
+    arguments = {"amount": 1, "reason": "Taxi", "requestor": "Person", "currency": "USD"}
+
+    assert (await tool._execute(**arguments)).startswith("[approved]")
+    assert fake_manager.request_human_input.await_args.kwargs["channel"] == "teams"
+
+    fake_manager.channels = {"teams": object(), "web": object()}
+    assert "names no channel" in await tool._execute(**arguments)

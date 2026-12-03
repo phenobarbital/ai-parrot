@@ -229,8 +229,8 @@ class BusinessHours(BaseModel):
     def _validate_tz(cls, v: str) -> str:
         try:
             pytz.timezone(v)
-        except pytz.UnknownTimeZoneError:
-            raise ValueError(f"Unknown timezone {v!r}. Use an IANA timezone name.")
+        except pytz.UnknownTimeZoneError as err:
+            raise ValueError(f"Unknown timezone {v!r}. Use an IANA timezone name.") from err
         return v
 
     @field_validator("days")

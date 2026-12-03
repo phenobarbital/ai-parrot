@@ -44,7 +44,7 @@ class HitlTierEnteredEvent(BaseModel):
         interaction_id: UUID of the interaction being escalated.
         policy_id: Identifier of the escalation policy in use.
         tier_level: The tier level being entered (1-based).
-        cause: What triggered the entry — ``"initial"`` when the manager
+        cause: What triggered the entry — ``"start"`` when the manager
             first resolves the policy; ``"timeout"``, ``"reject"``,
             ``"business_hours_off"``, or ``"action_failed"`` on
             subsequent advances.

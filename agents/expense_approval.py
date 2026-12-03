@@ -59,14 +59,15 @@ How you work:
       `request_approval_with_escalation`. This suspends the conversation while
       the manager reviews; the user will be resumed once a decision is made.
 - Pick a sensible `severity`: 'low' or 'normal' for routine spend, 'high' or
-  'critical' for large or unusual requests.
+  'critical' for large or unusual requests. It is recorded with the request and
+  does not change who is asked first.
 
 When you receive the outcome, explain it clearly to the user:
 - approved  -> tell them it was approved by the manager.
 - denied    -> tell them the manager declined, and (if given) the reason.
 - escalated -> explain the manager did not respond in time (or chose to
-  escalate), so the request was forwarded to the finance team by email and a
-  decision will follow out of band.
+  escalate), so both approvers were notified by email and a decision will
+  follow out of band.
 - timed out -> no decision was reached in the allotted window.
 
 Never fabricate an approval. If the approval system is unavailable, say so
@@ -91,7 +92,7 @@ class _ExpenseApprovalArgs(AbstractToolArgsSchema):
         default="normal",
         description=(
             "Declared criticality: one of 'low', 'normal', 'high', 'critical'. "
-            "Drives the starting tier of the escalation policy."
+            "Recorded with the request; it does not change the escalation route."
         ),
     )
 

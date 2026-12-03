@@ -419,7 +419,7 @@ async def test_conflicting_approval_is_not_a_decision(hitl_manager, caplog) -> N
             interaction,
             [
                 _approval_response(interaction.interaction_id, respondent, value)
-                for respondent, value in zip(targets, values)
+                for respondent, value in zip(targets, values, strict=False)
             ],
         )
         assert result.consolidated_value == {"conflict": True, "responses": values}
@@ -431,7 +431,7 @@ async def test_conflicting_approval_is_not_a_decision(hitl_manager, caplog) -> N
     )
     quorum_responses = [
         _approval_response(quorum.interaction_id, respondent, value)
-        for respondent, value in zip(quorum.target_humans, [True, False, "abstain", "abstain"])
+        for respondent, value in zip(quorum.target_humans, [True, False, "abstain", "abstain"], strict=False)
     ]
     reached, consolidated = hitl_manager._evaluate_consensus(quorum, quorum_responses)
     assert reached is True
@@ -800,3 +800,47 @@ async def test_timeout_into_off_hours_tier_reports_one_timeout(hitl_manager, tie
     await asyncio.sleep(0.2)
 
     assert [event.kind for event in tier_events.events if event.tier_level == 1].count("timeout") == 1
+
+
+@pytest.mark.asyncio
+async def test_tier_after_off_hours_tier_is_entered_normally(hitl_manager, tier_events) -> None:
+    """Only the closed tier is skipped; the one after it is entered and dispatched."""
+    closed = BusinessHours(tz="UTC", days="mon-sun", hours="00:00-00:00")
+    policy = EscalationPolicy.build(
+        "Off hours then open",
+        [
+            EscalationTier.interact("open", ["first"], channel="fake", timeout=0.05),
+            EscalationTier(level=2, name="closed", target_humans=["second"], business_hours=closed),
+            EscalationTier.interact("last", ["third"], channel="fake", timeout=0.05),
+        ],
+        on_event=tier_events,
+    )
+    hitl_manager.register_policy(policy)
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        policy_id=policy.policy_id,
+        timeout_action=TimeoutAction.ESCALATE,
+    )
+
+    await hitl_manager.request_human_input(interaction, channel="fake")
+    await asyncio.sleep(0.1)
+
+    assert ("entered", 3) in [(event.kind, event.tier_level) for event in tier_events.events]
+    assert ("entered", 2) not in [(event.kind, event.tier_level) for event in tier_events.events]
+    assert [human for _, human in hitl_manager.channels["fake"].sent] == ["first", "third"]
+
+
+@pytest.mark.asyncio
+async def test_close_drains_detached_tasks(hitl_manager) -> None:
+    """close() lets pending callbacks and notices finish before releasing channels."""
+    finished: list[str] = []
+
+    async def slow() -> None:
+        await asyncio.sleep(0.02)
+        finished.append("done")
+
+    hitl_manager._spawn(slow())
+    await hitl_manager.close()
+
+    assert finished == ["done"]

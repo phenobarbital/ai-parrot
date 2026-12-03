@@ -5,7 +5,7 @@ import asyncio
 import json
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Coroutine, Dict, List, Literal, Optional, Set, Tuple
 from uuid import UUID, uuid4
 
 from navconfig.logging import logging
@@ -38,6 +38,8 @@ from .models import (
 
 # Maximum allowed TTL for multi-tier chains (24h in seconds)
 _MAX_REDIS_TTL = 86400
+# Seconds close() waits for detached tier callbacks and requester notices.
+_CLOSE_DRAIN_TIMEOUT = 5.0
 
 
 def _stable_key(value: Any) -> str:
@@ -172,11 +174,32 @@ class HumanInteractionManager:
                 self._resolve_tier_callback(interaction.policy_id, event.tier_level) if event is not None else None
             )
             if callback is not None:
-                task = asyncio.create_task(self._run_tier_callback(callback, event))
-                self._callback_tasks.add(task)
-                task.add_done_callback(self._callback_tasks.discard)
+                self._spawn(self._run_tier_callback(callback, event))
         except Exception:
             self.logger.exception("HITL tier callback dispatch failed for event %r", event_name)
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
+        """Run *coro* detached, keeping a reference so ``close()`` can drain it."""
+        task = asyncio.create_task(coro)
+        self._callback_tasks.add(task)
+        task.add_done_callback(self._callback_tasks.discard)
+        return task
+
+    async def _drain_detached_tasks(self, timeout: float) -> None:
+        """Wait up to *timeout* seconds for detached callbacks and notices, then cancel the rest."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        current = asyncio.current_task()
+        # A draining task may spawn another one, so look again until the set is empty.
+        while pending := {task for task in self._callback_tasks if task is not current and not task.done()}:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                self.logger.warning("HITL close: cancelling %d unfinished callback/notice task(s)", len(pending))
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                return
+            await asyncio.wait(pending, timeout=remaining)
 
     def _resolve_tier_callback(self, policy_id: Optional[str], level: int) -> Optional[TierCallback]:
         """Return the tier callback, policy fallback, or ``None``."""
@@ -946,7 +969,7 @@ class HumanInteractionManager:
                     ),
                     interaction=interaction,
                 )
-            asyncio.create_task(
+            self._spawn(
                 self._notify_originator(interaction, self._build_user_decision_message(interaction, approved))
             )
 
@@ -1063,7 +1086,7 @@ class HumanInteractionManager:
             if total_received < total_expected:
                 return False, None
             values = [r.value for r in responses]
-            unique = set(_stable_key(v) for v in values)
+            unique = {_stable_key(v) for v in values}
             if len(unique) == 1:
                 return True, values[0]
             return True, {"conflict": True, "responses": values}
@@ -1302,20 +1325,16 @@ class HumanInteractionManager:
         interaction.status = InteractionStatus.ESCALATED
         await self._update_status(interaction)
 
-        # Guard: do NOT emit hitl.tier.entered when the tier is being skipped
-        # due to off-hours (Issue 9). The tier is not actually entered — it is
-        # skipped. hitl.tier.entered fires only for tiers we actually execute.
-        if cause != "business_hours_off":
-            await self._emit(
-                "hitl.tier.entered",
-                HitlTierEnteredEvent(
-                    interaction_id=interaction.interaction_id,
-                    policy_id=interaction.policy_id,
-                    tier_level=next_level,
-                    cause=cause,
-                ),
-                interaction=interaction,
-            )
+        await self._emit(
+            "hitl.tier.entered",
+            HitlTierEnteredEvent(
+                interaction_id=interaction.interaction_id,
+                policy_id=interaction.policy_id,
+                tier_level=next_level,
+                cause=cause,
+            ),
+            interaction=interaction,
+        )
         self.logger.info(
             "Interaction %s entering tier %d (%s), cause=%s",
             interaction.interaction_id,
@@ -1323,16 +1342,6 @@ class HumanInteractionManager:
             next_tier.name,
             cause,
         )
-
-        # For cause="business_hours_off", skip this tier's action entirely
-        # (we already advanced the cursor above).
-        if cause == "business_hours_off":
-            await self._escalate_to_next_tier(
-                interaction, channel,
-                cause="timeout",
-                _depth=_depth + 1,
-            )
-            return
 
         # 2. Execute Action if needed
         action_metadata: Dict[str, Any] = {}
@@ -1435,7 +1444,7 @@ class HumanInteractionManager:
             # Keep the requesting user informed that their case moved to the
             # next reviewer. Fire-and-forget so network I/O cannot block the
             # escalation path or orphan the timeout task.
-            asyncio.create_task(
+            self._spawn(
                 self._notify_originator(
                     interaction,
                     self._build_user_escalation_message(
@@ -1472,7 +1481,7 @@ class HumanInteractionManager:
                 await self._trigger_rehydration(interaction, result)
             # Tell the user we have handed the case off to the responsibles.
             # Fire-and-forget so network I/O cannot delay agent resumption.
-            asyncio.create_task(
+            self._spawn(
                 self._notify_originator(
                     interaction,
                     self._build_user_escalation_message(interaction, next_tier, "notify"),
@@ -1642,10 +1651,7 @@ class HumanInteractionManager:
 
         # The resolved waiter may cancel the very timer task running this method,
         # so the winner's remaining effects run in their own task.
-        effects = asyncio.create_task(self._run_timeout_effects(interaction, emit_exhausted))
-        self._callback_tasks.add(effects)
-        effects.add_done_callback(self._callback_tasks.discard)
-        await asyncio.shield(effects)
+        await asyncio.shield(self._spawn(self._run_timeout_effects(interaction, emit_exhausted)))
 
     async def _run_timeout_effects(self, interaction: HumanInteraction, emit_exhausted: bool) -> None:
         """Emit chain exhaustion (when asked) and schedule the final requester notice."""
@@ -1661,7 +1667,7 @@ class HumanInteractionManager:
 
         # Final courtesy notice to the requesting user — fire-and-forget so
         # network latency cannot affect the already-resolved future.
-        asyncio.create_task(
+        self._spawn(
             self._notify_originator(
                 interaction,
                 self._build_user_escalation_message(interaction, None, "exhausted"),
@@ -1837,6 +1843,9 @@ class HumanInteractionManager:
             if not future.done():
                 future.cancel()
         self._pending_futures.clear()
+
+        # Let audit callbacks and requester notices finish while channels are still open.
+        await self._drain_detached_tasks(_CLOSE_DRAIN_TIMEOUT)
 
         # Close registered channels (releases per-channel resources like transcribers)
         for name, channel in self.channels.items():
