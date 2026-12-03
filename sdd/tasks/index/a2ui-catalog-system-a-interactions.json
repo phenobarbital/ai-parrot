@@ -274,7 +274,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -284,8 +284,9 @@
       "parallelism_notes": "appends the inline test to test_guide.py created by TASK-5971 (same file); relies on `interactions` being in SCHEMA (TASK-5964, 5966, 5967) and on `allow_interactions` (TASK-5970).",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5972-inline-path-hides-interactions.md"
+      "completed_at": "2026-12-03T22:40:02+00:00",
+      "file": "sdd/tasks/completed/TASK-5972-inline-path-hides-interactions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5973",

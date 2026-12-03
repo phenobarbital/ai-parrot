@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-5971
@@ -157,10 +157,8 @@ def test_inline_path_hides_interactions(phase1):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: component_model gained exclude= and applies offered_schema (cache key includes exclude and ENABLED_FEATURES); inline prompt forbids interactions; PandasAgent forces component_model(hint, exclude=('interactions',)). Real-path test drives PandasAgent.ask with a capturing stub client. The test_guide.py append was not needed: prompt coverage lives in the new contract test. Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none
