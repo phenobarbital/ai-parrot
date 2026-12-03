@@ -15,6 +15,7 @@ Two tools: ``request_quick_approval`` (BLOCK) and ``request_approval_with_escala
 Environment: Teams HITL bot ``MSTEAMS_HITL_*`` (see ``TeamsHitlConfig``); email ``HITL_NOTIFY_PROVIDER`` and
 ``HITL_SMTP_*`` (see ``NotifyConfig``).
 """
+
 from __future__ import annotations
 
 import logging
@@ -76,9 +77,7 @@ plainly and tell the user to try again later.
 class _ExpenseApprovalArgs(AbstractToolArgsSchema):
     """Arguments shared by both expense-approval tools."""
 
-    amount: float = Field(
-        ..., gt=0, description="The expense / refund amount to be approved."
-    )
+    amount: float = Field(..., gt=0, description="The expense / refund amount to be approved.")
     reason: str = Field(
         ...,
         description="Short business justification for the expense or refund.",
@@ -87,9 +86,7 @@ class _ExpenseApprovalArgs(AbstractToolArgsSchema):
         ...,
         description="Name or email of the employee requesting the expense.",
     )
-    currency: str = Field(
-        default="USD", description="ISO 4217 currency code (e.g. USD, EUR)."
-    )
+    currency: str = Field(default="USD", description="ISO 4217 currency code (e.g. USD, EUR).")
     severity: str = Field(
         default="normal",
         description=(
@@ -208,6 +205,4 @@ class ExpenseApprovalAgent(Agent):
         if ok:
             self.logger.info("Expense approval HITL policy configured successfully.")
         else:
-            self.logger.warning(
-                "Expense approval HITL policy could not be configured; approval tools are unavailable."
-            )
+            self.logger.warning("Expense approval HITL policy could not be configured; approval tools are unavailable.")

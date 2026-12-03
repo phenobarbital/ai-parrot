@@ -2,6 +2,7 @@
 
 Run: ``pytest packages/ai-parrot/tests/agents/test_expense_approval.py -v``
 """
+
 from __future__ import annotations
 
 import importlib.util
