@@ -4,7 +4,7 @@
 **Spec**: `sdd/specs/glossary-gaps-fixes.spec.md`
 **Discovered-from**: `issue:49bf39f15331`
 **Discovered-from**: `issue:4f71498cf5c7`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -399,4 +399,22 @@ Spec §4 rows `test_secret_looking_text_is_never_a_candidate` (extended),
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude (`agent:sdd-fix:1f9c6f89`), 2026-12-03 — commits `2741a99ba7`, `08e25eafb1`.
+
+Implemented as specified, then changed after an independent review of `2741a99ba7`, so the file differs from the
+blueprint above in four places (spec §2 revision 0.2 records them):
+
+- CONFIRM (major): `_ADDRESS_RE` (`\S+@\S+|…`, unchanged since FEAT-917) took quadratic time on a long run without `@`
+  (20 000 characters ≈ 1.9 s). Addresses and URLs are now found per whitespace-delimited run with substring tests, and a
+  text over `MAX_TEXT_CHARS = 4000` records nothing.
+- CONFIRM (minor): added `pw`, `passw0rd`, `contrasena`, `wachtwoord`, `пароль`, `密码` / `密碼` as credential words; a
+  password symbol may now be the last character of a run (`Summer2024#`).
+- REJECT: `Summer2024!` is still recorded as `Summer2024` — a trailing `!` or `?` is sentence punctuation and cannot be told
+  from one ending "what is OAuth2Provider?".
+- REJECT: "the token is expired in OAuth2Provider" records nothing. That is the fail-closed value-like rule of spec §2.
+
+Validation: the three Validation Contract files pass (89 tests) with `PYTHONPATH=packages/ai-parrot/src`; `ruff check`
+and `black --check -l 120` are clean on both Python files.
+
+Known limit, documented in the module docstring and the wiki page: a secret with no shape and no credential word near
+it (a lower-case password, a quoted passphrase) is recorded. `glossary_record_gaps` stays `False` by default.
