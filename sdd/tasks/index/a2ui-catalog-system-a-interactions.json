@@ -101,7 +101,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -111,8 +111,9 @@
       "parallelism_notes": "imports TONE_THRESHOLDS_SCHEMA, LENGTH_CAPS, interactions_schema from TASK-5962; creates test_system_a_props.py that TASK-5966 and TASK-5967 append to.",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5964-kpicard-system-a-props.md"
+      "completed_at": "2026-12-03T22:21:25+00:00",
+      "file": "sdd/tasks/completed/TASK-5964-kpicard-system-a-props.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5965",
