@@ -748,8 +748,23 @@ class DatasetManager(AbstractToolkit):
         dataplane_guard: Optional["DataPlanePolicyGuard"] = None,
         usage_rules: Optional[str] = None,
         expose_admin_tools: bool = False,
+        contexts: Optional[Dict[str, List[Any]]] = None,
         **kwargs,
     ):
+        """Initialize the dataset manager and its agent-level configuration.
+
+        Args:
+            df_prefix: Prefix used to name generated DataFrames.
+            generate_guide: Whether to generate the dataset guide.
+            include_summary_stats: Whether the guide includes summary statistics.
+            auto_detect_types: Whether to infer dataset column types.
+            policy_guard: Optional dataset-level policy guard.
+            dataplane_guard: Optional data-plane policy guard.
+            usage_rules: Optional instructions supplied to an LLM using the toolkit.
+            expose_admin_tools: Whether datasource registration tools are LLM-accessible.
+            contexts: Context names mapped to datasource descriptors, activated per session.
+            **kwargs: Additional AbstractToolkit constructor arguments.
+        """
         # FEAT-931: opt back in to LLM-driven source registration. Instance-level override; the class
         # default stays trimmed. Must be set before tools are generated.
         self.expose_admin_tools: bool = expose_admin_tools
@@ -758,6 +773,9 @@ class DatasetManager(AbstractToolkit):
         super().__init__(**kwargs)
         # None → fall back to DEFAULT_USAGE_RULES; "" disables the block entirely.
         self._usage_rules: Optional[str] = usage_rules
+        # FEAT-949: context name -> datasource descriptors (models or dicts); activated per session by the
+        # server, never replayed by the constructor.
+        self.contexts: Dict[str, List[Any]] = dict(contexts or {})
         self._datasets: Dict[str, DatasetEntry] = {}
         self._query_loader: Optional[Any] = None
         self._on_change_callback: Optional[Callable[[], None]] = None
