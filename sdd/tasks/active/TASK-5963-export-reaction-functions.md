@@ -1,0 +1,171 @@
+# TASK-5963: Shared `function_document` helper, gated function export and all-names collision check (M1/M5 part)
+
+**Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
+**Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
+**Status**: pending
+**Priority**: high
+**Estimated effort**: M
+**Depends-on**: TASK-5962
+**Assigned-to**: unassigned
+
+---
+
+## Context
+
+Spec M1 / AC7: the reaction entries in `export_catalog_definition()['functions']` must use the same `FunctionCallValidationSchema` wrapper as `export_functions()`; only shipped reactions are exported; an executor tool named like **any registered reaction** collides loudly.
+
+---
+
+## Scope
+
+**Ladder**: R7 (shared helper) · reuses `export_functions` wrapper (`export.py:172-190`) · est. ~60 LOC (part of M1's ~260)
+
+- Extract `function_document(name, args_schema, *, return_type, requires_user_activation) -> dict` from the wrapper at `export.py:172-190` (call/args/required/additionalProperties/returnType/allowedCallers/requiresUserActivation) and use it from `export_functions` and from the catalog-function loop (the loop currently emits a bare `args_schema` merge; it must stop).
+- In `export_catalog_definition`, skip registered Parrot-catalog functions that are reactions not in `shipped_reactions()`; export components through `offered_schema` (lazy gating, D16).
+- Collision check: an executor function named like any **registered** function (shipped or not) raises the existing collision `ValueError`.
+- Tests appended to `test_interactions.py`: wrapper shared, exported catalog validates against `catalog_definition.json#/$defs/FunctionDefinition`, collision for every registered reaction name, enabled-only export under the `phase1` fixture (empty by default).
+
+**NOT in scope**:
+- Version title, artifact writing, CLI (TASK-5974).
+- Any reaction definition (TASK-5962).
+
+---
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py` | MODIFY | `function_document`, gated function/component export, collision check |
+| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py` | MODIFY | wrapper + collision + gated export tests |
+
+---
+
+## Codebase Contract (Anti-Hallucination)
+
+> Verified against `origin/dev` @ `4cf199b385` on 2026-12-03. Re-verify before use; an anchor whose `grep -c` no longer matches means drift — stop and report.
+
+### Verified Imports
+```python
+from parrot.outputs.a2ui.catalog.export import export_catalog_definition, export_functions  # verified: packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py
+from parrot.outputs.a2ui.catalog.parrot._interactions import shipped_reactions, DEFINED_REACTIONS, offered_schema  # created by TASK-5962
+```
+
+### Existing Signatures to Use
+```python
+# packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py
+def export_functions(executor) -> dict[str, Any]: ...       # wrapper at :172-190 (functions[sanitized] = {type, properties{call,args}, required, additionalProperties, returnType, allowedCallers, requiresUserActivation})
+def export_catalog_definition(*, catalog_id=DEFAULT_CATALOG_ID, include_basic=True, executor=None) -> dict[str, Any]   # function loop over list_functions(); collision ValueError after it
+def write_catalog_definition(path: Path, *, catalog_id: str = DEFAULT_CATALOG_ID) -> None   # :299 (occurrences of this def line: 1)
+```
+
+### Does NOT Exist
+- ~~`function_document`~~ — new helper
+- ~~an exported reaction in the default (closed-gate) document~~ — nothing is exported while `ENABLED_FEATURES` is empty
+
+---
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py", "action": "MODIFY"}
+  ],
+  "contract_symbols": [
+    "sym:packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py#export_catalog_definition",
+    "sym:packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py#export_functions"
+  ]
+}
+```
+
+---
+
+## Implementation Blueprint
+
+**Steps (in order)**
+1. Lift the wrapper literal into `function_document` — because two paths must produce byte-identical entries.
+2. Call it from `export_functions`; re-run `test_export_functions.py` to prove no change.
+3. Replace the bare-merge loop with `function_document` and filter by `shipped_reactions()`.
+4. Route component schemas through `offered_schema`.
+5. Move the collision check to compare against every registered function name.
+
+### File `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py` (MODIFY)
+```python
+def function_document(name: str, args_schema: dict[str, Any], *, return_type: str, requires_user_activation: bool) -> dict[str, Any]:
+    """One function entry, shared by export_functions and the catalog-function loop."""
+    allowed = "rendererOnly" if requires_user_activation else "rendererOrAgent"
+    return {"type":"object","properties":{"call":{"const":name},"args":dict(args_schema) if args_schema else {"type":"object"}},
+            "required":["call"],"additionalProperties":False,"returnType":return_type,
+            "allowedCallers":allowed,"requiresUserActivation":requires_user_activation}
+```
+# AFTER — replace the dict literal at `functions[sanitized] = {...}` (export.py:172-190) with a call to `function_document(sanitized, definition.args_schema, return_type=definition.return_type, requires_user_activation=definition.requires_user_activation)`.
+**Why**: single wrapper, AC7. Keep the long explanatory comment above it.
+
+# AFTER — in `export_catalog_definition`'s `for fn_definition in list_functions():` loop (replace the bare merge):
+```python
+        if fn_definition.name in DEFINED_REACTIONS and fn_definition.name not in shipped_reactions():
+            continue    # defined, not offered (D16)
+        functions[fn_definition.name] = function_document(fn_definition.name, fn_definition.args_schema,
+            return_type=fn_definition.return_type, requires_user_activation=fn_definition.requires_user_activation)
+```
+# FILL IN: component loop — `schema = offered_schema(definition.name, dict(definition.schema_))` for Parrot components only — bounded by D16.
+# FILL IN: collision — compare executor names with every registered function name (list_functions()) not only exported ones — bounded by AC7.
+
+**FILL IN checklist**
+- [ ] component loop through `offered_schema`
+- [ ] collision over all registered names
+- [ ] tests
+
+---
+
+## Acceptance Criteria
+
+- [ ] `export_functions()` output is unchanged (existing `test_export_functions.py` passes).
+- [ ] Reaction entries and executor entries come from one `function_document` call site each; the exported document validates against `catalog_definition.json`.
+- [ ] Default export contains no reaction; under `phase1` exactly `setFilter` and `clear`.
+- [ ] An executor tool named `select`, `back` or `clear` (and every other registered reaction) raises the collision `ValueError`.
+
+## Validation Commands
+
+- `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py -q`
+
+---
+
+## Test Specification
+
+```python
+def test_function_document_wrapper_shared(phase1):
+    doc = export_catalog_definition()["functions"]["setFilter"]
+    assert doc["properties"]["call"] == {"const": "setFilter"} and doc["required"] == ["call"]
+
+@pytest.mark.parametrize("name", ["setFilter","select","openOverlay","drillInto","selectTab","back","clear"])
+def test_executor_name_collision(name):
+    with pytest.raises(ValueError):
+        export_catalog_definition(executor=_executor_with_tool(name))   # FILL IN: tiny fake executor
+```
+
+---
+
+## Agent Instructions
+
+1. Work in the feature worktree, never on `base_branch` (`parrot sdd worktree ensure --slug a2ui-catalog-system-a-interactions --feature-id FEAT-950 --spec sdd/specs/a2ui-catalog-system-a-interactions.spec.md --index sdd/tasks/index/a2ui-catalog-system-a-interactions.json`).
+2. Read the spec; check every `Depends-on` task is `done` in `sdd/tasks/index/a2ui-catalog-system-a-interactions.json`.
+3. Verify the Codebase Contract (imports, signatures, `grep -c` anchors) before writing code; fix the contract first if stale. Use `PYTHONPATH=packages/<dist>/src` for tests; never a full-suite pytest.
+4. Mark `in-progress` in the index (set `started_at`), commit only that file.
+5. Implement from the blueprint, completing every `# FILL IN:`; never change a signature or path the blueprint fixes.
+6. Run the Validation Commands; commit only the files this task lists.
+7. Close with `parrot sdd task close TASK-5963 a2ui-catalog-system-a-interactions verified`, fill in the Completion Note, commit the SDD state.
+
+---
+
+## Completion Note
+
+*(Agent fills this in when done)*
+
+**Completed by**: 
+**Date**: 
+**Notes**: 
+
+**Deviations from spec**: none
