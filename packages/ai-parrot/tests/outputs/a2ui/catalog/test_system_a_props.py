@@ -80,3 +80,62 @@ def test_datatable_formats_reject_legacy_threshold_shape():
 def test_datatable_prose_names_props():
     for tok in ("`ledger`", "`variant`", "`groupBy`", "`measures`", "`pivot`", "`formats`", "`title`", "`interactions`"):
         assert tok in DATATABLE_INSTRUCTIONS
+
+
+# --- Chart / Map (TASK-5967) ----------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from parrot.models.outputs import StructuredChartConfig, ToneThresholds  # noqa: E402
+from parrot.outputs.a2ui.catalog.parrot.chart import CHART_INSTRUCTIONS, CHART_SCHEMA  # noqa: E402
+from parrot.outputs.a2ui.catalog.parrot.map import MAP_INSTRUCTIONS  # noqa: E402
+
+
+def _strip_titles(node):
+    if isinstance(node, dict):
+        out = {k: _strip_titles(v) for k, v in node.items() if k not in ("title", "description")}
+        if "enum" in out:
+            out.pop("type", None)  # pydantic adds "type": "string" beside a Literal enum
+        return out
+    if isinstance(node, list):
+        return [_strip_titles(v) for v in node]
+    return node
+
+
+def test_chart_new_props_and_no_drill(enable_all_features):
+    p = CHART_SCHEMA["properties"]
+    assert {"centerText", "endLabels", "rank", "thresholds", "variant", "limit", "interactions"} <= set(p)
+    assert "drill" not in StructuredChartConfig.model_fields
+    assert "drill" not in StructuredChartConfig.model_json_schema()["properties"]
+
+
+def test_chart_schema_has_no_drill_by_default():
+    assert "drill" not in CHART_SCHEMA["properties"]
+    assert "interactions" not in StructuredChartConfig.model_json_schema()["properties"]
+
+
+def test_chart_aliases_and_limits():
+    cfg = StructuredChartConfig(type="donut", x="a", y=["b"], data=[{"a": 1, "b": 2}], centerText={"value": "total"},
+                                endLabels="value-pct", rank=True, variant="ranked", limit=3,
+                                thresholds={"goodAt": 1, "warnAt": 0, "direction": "higher"})
+    dumped = cfg.model_dump(by_alias=True, exclude_none=True)
+    assert dumped["centerText"] == {"value": "total"} and dumped["endLabels"] == "value-pct"
+    assert dumped["thresholds"]["goodAt"] == 1
+    with pytest.raises(ValueError):
+        StructuredChartConfig(type="bar", x="a", y=["b"], data=[], limit=0)
+    with pytest.raises(ValueError):
+        StructuredChartConfig(type="bar", x="a", y=["b"], data=[], centerText={"value": "x" * 17})
+    with pytest.raises(ValueError):
+        StructuredChartConfig(type="bar", x="a", y=["b"], data=[], variant="bogus")
+
+
+def test_tone_thresholds_single_definition():
+    assert _strip_titles(ToneThresholds.model_json_schema(by_alias=True)) == _strip_titles(ix.TONE_THRESHOLDS_SCHEMA)
+
+
+def test_chart_and_map_prose():
+    for tok in ("`centerText`", "`endLabels`", "`rank`", "`thresholds`", "`variant`", "`limit`", "`interactions`",
+                "`pointClick`", "`blankClick`"):
+        assert tok in CHART_INSTRUCTIONS
+    assert "donut only" in CHART_INSTRUCTIONS
+    assert "Map takes no `interactions`" in MAP_INSTRUCTIONS
