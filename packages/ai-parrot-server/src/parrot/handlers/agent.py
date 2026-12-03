@@ -8,6 +8,7 @@ with support for multiple output modes and MCP server integration.
 from __future__ import annotations
 import contextlib
 import json
+import re
 from typing import Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
 import tempfile
 import os
@@ -17,7 +18,7 @@ import uuid
 import asyncio
 from aiohttp import web
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 from rich.panel import Panel
 from navconfig.logging import logging
@@ -39,10 +40,12 @@ from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
 from ..bots.search import WebSearchAgent
 from ..models.responses import AIMessage, AgentResponse
+from ..models.datasets import DatasetContextRequest
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
-from .user_objects import UserObjectsHandler
+from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
+from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
 from ..mcp.registry import get_factory_map as _get_factory_map
@@ -1081,6 +1084,109 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return self.error(f"Error retrieving agent: {exc}", status=500), False
         return agent, False
 
+    async def _setup_dataset_context(
+        self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
+    ) -> Union[web.Response, Dict[str, Any]]:
+        """Activate a dataset context and add query slugs from a PATCH body.
+
+        Args:
+            agent: Agent whose session dataset manager will be configured.
+            data: PATCH body, mutated to remove dataset-context keys.
+            request_session: Request-scoped session storage.
+
+        Returns:
+            A context summary or an HTTP error response.
+        """
+        raw = {key: data.pop(key) for key in ("dataset_context", "query_slugs") if key in data}
+        try:
+            request_body = DatasetContextRequest(**raw)
+        except ValidationError as exc:
+            errors = exc.errors(include_url=False, include_input=False, include_context=False)
+            return self.json_response({"error": "Invalid dataset context request", "detail": errors}, status=400)
+
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return self.error(
+                f"Agent '{agent.name}' has no DatasetManager; dataset contexts need a PandasAgent.", status=400
+            )
+
+        handler = self.user_objects_handler
+        if request_body.clears_context:
+            context = None
+            handler.set_active_dataset_context(request_session, agent.name, None)
+        elif request_body.dataset_context is not None:
+            context = request_body.dataset_context
+        else:
+            context = handler.get_active_dataset_context(request_session, agent.name)
+            declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+            if context is not None and context not in declared:
+                handler.set_active_dataset_context(request_session, agent.name, None)
+                context = None
+
+        try:
+            dataset_manager = await handler.configure_dataset_manager(
+                request_session, agent, agent_name=agent.name, context=context
+            )
+        except UnknownDatasetContextError as exc:
+            return self.error(str(exc), status=404)
+
+        if request_body.dataset_context is not None:
+            handler.set_active_dataset_context(request_session, agent.name, request_body.dataset_context)
+        added, skipped = handler.add_query_slugs(dataset_manager, request_body.query_slugs)
+        self.logger.info(
+            "Dataset context '%s' active for agent '%s' (%d added slugs).", context, agent.name, len(added)
+        )
+        return {
+            "agent": agent.name,
+            "dataset_context": context,
+            "datasets": list(dataset_manager._datasets),
+            "added_query_slugs": added,
+            "skipped_query_slugs": skipped,
+            "message": "Dataset context saved to session.",
+        }
+
+    async def _resolve_dataset_context(
+        self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
+    ) -> Optional[str]:
+        """Pop and resolve a POST dataset context against the agent's declarations.
+
+        Args:
+            agent: Agent receiving the turn.
+            data: POST body, mutated to remove ``dataset_context``.
+            request_session: Request-scoped session storage.
+
+        Raises:
+            ValueError: The explicit context has an invalid name.
+            UnknownDatasetContextError: The explicit context is not declared by the agent.
+
+        Returns:
+            The effective context name, or ``None`` for the default catalog.
+        """
+        requested = data.pop("dataset_context", None)
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return None
+
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+        if requested is not None:
+            if not isinstance(requested, str) or re.fullmatch(CONTEXT_NAME_PATTERN, requested) is None:
+                raise ValueError("Invalid dataset context.")
+            if requested not in declared:
+                raise UnknownDatasetContextError(f"Agent '{agent.name}' declares no dataset context '{requested}'.")
+            return requested
+
+        if not declared:
+            return None
+
+        active = self.user_objects_handler.get_active_dataset_context(request_session, agent.name)
+        if active is not None and active not in declared:
+            self.user_objects_handler.set_active_dataset_context(request_session, agent.name, None)
+            self.logger.info("Cleared stale dataset context '%s' for agent '%s'.", active, agent.name)
+            return None
+        return active
+
     async def _setup_agent_tools(
         self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
     ) -> Union[web.Response, None]:
@@ -1767,6 +1873,12 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
+        try:
+            dataset_context = await self._resolve_dataset_context(agent, data, request_session)
+        except UnknownDatasetContextError as exc:
+            return self.error(str(exc), status=404)
+        except ValueError as exc:
+            return self.error(str(exc), status=400)
         tenant = await resolve_request_tenant(app, self.request)
 
         # Load user's tool_manager from session (configured via PATCH).
@@ -1934,7 +2046,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
             if isinstance(agent, PandasAgent):
                 user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
-                    request_session, agent, agent_name=agent.name
+                    request_session, agent, agent_name=agent.name, context=dataset_context
                 )
                 if user_dataset_manager:
                     # PBAC dataset filtering — remove denied datasets before agent receives them
@@ -2265,12 +2377,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
     async def patch(self):
         """
-        PATCH /api/v1/agents/chat/{agent_id} — PBAC-guarded via agent:configure.
+        PATCH /api/v1/agents/chat/{agent_id} — configure dataset contexts and tools.
 
-        Configures the agent's tool manager and/or refreshes agent data.
-        Access is checked against PBAC policies for the ``agent:configure``
-        action.  If PBAC is not configured, access is allowed (backward
-        compatible).
+        A body containing only dataset-context keys uses the ``agent:chat``
+        PBAC action. Tool configuration, mixed, and refresh requests use
+        ``agent:configure``. If PBAC is not configured, access is allowed.
 
         Tool configuration request body::
 
@@ -2291,17 +2402,27 @@ class AgentTalk(SafeUploadMixin, BaseView):
         the key ``{agent_id}_tool_manager`` and will be used by subsequent
         POST requests for this agent.
 
-        If no tool/MCP configuration keys are present, falls through to
-        the existing ``refresh_data`` logic.
+        Dataset-context keys are ``dataset_context`` and ``query_slugs``. If
+        no recognized configuration keys are present, the existing
+        ``refresh_data`` logic runs.
         """
         agent_name = self.request.match_info.get("agent_id", None)
         if not agent_name:
             return self.error("Missing Agent Name.", status=400)
 
-        # PBAC agent access guard — agent:configure action
+        try:
+            data = await self.request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        has_tool_config = any(key in data for key in ("tools", "mcp_servers", "tool_config"))
+        has_dataset_context = any(key in data for key in ("dataset_context", "query_slugs"))
+
+        # PBAC agent access guard — chat for dataset-only requests, configure otherwise
         pbac_denied = await self._check_pbac_agent_access(
             agent_id=agent_name,
-            action="agent:configure",
+            action="agent:chat" if has_dataset_context and not has_tool_config else "agent:configure",
         )
         if pbac_denied is not None:
             return pbac_denied
@@ -2311,11 +2432,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return self.json_response({"error": "BotManager is not installed."}, status=500)
 
         try:
-            data = await self.request.json()
-        except Exception:
-            data = {}
-
-        try:
             agent: AbstractBot = await manager.get_bot(agent_name)
             if not agent:
                 return self.error(f"Agent '{agent_name}' not found.", status=404)
@@ -2323,8 +2439,20 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("Error retrieving agent %s: %s", agent_name, e)
             return self.error(f"Error retrieving agent: {e}", status=500)
 
+        # --- Dataset context branch (FEAT-949) ---
+        dataset_summary: Optional[Dict[str, Any]] = None
+        if has_dataset_context:
+            request_session = None
+            with contextlib.suppress(AttributeError):
+                request_session = self.request.session or await get_session(self.request)
+            dataset_result = await self._setup_dataset_context(agent, data, request_session)
+            if isinstance(dataset_result, web.Response):
+                return dataset_result
+            dataset_summary = dataset_result
+            if not has_tool_config:
+                return self.json_response(dataset_summary, status=200)
+
         # --- Tool / MCP configuration branch ---
-        has_tool_config = any(key in data for key in ("tools", "mcp_servers", "tool_config"))
         if has_tool_config:
             request_session = None
             with contextlib.suppress(AttributeError):
@@ -2344,6 +2472,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
             if tool_manager and isinstance(tool_manager, ToolManager):
                 summary["tool_count"] = tool_manager.tool_count()
                 summary["tools"] = list(tool_manager.list_tools())
+            if dataset_summary is not None:
+                summary.update(
+                    {key: value for key, value in dataset_summary.items() if key not in ("agent", "message")}
+                )
 
             return self.json_response(summary, status=200)
 
