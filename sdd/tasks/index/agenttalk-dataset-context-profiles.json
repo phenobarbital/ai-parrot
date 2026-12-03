@@ -127,7 +127,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -138,8 +138,9 @@
       "parallelism_notes": "Calls configure_dataset_manager(context=), get/set_active_dataset_context and UnknownDatasetContextError from TASK-5948 (handlers/user_objects.py); serialized after TASK-5949 because both modify test_dataset_context_profiles.py (spec Worktree Strategy).",
       "assigned_to": null,
       "started_at": "2026-12-03T18:09:57+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5950-dataset-endpoints-honour-context.md"
+      "completed_at": "2026-12-03T18:51:02+00:00",
+      "file": "sdd/tasks/completed/TASK-5950-dataset-endpoints-honour-context.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5951",
