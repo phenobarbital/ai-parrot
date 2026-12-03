@@ -332,3 +332,97 @@ class TestLyriaEndToEnd:
         assert out_file.exists()
         with wave.open(str(out_file), "rb") as wf:
             assert wf.getnframes() == 48000 * 5
+
+
+class TestLyriaToolkitInteractionsV3:
+    """Tests for Lyria 3.5, Lyria 3 Pro, and Lyria 3 Clip support in LyriaToolkit."""
+
+    def test_v3_tools_exposed(self):
+        tk = LyriaToolkit()
+        names = {t.name for t in tk.get_tools()}
+        assert "lyria_generate_song" in names
+        assert "lyria_generate_clip" in names
+
+    @pytest.mark.asyncio
+    async def test_generate_song_lyria_3_5(self, tmp_path: Path):
+        out_mp3 = tmp_path / "song.mp3"
+        out_mp3.write_bytes(b"ID3_FAKE_MP3")
+        captured: dict = {}
+
+        class _InteractionsClient:
+            async def generate_music(self, **kwargs):
+                captured.update(kwargs)
+                return MagicMock(
+                    files=[out_mp3],
+                    metadata={
+                        "lyria": {
+                            "file_path": str(out_mp3),
+                            "mime_type": "audio/mp3",
+                            "size_bytes": 12,
+                            "model": kwargs["model"],
+                            "interaction_id": "inter-song-1",
+                            "lyrics": "[Verse]\nSunlight fades",
+                            "duration_seconds": None,
+                            "sample_rate": 44100,
+                            "channels": 2,
+                        }
+                    },
+                )
+
+        tk = LyriaToolkit(client=_InteractionsClient(), output_dir=tmp_path, mode="interactions")
+        res = await tk.generate_song(
+            prompt="Indie acoustic song",
+            model="lyria-3.5",
+            bpm=110,
+            lyrics="[Verse]\nSunlight fades",
+            language="English",
+            audio_mime_type="audio/mp3",
+        )
+        assert res["status"] == "success"
+        assert res["model"] == "lyria-3.5"
+        assert res["interaction_id"] == "inter-song-1"
+        assert res["lyrics"] == "[Verse]\nSunlight fades"
+        assert res["format"] == "mp3"
+        assert captured["model"] == "lyria-3.5"
+        assert captured["audio_format"] == "audio/mp3"
+
+    @pytest.mark.asyncio
+    async def test_generate_clip_30s(self, tmp_path: Path):
+        out_mp3 = tmp_path / "clip.mp3"
+        out_mp3.write_bytes(b"CLIP30")
+        captured: dict = {}
+
+        class _InteractionsClient:
+            async def generate_music(self, **kwargs):
+                captured.update(kwargs)
+                return MagicMock(
+                    files=[out_mp3],
+                    metadata={
+                        "lyria": {
+                            "file_path": str(out_mp3),
+                            "mime_type": "audio/mp3",
+                            "size_bytes": 6,
+                            "model": "lyria-3-clip-preview",
+                            "interaction_id": "inter-clip-2",
+                            "duration_seconds": 30.0,
+                        }
+                    },
+                )
+
+        tk = LyriaToolkit(client=_InteractionsClient(), output_dir=tmp_path)
+        res = await tk.generate_clip(prompt="Upbeat chiptune loop", instrumental=True)
+        assert res["status"] == "success"
+        assert res["model"] == "lyria-3-clip-preview"
+        assert res["duration_seconds"] == 30.0
+        assert captured["model"] == "lyria-3-clip-preview"
+        assert captured["instrumental"] is True
+
+    @pytest.mark.asyncio
+    async def test_list_catalog_includes_models_and_scales(self):
+        tk = LyriaToolkit()
+        catalog = await tk.list_genres_and_moods()
+        assert "lyria-3.5" in catalog["models"]
+        assert "lyria-3-pro-preview" in catalog["models"]
+        assert "lyria-3-clip-preview" in catalog["models"]
+        assert "C_MAJOR_A_MINOR" in catalog["scales"]
+        assert "VOCALIZATION" in catalog["music_generation_modes"]

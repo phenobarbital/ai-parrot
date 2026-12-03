@@ -153,27 +153,36 @@ class TestGoogleInvoke:
         config_obj = call_kwargs.get("config")
         assert config_obj is not None
 
-    async def test_two_call_strategy_when_tools_and_output_type(self, mock_google_client):
-        """Two-call strategy: first call with tools, second with structured output."""
-        call_count = 0
-        responses = [
-            _make_extractable_response("Alice is 30 years old"),
-            _make_extractable_response('{"entities": ["Alice"], "count": 1}'),
-        ]
-
-        async def mock_generate(**kwargs):
-            nonlocal call_count
-            resp = responses[min(call_count, 1)]
-            call_count += 1
-            return resp
-
-        mock_google_client.client.aio.models.generate_content = mock_generate
+    @pytest.mark.parametrize(
+        "chat_text,needs_reformat",
+        [
+            ("Alice is 30 years old", True),
+            ('{"entities": ["Alice"], "count": 1}', False),
+        ],
+    )
+    async def test_two_call_strategy_when_tools_and_output_type(
+        self, mock_google_client, chat_text: str, needs_reformat: bool
+    ) -> None:
+        """The split path uses chat, then reformats only unparseable output."""
+        chat = mock_google_client.client.aio.chats.create.return_value
+        chat.send_message = AsyncMock(return_value=_make_extractable_response(chat_text))
+        generate = AsyncMock(return_value=_make_extractable_response('{"entities": ["Alice"], "count": 1}'))
+        mock_google_client.client.aio.models.generate_content = generate
         # Return empty list so GenerateContentConfig doesn't fail with invalid tool dicts
         mock_google_client._tool_manager.get_tool_schemas.return_value = []
 
         result = await mock_google_client.invoke("Search and extract", output_type=ExtractedData, use_tools=True)
         assert isinstance(result, InvokeResult)
-        assert call_count == 2  # Two calls were made
+        mock_google_client.client.aio.chats.create.assert_called_once_with(model="gemini-2.5-flash")
+        chat.send_message.assert_awaited_once()
+        assert chat.send_message.await_args.args == ("Search and extract",)
+        assert chat.send_message.await_args.kwargs["config"].response_schema is None
+        if needs_reformat:
+            generate.assert_awaited_once()
+            assert generate.await_args.kwargs["model"] == mock_google_client._reformat_model
+            assert generate.await_args.kwargs["config"].response_schema is not None
+        else:
+            generate.assert_not_awaited()
         assert result.output == ExtractedData(entities=["Alice"], count=1)
 
     async def test_error_wrapped_in_invoke_error(self, mock_google_client):
