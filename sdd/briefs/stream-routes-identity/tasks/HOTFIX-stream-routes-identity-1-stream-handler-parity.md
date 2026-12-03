@@ -167,3 +167,11 @@ installed navigator-auth/navigator-session sources; a valid token with no live s
 Model feedback NOT recorded: `coder_record_feedback` accepts only `TASK-<n>` ids, not brief ids. Pattern for
 codex:gpt-5.6-terra: `unverified-middleware-order` (session loaded in a middleware that precedes session storage).
 Review recorded as `coder-review:1f5ca9ad31a1c86baff66e1e`.
+
+Final code review (commit `1b76833cf9`; 37 tests across the brief's five validation files pass):
+- Tool events are now isolated by a server-generated key; the client `turn_id` is only a label.
+- `bot.session()` is entered before `prepare()`; its PBAC deny becomes 403 (WS: `Access denied` error frame).
+- Review checkpoint: `evidence_persistence_failed` (`review prepare` does not read brief indexes); no external reviewer.
+- Not verified: `test_saas_auth_hardening.py` needs Postgres (18 failures in the sandbox, no baseline comparison).
+- Deferred, in the ledger: issue:923d13d51b47 (critical, `search_kwargs` SQL injection, pre-existing),
+  issue:53fbd98d7364, issue:fb2b9f1043cd, issue:d3cae40ff08c, issue:62825a8051d7, issue:0425f0e682a2.
