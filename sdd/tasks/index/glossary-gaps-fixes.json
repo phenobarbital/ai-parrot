@@ -38,14 +38,15 @@
       "feature_id": "FEAT-943",
       "feature": "glossary-gaps-fixes",
       "spec": "sdd/specs/glossary-gaps-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Only task of the feature.",
       "assigned_to": "agent:sdd-fix:1f9c6f89",
-      "file": "sdd/tasks/active/TASK-5937-glossary-gap-filter.md"
+      "file": "sdd/tasks/active/TASK-5937-glossary-gap-filter.md",
+      "started_at": "2026-12-03T02:45:00+00:00"
     }
   ]
 }
