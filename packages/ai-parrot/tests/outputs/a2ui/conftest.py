@@ -21,3 +21,46 @@ def v1_schemas() -> dict:
         name: load_spec(name)
         for name in ("agent_to_renderer", "renderer_to_agent", "agent_capabilities", "catalog_definition")
     }
+
+
+@pytest.fixture
+def phase1(monkeypatch):
+    """Open the phase-1 gate for one test (the real gate stays closed until TASK-5979)."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset({"cross-filter"}))
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+@pytest.fixture
+def enable_all_features(monkeypatch):
+    """Enable every feature plus a test-only Chart ``drill`` property."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+    from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
+
+    clear_model_cache()
+    monkeypatch.setattr(
+        _interactions,
+        "ENABLED_FEATURES",
+        frozenset(_interactions.FEATURE_REACTIONS) | {"nested-grouping"},
+    )
+    monkeypatch.setitem(
+        CHART_SCHEMA["properties"],
+        "drill",
+        {
+            "type": "object",
+            "properties": {
+                "levels": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4},
+                "breadcrumb": {"type": "boolean", "default": True},
+            },
+            "required": ["levels"],
+        },
+    )
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
