@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+from copy import deepcopy
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -391,6 +392,217 @@ class MigrationReport(BaseModel):
         return self
 
 
+class ColumnGrant(BaseModel):
+    """Independent rights; sample additionally requires project and host opt-in."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    project: bool = False
+    use: bool = False
+    sample: bool = False
+
+
+class GraphAccess(BaseModel):
+    """Host-resolved identity and exact canonical grants; unknown means denied."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    subject_id: str
+    policy_revision: str
+    connection_ids: frozenset[str]
+    table_grants: dict[str, dict[str, ColumnGrant]]
+    allowed_functions: frozenset[str]
+
+    @model_validator(mode="after")
+    def _validate_grants_and_copy_members(self) -> "GraphAccess":
+        """Require canonical grant IDs and detach mutable grant mappings."""
+        table_grants: dict[str, dict[str, ColumnGrant]] = {}
+        for table_id, column_grants in self.table_grants.items():
+            table_ref = _decode_canonical_table_id(table_id)
+            copied_grants: dict[str, ColumnGrant] = {}
+            for column_id, grant in column_grants.items():
+                column_ref = _decode_canonical_column_id(column_id)
+                if column_ref.table != table_ref:
+                    raise ValueError("Column grant IDs must belong to their declared table ID.")
+                copied_grants[column_id] = grant.model_copy(deep=True)
+            table_grants[table_id] = copied_grants
+
+        object.__setattr__(self, "connection_ids", frozenset(self.connection_ids))
+        object.__setattr__(self, "table_grants", table_grants)
+        object.__setattr__(self, "allowed_functions", frozenset(self.allowed_functions))
+        return self
+
+
+class SamplePolicy(BaseModel):
+    """No agent can enable sampling; rows and bytes remain bounded."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = False
+    columns: tuple[ColumnRef, ...] = ()
+    max_rows: int = Field(gt=0)
+    max_bytes: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _copy_columns(self) -> "SamplePolicy":
+        """Detach nested column identities from the caller's model instances."""
+        object.__setattr__(self, "columns", tuple(column.model_copy(deep=True) for column in self.columns))
+        return self
+
+
+class RetrievalRequest(BaseModel):
+    """Discovery request; contains no policy, credential or budget override."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    question: str
+    connection_id: str | None = None
+    table_ids: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_table_ids(self) -> "RetrievalRequest":
+        """Accept only canonical table identities supplied by callers."""
+        for table_id in self.table_ids:
+            _decode_canonical_table_id(table_id)
+        return self
+
+
+class GraphContext(BaseModel):
+    """Authorized subgraph; ready has one partition/revision and relation-ID paths."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    connection_id: str | None
+    generation: int | None = Field(default=None, ge=0)
+    revision: int | None = Field(default=None, ge=0)
+    tables: tuple[TableNode, ...]
+    relations: tuple[RelationRecord, ...]
+    communities: tuple[CommunityRecord, ...]
+    join_paths: tuple[tuple[str, ...], ...]
+    status: Literal["ready", "needs_clarification", "empty"]
+    clarification: str | None
+    truncated: bool
+
+    @model_validator(mode="after")
+    def _validate_partition_and_copy_members(self) -> "GraphContext":
+        """Keep every ready context in one revisioned partition with resolved paths."""
+        table_ids = tuple(table.node_id for table in self.tables)
+        relation_ids = tuple(relation.relation_id for relation in self.relations)
+        _require_unique(table_ids, "Context table node IDs")
+        _require_unique(relation_ids, "Context relation IDs")
+
+        if self.status == "ready":
+            if self.connection_id is None or self.generation is None or self.revision is None:
+                raise ValueError("Ready contexts require a connection, generation, and revision.")
+            if not self.tables:
+                raise ValueError("Ready contexts require at least one table.")
+            if self.clarification is not None:
+                raise ValueError("Ready contexts cannot carry a clarification message.")
+        elif self.status == "needs_clarification" and not self.clarification:
+            raise ValueError("Clarification contexts require a clarification message.")
+
+        if self.tables or self.relations or self.communities or self.join_paths:
+            if self.connection_id is None:
+                raise ValueError("Contexts with graph members require a connection.")
+            if self.generation is None or self.revision is None:
+                raise ValueError("Contexts with graph members require a generation and revision.")
+
+        table_refs = {table.ref for table in self.tables}
+        if self.connection_id is not None:
+            if any(table.ref.connection_id != self.connection_id for table in self.tables):
+                raise ValueError("Context tables must belong to its connection.")
+            if any(
+                relation.source.connection_id != self.connection_id
+                or relation.target.connection_id != self.connection_id
+                for relation in self.relations
+            ):
+                raise ValueError("Context relations must belong to its connection.")
+        if any(relation.source not in table_refs or relation.target not in table_refs for relation in self.relations):
+            raise ValueError("Context relations must reference context tables.")
+
+        relation_id_set = set(relation_ids)
+        if any(relation_id not in relation_id_set for path in self.join_paths for relation_id in path):
+            raise ValueError("Context join paths must reference context relations.")
+        if any(member_id not in table_ids for community in self.communities for member_id in community.member_ids):
+            raise ValueError("Context community members must reference context tables.")
+        if any(
+            relation_id not in relation_id_set
+            for community in self.communities
+            for relation_id in community.relation_ids
+        ):
+            raise ValueError("Context community relations must reference context relations.")
+
+        object.__setattr__(self, "tables", tuple(table.model_copy(deep=True) for table in self.tables))
+        object.__setattr__(self, "relations", tuple(relation.model_copy(deep=True) for relation in self.relations))
+        object.__setattr__(
+            self, "communities", tuple(community.model_copy(deep=True) for community in self.communities)
+        )
+        return self
+
+
+class QueryRequest(BaseModel):
+    """Original untrusted query; revision is freshness evidence, not authorization."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    connection_id: str
+    sql: str
+    parameters: tuple[QueryParameter, ...] = ()
+    revision: int = Field(ge=0)
+    generation: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _copy_parameters(self) -> "QueryRequest":
+        """Detach typed parameters from caller-owned model instances."""
+        object.__setattr__(self, "parameters", tuple(parameter.model_copy(deep=True) for parameter in self.parameters))
+        return self
+
+
+class ValidationReport(BaseModel):
+    """Informational validation result; execution always revalidates."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    valid: bool
+    code: str
+    message: str
+    normalized_sql: str | None
+    references: tuple[ColumnRef, ...]
+    output_columns: tuple[str, ...]
+    revision: int = Field(ge=0)
+    generation: int = Field(ge=0)
+    limits: GraphLimits
+
+    @model_validator(mode="after")
+    def _copy_members(self) -> "ValidationReport":
+        """Detach nested references and limits from caller-owned model instances."""
+        object.__setattr__(self, "references", tuple(reference.model_copy(deep=True) for reference in self.references))
+        object.__setattr__(self, "limits", self.limits.model_copy(deep=True))
+        return self
+
+
+class ExecutionResult(BaseModel):
+    """Release values only after postflight and final authorization."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Any, ...], ...]
+    row_count: int = Field(ge=0)
+    truncated: bool
+    revision: int = Field(ge=0)
+    generation: int = Field(ge=0)
+    duration_ms: float = Field(ge=0)
+    job_id: str | None = None
+    remote_state: Literal["complete", "cancelled", "unknown"]
+
+    @model_validator(mode="after")
+    def _copy_rows(self) -> "ExecutionResult":
+        """Detach arbitrary row values before publishing a frozen result."""
+        object.__setattr__(self, "rows", deepcopy(self.rows))
+        return self
+
+
 def _require_unique(values: tuple[str, ...], label: str) -> None:
     """Raise a stable validation error when an identifier collection is ambiguous."""
     if len(values) != len(set(values)):
@@ -434,9 +646,48 @@ def decode_table_id(value: str) -> TableRef:
     return ref
 
 
+def _decode_canonical_table_id(value: str) -> TableRef:
+    """Validate one table grant/request key and return its physical identity."""
+    try:
+        return decode_table_id(value)
+    except GraphError as exc:
+        raise ValueError("Table IDs must use the canonical table identity codec.") from exc
+
+
 def encode_column_id(ref: ColumnRef) -> str:
     """Encode structured table and path; never split physical names on dots."""
     return _encode_identity("column", (*_table_components(ref.table), list(ref.path)))
+
+
+def _decode_canonical_column_id(value: str) -> ColumnRef:
+    """Validate one column grant key without parsing dotted physical names."""
+    try:
+        payload = _decode_identity(value, "column")
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 6
+            or not all(isinstance(part, str) for part in payload[:5])
+            or not isinstance(payload[5], list)
+            or not payload[5]
+            or not all(isinstance(part, str) for part in payload[5])
+        ):
+            raise ValueError("column payload must contain table components and a nonempty path")
+        column = ColumnRef(
+            table=TableRef(
+                connection_id=payload[0],
+                driver=payload[1],
+                database=payload[2],
+                schema_name=payload[3],
+                table=payload[4],
+            ),
+            path=tuple(payload[5]),
+        )
+    except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Column IDs must use the canonical column identity codec.") from exc
+
+    if encode_column_id(column) != value:
+        raise ValueError("Column IDs must use the canonical column identity codec.")
+    return column
 
 
 def _table_components(ref: TableRef) -> tuple[str, str, str, str, str]:
