@@ -1,4 +1,5 @@
 """Tests for SecureShellMixin (TASK-258)."""
+
 import pytest
 
 from parrot.tools.shell_tool.security import (
@@ -9,10 +10,10 @@ from parrot.tools.shell_tool.security import (
     ValidationResult,
 )
 
-
 # ---------------------------------------------------------------------------
 # Minimal concrete class for testing
 # ---------------------------------------------------------------------------
+
 
 class ConcreteShell(SecureShellMixin):
     """Minimal concrete class used to test SecureShellMixin."""
@@ -21,6 +22,7 @@ class ConcreteShell(SecureShellMixin):
 # ---------------------------------------------------------------------------
 # Default state (no policy set)
 # ---------------------------------------------------------------------------
+
 
 class TestNoPolicy:
     def test_sanitizer_is_none_by_default(self):
@@ -61,6 +63,7 @@ class TestNoPolicy:
 # set_security_policy
 # ---------------------------------------------------------------------------
 
+
 class TestSetSecurityPolicy:
     def test_sets_sanitizer(self):
         shell = ConcreteShell()
@@ -97,6 +100,7 @@ class TestSetSecurityPolicy:
 # validate_command with policy
 # ---------------------------------------------------------------------------
 
+
 class TestValidateCommandWithPolicy:
     def test_safe_command_allowed(self):
         shell = ConcreteShell()
@@ -126,6 +130,7 @@ class TestValidateCommandWithPolicy:
 # ---------------------------------------------------------------------------
 # assert_command_safe
 # ---------------------------------------------------------------------------
+
 
 class TestAssertCommandSafe:
     def test_safe_command_does_not_raise(self):
@@ -184,6 +189,7 @@ class TestAssertCommandSafe:
 # Inheritance mechanics
 # ---------------------------------------------------------------------------
 
+
 class TestInheritance:
     def test_multiple_instances_have_independent_sanitizers(self):
         s1 = ConcreteShell()
@@ -209,6 +215,7 @@ class TestInheritance:
 # ---------------------------------------------------------------------------
 # Assignments in the command string follow the env allowlist (FEAT-939 rev 0.5, TASK-5898)
 # ---------------------------------------------------------------------------
+
 
 class TestCommandStringAssignments:
     def _shell(self, tmp_path, shell_cls=ConcreteShell):
