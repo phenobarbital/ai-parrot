@@ -292,9 +292,7 @@ class SchemaStore(SQLiteWikiStore):
             unchanged=unchanged,
             failures=snapshot.failed_objects,
             enrichment_pending=tuple(
-                sorted(
-                    table.node_id for table in snapshot.tables if table.enrichment_state not in {"complete", "ready"}
-                )
+                sorted(table.node_id for table in snapshot.tables if table.enrichment_state == "enrichment_pending")
             ),
         )
 
