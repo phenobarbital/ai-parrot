@@ -104,7 +104,7 @@ def _make_interaction(
 # ── Tests ─────────────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_setup_registers_teams_channel() -> None:
+async def test_setup_registers_teams_channel(clean_hitl_env) -> None:
     """setup_teams_hitl registers the channel on the manager."""
     from parrot.human.channels.teams import setup_teams_hitl
 
@@ -145,7 +145,7 @@ async def test_setup_registers_teams_channel() -> None:
 
 
 @pytest.mark.asyncio
-async def test_setup_without_auth_handler_still_registers(caplog) -> None:
+async def test_setup_without_auth_handler_still_registers(caplog, clean_hitl_env) -> None:
     """An application without an auth handler gets the channel and a warning."""
     from parrot.human.channels.teams import setup_teams_hitl
 
@@ -165,7 +165,7 @@ async def test_setup_without_auth_handler_still_registers(caplog) -> None:
 
 
 @pytest.mark.asyncio
-async def test_setup_passes_tenant_only_for_single_tenant() -> None:
+async def test_setup_passes_tenant_only_for_single_tenant(clean_hitl_env) -> None:
     """The adapter receives the tenant for a single-tenant bot and none for a multi-tenant one."""
     from parrot.human.channels.teams import setup_teams_hitl
 
@@ -302,11 +302,11 @@ async def test_send_interaction_false_on_graph_failure() -> None:
     assert result is False
 
 
-def test_teams_hitl_config_reads_from_env(monkeypatch) -> None:
+def test_teams_hitl_config_reads_from_env(clean_hitl_env) -> None:
     """TeamsHitlConfig defaults populate from environment variables."""
-    monkeypatch.setenv("MSTEAMS_HITL_APP_ID", "env-app-id")
-    monkeypatch.setenv("MSTEAMS_HITL_APP_PASSWORD", "env-pw")
-    monkeypatch.setenv("MSTEAMS_TENANT_ID", "env-tenant")
+    clean_hitl_env.setenv("MSTEAMS_HITL_APP_ID", "env-app-id")
+    clean_hitl_env.setenv("MSTEAMS_HITL_APP_PASSWORD", "env-pw")
+    clean_hitl_env.setenv("MSTEAMS_TENANT_ID", "env-tenant")
 
     config = TeamsHitlConfig()
     assert config.app_id == "env-app-id"
@@ -314,20 +314,27 @@ def test_teams_hitl_config_reads_from_env(monkeypatch) -> None:
     assert config.tenant_id == "env-tenant"
 
 
-_HITL_ENV = (
-    "MSTEAMS_HITL_APP_ID", "MSTEAMS_HITL_APP_PASSWORD", "MSTEAMS_HITL_APP_TYPE", "MSTEAMS_HITL_TENANT_ID",
-    "MSTEAMS_HITL_GRAPH_CLIENT_ID", "MSTEAMS_HITL_GRAPH_CLIENT_SECRET", "MSTEAMS_HITL_GRAPH_TENANT_ID",
-    "MSTEAMS_HITL_REDIS_URL", "MSTEAMS_TENANT_ID", "MSTEAMS_GRAPH_CLIENT_ID", "MSTEAMS_GRAPH_CLIENT_SECRET",
-    "MSTEAMS_GRAPH_TENANT_ID", "REDIS_URL",
-)
+class _FakeNavconfig:
+    """In-memory stand-in for navconfig, so a developer's env files never reach these tests."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    def get(self, name: str, default: Any = None) -> Any:
+        """Return the stored value or ``default``."""
+        return self.values.get(name, default)
+
+    def setenv(self, name: str, value: str) -> None:
+        """Declare one variable."""
+        self.values[name] = value
 
 
 @pytest.fixture
-def clean_hitl_env(monkeypatch):
-    """Remove every variable TeamsHitlConfig reads, so each test sets only its own."""
-    for name in _HITL_ENV:
-        monkeypatch.delenv(name, raising=False)
-    return monkeypatch
+def clean_hitl_env(monkeypatch) -> _FakeNavconfig:
+    """Give TeamsHitlConfig an empty configuration source; each test declares only its own variables."""
+    fake = _FakeNavconfig()
+    monkeypatch.setattr("parrot.human.channels.teams.navconfig", fake)
+    return fake
 
 
 def test_config_module_specific_names_win(clean_hitl_env) -> None:
@@ -399,3 +406,63 @@ def test_config_keeps_partial_graph_credentials(clean_hitl_env) -> None:
 
     assert config.graph_client_id == "gid"
     assert config.graph_client_secret == ""
+
+
+def _webhook_request(body: Any = None, *, json_error: bool = False) -> MagicMock:
+    """Build a JSON POST request for ``messages_handler``."""
+    request = MagicMock()
+    request.content_type = "application/json"
+    request.headers = {"Authorization": "Bearer x"}
+    request.json = AsyncMock(side_effect=ValueError("bad json") if json_error else None, return_value=body or {})
+    return request
+
+
+@pytest.mark.asyncio
+async def test_webhook_rejected_request_is_401_without_traceback(caplog) -> None:
+    """A request the adapter rejects before the turn starts logs one warning line and answers 401."""
+    channel = _make_channel()
+    channel._adapter.process_activity = AsyncMock(side_effect=PermissionError("Not enough segments"))
+
+    with caplog.at_level("WARNING"):
+        response = await channel.messages_handler(_webhook_request({"type": "message"}))
+
+    assert response.status == 401
+    records = [r for r in caplog.records if "rejected before the turn started" in r.getMessage()]
+    assert len(records) == 1
+    assert records[0].levelname == "WARNING"
+    assert records[0].exc_info is None
+    assert "PermissionError: Not enough segments" in records[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_webhook_turn_failure_is_500_with_traceback(caplog) -> None:
+    """A failure inside the turn handler keeps its traceback and answers 500."""
+    channel = _make_channel()
+    channel.on_turn = AsyncMock(side_effect=RuntimeError("boom"))
+
+    async def _process(_auth: str, _activity: Any, on_turn: Any) -> None:
+        await on_turn(MagicMock())
+
+    channel._adapter.process_activity = _process
+
+    with caplog.at_level("WARNING"):
+        response = await channel.messages_handler(_webhook_request({"type": "message"}))
+
+    assert response.status == 500
+    records = [r for r in caplog.records if "Error processing Teams HITL activity" in r.getMessage()]
+    assert len(records) == 1
+    assert records[0].exc_info is not None
+
+
+@pytest.mark.asyncio
+async def test_webhook_success_and_invalid_json() -> None:
+    """An accepted activity answers 200; a body that is not JSON answers 400 without reaching the adapter."""
+    channel = _make_channel()
+    channel._adapter.process_activity = AsyncMock(return_value=None)
+
+    assert (await channel.messages_handler(_webhook_request({"type": "message"}))).status == 200
+    channel._adapter.process_activity.assert_awaited_once()
+
+    channel._adapter.process_activity.reset_mock()
+    assert (await channel.messages_handler(_webhook_request(json_error=True))).status == 400
+    channel._adapter.process_activity.assert_not_called()
