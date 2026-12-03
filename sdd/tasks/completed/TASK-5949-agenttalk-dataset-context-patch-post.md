@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-949 — Dataset context profiles for AgentTalk
 **Spec**: `sdd/specs/agenttalk-dataset-context-profiles.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5947, TASK-5948
@@ -391,10 +391,16 @@ Spec §4 Integration Tests rows for M4 plus `test_patch_pbac_action_by_body` (li
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-5949
+- Feature: agenttalk-dataset-context-profiles
+- Implementation SHA: 081cea2439f18793f0a8f520c3e12aedee1894e8
+- Closed at (UTC): 2026-12-03T18:43:48+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| known_gap | Pre-existing and unchanged: AgentTalk._filter_datasets_for_user filters list_dataframes() (loaded entries only), so lazily registered datasets, including context query slugs, are not PBAC-filtered at turn start |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 616.9s · Tokens: n/a |
