@@ -7,6 +7,7 @@ collect -> cluster -> distill -> archive -> mark -> promote.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -366,6 +367,9 @@ class DreamCycleRunner:
             except Exception as e:  # noqa: BLE001 - degrade to fallback grouping
                 self.logger.warning("Embedding failed; falling back to category grouping: %s", e)
                 return self._cluster_by_category(episodes)
+            if self._config.deterministic_clustering:
+                # Pairwise comparison is O(n^2) pure Python; keep it off the event loop.
+                return await asyncio.to_thread(self._cluster_by_embedding, episodes, vectors)
             return self._cluster_by_embedding(episodes, vectors)
 
         return self._cluster_by_category(episodes)
