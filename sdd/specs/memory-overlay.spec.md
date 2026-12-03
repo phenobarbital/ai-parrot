@@ -106,7 +106,7 @@ capture reminders; and `ReminderToolkit` already ships push reminders.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:b8249b46eac4442f30f62ff008690720ba8c4f0b5a99cf88901c70978a4bfcad evaluation_digest=sha256:5196c6b2781721e5c84605f557b0202838d8937d5fb85eba1fb610e2e4548cad rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:89db3ff0816c26b74a4b82640f7af74692a323f12d6be56de7f02b4eff0aa1fe evaluation_digest=sha256:6ab842ba3097ecd4355c5d78a6aa3155d227a9213c30acdb4dad79bbedec6026 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -736,7 +736,7 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   # memory/dream/runner.py  (modifies _cluster_by_embedding, verified: memory/dream/runner.py:336)
   # With the flag: groups = connected_components(vectors, similarity_threshold) mapped back to episodes.
   # Without it: the existing loop, byte-for-byte. The category fallback is untouched.
-  # _run appends one GateReceipt(stage="cluster", reason="clustered", counts={"items", "clusters"}).
+  # run_cycle appends one GateReceipt(stage="cluster", reason="clustered", counts={"items", "clusters"}).
   ```
 
 ### Module 10 (Phase 3): Special-category filter
@@ -1212,7 +1212,7 @@ Verified against: `789529a0a9` (`origin/dev`). Paths relative to `packages/ai-pa
 - **Schema value is unproven** (proposal C12): 4–5 active atoms observed after a session against a default of 3 atoms, 2 sessions, 7 days. The Phase 3 gate above exists for this reason.
 - **The guiding example ("tables on Mondays") needs temporal co-occurrence** that atoms do not record; `session_key` and `observed_at` give support and span only. Not solved here.
 - **Embeddings of user atoms amend a FEAT-904 non-goal** (proposal U4): opt-in, used only by the gate, never for recall, erased with the row.
-- **`memory/dream/runner.py` belongs to FEAT-889**, whose Phase 2 will edit it (proposal U5). The M9 change is one flag-guarded branch; whoever decomposes FEAT-889 Phase 2 rebases over it.
+- **`memory/dream/runner.py` belongs to FEAT-889**, whose Phase 2 will edit it (proposal U5). The M9 change is one flag-guarded branch; whoever decomposes FEAT-889 Phase 2 rebases over it. FEAT-944 (`dream-runner-fixes`) is also open on `run_cycle` in the same file and goes first.
 - **Two reminder-like tools** on agents that also load `ReminderToolkit`; the model may choose inconsistently.
 - **No multi-host lease on the user plane.** Sweep and consolidation are idempotent in SQL instead.
 - **Thresholds are uncalibrated** (`dup_threshold` 0.92 was never confirmed in the literature review). Receipts are the calibration data.
@@ -1302,7 +1302,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:b8249b46eac4442f30f62ff008690720ba8c4f0b5a99cf88901c70978a4bfcad evaluation_digest=sha256:5196c6b2781721e5c84605f557b0202838d8937d5fb85eba1fb610e2e4548cad rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:89db3ff0816c26b74a4b82640f7af74692a323f12d6be56de7f02b4eff0aa1fe evaluation_digest=sha256:6ab842ba3097ecd4355c5d78a6aa3155d227a9213c30acdb4dad79bbedec6026 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1348,7 +1348,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:5196c6b2781721e5c84605f557b0202838d8937d5fb85eba1fb610e2e4548cad",
+  "evaluation_digest": "sha256:6ab842ba3097ecd4355c5d78a6aa3155d227a9213c30acdb4dad79bbedec6026",
   "exit_code": 0,
   "findings": [
     {
@@ -1373,7 +1373,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:b8249b46eac4442f30f62ff008690720ba8c4f0b5a99cf88901c70978a4bfcad",
+  "input_digest": "sha256:89db3ff0816c26b74a4b82640f7af74692a323f12d6be56de7f02b4eff0aa1fe",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1475,7 +1475,7 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - `memory/user/tools.py`: M6, M13
   - `memory/user/consolidation.py`: M8, M12
 - **Exclusive resources**: none (the schema migration is in-code; no lockfile or extension rebuild).
-- **Cross-feature dependencies**: none must merge first. FEAT-889 Phase 2 (not yet decomposed) edits `memory/dream/runner.py` and must rebase over M9.
+- **Cross-feature dependencies**: FEAT-944 (`dream-runner-fixes`, tasks created 2026-12-03, not yet implemented) modifies `run_cycle` in `memory/dream/runner.py`; M9 lands after it, and `/sdd-task` re-verifies the two `runner.py` anchors against the tree that contains it. FEAT-889 Phase 2 (not yet decomposed) edits the same file and rebases over M9. Nothing else must merge first.
 
 ---
 
