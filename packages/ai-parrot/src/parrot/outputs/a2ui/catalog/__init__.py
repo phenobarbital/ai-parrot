@@ -297,7 +297,8 @@ def catalog_header_instructions(catalog_id: str) -> str | None:
     catalog HEADER is guidance that applies to the whole catalog regardless
     of which (or how many) of its components are registered — e.g. the
     viz-core catalog's nine guideline rules (FEAT-529 Module 0). The Parrot
-    and Basic catalogs have no header today.
+    catalog's header is its agent guide (FEAT-950), rebuilt on every call so a
+    flipped phase gate shows up at once; the Basic catalog has none.
 
     Args:
         catalog_id: The catalog id.
@@ -309,6 +310,11 @@ def catalog_header_instructions(catalog_id: str) -> str | None:
 
     if catalog_id == viz_core.VIZ_CORE_CATALOG_ID:
         return viz_core.VIZ_CORE_INSTRUCTIONS
+    if catalog_id == DEFAULT_CATALOG_ID:
+        # Local import: the guide imports the Parrot components, which import this module.
+        from parrot.outputs.a2ui.catalog.parrot.guide import build_guide
+
+        return build_guide()
     return None
 
 
