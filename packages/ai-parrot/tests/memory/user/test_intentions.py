@@ -274,6 +274,39 @@ async def test_sweep_demotes_to_fact_once(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_sweep_keeps_row_rescheduled_during_demotion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reschedule committed while the sweep demotes the old row is not deleted."""
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        intentions = IntentionStore(store, grace=timedelta(hours=1))
+        intention_id = await _create(
+            intentions,
+            scope=_scope(),
+            event_id="raced",
+            statement="File the report",
+            due_at=NOW + timedelta(hours=1),
+        )
+        sweep_time = NOW + timedelta(hours=3)
+        upsert = store.upsert
+
+        async def upsert_then_reschedule(command, *, scope):
+            receipt = await upsert(command, scope=scope)
+            moved = await intentions.reschedule(
+                intention_id,
+                scope=scope,
+                expected_revision=0,
+                due_at=sweep_time + timedelta(days=1),
+                now=sweep_time,
+            )
+            assert moved.status == "applied"
+            return receipt
+
+        monkeypatch.setattr(store, "upsert", upsert_then_reschedule)
+
+        assert await intentions.sweep_expired(scope=_scope(), now=sweep_time) == 0
+        assert [item.intention_id for item in await intentions.open(scope=_scope(), now=sweep_time)] == [intention_id]
+
+
+@pytest.mark.asyncio
 async def test_sweep_respects_forget_suppression(tmp_path: Path) -> None:
     """A forgotten demoted fact is not recreated by a replayed sweep (AC9)."""
     async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:

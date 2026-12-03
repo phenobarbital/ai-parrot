@@ -328,10 +328,12 @@ class IntentionStore:
             if receipt.status not in {"applied", "duplicate", "ignored"}:
                 continue
             async with self._store.transaction() as database:
+                # Still expired: a reschedule committed during the upsert must keep its row.
                 cursor = await database.execute(
                     "DELETE FROM user_intentions "
-                    "WHERE intention_id = ? AND tenant_id = ? AND agent_id = ? AND user_id = ?",
-                    (intention.intention_id, *identity),
+                    "WHERE intention_id = ? AND tenant_id = ? AND agent_id = ? AND user_id = ? "
+                    "AND expires_at <= ?",
+                    (intention.intention_id, *identity, now_utc.isoformat()),
                 )
                 removed += max(cursor.rowcount, 0)
                 await cursor.close()
