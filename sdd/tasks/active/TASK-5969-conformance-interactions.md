@@ -5,7 +5,7 @@
 **Status**: pending
 **Priority**: high
 **Estimated effort**: L
-**Depends-on**: TASK-5968
+**Depends-on**: TASK-5963, TASK-5968
 **Assigned-to**: unassigned
 
 ---
@@ -14,16 +14,19 @@
 
 Spec §2 'The interactions prop', 'Events', 'Reaction functions', D5, D7, D22: every finding here is a **hard** error that goes through the producer's repair loop.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: D23/D24: no `known_ids`. Target, aggregate and overlay checks run on the merged view; origin rules apply to incoming components only.
+
 ---
 
 ## Scope
 
 **Ladder**: R7 · reuses `component_refs` (TASK-5968), `Action`/`FunctionCall` (`models.py:250,174`) · est. ~170 LOC (other half of M3)
 
-- In `validate_components`: `UNKNOWN_REACTION` (message lists only shipped reactions and the nearest shipped match, never an unshipped name), `REACTION_NOT_YET_AVAILABLE`, `INVALID_REACTION_ARGS` (jsonschema against `reaction_args_schema`, literal-only `contentId`), `REACTION_NOT_ALLOWED_ON_EVENT`, `EVENT_NOT_EMITTED_BY_VARIANT` (chart type/variant, literal `type` required, grouped leaf-only, pivot emits nothing, `truncated`/`totalRows` tables emit no `rowClick`), `INTERACTION_NOT_ALLOWED_ON_COMPONENT`, `INTERACTION_EVENT_RESERVED` (`Action.event`), `INTERACTION_TARGET_DANGLING`/`_TYPE` (+ optional `known_ids`), batch ≤3, `functionCall.catalogId == DEFAULT_CATALOG_ID`.
-- `KPICard.aggregate`: `AGGREGATE_INVALID` (not object, missing key, bad `fn`, non-string `column`) and `AGGREGATE_SOURCE_DANGLING` (component id absent or not DataTable/Chart; `/path` source checked against `dataModel` when present, otherwise reported not raised).
+- In `validate_components`: `UNKNOWN_REACTION` (message lists only shipped reactions and the nearest shipped match, never an unshipped name), `REACTION_NOT_YET_AVAILABLE`, `INVALID_REACTION_ARGS` (jsonschema against `reaction_args_schema`, literal-only `contentId`), `REACTION_NOT_ALLOWED_ON_EVENT`, `EVENT_NOT_EMITTED_BY_VARIANT` (chart type/variant, literal `type` required, grouped leaf-only, pivot emits nothing, `truncated`/`totalRows` tables emit no `rowClick`), `INTERACTION_NOT_ALLOWED_ON_COMPONENT`, `INTERACTION_EVENT_RESERVED` (`Action.event`, **LLM origin only**; a well-formed TOOL-origin event action is preserved as a server-lane payload, not dispatched as a reaction; a malformed action still fails), `INTERACTION_TARGET_DANGLING`/`_TYPE` (against the merged view), batch ≤3, `functionCall.catalogId == DEFAULT_CATALOG_ID`.
+- `KPICard.aggregate`: `AGGREGATE_INVALID` (not object, missing key, bad `fn`, non-string `column`) and `AGGREGATE_SOURCE_DANGLING` (component id absent from the merged view or not DataTable/Chart; `/path` source checked against `dataModel` when present, otherwise reported not raised).
+- **Context (D23/D24)**: omitted reaction `args` are read as `{}`; without a snapshot on an update, skip target/source/overlay answers that depend on absent state (the `VALIDATION_CONTEXT_INCOMPLETE` diagnostic from TASK-5968 covers them) and still reject locally provable errors; `allow_interactions=False` → `INTERACTION_NOT_ALLOWED_INLINE`.
 - `overlay_chain_issues(components)`: longest `openOverlay.contentId` chain through `component_refs` (`OVERLAY_DEPTH_EXCEEDED` > 4, `OVERLAY_CYCLE`); dormant until `overlays` is enabled but tested with the flag on.
-- Tests: `test_conformance_interactions.py`, `test_conformance_aggregate.py` (all with the `phase1` fixture; deferred ones with `enable_all_features`).
+- Tests: `test_conformance_interactions.py`, `test_conformance_aggregate.py` (all with the `phase1` fixture; deferred ones with `enable_all_features`), including pure-helper cases for merged state, `test_partial_update_overlay_cycle`, `test_event_origin_context`; and the conformance half of `test_function_call_instance_parity` in `test_interactions.py` (exported wrapper and validator agree on every instance). Envelope-level partial-update tests are TASK-5970's.
 
 **NOT in scope**:
 - Props/strip (TASK-5968)
@@ -38,6 +41,7 @@ Spec §2 'The interactions prop', 'Events', 'Reaction functions', D5, D7, D22: e
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py` | MODIFY | interactions, aggregate, overlay-chain checks |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py` | CREATE | interaction tests |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_aggregate.py` | CREATE | aggregate tests |
+| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py` | MODIFY | conformance half of the call-instance parity test |
 
 ---
 
@@ -75,7 +79,8 @@ import jsonschema  # verified: packages/ai-parrot/src/parrot/outputs/a2ui/catalo
   "targets": [
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py", "action": "CREATE"},
-    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_aggregate.py", "action": "CREATE"}
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_aggregate.py", "action": "CREATE"},
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/outputs/a2ui/models.py#Action",
@@ -97,9 +102,10 @@ import jsonschema  # verified: packages/ai-parrot/src/parrot/outputs/a2ui/catalo
 
 ### File `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py` (MODIFY)
 ```python
-def _check_interactions(component: Component, by_id: dict[str, Component], known_ids) -> list[dict[str, Any]]:
+def _check_interactions(component: Component, by_id: dict[str, Component], *, origin: ProducerOrigin,
+                        incoming: bool, complete: bool) -> list[dict[str, Any]]:
     # FILL IN: events allowed for component.component (EVENT_REACTIONS, offered events only) -> REACTION_NOT_ALLOWED_ON_EVENT;
-    #   Action.event -> INTERACTION_EVENT_RESERVED; call not in DEFINED -> UNKNOWN_REACTION (list shipped only);
+    #   Action.event on an incoming LLM component -> INTERACTION_EVENT_RESERVED; omitted args == {}; skip absent-target findings when not complete; call not in DEFINED -> UNKNOWN_REACTION (list shipped only);
     #   defined but not in shipped_reactions() -> REACTION_NOT_YET_AVAILABLE; jsonschema args -> INVALID_REACTION_ARGS;
     #   targets/widget/tabs/contentId existence and type -> INTERACTION_TARGET_DANGLING/_TYPE — bounded by spec target-type table.
 def _check_aggregate(component: Component, by_id, data_model) -> list[dict[str, Any]]: ...   # FILL IN per D22
@@ -122,10 +128,14 @@ def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]
 - [ ] `pointClick` accepted on the seven chart types (also stacked/splitSeries/seriesTypes/`layout:half`), rejected on gauge/funnel/treemap/radar/variant half|split|ranked and on a bound `type`; `rowClick` rejected on pivot and on truncated tables.
 - [ ] Aggregate: valid passes; dangling/Text source -> `AGGREGATE_SOURCE_DANGLING`; bad `fn`/column -> `AGGREGATE_INVALID`.
 - [ ] Overlay depth 5 -> `OVERLAY_DEPTH_EXCEEDED`, cycle -> `OVERLAY_CYCLE`, chain walked through `Tabs`/`Modal` (flags on).
+- [ ] A patch introducing an overlay cycle or depth 5 through unchanged components is rejected; without a snapshot no whole-chain claim is made (AC16).
+- [ ] LLM `Action.event` hard-fails in report and raise modes; the same TOOL-origin action passes.
+- [ ] The validator and the exported wrapper agree on missing/unknown args and correct/incorrect `catalogId` (AC7).
 
 ## Validation Commands
 
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_aggregate.py -q`
+- `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py -q`
 
 ---
 
@@ -133,7 +143,8 @@ def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]
 
 ```python
 def test_unknown_and_unavailable_reaction(phase1):
-    issues = validate_components([_chart_with_call("setFiltr")], props_mode="raise")
+    issues = validate_components([_chart_with_call("setFiltr")], origin=ProducerOrigin.LLM,
+                                 surface_catalog_id=DEFAULT_CATALOG_ID, props_mode="raise")
     assert issues[0]["code"] == "UNKNOWN_REACTION" and "openOverlay" not in issues[0]["message"]
 ```
 

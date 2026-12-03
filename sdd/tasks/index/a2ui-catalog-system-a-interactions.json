@@ -22,6 +22,8 @@
           "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_callsites.py",
           "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
           "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_functions.py",
           "packages/ai-parrot/tests/outputs/a2ui/catalog/test_validation_v1.py",
           "packages/ai-parrot/tests/outputs/a2ui/test_baking_interactions.py",
           "packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py",
@@ -32,6 +34,10 @@
           "packages/ai-parrot/tests/outputs/a2ui/test_baking_v1.py",
           "packages/ai-parrot/tests/outputs/a2ui/test_components_card_kpicard_timeline_form.py",
           "packages/ai-parrot/tests/outputs/a2ui/test_components_chart_datatable_map.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_catalog_model.py",
+          "packages/ai-parrot/tests/outputs/a2ui/inline/test_prompt.py",
+          "packages/ai-parrot/tests/outputs/a2ui/inline/test_emitter.py",
+          "packages/ai-parrot/tests/unit/bots/test_data_a2ui_authoring_contract.py",
           "packages/ai-parrot-visualizations/tests/outputs/a2ui_renderers/test_echarts_interactions.py",
           "packages/ai-parrot-visualizations/tests/outputs/a2ui_renderers/test_echarts.py"
         ],
@@ -45,7 +51,7 @@
         ]
       }
     ],
-    "digest": "sha256:26c0f5449836d9bc984a59d343456474bb3d4e6e578555cc0cacd4a29e87c27f"
+    "digest": "sha256:443998d94b5ee6772ba03ce75e3d89224d9fa2df20514253db07300847a93b72"
   },
   "tasks": [
     {
@@ -201,10 +207,11 @@
       "priority": "high",
       "effort": "L",
       "depends_on": [
+        "TASK-5963",
         "TASK-5968"
       ],
       "parallel": true,
-      "parallelism_notes": "extends _conformance.py created by TASK-5968 (same file) and uses the 17 constants it adds to base.py.",
+      "parallelism_notes": "extends _conformance.py created by TASK-5968 (same file) and uses the 17 constants it adds to base.py. Spec v0.6: also depends on TASK-5963 (call-instance parity against the exported wrapper, appended to test_interactions.py).",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
@@ -280,9 +287,11 @@
       "status": "pending",
       "priority": "high",
       "effort": "S",
-      "depends_on": [],
+      "depends_on": [
+        "TASK-5962"
+      ],
       "parallel": true,
-      "parallelism_notes": "No dependency: the strip is one line in baking.py and the tests carry the E1/E5 surfaces as literals; touches no file any other task edits.",
+      "parallelism_notes": "Depends on TASK-5962 only for the `enable_all_features` fixture in tests/outputs/a2ui/conftest.py (overlay characterization test); the strip is one line in baking.py and the tests carry the E1/E5 surfaces as literals; touches no file any other task edits.",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
@@ -303,7 +312,7 @@
         "TASK-5971"
       ],
       "parallel": false,
-      "parallelism_notes": "EXCLUSIVE: writes the generated committed artifact and lock that every later task's drift tests read. Needs the gated export from TASK-5963 (export.py) and the guide header text from TASK-5971 (the artifact's `instructions` embed it; the SCHEMAs/prose of TASK-5964..5967 arrive transitively).",
+      "parallelism_notes": "EXCLUSIVE: writes the generated committed artifact and lock that every later task's drift tests read. Needs the gated export from TASK-5963 (export.py) and the guide header text from TASK-5971 (the artifact's `instructions` embed it; the SCHEMAs/prose of TASK-5964..5967 arrive transitively). Spec v0.6: also owns scripts/a2ui/check_catalog_version.py and the CI guard step in .github/workflows/ci.yml.",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,

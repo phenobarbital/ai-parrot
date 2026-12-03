@@ -14,6 +14,8 @@
 
 Spec M5 'Re-vendoring', R3-5, R3-6: one script, `--target svelte|report-builder`, merging a generated block into the target's `SOURCE.md`, never running git there. E1 is vendored byte-identically as `valid/cross_filter.json` **and** `interactions-agent-authored.json` (svelte).
 
+**Spec v0.6 (re-verified against `68161073fa`)**: vendoring a candidate into a development checkout is allowed for renderer evidence and is not production enablement; production order requires a fresh artifact that passes the D25 guard.
+
 ---
 
 ## Scope
@@ -53,13 +55,13 @@ from parrot.outputs.a2ui.catalog.base import PARROT_CATALOG_VERSION  # TASK-5974
 
 ### Existing Signatures to Use
 ```python
-# no `scripts/a2ui/` directory exists today (verified: ls scripts/a2ui -> missing); create it
+# `scripts/a2ui/` is created by TASK-5974 (check_catalog_version.py); it did not exist at decomposition
 # lowered goldens: packages/ai-parrot/tests/outputs/a2ui/golden/{kpicard,infocard,datatable,chart,map,...}_lowered.json
 # drift-test pattern: packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py
 ```
 
 ### Does NOT Exist
-- ~~`scripts/a2ui/`~~ — new directory
+- ~~`scripts/a2ui/revendor.py`~~ — new (`scripts/a2ui/` itself is created by TASK-5974's `check_catalog_version.py`)
 - ~~running git in the target checkout~~ — the script never does
 - ~~rewriting the target's `SOURCE.md` outside the markers~~ — merge only
 

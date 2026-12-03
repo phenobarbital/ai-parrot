@@ -14,13 +14,15 @@
 
 Spec first-shot rate paragraph (Q10): opt-in, manual. The numbers go in the Completion Note of TASK-5979 (gate opening); below 70 % attempt-1 validity on interaction surfaces the guide is revised before the gate opens.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: the measurement is **required enablement evidence** (AC18), still manual and outside deterministic CI.
+
 ---
 
 ## Scope
 
 **Ladder**: R6 · reuses `generate_envelope` · est. ~80 LOC (script, never in the Validation Contract)
 
-- Create the script: fixed prompt list = the three shipped intents (cross-filter chart→table, nested grouped table, KPI under a filter) × 5 phrasings; run `generate_envelope` against a real client chosen by env var; report per run the share valid on attempt 1, ≤ 3, degraded, and stripped-prop counts; print a table; no network at import; exit 0.
+- Create the script: fixed canonical intents (phase 1: E1, E3, E5) × 5 phrasings, filtered to the candidate phase (never penalise phase 1 for overlay/drill requests); `--features` rebinds `ENABLED_FEATURES` for the candidate inside this process only; run `generate_envelope` against a real client chosen by env var; report model/provider, candidate commit, enabled flags, prompt-set hash, counts and rates for attempt 1 and ≤ 3, degradation, stripped props, and the explicit interaction-intent denominator; zero interaction prompts is invalid evidence (non-zero exit). A valid run exits 0; no network at import.
 - A `--dry-run` that uses a stub client so the script itself is testable without a model.
 
 **NOT in scope**:
@@ -102,7 +104,7 @@ def main(argv=None) -> int: ...                                                 
 
 ## Acceptance Criteria
 
-- [ ] `--dry-run` prints the table and exits 0 without network.
+- [ ] `--dry-run` prints the full report (all fields above) and exits 0 without network; a candidate set with no interaction prompt exits non-zero.
 - [ ] The script itself is not in the Validation Contract (the contract only lists `test_guide.py`, which holds the dry-run test).
 
 ## Validation Commands

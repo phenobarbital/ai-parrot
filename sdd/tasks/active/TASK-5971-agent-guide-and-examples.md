@@ -14,6 +14,8 @@
 
 Spec 'Agent guidance' and D13, D16, D22: the guide is built per call from the phase functions; the examples are Python dicts holding full `createSurface` documents and double as the golden fixtures. No `PARROT_CATALOG_GUIDE` constant exists.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: the guide carries a separately labelled **Unavailable-capability diagnostic** section that may name `openOverlay` only together with its rejection; it is not part of the positive capability or example inventory.
+
 ---
 
 ## Scope
@@ -21,7 +23,7 @@ Spec 'Agent guidance' and D13, D16, D22: the guide is built per call from the ph
 **Ladder**: R7 · reuses `catalog_header_instructions` (`catalog/__init__.py:292`), `catalog_instructions` (`:315`) · est. ~170 LOC + prose
 
 - Create `guide_examples.py`: `EXAMPLES: dict[str, {'requires': frozenset, 'surface': dict}]` with E1 (cross_filter), E3 (nested_grouped_table), E5 (kpi_aggregate) and the deferred E2 (modal_chain, `overlays`), E4 (chart_drill, `drill`), E3b (3-level groupBy, `nested-grouping`) — the shipped three are copied verbatim from the spec (their JSON is in the spec's 'Agent guidance' section).
-- Create `guide.py`: `GUIDE_MAX_CHARS=9_000`; `build_guide(enabled=None) -> str` composing rule zero, variant guidance (incl. `centerText` donut-only, `aggregate`, hero + the `default` preset hides the hero eyebrow), reaction guidance only for `shipped_reactions()`, examples with `requires ⊆ enabled`, and a negative example whose error text names shipped reactions only. With the gate closed it contains **no** interaction section.
+- Create `guide.py`: `GUIDE_MAX_CHARS=9_000`; `build_guide(enabled=None) -> str` composing rule zero, variant guidance (incl. `centerText` donut-only, `aggregate`, hero + the `default` preset hides the hero eyebrow), reaction guidance only for `shipped_reactions()`, examples with `requires ⊆ enabled`, and the labelled `Unavailable-capability diagnostic` section showing a surface that uses `openOverlay` and the error `REACTION_NOT_YET_AVAILABLE: available reactions: setFilter, clear` (list built from `shipped_reactions()`; omitted when `openOverlay` is shipped). With the gate closed it contains **no** interaction section and no diagnostic.
 - `catalog_header_instructions(DEFAULT_CATALOG_ID)` returns `build_guide()` (local import; cycle note near `:308`); viz-core and Basic unchanged.
 - Update `test_validation_v1.py:276` (it asserted `is None`) and add `test_guide.py`: budget, built-from-phase-functions (closed vs `phase1` vs all flags, no cache), prose-names-each-prop per component (backticked tokens), examples validate and fixtures match, header wired.
 
@@ -64,7 +66,7 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # TASK-5962 
 ### Does NOT Exist
 - ~~`PARROT_CATALOG_GUIDE`~~ — deliberately not created (D16)
 - ~~package-data JSON for examples~~ — examples are Python dicts
-- ~~a reaction other than shipped ones named in any guide text~~ — never name unshipped reactions
+- ~~an unshipped reaction offered anywhere in the guide~~ — the only mention is `openOverlay` inside the labelled diagnostic, with its rejection
 
 ---
 
@@ -120,7 +122,7 @@ def build_guide(enabled: frozenset[str] | None = None) -> str:
     """Compose the guide from the phase functions on every call (no constant, no cache)."""
     # FILL IN: rule zero; variant guidance (KPICard incl. aggregate, DataTable ledger/grouped<=max_group_levels(), InfoCard hero + 'default preset has header: plain so the eyebrow is hidden', Text callout, Chart incl. centerText donut only);
     #   reaction section only when shipped_reactions() is non-empty (setFilter single-select, clear, /$event binding, KPI recompute rules, no overlays/drill/tabs);
-    #   examples with requires subset of enabled, printed compact; negative example text naming shipped reactions only — bounded by spec Agent guidance.
+    #   examples with requires subset of enabled, printed compact; the labelled unavailable-capability diagnostic (only when reactions are shipped) — bounded by spec Agent guidance.
 ```
 ### File `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py` (MODIFY)
 # occurrences: 1 (grep -c 'def catalog_header_instructions(catalog_id: str) -> str | None:'): add `if catalog_id == DEFAULT_CATALOG_ID: from parrot.outputs.a2ui.catalog.parrot.guide import build_guide; return build_guide()` before `return None` — **Why**: local import avoids the cycle; called per use so a flipped gate shows up immediately.
@@ -137,7 +139,7 @@ def build_guide(enabled: frozenset[str] | None = None) -> str:
 
 ## Acceptance Criteria
 
-- [ ] `build_guide()` with the gate closed names no reaction; under `phase1` names `setFilter`/`clear` only; with all flags names all seven and groupBy limit 4; two consecutive calls reflect a flipped gate.
+- [ ] `build_guide()` with the gate closed names no reaction; under `phase1` the positive sections name `setFilter`/`clear` only and `openOverlay` appears only in the labelled diagnostic; with all flags names all seven and groupBy limit 4; two consecutive calls reflect a flipped gate (AC2, AC8).
 - [ ] `len(build_guide()) <= GUIDE_MAX_CHARS` closed, phase1 and all flags.
 - [ ] E1, E3, E5 validate through `validate_envelope(props_mode='raise')` under `phase1`; all six validate with every flag on.
 - [ ] The guide states `centerText` is donut only, `aggregate` is ignored on linked canvases, and the `default` preset hides the hero eyebrow.
@@ -159,7 +161,8 @@ def test_guide_budget(enable_all_features):
 
 def test_guide_built_from_phase_functions(phase1, monkeypatch):
     g = build_guide()
-    assert "setFilter" in g and "openOverlay" not in g
+    positive, _, diagnostic = g.partition("Unavailable-capability diagnostic")   # keep the section last
+    assert "setFilter" in positive and "openOverlay" not in positive and "REACTION_NOT_YET_AVAILABLE" in diagnostic
     monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())
     assert "setFilter" not in build_guide()
 ```

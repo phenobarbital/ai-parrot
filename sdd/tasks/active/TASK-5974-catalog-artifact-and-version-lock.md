@@ -14,6 +14,8 @@
 
 Spec D12, M5, AC10: the catalog id stays `https://parrot.dev/catalogs/v1`; the version rides in `title` (`parrot-catalog@1.1.0`) because `catalog_definition.json` forbids extra top-level keys. The artifact is generated from the **current gate state** (closed at first merge, R3-4); TASK-5979 regenerates it open.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: D25 / AC10: freshness is not enough. A separate guard compares artifact and lock against a trusted committed baseline and runs in CI.
+
 ---
 
 ## Scope
@@ -23,8 +25,10 @@ Spec D12, M5, AC10: the catalog id stays `https://parrot.dev/catalogs/v1`; the v
 - `PARROT_CATALOG_VERSION: Final[str] = '1.1.0'` in `catalog/base.py`.
 - `export_catalog_definition` sets `title = f'parrot-catalog@{PARROT_CATALOG_VERSION}'` (Parrot catalog only).
 - `export.py` `main(argv)` CLI: `--write PATH [--check]`; `--check` exits non-zero when the committed file differs.
-- Generate and commit `catalog/parrot/spec/parrot_catalog.json` and `version.lock` = `{version, schema_sha256}` (sha of the artifact with the title removed).
-- `test_export_artifact.py` (fresh artifact, validates against `catalog_definition.json`, title carries the version, version-bump test: mutated schema without lock update fails; lock consistent).
+- Generate and commit `catalog/parrot/spec/parrot_catalog.json` and `version.lock` = `{version, schema_sha256}`; the hash is over UTF-8 `json.dumps(payload_without_title, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+- `test_export_artifact.py` (fresh artifact, validates against `catalog_definition.json`, title carries the version, lock consistent, `test_version_bump_tied_to_schema_hash`, `test_version_guard_cli_history` on a temporary git repository).
+- Create `scripts/a2ui/check_catalog_version.py` — `main(argv=None) -> int`, `--base-commit <full SHA>`: read the baseline artifact and lock with read-only git (no fetch, no network, no writes); verify each pair's hash/version consistency; a changed hash needs a strictly greater numeric `major.minor.patch`; an equal hash never decreases. Fail closed on a missing object, half a pair, an unavailable or all-zero SHA, or a malformed version. Bootstrap only when the baseline commit has neither file and the current pair is consistent at `1.1.0`. No bypass flag.
+- `.github/workflows/ci.yml`: in `lint-and-registry` (checkout already uses `fetch-depth: 0`), after `Sync all workspace packages`, add a step that passes the PR base SHA or the push-before SHA through `env`, validates it and runs the guard.
 
 **NOT in scope**:
 - `revendor.py` and its tests (TASK-5975)
@@ -41,6 +45,8 @@ Spec D12, M5, AC10: the catalog id stays `https://parrot.dev/catalogs/v1`; the v
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` | CREATE | generated artifact (gate state at generation) |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` | CREATE | generated lock |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` | CREATE | fresh/lock/bump tests |
+| `scripts/a2ui/check_catalog_version.py` | CREATE | trusted-baseline version guard (D25) |
+| `.github/workflows/ci.yml` | MODIFY | guard step in `lint-and-registry` |
 
 ---
 
@@ -79,7 +85,9 @@ from parrot.outputs.a2ui.catalog.basic import load_spec  # verified: tests/outpu
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json", "action": "CREATE"},
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock", "action": "CREATE"},
-    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py", "action": "CREATE"}
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py", "action": "CREATE"},
+    {"path": "scripts/a2ui/check_catalog_version.py", "action": "CREATE"},
+    {"path": ".github/workflows/ci.yml", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py#write_catalog_definition",
@@ -107,6 +115,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     """``--write PATH`` writes the artifact + sibling version.lock; ``--check`` compares and returns 1 on drift."""
     # FILL IN: argparse; lock = {"version": PARROT_CATALOG_VERSION, "schema_sha256": sha256(json of document minus title)} — bounded by spec M5.
 ```
+### File `.github/workflows/ci.yml` (MODIFY)
+# AFTER the `Sync all workspace packages` step of `lint-and-registry:` (anchor `  lint-and-registry:` occurrences: 1):
+```yaml
+      - name: Check A2UI catalog version bump (FEAT-950 D25)
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: uv run --no-sync python scripts/a2ui/check_catalog_version.py --base-commit "$BASE_SHA"
+```
 ### Generated files
 `python -m parrot.outputs.a2ui.catalog.export --write packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` (also writes `version.lock`). Commit both. **Why**: a stale artifact must fail CI.
 
@@ -120,8 +136,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 ## Acceptance Criteria
 
 - [ ] `export --check` equals the committed artifact; it validates against `catalog_definition.json`; `title == 'parrot-catalog@1.1.0'`.
-- [ ] `version.lock.schema_sha256` equals the artifact hash (title excluded); a mutated schema without a lock update fails the bump test.
+- [ ] `version.lock.schema_sha256` equals the canonical hash (title excluded); a changed schema with a regenerated lock at an unchanged version is **rejected by the guard**, a greater version passes; stale lock, malformed version, missing baseline, half pair and version decrease fail; first-pair bootstrap passes.
 - [ ] With the gate closed the artifact has no reaction functions, no `interactions` and no `aggregate`.
+- [ ] The CI step exists in `lint-and-registry` and has no skip or `continue-on-error`.
 
 ## Validation Commands
 

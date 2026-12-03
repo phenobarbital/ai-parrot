@@ -14,17 +14,21 @@
 
 Spec §2 'Validation' (soft codes), D8, D9, D18, D21. Pure functions usable without an envelope (report-builder consumes them).
 
+**Spec v0.6 (re-verified against `68161073fa`)**: D23/D24 replace the v0.5 `known_ids` signature: explicit `origin`/`surface_catalog_id`, a component snapshot for partial updates, and a pure helper that never logs.
+
 ---
 
 ## Scope
 
 **Ladder**: R7 · reuses code pattern `base.py:59-100`, `_child_ids` (`catalog/__init__.py:491`), `jsonschema` · est. ~170 LOC (half of M3's ~340)
 
-- Add error-code constants to `catalog/base.py`: `UNKNOWN_PROP`, `INVALID_PROP_VALUE`, `UNKNOWN_EXTENSION` (soft) plus the hard ones TASK-5969 uses (`UNKNOWN_REACTION`, `REACTION_NOT_YET_AVAILABLE`, `INVALID_REACTION_ARGS`, `REACTION_NOT_ALLOWED_ON_EVENT`, `EVENT_NOT_EMITTED_BY_VARIANT`, `INTERACTION_NOT_ALLOWED_ON_COMPONENT`, `INTERACTION_EVENT_RESERVED`, `INTERACTION_TARGET_DANGLING`, `INTERACTION_TARGET_TYPE`, `OVERLAY_DEPTH_EXCEEDED`, `OVERLAY_CYCLE`, `INTERACTION_NOT_ALLOWED_INLINE`, `AGGREGATE_SOURCE_DANGLING`, `AGGREGATE_INVALID`) — 17 codes total, defined once here.
-- Create `_conformance.py` with `COMMON_PROPS`, `STRIP_COMPONENTS={KPICard, InfoCard, DataTable, Chart}`, `component_refs` (adds `Tabs.tabs[].child`, `Modal.content` to `_child_ids`), and the props half of `validate_components(components, *, known_ids=None, props_mode='report', allow_interactions=True)`: `UNKNOWN_PROP` (message ends `Allowed props: <sorted>` and `Did you mean '<x>'?` via `difflib`), `INVALID_PROP_VALUE` (enum literals, inverted thresholds, `groupBy` > `max_group_levels()`, caps), `UNKNOWN_EXTENSION` (Text only: allow `parrot_role='callout'`, `parrot_tone`, `parrot_optional`). Props are checked against `offered_schema` (gate-aware), bindings never value-checked.
-- `strip_unknown_props(components)` accepts `Component`s or dicts, acts only on `STRIP_COMPONENTS`, applies the D18 per-case actions (unknown dropped; out-of-enum dropped; inverted thresholds dropped; over-cap string truncated; over-long `groupBy` truncated; unknown Text `parrot_*` dropped) and returns warnings `{code, component, path, prop, action}`.
+- Add error-code constants to `catalog/base.py`: `UNKNOWN_PROP`, `INVALID_PROP_VALUE`, `UNKNOWN_EXTENSION` (soft) plus the hard ones TASK-5969 uses (`UNKNOWN_REACTION`, `REACTION_NOT_YET_AVAILABLE`, `INVALID_REACTION_ARGS`, `REACTION_NOT_ALLOWED_ON_EVENT`, `EVENT_NOT_EMITTED_BY_VARIANT`, `INTERACTION_NOT_ALLOWED_ON_COMPONENT`, `INTERACTION_EVENT_RESERVED`, `INTERACTION_TARGET_DANGLING`, `INTERACTION_TARGET_TYPE`, `OVERLAY_DEPTH_EXCEEDED`, `OVERLAY_CYCLE`, `INTERACTION_NOT_ALLOWED_INLINE`, `AGGREGATE_SOURCE_DANGLING`, `AGGREGATE_INVALID`) and the diagnostic `VALIDATION_CONTEXT_INCOMPLETE` — 18 codes total, defined once here.
+- Create `_conformance.py` with `COMMON_PROPS`, `STRIP_COMPONENTS={KPICard, InfoCard, DataTable, Chart}`, `component_refs` (adds `Tabs.tabs[].child`, `Modal.content` to `_child_ids`), and the props half of `validate_components(components, *, origin, surface_catalog_id, is_update=False, existing_components=None, props_mode='report', allow_interactions=True)`: `UNKNOWN_PROP` (message ends `Allowed props: <sorted>` and `Did you mean '<x>'?` via `difflib`), `INVALID_PROP_VALUE` (enum literals, inverted thresholds, `groupBy` > `max_group_levels()`, caps), `UNKNOWN_EXTENSION` (**LLM origin only**, Text only: allow `parrot_role='callout'`, `parrot_tone`, `parrot_optional`; TOOL-origin Text roles stay valid). Props are checked against `offered_schema` (gate-aware), bindings never value-checked.
+- `strip_unknown_props(components, *, origin, surface_catalog_id)` accepts `Component`s or dicts, acts only on `STRIP_COMPONENTS` (plus the LLM-origin Text extension rule), applies the D18 per-case actions (unknown dropped; out-of-enum dropped; inverted thresholds dropped; over-cap string truncated; over-long `groupBy` truncated; unknown Text `parrot_*` dropped), never mutates its input, never removes `interactions` or structural fields, and returns warnings `{code, component, path, prop, action}`.
+- **Context (D23)**: resolve each component with `resolve_catalog(component.catalog_id, surface_catalog_id)`; look schemas up by (name, catalog id), never by bare name; an unresolved catalog is left untouched (its structural error stays).
+- **Merged state (D24)**: private `_merged_view(components, existing_components) -> (merged, incoming_ids)` that mutates neither input. `existing_components` requires `is_update=True` (else `ValueError`). With a snapshot, schema checks run on the merged view and origin-specific rules only on incoming ids. Without one on an update, return a `VALIDATION_CONTEXT_INCOMPLETE` issue (severity `diagnostic`) and check only what is locally decidable. `validate_components` returns issues and never logs (the envelope boundary logs, TASK-5970).
 - `test_instructions_props_are_in_schema[<component>]`: passes for the four, `xfail(strict)` for the other Parrot components.
-- Tests in `test_conformance_props.py` (strip gate, semantics, dicts, report/raise modes, enum/threshold/caps soft, Text allow-list, deterministic emitters may use `parrot_role`, `drill` stripped when off).
+- Tests in `test_conformance_props.py` (strip gate, semantics, `test_strip_accepts_dicts`, report/raise modes, enum/threshold/caps soft, Text allow-list, `test_deterministic_emitters_may_use_parrot_role`, `drill` stripped when off, `test_context_resolution_and_origin`: inherited vs explicit catalog id, same name registered in two catalogs, unresolved catalog not stripped, TOOL/LLM × report/raise).
 
 **NOT in scope**:
 - Interactions, reactions, aggregate and overlay-chain checks (TASK-5969)
@@ -37,7 +41,7 @@ Spec §2 'Validation' (soft codes), D8, D9, D18, D21. Pure functions usable with
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py` | CREATE | props validator, strip, `component_refs` |
-| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | 17 error-code constants |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | 18 error-code constants |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py` | CREATE | M3 props tests |
 
 ---
@@ -51,6 +55,8 @@ Spec §2 'Validation' (soft codes), D8, D9, D18, D21. Pure functions usable with
 from parrot.outputs.a2ui.models import Component  # verified: packages/ai-parrot/src/parrot/outputs/a2ui/models.py:400
 from parrot.outputs.a2ui.catalog import get_component, _child_ids  # verified: packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:491 (_child_ids)
 from parrot.outputs.a2ui.catalog.parrot._interactions import offered_schema, max_group_levels, LENGTH_CAPS  # TASK-5962
+from parrot.outputs.a2ui.catalog import resolve_catalog  # verified: packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:346
+from parrot.outputs.a2ui.catalog.base import ProducerOrigin  # verified: catalog/base.py
 import difflib
 ```
 
@@ -59,7 +65,7 @@ import difflib
 # packages/ai-parrot/src/parrot/outputs/a2ui/models.py:400  class Component(BaseModel): extra="allow"; id, component, catalog_id(alias catalogId), child, children, weight, accessibility, checks, action, metadata
 # packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:491  def _child_ids(component) -> list[str]   (child + children only; does NOT cover Tabs.tabs[].child or Modal.content)
 # packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:78  ACTION_NOT_ALLOWED_FOR_LLM = "ACTION_NOT_ALLOWED_FOR_LLM"   (anchor occurrences: 1) — add the new constants below the code block that ends at this style
-# issue shape today: {"code","message","path"}; new codes add "severity": "hard"|"soft"
+# issue shape today: {"code","message","path"}; new codes add "severity": "hard"|"soft"|"diagnostic"
 ```
 
 ### Does NOT Exist
@@ -102,7 +108,8 @@ import difflib
 """Pure conformance validation for the Parrot A2UI catalog (FEAT-950, Module 3)."""
 from __future__ import annotations
 import difflib, logging
-from typing import Any, Final, Literal, Sequence
+from typing import Any, Final, Literal, Mapping, Sequence
+from parrot.outputs.a2ui.catalog.base import ProducerOrigin
 from parrot.outputs.a2ui.models import Component
 logger = logging.getLogger(__name__)
 COMMON_PROPS: Final[frozenset[str]] = frozenset({"id","component","catalogId","child","children","weight","accessibility","checks","action","metadata"})
@@ -110,21 +117,26 @@ STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard","InfoCard","DataT
 def component_refs(component: Component) -> list[str]:
     """child/children plus Tabs.tabs[].child and Modal.content."""
     # FILL IN: _child_ids(component) + Tabs/Modal refs — bounded by spec §3 M3.
-def validate_components(components, *, known_ids=None, props_mode: Literal["report","raise"]="report", allow_interactions=True) -> list[dict[str, Any]]:
+def validate_components(components: Sequence[Component], *, origin: ProducerOrigin, surface_catalog_id: str | None,
+                        is_update: bool = False, existing_components: Mapping[str, Component] | None = None,
+                        props_mode: Literal["report", "raise"] = "report",
+                        allow_interactions: bool = True) -> list[dict[str, Any]]:
     # FILL IN: props half only here (UNKNOWN_PROP, INVALID_PROP_VALUE, UNKNOWN_EXTENSION); soft issues carry severity "soft";
-    #   report mode logs them and returns them flagged, raise mode lets the caller raise — bounded by D8, AC4. Interactions: TASK-5969 appends.
-def strip_unknown_props(components: Sequence[Component | dict[str, Any]]):
+    #   never log: return every issue with its severity; the envelope boundary logs or raises — bounded by D8, D23, D24. Interactions: TASK-5969 appends.
+def strip_unknown_props(components: Sequence[Component | dict[str, Any]], *, origin: ProducerOrigin,
+                        surface_catalog_id: str | None) -> tuple[list[Component | dict[str, Any]], list[dict[str, Any]]]:
     # FILL IN: per-case D18 actions; one warning per change {code, component, path, prop, action}; STRIP_COMPONENTS only; bindings untouched.
 ```
 **Why**: soft findings must never reach the repair loop (after 3 attempts the producer degrades the whole surface).
 ### File `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` (MODIFY)
-# AFTER the existing error-code block (anchor `ACTION_NOT_ALLOWED_FOR_LLM = "ACTION_NOT_ALLOWED_FOR_LLM"` base.py:78, occurrences: 1): # FILL IN: 17 `NAME = "NAME"` constants with one-line `#:` comments, soft ones marked soft — bounded by spec code table.
+# AFTER the existing error-code block (anchor `ACTION_NOT_ALLOWED_FOR_LLM = "ACTION_NOT_ALLOWED_FOR_LLM"` base.py:78, occurrences: 1): # FILL IN: 18 `NAME = "NAME"` constants with one-line `#:` comments, soft ones marked soft — bounded by spec code table.
 
 **FILL IN checklist**
 - [ ] `component_refs`
 - [ ] props validator
 - [ ] strip actions
-- [ ] 17 constants
+- [ ] 18 constants
+- [ ] `_merged_view` and context resolution
 - [ ] tests incl. xfail(strict) gate test
 
 ---
@@ -133,9 +145,11 @@ def strip_unknown_props(components: Sequence[Component | dict[str, Any]]):
 
 - [ ] `strip_unknown_props` removes `tonee` on a KPICard with a warning naming component, prop and allowed list; leaves unknown props on Timeline/FilterBar/Map untouched.
 - [ ] Each D18 case yields its documented action (dropped/truncated), and `groupBy` of 3 is truncated to 2 (left at 3 with `nested-grouping` on).
-- [ ] `props_mode='raise'` raises `UNKNOWN_PROP` with `Allowed props` and `Did you mean 'tone'?`; report mode logs and passes.
+- [ ] `props_mode='raise'` upgrades cosmetic soft findings (`UNKNOWN_PROP` with `Allowed props` and `Did you mean 'tone'?`); it never upgrades a diagnostic; the pure helper logs nothing.
 - [ ] `Text` extension allow-list accepts `parrot_role=callout`, `parrot_tone`, `parrot_optional`; `parrot_foo` -> `UNKNOWN_EXTENSION`; other components' `parrot_variant`/`parrot_grid` are never checked.
 - [ ] A Chart carrying `drill` is stripped with a warning when the feature is off.
+- [ ] Strip and validate resolve inherited and overridden catalog ids identically; same-named components in two catalogs keep their own props (AC17).
+- [ ] An update without a snapshot yields `VALIDATION_CONTEXT_INCOMPLETE`; a snapshot with `is_update=False` is rejected; neither input is mutated.
 
 ## Validation Commands
 
@@ -149,7 +163,7 @@ def strip_unknown_props(components: Sequence[Component | dict[str, Any]]):
 ```python
 def test_strip_semantics():
     comps = [Component.model_validate({"id":"root","component":"KPICard","label":"a","value":1,"tonee":"good","sub":"x"*81})]
-    out, warns = strip_unknown_props(comps)
+    out, warns = strip_unknown_props(comps, origin=ProducerOrigin.LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
     assert "tonee" not in (out[0].model_extra or {}) and len(out[0].model_extra["sub"]) == 80 and warns
 ```
 

@@ -14,17 +14,19 @@
 
 R3-4 / R7 / Module 8: merging Modules 1–7 must never offer the agent a capability the renderer does not have, so the gate ships closed and this separate task opens it. Report-builder's mirror reads the gate from the re-vendored artifact.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: AC18 / D25: missing renderer evidence or measurement means **blocked**, and regenerating an open artifact is a hash change that needs a greater version.
+
 ---
 
 ## Scope
 
 **Ladder**: R6 · reuses `ENABLED_FEATURES` (TASK-5962), `revendor.py` (TASK-5975) · est. ~10 LOC
 
-- Confirm the precondition (svelte FEAT-1075 M1–M8 and M10 merged) and record the svelte dev SHA in the Completion Note; if not met, stop and mark the task blocked.
+- Confirm the preconditions and record them in the Completion Note: svelte FEAT-1075 M1–M8 and M10 merged (dev SHA), **and** passing renderer interaction tests at that commit with the enabled flags, covering chart/table/KPI events, click-again clear vs toggle, blank-click clear, `excludeSelf`, explicit/default targets, linked KPI recomputation, FilterBar filter preservation and unsupported-event degradation (a zero-degrade initial render is not enough). If any is missing, stop and mark the task blocked.
 - Set `ENABLED_FEATURES = frozenset({"cross-filter"})` in `_interactions.py`.
 - Flip `test_gate_starts_closed` (TASK-5962) to assert the open state in the same commit; run the phase-1 tests without the `phase1` fixture.
-- Regenerate `parrot_catalog.json` and `version.lock` (`export --write`); bump `PARROT_CATALOG_VERSION` only if the lock rule demands it; re-render the fixtures (`revendor.py --render-fixtures`).
-- Run `measure_first_shot.py` against a real client and record the numbers; if attempt-1 validity of interaction surfaces is < 70 % revise the guide before merging.
+- Bump `PARROT_CATALOG_VERSION` to `1.2.0` (opening the gate changes the schema hash, D25), regenerate `parrot_catalog.json` and `version.lock` (`export --write`), re-render the fixtures (`revendor.py --render-fixtures`), and run `check_catalog_version.py --base-commit "$(git rev-parse origin/dev)"`.
+- Run `measure_first_shot.py` against a real client with the candidate flags **before** flipping the gate and record the full report; missing evidence or attempt-1 validity of interaction surfaces < 70 % blocks the flip and the re-vendor: revise the guide (separate change) and measure again.
 - Run `revendor.py --target svelte` and `--target report-builder --subdir reportbuilder/schemas/a2ui_catalog/` into scratch checkouts to prove they work (committing in those repos is their own PR).
 
 **NOT in scope**:
@@ -43,6 +45,7 @@ R3-4 / R7 / Module 8: merging Modules 1–7 must never offer the agent a capabil
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` | MODIFY | regenerated |
 | `packages/ai-parrot/tests/outputs/a2ui/fixtures/agent_output/expected.json` | MODIFY | per-phase `degrades` for the open gate |
 | `wiki/outputs/a2ui-system-a-and-interactions.md` | MODIFY | state that the gate is now open (it said 'starts closed') |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | version bump for the opened gate |
 
 ---
 
@@ -78,7 +81,8 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/outputs/a2ui/fixtures/agent_output/expected.json", "action": "MODIFY"},
-    {"path": "wiki/outputs/a2ui-system-a-and-interactions.md", "action": "MODIFY"}
+    {"path": "wiki/outputs/a2ui-system-a-and-interactions.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
 
@@ -92,10 +96,10 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
 
 **Steps (in order)**
 0. After the flip also run the drift suites (`test_export_artifact.py`, `test_guide.py`, `conformance/test_agent_output_golden.py`) by hand: they are other tasks' files, so they are not listed as this task's Validation Commands.
-1. Check the external precondition first — because opening early teaches the agent dead widgets.
+1. Check the external preconditions and take the first-shot measurement — because opening early teaches the agent dead widgets.
 2. Flip the constant and the closed-gate test together.
 3. Regenerate artifact, lock and fixtures.
-4. Measure first-shot rate; record numbers.
+4. Run the D25 guard against `origin/dev`.
 5. Prove both `--target`s on scratch trees.
 
 ### File packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py (MODIFY)
@@ -107,7 +111,8 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
 
 **FILL IN checklist**
 - [ ] precondition SHA recorded
-- [ ] first-shot numbers recorded
+- [ ] first-shot report and renderer evidence recorded
+- [ ] version bumped and guard run
 - [ ] regenerated files committed
 
 ---
@@ -116,7 +121,8 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
 
 - [ ] Svelte FEAT-1075 M1–M8 (and M10) merged: SHA recorded.
 - [ ] `ENABLED_FEATURES == {'cross-filter'}`; the artifact exports exactly `setFilter` and `clear` and `interactions`/`aggregate`; drift tests green.
-- [ ] Attempt-1 validity of interaction surfaces ≥ 70 % or the guide revised.
+- [ ] Renderer commit, flags and passing interaction tests linked; first-shot report recorded with attempt-1 validity ≥ 70 % (AC18).
+- [ ] Version is greater than the baseline's and `check_catalog_version.py` passes.
 - [ ] `revendor.py --target svelte|report-builder` succeed on scratch trees; E1 is byte-identical as `interactions-agent-authored.json`.
 
 ## Validation Commands

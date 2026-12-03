@@ -5,7 +5,7 @@
 **Status**: pending
 **Priority**: high
 **Estimated effort**: S
-**Depends-on**: none
+**Depends-on**: TASK-5962
 **Assigned-to**: unassigned
 
 ---
@@ -13,6 +13,8 @@
 ## Context
 
 Spec M7 / finding 6 / AC6: `_bake_component` dumps the whole component and `_resolve_value` resolves every `{path}`/`{call}`; `/$event/…` is unresolvable and raises `BakeError`. ECharts (`echarts.py:141`), folium (`folium_map.py:297`) and PDF (`pdf.py:166`) bake the raw envelope and crash on an interactive surface; Adaptive Cards (`:265`), interactive HTML (`:939`) and SSR HTML bake the lowered envelope.
+
+**Spec v0.6 (re-verified against `68161073fa`)**: the strip is a phase-1 guarantee only: ordinary props bound to `/$overlay/…` still raise `BakeError`, and a characterization test records that boundary.
 
 ---
 
@@ -22,8 +24,10 @@ Spec M7 / finding 6 / AC6: `_bake_component` dumps the whole component and `_res
 
 - In `_bake_component`, right after `dumped = component.model_dump(...)`, pop `interactions` before `_resolve_value` — interactions are inert and stripped in every static lane. `KPICard.aggregate` stays (data, not a reaction).
 - Tests: `test_baking_interactions.py` (E1 bakes without error and without `interactions`; without the strip the same call raises `BakeError` — guards the premise; `aggregate` survives) and the visualizations test (E1 and E5 through the three raw lanes ECharts/folium/PDF and the lowered lanes Adaptive Cards, interactive HTML, SSR HTML, asserted by calling the renderer).
+- `test_overlay_context_is_not_static_data` (uses `enable_all_features` from `packages/ai-parrot/tests/outputs/a2ui/conftest.py`, added by TASK-5962): a detached `Text.text={"path":"/$overlay/customer"}` still raises `BakeError` after the strip; the docstring states it is a deferred limitation that the overlay spec must replace with a static fallback or pruning policy.
 
 **NOT in scope**:
+- Pruning overlay-only subtrees or inventing overlay data
 - Any renderer code change
 - Rendering of interactions (static lanes stay inert)
 
@@ -116,6 +120,7 @@ def _bake_component(component: Component, *, data_model: dict[str, Any], scope_p
 - [ ] Without the pop the same call raises `BakeError` (test guards the premise).
 - [ ] E1 and E5 render through ECharts, folium, PDF, Adaptive Cards, interactive HTML and SSR HTML without `BakeError`.
 - [ ] `aggregate` survives baking.
+- [ ] An ordinary `/$overlay/…` prop still raises `BakeError` (characterization; AC18 gates overlay enablement on a future policy).
 
 ## Validation Commands
 

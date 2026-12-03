@@ -14,13 +14,15 @@
 
 Spec §10 and `docs.policy: required`: the wiki page documents the vocabulary and phases, the guide, severities by call site, the re-vendor procedure and the version-bump rule, and the closed-gate rollout (R7, R3-4).
 
+**Spec v0.6 (re-verified against `68161073fa`)**: the page also covers D23–D25 and the rollout evidence.
+
 ---
 
 ## Scope
 
 **Ladder**: R7 · docs.policy required · est. one wiki page
 
-- Create the page from `sdd/templates/techwiki-page.md` documenting: vocabulary, phase table and gate rules (starts closed; TASK-5979 opens it), `KPICard.aggregate` and the linked-canvas exception, severities and the call-site table, strip semantics (D18), baking, the re-vendor procedure (`--target svelte|report-builder`, shared golden), the version-bump rule.
+- Create the page from `sdd/templates/techwiki-page.md` documenting: vocabulary, phase table and gate rules (starts closed; TASK-5979 opens it), `KPICard.aggregate` and the linked-canvas exception, severities and the call-site table, strip semantics (D18), baking, the re-vendor procedure (`--target svelte|report-builder`, shared golden), the version-bump rule; validation context and partial updates (`existing_components`, `VALIDATION_CONTEXT_INCOMPLETE`, origin rules on incoming components only); the D25 baseline guard and its CI step; the enablement evidence of AC18; the `/$overlay` static-lane limitation.
 - Run `parrot sdd techwiki check --spec sdd/specs/a2ui-catalog-system-a-interactions.spec.md --root .`; fix until green.
 
 **NOT in scope**:

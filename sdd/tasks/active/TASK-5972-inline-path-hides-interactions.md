@@ -14,16 +14,19 @@
 
 D14: an inline chat bubble is static; the inline author must never see or emit `interactions`. `component_model` builds its model from `SCHEMA`, so it gets an `exclude` keyword (part of the cache key); the call site that advertises it for inline authoring passes `exclude=('interactions',)`.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: D14 / AC11: the schema has to be filtered at the real authoring call, proven by capturing the request; D10: structured-chart requests never advertise `interactions` or `drill`; phase changes must not serve stale cached models.
+
 ---
 
 ## Scope
 
 **Ladder**: R7 · reuses `component_model` (`_model.py:152`), `_FIXED_RULES` (`inline/prompt.py:43`) · est. ~40 LOC
 
-- `component_model(component, catalog_id=None, *, exclude=())`: drop excluded property names from the generated model; `exclude` joins the cache key; apply `offered_schema` before generating so gated props (aggregate, interactions) follow the gate.
+- `component_model(component, catalog_id=None, *, exclude=())`: drop excluded property names from the generated model; the cache key is `(catalog_id, component, sorted exclude, current ENABLED_FEATURES)`; apply `offered_schema` before generating so gated props follow the gate. The `SOURCE_MODEL` path (Graph) is unchanged.
 - `inline/prompt.py` `_FIXED_RULES`: add `- Never emit \`interactions\`.`
-- `bots/data.py:2368` (`_forced_output_type = component_model(component_hint)`): pass `exclude=('interactions',)`.
-- Test appended to `test_guide.py`: model has no `interactions` with exclude, has it without (gate open), `build_component_prompt('KPICard')` forbids it, `build_surface(..., allow_interactions=False)` rejects it.
+- `bots/data.py:2368` (`PandasAgent.ask`, `_forced_output_type = component_model(component_hint)`): pass `exclude=('interactions',)` before `StructuredOutputConfig` is built. Do not edit the adjacent structured-chart branch (`:2370`); verify it.
+- Tests appended to `test_guide.py`: `test_inline_path_hides_interactions`, and off/on/off restoration of models (and of schema and guide).
+- New `tests/unit/bots/test_data_a2ui_authoring_contract.py`: drive the real DataAgent request path with a stub client and capture `StructuredOutputConfig.output_type` — inline KPICard has no `interactions`; Graph keeps its source model and validators; structured chart has neither `interactions` nor `drill` with flags off/on/off; an inline response with injected `interactions` is still rejected at emission. Do not patch `component_model`.
 
 **NOT in scope**:
 - The emitter strip (done in TASK-5970)
@@ -38,6 +41,7 @@ D14: an inline chat bubble is static; the inline author must never see or emit `
 | `packages/ai-parrot/src/parrot/outputs/a2ui/inline/prompt.py` | MODIFY | `_FIXED_RULES` sentence |
 | `packages/ai-parrot/src/parrot/bots/data.py` | MODIFY | pass `exclude` at the single call site |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py` | MODIFY | inline-path test |
+| `packages/ai-parrot/tests/unit/bots/test_data_a2ui_authoring_contract.py` | CREATE | captured DataAgent authoring schemas |
 
 ---
 
@@ -74,7 +78,8 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import offered_schema  # T
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_model.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/inline/prompt.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/bots/data.py", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py", "action": "MODIFY"}
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/unit/bots/test_data_a2ui_authoring_contract.py", "action": "CREATE"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_model.py#component_model"
@@ -96,7 +101,7 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import offered_schema  # T
 ### File `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_model.py` (MODIFY)
 ```python
 def component_model(component: str, catalog_id: Optional[str] = None, *, exclude: tuple[str, ...] = ()) -> type[BaseModel]:
-    key = (catalog_id, component, tuple(sorted(exclude)))
+    key = (catalog_id, component, tuple(sorted(exclude)), _interactions.ENABLED_FEATURES)   # read at call time; local import
 ```
 # FILL IN: when generating from schema, take `offered_schema(component, registered.definition.schema_)` and drop `exclude` names from `properties` before `model_from_schema`; SOURCE_MODEL path unchanged — bounded by D14/D16. Keep `clear_model_cache`.
 ### File `packages/ai-parrot/src/parrot/outputs/a2ui/inline/prompt.py` (MODIFY)
@@ -116,10 +121,14 @@ def component_model(component: str, catalog_id: Optional[str] = None, *, exclude
 - [ ] The excluded and non-excluded models are cached separately.
 - [ ] `build_component_prompt('KPICard')` forbids `interactions`.
 - [ ] With the gate closed no `interactions` or `aggregate` field appears in any generated model.
+- [ ] The schema captured from the real `PandasAgent.ask` A2UI request has no `interactions`; the structured-chart one has neither `interactions` nor `drill` under any flags (AC11).
+- [ ] Flags off → on → off in one process restores the generated models without a manual cache clear.
 
 ## Validation Commands
 
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py -q`
+- `pytest packages/ai-parrot/tests/unit/bots/test_data_a2ui_authoring_contract.py -q`
+- `pytest packages/ai-parrot/tests/outputs/a2ui/test_catalog_model.py packages/ai-parrot/tests/outputs/a2ui/inline/test_prompt.py packages/ai-parrot/tests/outputs/a2ui/inline/test_emitter.py -q`
 
 ---
 

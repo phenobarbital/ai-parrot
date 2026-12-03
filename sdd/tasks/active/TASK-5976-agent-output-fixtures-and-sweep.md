@@ -14,6 +14,8 @@
 
 Spec §4 integration tests, R1, AC9: the strict props sweep over every deterministic emitter produces the gap list; each gap is fixed by describing the prop, never by weakening the validator.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: `system_a_page` must validate with every flag on (spec §4, `test_examples_validate_and_fixtures_match`), without a hard-coded fixture count.
+
 ---
 
 ## Scope
@@ -138,6 +140,7 @@ def test_invalid_fixtures(phase1, name): ...              # FILL IN: exactly the
 - [ ] Each invalid fixture fails with exactly its expected code.
 - [ ] The strict sweep is green for the four components, or the gap list is in the Completion Note.
 - [ ] Only `kpicard`/`infocard` lowered goldens changed, only for inputs using new props; AC9 byte-identical test passes.
+- [ ] With `enable_all_features`, every valid fixture including `system_a_page` validates; the suite derives its list from the directory and `expected.json`, not from a count.
 
 ## Validation Commands
 

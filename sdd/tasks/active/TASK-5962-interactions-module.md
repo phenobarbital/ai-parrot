@@ -14,6 +14,8 @@
 
 Implements spec §2 'Interaction vocabulary' and Module 1 (D2, D4, D5, D6, D7, D11, D16, D17, D21). It is the single owner of the phase gate (starts closed, R3-4), the event/reaction matrix and the seven reaction `FunctionDefinition`s. Everything later reads the gate through functions, never through snapshots.
 
+**Spec v0.6 (re-verified against `68161073fa`)**: phase changes in tests must not leave stale generated models behind (spec Module 2).
+
 ---
 
 ## Scope
@@ -168,7 +170,7 @@ def phase1(monkeypatch):
     monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset({"cross-filter"}))
 @pytest.fixture
 def enable_all_features(monkeypatch):
-    # FILL IN: rebind ENABLED_FEATURES to every key of FEATURE_REACTIONS plus "nested-grouping" and add a test-only `drill`
+    # FILL IN: clear_model_cache() before and after (generated models depend on the phase); rebind ENABLED_FEATURES to every key of FEATURE_REACTIONS plus "nested-grouping" and add a test-only `drill`
     #   property to CHART_SCHEMA["properties"] via monkeypatch.setitem — bounded by spec Test Data/Fixtures.
     ...
 ```
@@ -191,6 +193,7 @@ def enable_all_features(monkeypatch):
 - [ ] Under `ENABLED_FEATURES={"cross-filter"}`: `shipped_reactions() == {"setFilter","clear"}`, `max_group_levels()==2`; with `nested-grouping` added it is 4.
 - [ ] `excludeSelf` defaults true; `clear.scope` enum is exactly `filters|all`; `openOverlay.contentId` rejects a binding; `setFilter` description states replace-clears-on-equal and toggle-is-multi-select.
 - [ ] `TONE_THRESHOLDS_SCHEMA` is the single definition (asserted equal to `ToneThresholds.model_json_schema()` once TASK-5967 adds the model — this task asserts its own shape).
+- [ ] `phase1` and `enable_all_features` call `clear_model_cache()` on setup and teardown, so off/on/off in one process restores schemas and models.
 
 ## Validation Commands
 
