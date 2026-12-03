@@ -3,7 +3,7 @@
 **Feature**: FEAT-948 — Remote agents through the registry write handlers
 **Spec**: `sdd/specs/fixgroup-d7f4c82be866.spec.md`
 **Discovered-from**: `issue:62b48021d9ff`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -548,8 +548,22 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: Claude Opus 5.5 — `/sdd-fix fixgroup:d7f4c82be866` (`agent:sdd-fix:f97076db`)
+**Date**: 2026-12-03
+**Notes**: Implemented in `fd90e9a874`. `ChatbotHandler._post_registry` branches on
+`config.kind != AgentKind.LOCAL` after the YAML overwrite: it calls `register_remote(config)`, sets
+`file_path` to the YAML path, removes any BotManager-hosted instance of the name, and returns 200 with
+`kind`. If registration fails it returns 500 with `file_path`. `_put_registry` now records the YAML path
+too. `BotConfigHandler.put` registers remote configs with `file_path = Path("redis")` (201 with `kind`,
+500 on failure). `BotConfigHandler.patch` re-registers a registered remote entry, keeping its
+`file_path`, using an `if meta and remote / elif meta` split so the local branch is byte-identical.
+Ten new tests across the three handler test files; all 19 contract tests pass (`PYTHONPATH` = worktree
+`ai-parrot-server/src:ai-parrot/src`). Seven of the new tests fail against the pre-fix handlers (checked
+by stashing the two source files). Merge-tier selector: 371 passed. `ruff check` is clean on all five
+files.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: one drive-by in a listed file: `config_handler.py:_get_list` loop variable
+`name` → `_name`, fixing a pre-existing ruff B007 that is already on `origin/dev`, so the file passes the
+lint gate (AC7). `name` is not used after the loop. `config_handler.py` was not black-clean before this
+change either; it was not reformatted, so the diff stays minimal.
+
