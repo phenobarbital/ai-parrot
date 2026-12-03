@@ -38,14 +38,14 @@
       "feature_id": "FEAT-954",
       "feature": "handlers-agent-fixes-2",
       "spec": "sdd/specs/handlers-agent-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "single task; touches only handlers/agent.py and its new test file",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T23:57:31.473780+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5997-agenttalk-authenticated-user-id.md"
     }
