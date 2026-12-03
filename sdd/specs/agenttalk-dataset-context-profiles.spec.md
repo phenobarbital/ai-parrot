@@ -76,7 +76,7 @@ give the agent a dashboard's data is for the client to send dataset definitions 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:8a9a9d9c763f8fae923c88f90dac12c745a295092791776d541e9b9317508874 evaluation_digest=sha256:0decc8f8e2016da59cd94810f9a9ddcf8f1a39f947aa09f239ef55e105becb70 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:57cf6081f008d3e1f9b489a323ec82e9da60f1dc6d62bcf43cd548d75e35acba evaluation_digest=sha256:b07aac46c0f30dc8267231431fd512bf6b07c1873f9e7785744612ba969c15f4 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -204,13 +204,13 @@ optional `dataset_context` query parameter on `/api/v1/agents/datasets/{agent_id
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: profile registry in the agent config | R6 | `DatasetManagerConfig.datasources` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/config.py:140`; `_register_dataset_manager` — verified: `packages/ai-parrot/src/parrot/interfaces/tools.py:334`; `DatasetManager.__init__` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:741` | G1 | one field + one validator, one ctor keyword, two lines at the registration site | ~35 |
+| M1: profile registry in the agent config | R6 | `DatasetManagerConfig.datasources` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/config.py:140`; `_register_dataset_manager` — verified: `packages/ai-parrot/src/parrot/interfaces/tools.py:334`; `DatasetManager.__init__` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:741`; `secret_paths` — verified: `packages/ai-parrot/src/parrot/tools/config_schema.py:169` | G1, AC 11 | one field + one validator, one ctor keyword, two lines at the registration site, one branch in `secret_paths` | ~40 |
 | M2: request models | R7 | `pydantic.BaseModel`, sibling `DatasetPatchRequest` — verified: `packages/ai-parrot/src/parrot/models/datasets.py:26`. Nothing models a context activation: Does NOT Exist `DatasetContextRequest` (query: `grep -rn "DatasetContextRequest\|dataset_context" packages/*/src`) | G2, G4, AC 4 | 2 models, 2 validators | ~45 |
 | M3: per-context session DatasetManager | R7 | `UserObjectsHandler.configure_dataset_manager` — verified: `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:283`; `DatasetManager.replay_datasources` — verified: `tool.py:2373`; `DatasetManager.add_query` — verified: `tool.py:1686`. No per-context key or pointer exists: Does NOT Exist `UserObjectsHandler.get_dataset_session_key` (query: `grep -rn "dataset_context\|get_dataset_session_key" packages/*/src`) | G3, G4, G5, G6 | 1 exception, 4 small methods, one branch in `configure_dataset_manager` | ~90 |
 | M4: AgentTalk PATCH branch and POST resolution | R7 | `AgentTalk.patch` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:2266`; session DM binding — verified: `agent.py:1936`. PATCH has no dataset branch: Does NOT Exist `AgentTalk._setup_dataset_context` (query: `grep -n "dataset_context" packages/ai-parrot-server/src/parrot/handlers/agent.py`) | G2, G4, G6 | 2 private methods, 2 call sites | ~110 |
 | M5: dataset endpoints honour the context | R6 | `DatasetManagerHandler._get_dataset_manager` — verified: `packages/ai-parrot-server/src/parrot/handlers/datasets.py:164` | G7 | one branch in one method | ~25 |
 
-Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 3 · deferred 3 · est. new LOC ~305
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 3 · deferred 3 · est. new LOC ~310
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -222,7 +222,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
-| M1: profile registry | yes | field name, validator rule, ctor keyword and the two registration lines are fixed below | — |
+| M1: profile registry | yes | field name, validator rule, ctor keyword, the two registration lines and the `secret_paths` branch are fixed below | — |
 | M2: request models | yes | field names, patterns, limits fixed below | — |
 | M3: per-context session DM | yes | key formats, method signatures, exception fixed below | — |
 | M4: AgentTalk branch | no | — | touches the 3.5k-line handler's request flow; ordering against the tool branch and PBAC needs judgement |
@@ -232,14 +232,15 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 - **Path**: `packages/ai-parrot/src/parrot/tools/dataset_manager/config.py`,
   `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py`,
-  `packages/ai-parrot/src/parrot/interfaces/tools.py`
+  `packages/ai-parrot/src/parrot/interfaces/tools.py`,
+  `packages/ai-parrot/src/parrot/tools/config_schema.py`
 - **Responsibility**: Declare, validate and carry the context → datasources mapping to the agent's
-  `DatasetManager`.
+  `DatasetManager`, and make the secret split see secrets inside it.
 - **Depends on**: existing `DatasourceSpec`.
 - **Interface Skeleton**:
   ```python
   # parrot/tools/dataset_manager/config.py  (modifies :131)
-  CONTEXT_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+  CONTEXT_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"  # starts with a letter: vault paths read an all-digit segment as a list index
 
   class DatasetManagerConfig(BaseModel):  # verified: config.py:131
       contexts: dict[str, list[DatasourceSpec]] = Field(default_factory=dict)
@@ -261,6 +262,13 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   async def _register_dataset_manager(self, spec: ToolkitSpec, params: dict[str, Any]) -> list[str]:
       """Also pops `contexts` from `params` and assigns it to the bot's DatasetManager
       (`dataset_manager.contexts`), for a reused and for a newly built instance alike."""
+
+  # parrot/tools/config_schema.py  (modifies secret_paths.walk_object, :200-210)
+  def secret_paths(schema: dict[str, Any], params: dict[str, Any]) -> list[str]:  # verified: config_schema.py:169
+      """Unchanged contract. walk_object now falls back to the node's `additionalProperties`
+      schema for a key that is not a declared property, so `x-secret` values inside a
+      dict-valued field are found: `contexts.<name>.<index>.dsn`. Without it the Studio
+      tooling store (`tooling_store.py:157`) persists such a value in clear instead of the vault."""
   ```
 
 ### Module 2: Request models
@@ -418,6 +426,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_config_accepts_contexts` | M1 | `DatasetManagerConfig` validates a `contexts` mapping of query-slug and table descriptors |
 | `test_config_rejects_bad_context_name` | M1 | a name outside `CONTEXT_NAME_PATTERN` raises `ValidationError` |
 | `test_config_rejects_duplicate_names_in_context` | M1 | duplicate datasource names inside one context are rejected; the same name in two contexts is accepted |
+| `test_secret_paths_finds_context_secrets` | M1 | `secret_paths(DatasetManager.config_schema(...).schema, params)` returns `contexts.<name>.<i>.dsn` / `.credentials` next to `datasources.<i>.dsn` |
 | `test_register_dataset_manager_assigns_contexts` | M1 | `_register_dataset_manager` sets `contexts` on a reused and on a newly built `DatasetManager` and does not replay them |
 | `test_context_request_coerces_bare_slug` | M2 | `"query_slugs": ["a_slug"]` becomes one `ExtraQuerySlug` |
 | `test_context_request_rejects_invalid` | M2 | bad context name, bad slug, more than 20 slugs, unknown key |
@@ -451,6 +460,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 tests:
 - packages/ai-parrot/tests/tools/dataset_manager/test_dataset_contexts.py
 - packages/ai-parrot/tests/tools/dataset_manager/test_dataset_manager_config.py
+- packages/ai-parrot/tests/tools/test_config_schema.py
 - packages/ai-parrot/tests/tools/dataset_manager/test_replay_datasources.py
 - packages/ai-parrot/tests/handlers/test_user_objects_handler.py
 - packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py
@@ -498,6 +508,9 @@ Query-slug descriptors only: they register lazily, so no test touches a database
 - [ ] AC 10 — A `PATCH` carrying only `dataset_context` / `query_slugs` is authorized with the
       `agent:chat` action; any body with a tool/MCP key, and the `refresh_data` branch, still require
       `agent:configure`.
+- [ ] AC 11 — A secret field (`dsn`, `credentials`, `api_key`, `access_token`) inside a context
+      descriptor is found by `secret_paths` and therefore vaulted and masked exactly like one in
+      `datasources`.
 - [ ] All tests in the Validation Contract pass.
 - [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`)
 - [ ] No breaking changes to existing public API
@@ -597,6 +610,7 @@ class DatasetManagerHandler(BaseView):                         # :143
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
 | `DatasetManagerConfig.contexts` | Agent Studio schema | `DatasetManager.config_model` | core `tool.py:690` |
+| `DatasetManagerConfig.contexts` | Studio secret split | `secret_paths` → `tooling_store.py:157` | core `config_schema.py:169` |
 | `DatasetManager.contexts` | `_register_dataset_manager` | attribute assignment | core `interfaces/tools.py:331` |
 | `configure_dataset_manager(context=)` | `DatasetManager.replay_datasources` | awaited call | core `tool.py:2373` |
 | `add_query_slugs` | `DatasetManager.add_query` | method call | core `tool.py:1686` |
@@ -622,6 +636,7 @@ Verified against: `8cd44daa4a`
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
+| `packages/ai-parrot/src/parrot/tools/config_schema.py` | MODIFY | `            prop_schema = properties.get(key)` (inside `secret_paths.walk_object`) | `config_schema.py:206` | 1 |
 | `packages/ai-parrot/src/parrot/tools/dataset_manager/config.py` | MODIFY | `datasources: list[DatasourceSpec] = Field(default_factory=list)` | `config.py:140` | 1 |
 | `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py` | MODIFY | `expose_admin_tools: bool = False,` | `tool.py:750` | 1 |
 | `packages/ai-parrot/src/parrot/interfaces/tools.py` | MODIFY | `datasources = params.pop("datasources", [])` | `tools.py:334` | 1 |
@@ -671,6 +686,9 @@ Verified against: `8cd44daa4a`
 - **Session key vs agent name.** `AgentTalk` keys by `agent.name`; `DatasetManagerHandler` keys the
   default catalog by the URL `agent_id`. M5 keys context catalogs by `agent.name` so both handlers meet
   on the same instance; the default-catalog key is left as is.
+- **Secrets inside contexts.** `secret_paths` walked only declared `properties`, so before M1 a `dsn` in
+  `contexts.<name>[i]` was invisible to the Studio secret split and stored in clear (verified
+  2026-12-03 with a scratch run). M1 fixes the walker; it does not touch `_named_secret_paths`.
 - **Stale profile.** A context catalog already in the session is not rebuilt when the agent config
   changes (see Non-Goals).
 - **Extra slugs are not checked for existence** at `PATCH` time; `add_query` registers lazily and a wrong
@@ -729,7 +747,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:8a9a9d9c763f8fae923c88f90dac12c745a295092791776d541e9b9317508874 evaluation_digest=sha256:0decc8f8e2016da59cd94810f9a9ddcf8f1a39f947aa09f239ef55e105becb70 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:57cf6081f008d3e1f9b489a323ec82e9da60f1dc6d62bcf43cd548d75e35acba evaluation_digest=sha256:b07aac46c0f30dc8267231431fd512bf6b07c1873f9e7785744612ba969c15f4 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -777,10 +795,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:0decc8f8e2016da59cd94810f9a9ddcf8f1a39f947aa09f239ef55e105becb70",
+  "evaluation_digest": "sha256:b07aac46c0f30dc8267231431fd512bf6b07c1873f9e7785744612ba969c15f4",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:8a9a9d9c763f8fae923c88f90dac12c745a295092791776d541e9b9317508874",
+  "input_digest": "sha256:57cf6081f008d3e1f9b489a323ec82e9da60f1dc6d62bcf43cd548d75e35acba",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -861,3 +879,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-03 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-03 | Jesus Lara | Request key renamed to `dataset_context`; dataset-context branch authorized with `agent:chat`; open questions resolved; approved |
+| 0.3 | 2026-12-03 | Jesus Lara | /sdd-task gap: M1 also extends `secret_paths` to dict-valued fields (AC 11); context names start with a letter |
