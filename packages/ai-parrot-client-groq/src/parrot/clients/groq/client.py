@@ -40,9 +40,8 @@ getLogger("groq").setLevel("INFO")
 
 
 STRUCTURED_OUTPUT_COMPATIBLE_MODELS = {
-    GroqModel.LLAMA_4_SCOUT_17B.value,
-    GroqModel.LLAMA_4_MAVERICK_17B.value,
-    GroqModel.KIMI_K2_INSTRUCT.value,
+    GroqModel.QWEN_3_8_27B.value,
+    GroqModel.MUSE_SPARK_OPEN.value,
     GroqModel.OPENAI_GPT_OSS_SAFEGUARD_20B.value,
     GroqModel.OPENAI_GPT_OSS_20B.value,
     GroqModel.OPENAI_GPT_OSS_120B.value,
@@ -90,7 +89,7 @@ class GroqClient(OpenAIBaseClient):
     # _default_model through OpenAIBaseClient._resolve_model().
     model: Optional[str] = None
     _default_model: str = "openai/gpt-oss-120b"
-    _lightweight_model: str = "kimi-k2-instruct"
+    _lightweight_model: str = "openai/gpt-oss-20b"
     # Groq caps completion tokens at 4096 for most hosted models and rejects an
     # over-cap request outright rather than clamping it, so this client pins its
     # own budget below AbstractClient's more generous default. 4095, not 4096:
@@ -403,7 +402,7 @@ class GroqClient(OpenAIBaseClient):
             self.logger.error(
                 f"The model '{model}' does not support structured output. " "Please choose a compatible model."
             )
-            model = GroqModel.LLAMA_4_SCOUT_17B.value
+            model = GroqModel.OPENAI_GPT_OSS_120B.value
 
         if use_tools and request_use_structured_output:
             # Handle tools first, structured output later
@@ -427,10 +426,7 @@ class GroqClient(OpenAIBaseClient):
         if use_tools and not request_use_structured_output:
             request_args["tool_choice"] = "auto"
             request_args["tools"] = tools or []
-            if model != getattr(GroqModel, "GEMMA2_9B_IT", None) and model != getattr(
-                GroqModel, "GEMMA2_9B_IT", "google/gemma-2-9b-it"
-            ):
-                request_args["parallel_tool_calls"] = True
+            request_args["parallel_tool_calls"] = True
         elif use_code_interpreter:
             if model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
                 request_args["tool_choice"] = "required"
@@ -586,8 +582,7 @@ class GroqClient(OpenAIBaseClient):
                 if conversation_turns < max_turns - 1:  # Allow more tool calls if not at limit
                     continue_args["tools"] = tools
                     continue_args["tool_choice"] = "auto"
-                    if model != GroqModel.GEMMA2_9B_IT:
-                        continue_args["parallel_tool_calls"] = True
+                    continue_args["parallel_tool_calls"] = True
                 else:
                     # Force final response without more tool calls
                     continue_args["tool_choice"] = "none"
@@ -882,8 +877,7 @@ class GroqClient(OpenAIBaseClient):
             if tools_this_round:
                 request_args["tools"] = groq_tools
                 request_args["tool_choice"] = "auto"
-                if model != GroqModel.GEMMA2_9B_IT.value:
-                    request_args["parallel_tool_calls"] = True
+                request_args["parallel_tool_calls"] = True
             elif offer_tools:
                 request_args["tool_choice"] = "none"
 
@@ -1350,7 +1344,7 @@ class GroqClient(OpenAIBaseClient):
     async def analyze_sentiment(
         self,
         text: str,
-        model: Union[GroqModel, str] = GroqModel.KIMI_K2_INSTRUCT,
+        model: Union[GroqModel, str] = GroqModel.OPENAI_GPT_OSS_120B,
         temperature: Optional[float] = 0.1,
         max_tokens: Optional[int] = None,
         top_p: float = 0.9,
@@ -1465,7 +1459,7 @@ Format your response clearly with these sections.
         review_text: str,
         product_id: str,
         product_name: str,
-        model: Union[GroqModel, str] = GroqModel.KIMI_K2_INSTRUCT,
+        model: Union[GroqModel, str] = GroqModel.OPENAI_GPT_OSS_120B,
         temperature: Optional[float] = 0.1,
         max_tokens: Optional[int] = None,
         top_p: float = 0.9,
