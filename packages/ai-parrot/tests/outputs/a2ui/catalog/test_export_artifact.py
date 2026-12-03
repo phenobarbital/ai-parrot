@@ -239,9 +239,12 @@ def test_revendor_expected_json_shape_and_fixtures_equal_the_dicts(tmp_path: Pat
     assert mod.main(["--target", "svelte", "--path", str(tmp_path)]) == 0
     d = tmp_path / _FIXTURES_REL
     expected = json.loads((d / "expected.json").read_text(encoding="utf-8"))
-    assert set(expected["valid"]) == set(EXAMPLES)
+    assert set(expected["valid"]) >= set(EXAMPLES)
     for name, entry in expected["valid"].items():
         assert set(entry) == {"requires", "degrades"}
+        assert (d / "valid" / f"{name}.json").is_file()
+        if name not in EXAMPLES:
+            continue  # hand-written fixture (system_a_page)
         assert entry["requires"] == sorted(EXAMPLES[name]["requires"])
         assert json.loads((d / "valid" / f"{name}.json").read_text(encoding="utf-8")) == EXAMPLES[name]["surface"]
     assert expected["valid"]["cross_filter"]["degrades"] == {"phase1": 0}

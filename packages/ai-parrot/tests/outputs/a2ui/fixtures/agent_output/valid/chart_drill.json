@@ -1,0 +1,39 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "component": "Chart",
+        "data": {
+          "path": "/spend"
+        },
+        "drill": {
+          "breadcrumb": true,
+          "levels": [
+            "category",
+            "month",
+            "item"
+          ]
+        },
+        "id": "root",
+        "type": "bar",
+        "x": "category",
+        "y": [
+          "spend"
+        ]
+      }
+    ],
+    "dataModel": {
+      "spend": [
+        {
+          "category": "Fuel",
+          "item": "Diesel",
+          "month": "2026-10",
+          "spend": 410
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

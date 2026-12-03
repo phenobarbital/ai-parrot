@@ -71,9 +71,9 @@ def fixture_text(name: str) -> str:
 
 
 def render_fixtures(out_dir: Path) -> None:
-    """Write ``valid/<name>.json`` for every example and merge the ``valid`` entries of ``expected.json``.
+    """Write ``valid/<name>.json`` for every example and merge their ``valid`` entries into ``expected.json``.
 
-    Other top-level keys of an existing ``expected.json`` (the invalid set) are preserved untouched.
+    Hand-written valid fixtures and the ``invalid`` set already present in ``expected.json`` are preserved.
     ``degrades`` is recorded for the phase-1 gate only: fixtures that need a later feature are not rendered in
     phase 1, so they carry an empty ``degrades``.
     """
@@ -89,7 +89,7 @@ def render_fixtures(out_dir: Path) -> None:
     expected: dict[str, Any] = {}
     if expected_path.is_file():
         expected = json.loads(expected_path.read_text(encoding="utf-8"))
-    expected["valid"] = valid
+    expected.setdefault("valid", {}).update(valid)
     expected_path.write_text(json.dumps(expected, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -140,8 +140,17 @@ def revendor(target: str, root: Path, subdir: str | None = None) -> None:
         shutil.copyfile(SPEC_DIR / name, dest)
         vendored.append(dest)
     render_fixtures(fixtures_dir)
-    if (FIXTURES_DIR / "invalid").is_dir():
-        _copy_tree(FIXTURES_DIR / "invalid", fixtures_dir / "invalid")
+    # Hand-written fixtures (system_a_page, the invalid set) live only in this repository's tests.
+    _copy_tree(FIXTURES_DIR / "valid", fixtures_dir / "valid")
+    _copy_tree(FIXTURES_DIR / "invalid", fixtures_dir / "invalid")
+    repo_expected = FIXTURES_DIR / "expected.json"
+    if repo_expected.is_file():
+        merged = json.loads((fixtures_dir / "expected.json").read_text(encoding="utf-8"))
+        source = json.loads(repo_expected.read_text(encoding="utf-8"))
+        merged.setdefault("valid", {}).update(source.get("valid", {}))
+        if "invalid" in source:
+            merged["invalid"] = source["invalid"]
+        (fixtures_dir / "expected.json").write_text(json.dumps(merged, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     _copy_tree(GOLDEN_DIR, fixtures_dir / "lowered")
     if target == "svelte":
         shared = fixtures_dir / SHARED_GOLDEN[1]
@@ -165,9 +174,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not root.is_dir():
         print(f"revendor: {root} is not a directory", file=sys.stderr)
         return 1
-    revendor(args.target, root, args.subdir)
     if args.render_fixtures:
         render_fixtures(FIXTURES_DIR)
+    revendor(args.target, root, args.subdir)
     return 0
 
 

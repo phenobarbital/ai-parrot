@@ -1,0 +1,122 @@
+{
+  "invalid": {
+    "aggregate_invalid": {
+      "codes": [
+        "AGGREGATE_INVALID"
+      ]
+    },
+    "aggregate_source_dangling": {
+      "codes": [
+        "AGGREGATE_SOURCE_DANGLING"
+      ]
+    },
+    "drill_down": {
+      "codes": [
+        "REACTION_NOT_YET_AVAILABLE"
+      ]
+    },
+    "event_action": {
+      "codes": [
+        "INTERACTION_EVENT_RESERVED"
+      ]
+    },
+    "interactions_on_infocard": {
+      "codes": [
+        "INTERACTION_NOT_ALLOWED_ON_COMPONENT"
+      ]
+    },
+    "kpi_unknown_prop": {
+      "codes": [
+        "UNKNOWN_PROP"
+      ]
+    },
+    "overlay_depth_5": {
+      "codes": [
+        "OVERLAY_DEPTH_EXCEEDED"
+      ]
+    },
+    "pointclick_on_gauge": {
+      "codes": [
+        "EVENT_NOT_EMITTED_BY_VARIANT"
+      ]
+    },
+    "reaction_not_yet_available": {
+      "codes": [
+        "REACTION_NOT_YET_AVAILABLE"
+      ]
+    },
+    "rowclick_on_grouped": {
+      "codes": [
+        "EVENT_NOT_EMITTED_BY_VARIANT"
+      ]
+    },
+    "rowclick_on_pivot": {
+      "codes": [
+        "EVENT_NOT_EMITTED_BY_VARIANT"
+      ]
+    },
+    "setfilter_bad_args": {
+      "codes": [
+        "INVALID_REACTION_ARGS"
+      ]
+    },
+    "target_type": {
+      "codes": [
+        "INTERACTION_TARGET_TYPE"
+      ]
+    },
+    "unknown_reaction": {
+      "codes": [
+        "UNKNOWN_REACTION"
+      ]
+    }
+  },
+  "valid": {
+    "chart_drill": {
+      "degrades": {},
+      "requires": [
+        "drill"
+      ]
+    },
+    "cross_filter": {
+      "degrades": {
+        "phase1": 0
+      },
+      "requires": [
+        "cross-filter"
+      ]
+    },
+    "kpi_aggregate": {
+      "degrades": {
+        "phase1": 0
+      },
+      "requires": [
+        "cross-filter"
+      ]
+    },
+    "modal_chain": {
+      "degrades": {},
+      "requires": [
+        "overlays"
+      ]
+    },
+    "nested_grouped_table": {
+      "degrades": {
+        "phase1": 0
+      },
+      "requires": []
+    },
+    "nested_grouped_table_3": {
+      "degrades": {},
+      "requires": [
+        "nested-grouping"
+      ]
+    },
+    "system_a_page": {
+      "degrades": {
+        "phase1": 0
+      },
+      "requires": []
+    }
+  }
+}
