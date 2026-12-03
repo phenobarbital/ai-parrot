@@ -781,7 +781,7 @@ The rejection policy does not follow the question's narration: with `enumerate: 
 `error` carries the same words as text. A client plays only the keys it received audio for, then opens the mic again (hands-free), the same way it does after a question. v1 clients never see `audio_keys`.
 
 ```json
-{"type": "answer_rejected", "field_id": "field_10854", "code": "NO_MATCH",
+{"type": "answer_rejected", "field_id": "field_02", "code": "NO_MATCH",
  "error": "Sorry, I could not match that answer. Please try again. Please answer yes or no.",
  "audio_keys": ["sys:no_match", "q:15ad907e-2359-5306-98fa-94a29a460cce:options"]}
 ```

@@ -1,7 +1,7 @@
 """NAV-10726 — a voice form must work by ear: rejection, options and review are spoken.
 
 Fixture: ``tests/fixtures/legacy_yes_no_follow_ups.json`` keeps the exact structure of a real adopted
-legacy form (field types, ids, ``required`` flags and rules); every title, label and the tenant are
+legacy form (field types, ``required`` flags and rules); every title, label, id and the tenant are
 neutral placeholders. Its yes/no follow-ups are ``depends_on`` rules that compare a boolean answer
 with ``"0"``.
 """
@@ -131,10 +131,10 @@ def test_boolean_no_match_rejection_is_spoken_with_yes_or_no() -> None:
     form = _real_form()
     s, log = _session(form)
     log += _advance(s)
-    _say(s, "field_10853", "Maria Lopez", log)
-    out = _say(s, "field_10854", "maybe", log)
+    _say(s, "field_01", "Maria Lopez", log)
+    out = _say(s, "field_02", "maybe", log)
     rej = next(o for o in out if isinstance(o, AnswerRejected))
-    uid = _by_uid(form, "field_10854")
+    uid = _by_uid(form, "field_02")
     assert rej.code == "NO_MATCH"
     # A yes/no question reuses its own "Please answer yes or no." segment: no new synthesis.
     assert rej.audio_keys == ["sys:no_match", f"q:{uid}:options"]
@@ -261,8 +261,8 @@ def test_spanish_boolean_rejection_uses_the_spanish_prompt() -> None:
     form = _real_form()
     s, log = _session(form, locale="es")
     log += _advance(s)
-    _say(s, "field_10853", "María López", log)
-    out = _say(s, "field_10854", "quizás", log)
+    _say(s, "field_01", "María López", log)
+    out = _say(s, "field_02", "quizás", log)
     rej = next(o for o in out if isinstance(o, AnswerRejected))
     assert _synth_texts(log)[rej.audio_keys[1]] == Narrator("es").render("boolean_prompt")
 
@@ -272,7 +272,7 @@ def test_reject_segment_is_never_read_as_part_of_the_question() -> None:
     s, log = _session(form)
     log += _advance(s)
     q = next(o for o in log if isinstance(o, Question))
-    _say(s, "field_10853", "Maria Lopez", log)
+    _say(s, "field_01", "Maria Lopez", log)
     q2 = [o for o in log if isinstance(o, Question)][-1]
     for question in (q, q2):
         assert not any(k.endswith(":reject") for k in question.narration.audio_keys)
@@ -285,10 +285,10 @@ def test_review_prompt_lists_every_review_key_in_order_ending_with_the_close() -
     s, log = _session(form)
     log += _advance(s)
     for fid, text in (
-        ("field_10853", "Maria Lopez"),
-        ("field_10854", "yes"),
-        ("field_10855", "yes"),
-        ("field_10857", "yes"),
+        ("field_01", "Maria Lopez"),
+        ("field_02", "yes"),
+        ("field_03", "yes"),
+        ("field_05", "yes"),
     ):
         _say(s, fid, text, log)
     prompt = [o for o in log if isinstance(o, ReviewPrompt)][-1]
@@ -304,15 +304,15 @@ def test_real_form_no_answer_shows_the_zero_valued_follow_up() -> None:
     s, log = _session(form)
     log += _advance(s)
     for fid, text in (
-        ("field_10853", "Maria Lopez"),
-        ("field_10854", "yes"),
-        ("field_10855", "yes"),
-        ("field_10857", "no"),
+        ("field_01", "Maria Lopez"),
+        ("field_02", "yes"),
+        ("field_03", "yes"),
+        ("field_05", "no"),
     ):
         _say(s, fid, text, log)
-    assert s.state.answers["field_10857"].value is False
+    assert s.state.answers["field_05"].value is False
     asked = [o.field_id for o in log if isinstance(o, Question)]
-    assert asked[-1] == "field_10858"
+    assert asked[-1] == "field_06"
 
 
 def _cond(value, operator=ConditionOperator.EQ) -> FieldCondition:
@@ -410,10 +410,10 @@ def _to_review(form: FormSchema) -> tuple[AudioFormSession, list]:
     s, log = _session(form)
     log += _advance(s)
     for fid, text in (
-        ("field_10853", "Maria Lopez"),
-        ("field_10854", "yes"),
-        ("field_10855", "yes"),
-        ("field_10857", "yes"),
+        ("field_01", "Maria Lopez"),
+        ("field_02", "yes"),
+        ("field_03", "yes"),
+        ("field_05", "yes"),
     ):
         _say(s, fid, text, log)
     return s, log
@@ -423,13 +423,13 @@ def test_change_four_in_the_review_re_asks_q4_then_the_follow_up_then_reviews_ag
     form = _real_form()
     s, log = _to_review(form)
     out = _say(s, "_review", "Change four.", log)
-    assert [o.field_id for o in out if isinstance(o, Question)] == ["field_10857"]
-    _say(s, "field_10857", "no", log)  # the "0" rule now shows the follow-up
-    assert [o.field_id for o in log if isinstance(o, Question)][-1] == "field_10858"
-    _say(s, "field_10858", "The card reader won't read cards.", log)
+    assert [o.field_id for o in out if isinstance(o, Question)] == ["field_05"]
+    _say(s, "field_05", "no", log)  # the "0" rule now shows the follow-up
+    assert [o.field_id for o in log if isinstance(o, Question)][-1] == "field_06"
+    _say(s, "field_06", "The card reader won't read cards.", log)
     review = [o for o in log if isinstance(o, ReviewStart)][-1]
-    assert [it.field_id for it in review.items][-2:] == ["field_10857", "field_10858"]
-    assert next(it for it in review.items if it.field_id == "field_10857").answer_text == "no"
+    assert [it.field_id for it in review.items][-2:] == ["field_05", "field_06"]
+    assert next(it for it in review.items if it.field_id == "field_05").answer_text == "no"
 
 
 def test_form_complete_names_the_spoken_success_line() -> None:

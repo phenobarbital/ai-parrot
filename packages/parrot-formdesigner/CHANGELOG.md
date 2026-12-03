@@ -20,8 +20,8 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
 ### Changed
 
 - **Rules — yes/no answers match legacy `"0"`/`"1"` values (NAV-10726)**: `RuleEvaluator`
-  now reads a boolean answer as yes/no when it compares it with a rule value (`eq`, `neq`, `in`,
-  `not_in`, `contains`, `not_contains`), the same way navigator-svelte's `condition-engine.ts`
+  now compares an answer and a rule value as yes/no when either side is a boolean (`eq`, `neq`,
+  `in`, `not_in`, `contains`, `not_contains`), the same way navigator-svelte's `condition-engine.ts`
   does (`"true"`/`"yes"`/`"y"`/`"1"` and `"false"`/`"no"`/`"n"`/`"0"`). This works in both
   directions: `false` now matches `eq "0"` and `true` now matches `eq "1"`, and `neq` / `not_in`
   stop matching in the same cases. Submission validation uses the same evaluator, for every
