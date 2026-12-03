@@ -122,10 +122,11 @@ def audio_file(tmp_path: Path) -> dict:
 class _FakeAgentVoiceTalk:
     """Minimal fake that reuses AgentVoiceTalk's STT methods."""
 
-    def __init__(self, *, stt_backend: str | None = None, language: str | None = None):
+    def __init__(self, *, stt_backend: str | None = None, language: str | None = None, stt_model: str | None = None):
         self.logger = MagicMock()
         self._stt_backend: str | None = stt_backend
         self._stt_language: str | None = language
+        self._stt_model: str | None = stt_model
         self._tts_backend: str | None = None
         self._tts_format: str | None = None
 
@@ -213,7 +214,7 @@ async def test_gemini_backend_and_aliases(voice_stack, audio_file, requested):
 
     await handler._transcribe_attachment(audio_file)
 
-    assert stack["configs"] == [{"backend": _FakeTranscriberBackend.GEMINI}]
+    assert stack["configs"] == [{"backend": _FakeTranscriberBackend.GEMINI, "model": "gemini-3.6-flash"}]
 
 
 @pytest.mark.asyncio
@@ -373,6 +374,70 @@ def _transcribe_only_handler():
     return handler, inspect.unwrap(AgentTranscribeOnly.post)
 
 
+@pytest.mark.parametrize("requested", ["gemini", "google"])
+def test_resolve_stt_options_gemini_default_model(voice_stack, requested):
+    voice_stack()
+    from parrot.handlers.agent_voice import resolve_stt_options
+
+    assert resolve_stt_options(requested, None, None).model == "gemini-3.6-flash"
+
+
+def test_resolve_stt_options_model_allowlist(voice_stack):
+    voice_stack()
+    from parrot.handlers.agent_voice import VoiceOptionError, resolve_stt_options
+
+    assert resolve_stt_options("gemini", "gemini-3.8-flash", None).model == "gemini-3.8-flash"
+    with pytest.raises(VoiceOptionError) as exc_info:
+        resolve_stt_options("gemini", "gemini-3.5-flash-lite", None)
+
+    assert exc_info.value.field == "stt_model"
+    assert exc_info.value.valid == ("gemini-3.6-flash", "gemini-3.8-flash")
+
+
+def test_resolve_stt_options_model_requires_gemini(voice_stack):
+    voice_stack()
+    from parrot.handlers.agent_voice import VoiceOptionError, resolve_stt_options
+
+    for backend in ("moonshine", None):
+        with pytest.raises(VoiceOptionError) as exc_info:
+            resolve_stt_options(backend, "gemini-3.8-flash", None)
+        assert exc_info.value.field == "stt_model"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_only_passes_model_to_config(voice_stack, audio_file):
+    stack = voice_stack()
+    handler, post = _transcribe_only_handler()
+
+    with _patch_multipart(
+        {"audio": [audio_file]},
+        {"stt_backend": "gemini", "stt_model": "gemini-3.8-flash"},
+        [],
+    ):
+        response = await post(handler)
+
+    assert response.status == 200
+    assert stack["configs"] == [{"backend": _FakeTranscriberBackend.GEMINI, "model": "gemini-3.8-flash"}]
+
+    invalid_path = audio_file["file_path"].with_name("invalid-model.wav")
+    invalid_path.write_bytes(b"RIFF....WAVE")
+    invalid_file = {"file_path": invalid_path, "file_name": "invalid-model.wav", "mime_type": "audio/wav"}
+    handler, post = _transcribe_only_handler()
+
+    with _patch_multipart(
+        {"audio": [invalid_file]},
+        {"stt_backend": "gemini", "stt_model": "gemini-3.5-flash-lite"},
+        [],
+    ):
+        with pytest.raises(web.HTTPBadRequest) as exc_info:
+            await post(handler)
+
+    body = _error_body(exc_info.value)
+    assert body["field"] == "stt_model"
+    assert body["valid_models"] == ["gemini-3.6-flash", "gemini-3.8-flash"]
+    assert not invalid_path.exists()
+
+
 def _patch_multipart(files: dict, form: dict, seen: list):
     """Patch the plain multipart parse AgentTranscribeOnly must use (AgentTalk's)."""
     from parrot.handlers.agent import AgentTalk
@@ -404,7 +469,7 @@ async def test_post_returns_the_transcript(voice_stack, audio_file, tmp_path):
     assert response.status == 200
     assert json.loads(response.text) == {"text": "hola mundo"}
     assert seen == [{"preserve_filenames": False}]
-    assert stack["configs"] == [{"backend": _FakeTranscriberBackend.GEMINI}]
+    assert stack["configs"] == [{"backend": _FakeTranscriberBackend.GEMINI, "model": "gemini-3.6-flash"}]
     assert stack["calls"] == [{"path": audio_file["file_path"], "language": "es-ES"}]
     assert not audio_file["file_path"].exists()
     assert not extra.exists()

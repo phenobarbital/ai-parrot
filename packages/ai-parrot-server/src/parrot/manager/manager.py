@@ -2025,6 +2025,54 @@ class BotManager:
             self._register_voice_broadcast_routes(app, broadcast_service)
         return True
 
+    def _register_speech_routes(self, router, app: web.Application) -> bool:
+        """Mount the FEAT-941 narration and transcription routes.
+
+        ``POST /api/v1/agents/speak/{agent_id}`` (``AgentSpeak``), ``GET /ws/transcribe/{agent_id}``
+        (``TranscribeWSHandler``) and ``GET /ws/speak/{agent_id}`` (``SpeakWSHandler``), under the same lazy-import
+        guard as ``_register_transcribe_route``. Hosts must exclude ``/ws/transcribe/*`` and ``/ws/speak/*`` from the
+        auth middleware (the sockets authenticate themselves).
+
+        Args:
+            router: The aiohttp ``UrlDispatcher`` for the HTTP view.
+            app: The aiohttp Application (WebSocket routes and the cleanup hook).
+
+        Returns:
+            ``True`` if the routes were registered, ``False`` if skipped.
+        """
+        try:
+            from ..handlers.agent_speak import AgentSpeak
+            from ..handlers.speak_ws import SpeakWSHandler
+            from ..handlers.transcribe_ws import TranscribeWSHandler
+        except ImportError as exc:
+            self.logger.warning(
+                "Speech routes disabled (%s); install 'ai-parrot-integrations[voice]' to enable "
+                "/api/v1/agents/speak/{agent_id}, /ws/transcribe/{agent_id} and /ws/speak/{agent_id}.",
+                exc,
+            )
+            return False
+        router.add_view("/api/v1/agents/speak/{agent_id}", AgentSpeak)
+        app.router.add_get("/ws/transcribe/{agent_id}", TranscribeWSHandler().handle)
+        app.router.add_get("/ws/speak/{agent_id}", SpeakWSHandler().handle)
+        try:
+            from parrot.voice.tts.synthesizer import close_shared_synthesizers
+        except ImportError as exc:
+            # The handlers import the voice stack lazily, so a missing distribution first shows here. A missing
+            # provider extra is only detected when a request needs it.
+            self.logger.warning(
+                "Voice stack unavailable (%s); speech routes will answer 'unavailable' until "
+                "'ai-parrot-integrations[voice]' is installed.",
+                exc,
+            )
+        else:
+
+            async def _close_speech_synthesizers(_app: web.Application) -> None:
+                await close_shared_synthesizers()
+
+            app.on_cleanup.append(_close_speech_synthesizers)
+        self.logger.info("Speech routes registered: /api/v1/agents/speak, /ws/transcribe, /ws/speak (FEAT-941).")
+        return True
+
     def _build_broadcast_service(self, app: web.Application):
         """Build the FEAT-537 broadcast service, or ``(None, None)``.
 
@@ -2667,6 +2715,9 @@ class BotManager:
         # Mode D: Gemini Live + LITE avatar WebSocket (FEAT-245/FEAT-249). Mounted
         # under the optional-integration guard; missing [voice] logs a warning.
         self._register_voice_chat_routes(self.app)
+        # FEAT-941: text-to-speech narration (HTTP + WS) and WS transcription. Same optional guard;
+        # a missing [voice] extra logs a warning and skips the routes.
+        self._register_speech_routes(router, self.app)
         # Avatar session routes (FEAT-242 Phase A) — start/stop the LiveAvatar
         # session. Registered under the optional-integration guard like voice:
         # a missing ai-parrot-integrations[liveavatar] extra logs a warning and

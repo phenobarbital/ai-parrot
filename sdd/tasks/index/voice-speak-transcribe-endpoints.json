@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T22:21:55+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-02T23:49:55+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -42,16 +42,17 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies: creates resolve_stt_options/build_transcriber_config/VoiceOptionError/VoiceBackendUnavailable in agent_voice.py; sole owner of agent_voice.py and test_transcribe_stt.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5913-stt-model-selection.md"
+      "started_at": "2026-12-02T22:40:46+00:00",
+      "completed_at": "2026-12-02T22:51:43+00:00",
+      "file": "sdd/tasks/completed/TASK-5913-stt-model-selection.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5914",
@@ -60,16 +61,17 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies: new voice_ws.py uses only existing TokenValidator, navigator_session, BotManager.get_bot; runs concurrently with TASK-5913",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5914-authenticated-voice-ws-base.md"
+      "started_at": "2026-12-02T22:40:46+00:00",
+      "completed_at": "2026-12-02T23:01:57+00:00",
+      "file": "sdd/tasks/completed/TASK-5914-authenticated-voice-ws-base.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5915",
@@ -78,7 +80,7 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -87,9 +89,10 @@
       "parallel": true,
       "parallelism_notes": "imports VoiceOptionError and VoiceBackendUnavailable from TASK-5913 (handlers/agent_voice.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5915-narration-core-agent-speak.md"
+      "started_at": "2026-12-02T22:40:46+00:00",
+      "completed_at": "2026-12-02T23:03:02+00:00",
+      "file": "sdd/tasks/completed/TASK-5915-narration-core-agent-speak.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5916",
@@ -98,7 +101,7 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -108,9 +111,10 @@
       "parallel": true,
       "parallelism_notes": "imports resolve_stt_options/build_transcriber_config/STTOptions from TASK-5913 (handlers/agent_voice.py) and subclasses AuthenticatedVoiceWS from TASK-5914 (handlers/voice_ws.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5916-transcribe-websocket.md"
+      "started_at": "2026-12-02T22:40:46+00:00",
+      "completed_at": "2026-12-02T23:35:31+00:00",
+      "file": "sdd/tasks/completed/TASK-5916-transcribe-websocket.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5917",
@@ -119,7 +123,7 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -129,9 +133,10 @@
       "parallel": true,
       "parallelism_notes": "subclasses AuthenticatedVoiceWS from TASK-5914 (handlers/voice_ws.py) and imports SpeakRequest/resolve_tts_config/split_speech_segments/synthesize_segments from TASK-5915 (handlers/agent_speak.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5917-speak-websocket.md"
+      "started_at": "2026-12-02T22:40:46+00:00",
+      "completed_at": "2026-12-02T23:37:43+00:00",
+      "file": "sdd/tasks/completed/TASK-5917-speak-websocket.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5918",
@@ -140,7 +145,7 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -151,9 +156,10 @@
       "parallel": true,
       "parallelism_notes": "imports AgentSpeak from TASK-5915 (handlers/agent_speak.py), TranscribeWSHandler from TASK-5916 (handlers/transcribe_ws.py) and SpeakWSHandler from TASK-5917 (handlers/speak_ws.py) inside manager.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5918-speech-route-registration.md"
+      "started_at": "2026-12-02T22:40:46+00:00",
+      "completed_at": "2026-12-02T23:45:26+00:00",
+      "file": "sdd/tasks/completed/TASK-5918-speech-route-registration.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5919",
@@ -162,7 +168,7 @@
       "feature_id": "FEAT-941",
       "feature": "voice-speak-transcribe-endpoints",
       "spec": "sdd/specs/voice-speak-transcribe-endpoints.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -176,9 +182,10 @@
       "parallel": true,
       "parallelism_notes": "documents the symbols and routes created by TASK-5913..TASK-5918 (agent_voice.py, voice_ws.py, agent_speak.py, transcribe_ws.py, speak_ws.py, manager.py::_register_speech_routes); last in the graph per docs.policy required",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5919-voice-endpoints-wiki-page.md"
+      "started_at": "2026-12-02T22:40:46+00:00",
+      "completed_at": "2026-12-02T23:49:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5919-voice-endpoints-wiki-page.md",
+      "verification": "verified"
     }
   ]
 }

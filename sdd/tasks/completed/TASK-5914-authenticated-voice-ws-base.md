@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-941 — Voice Speak & Transcribe Endpoints (HTTP + WebSocket)
 **Spec**: `sdd/specs/voice-speak-transcribe-endpoints.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none
@@ -396,9 +396,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-**Deviations from spec**: none | describe if any
+- Task: TASK-5914
+- Feature: voice-speak-transcribe-endpoints
+- Implementation SHA: 2dc98236ac193d9b3cb04d5a5a0cc8883cf758c8
+- Closed at (UTC): 2026-12-02T23:01:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | AuthenticatedVoiceWS delivered as specified; no corrections. Merge-tier: 52 passed. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 422.2s · Tokens: n/a |
