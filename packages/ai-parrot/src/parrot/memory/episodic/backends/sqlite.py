@@ -1068,8 +1068,8 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
     ) -> list[EpisodicMemory]:
         """Return forgotten episodes whose derived brain page is not removed yet, oldest first.
 
-        An episode qualifies when its metadata has ``forgotten`` true, a ``consolidated_into`` page and
-        no ``forgotten_page_removed`` flag (FEAT-889 R7).
+        An episode qualifies when its metadata has ``forgotten`` true, a finalized or pending publication,
+        and no ``forgotten_page_removed`` flag. Pending IDs cover interrupted dream publication.
 
         Args:
             namespace_filter: Scope dimensions every returned episode must match.
@@ -1084,7 +1084,8 @@ class SQLiteEpisodeBackend(AbstractEpisodeBackend):
         cursor = await self._require_database().execute(
             f"SELECT payload, embedding, embedding_dim FROM episodes WHERE {where_sql} "
             "AND json_extract(payload, '$.metadata.forgotten') = 1 "
-            "AND json_extract(payload, '$.metadata.consolidated_into') IS NOT NULL "
+            "AND (json_extract(payload, '$.metadata.consolidated_into') IS NOT NULL "
+            "OR json_array_length(payload, '$.metadata.consolidation_pending') > 0) "
             "AND COALESCE(json_extract(payload, '$.metadata.forgotten_page_removed'), 0) = 0 "
             "ORDER BY created_at, episode_id LIMIT ?",
             [*params, limit],
