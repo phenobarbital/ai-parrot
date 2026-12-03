@@ -204,6 +204,7 @@ async def create_memory_manager(
     resources: list[_ManagedResource] = []
     episodic_store: EpisodicMemoryStore | None = None
     user_memory_store: UserMemoryStore | None = None
+    user_embedding_provider: SharedEpisodeEmbeddingProvider | None = None
 
     try:
         if config.effective_episodic_memory:
@@ -223,6 +224,10 @@ async def create_memory_manager(
             user_options: dict[str, Any] = {}
             if evidence_tenant_resolver is not None:
                 user_options["evidence_tenant_resolver"] = evidence_tenant_resolver
+            if config.user_embedding is not None:
+                user_embedding_provider = SharedEpisodeEmbeddingProvider.acquire(config.user_embedding)
+                resources.append(_ManagedResource(resource=user_embedding_provider, owned=True))
+                await user_embedding_provider.preload()
             user_memory_store = UserMemoryStore(path, **user_options)
             resources.append(_ManagedResource(resource=user_memory_store, owned=True))
             await user_memory_store.configure()
@@ -236,4 +241,5 @@ async def create_memory_manager(
         user_memory_store=user_memory_store,
         skill_registry=skill_registry if config.include_relevant_skills else None,
         config=_manager_config(config),
+        user_embedding_provider=user_embedding_provider,
     )

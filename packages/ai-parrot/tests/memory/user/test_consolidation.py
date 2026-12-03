@@ -1,0 +1,199 @@
+"""UserConsolidator (FEAT-942 M8) over a real SQLite file."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from parrot.memory.agent_memory.models import MemoryRequestScope
+from parrot.memory.gate import GateConfig
+from parrot.memory.user.consolidation import UserConsolidator
+from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeCommand
+from parrot.memory.user.store import UserMemoryStore
+
+
+class _FakeProvider:
+    """Deterministic stand-in for SharedEpisodeEmbeddingProvider (identity + embed_batch)."""
+
+    identity = "fake-model"
+
+    def __init__(self, *, fail: bool = False) -> None:
+        """Configure optional failure and retain submitted batches."""
+        self.fail = fail
+        self.batches: list[list[str]] = []
+
+    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        """Return one stable vector per text, or fail before returning any vector."""
+        self.batches.append(texts)
+        if self.fail:
+            raise RuntimeError("embedding unavailable")
+        return [[1.0, float(index + 1)] for index, _ in enumerate(texts)]
+
+
+def _scope(user_id: str = "user-1") -> MemoryRequestScope:
+    """Build one trusted user identity for consolidation tests."""
+    return MemoryRequestScope(
+        tenant_id="tenant-1",
+        agent_id="agent-1",
+        user_id=user_id,
+        session_id="session-1",
+        turn_id="turn-1",
+        identity_provenance="runtime_derived",
+    )
+
+
+async def _seed(store: UserMemoryStore, scope: MemoryRequestScope, value: str) -> str:
+    """Insert one active explicit atom and return its generated identifier."""
+    receipt = await store.upsert(
+        UserKnowledgeCommand(
+            event_id=f"seed-{scope.user_id}-{value}",
+            candidate=UserKnowledgeCandidate(
+                kind="preference",
+                normalized_key="drink",
+                value=value,
+                provenance="explicit",
+                evidence_refs=(f"event:{value}",),
+            ),
+        ),
+        scope=scope,
+    )
+    assert receipt.status == "applied"
+    assert receipt.knowledge_id is not None
+    return receipt.knowledge_id
+
+
+async def _embedding_row(store: UserMemoryStore, knowledge_id: str) -> tuple[str | None, str | None] | None:
+    """Read the vector columns for one atom."""
+    async with store.transaction() as database:
+        cursor = await database.execute(
+            "SELECT embedding, embedding_model FROM user_knowledge WHERE knowledge_id = ?",
+            (knowledge_id,),
+        )
+        try:
+            row = await cursor.fetchone()
+        finally:
+            await cursor.close()
+    if row is None:
+        return None
+    return (
+        str(row[0]) if row[0] is not None else None,
+        str(row[1]) if row[1] is not None else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_receipts_persisted_and_run_skipped_when_unchanged(tmp_path: Path) -> None:
+    """One row per stage; a second run returns None (AC18, AC19)."""
+    scope = _scope()
+    now = datetime.now(timezone.utc)
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        await _seed(store, scope, "tea")
+        consolidator = UserConsolidator(store, config=GateConfig(min_new_items=1))
+
+        first = await consolidator.run(scope=scope, now=now)
+        second = await consolidator.run(scope=scope, now=now)
+
+        assert first is not None
+        assert second is None
+        async with store.transaction() as database:
+            cursor = await database.execute(
+                "SELECT stage, reason, counts FROM memory_gate_receipts "
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND run_id = ? ORDER BY stage",
+                (scope.tenant_id, scope.agent_id, scope.user_id, first.run_id),
+            )
+            try:
+                rows = await cursor.fetchall()
+            finally:
+                await cursor.close()
+
+    assert len(rows) == len(first.receipts)
+    assert {str(row[0]) for row in rows} == {receipt.stage for receipt in first.receipts}
+    assert all(all(isinstance(value, int) for value in json.loads(row[2]).values()) for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_receipts_hold_no_content(tmp_path: Path) -> None:
+    """Stored rows contain reason codes and integers only (AC18)."""
+    scope = _scope()
+    value = "private-favorite-tea"
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        knowledge_id = await _seed(store, scope, value)
+        result = await UserConsolidator(store, config=GateConfig(min_new_items=1)).run(
+            scope=scope,
+            now=datetime.now(timezone.utc),
+        )
+        assert result is not None
+        async with store.transaction() as database:
+            cursor = await database.execute(
+                "SELECT run_id, stage, reason, counts, created_at FROM memory_gate_receipts "
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ?",
+                (scope.tenant_id, scope.agent_id, scope.user_id),
+            )
+            try:
+                stored = json.dumps(await cursor.fetchall())
+            finally:
+                await cursor.close()
+
+    assert value not in stored
+    assert knowledge_id not in stored
+
+
+@pytest.mark.asyncio
+async def test_embedding_failure_degrades(tmp_path: Path) -> None:
+    """Provider error -> vector-less path, no exception."""
+    scope = _scope()
+    provider = _FakeProvider(fail=True)
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        knowledge_id = await _seed(store, scope, "coffee")
+        result = await UserConsolidator(
+            store,
+            config=GateConfig(min_new_items=1),
+            embedding_provider=provider,
+        ).run(scope=scope, now=datetime.now(timezone.utc))
+
+        assert result is not None
+        assert provider.batches and len(provider.batches) == 1
+        assert await _embedding_row(store, knowledge_id) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_embeddings_only_with_provider(tmp_path: Path) -> None:
+    """Without a provider no vector is stored; with one, vectors carry the model identity (AC20)."""
+    scope_without = _scope("without-provider")
+    scope_with = _scope("with-provider")
+    provider = _FakeProvider()
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        without_id = await _seed(store, scope_without, "water")
+        with_id = await _seed(store, scope_with, "tea")
+
+        await UserConsolidator(store, config=GateConfig(min_new_items=1)).run(
+            scope=scope_without,
+            now=datetime.now(timezone.utc),
+        )
+        await UserConsolidator(
+            store,
+            config=GateConfig(min_new_items=1),
+            embedding_provider=provider,
+        ).run(scope=scope_with, now=datetime.now(timezone.utc))
+
+        assert await _embedding_row(store, without_id) == (None, None)
+        embedding = await _embedding_row(store, with_id)
+        assert embedding is not None
+        assert json.loads(embedding[0] or "null") == [1.0, 1.0]
+        assert embedding[1] == provider.identity
+
+        knowledge = (await store.list(scope=scope_with))[0]
+        forgotten = await store.forget(
+            UserKnowledgeCommand(
+                event_id="forget-vector",
+                operation="forget",
+                knowledge_id=knowledge.knowledge_id,
+                expected_revision=knowledge.revision,
+            ),
+            scope=scope_with,
+        )
+        assert forgotten.status == "applied"
+        assert await _embedding_row(store, with_id) is None
