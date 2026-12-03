@@ -379,3 +379,5 @@ async def test_virtual_week_scenario(tmp_path: Path) -> None:
 | validation_refs | 1 |
 | fix_commits | 1 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 471.5s · Tokens: n/a |
+
+Feature review follow-up: fix commit 4a81e3b868 (atomic per-row demotion, create-time check); feedback coder-feedback:dcdc14f0d3751af085d70999; memory tests 682 passed, 7 skipped.

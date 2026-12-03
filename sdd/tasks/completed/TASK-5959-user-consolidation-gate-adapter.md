@@ -372,3 +372,5 @@ async def test_embeddings_only_with_provider(tmp_path: Path) -> None:
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 470.0s · Tokens: n/a |
+
+Feature review follow-up: fix commit b4f6dfe052 (gate runs in a worker thread); feedback coder-feedback:a81057f0f95c4266448dfadb; memory tests 682 passed, 7 skipped.
