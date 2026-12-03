@@ -266,12 +266,15 @@ async def test_custom_manager_bootstrap_to_tool(hitl_manager: Any, tier_events: 
     block = _tool("block")
     suspend = _tool("suspend", wait_strategy=WaitStrategy.SUSPEND)
 
-    assert await setup_hitl_policy(
-        policy,
-        manager=hitl_manager,
-        notify=notify,
-        tools=[block, suspend],
-    ) is True
+    assert (
+        await setup_hitl_policy(
+            policy,
+            manager=hitl_manager,
+            notify=notify,
+            tools=[block, suspend],
+        )
+        is True
+    )
     assert get_default_human_manager() is different_default
 
     with pytest.raises(HumanInteractionInterrupt) as exc_info:
