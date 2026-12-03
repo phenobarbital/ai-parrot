@@ -135,9 +135,7 @@ async def migrate_schema_graph(
             table_id = str(row["concept_id"])
             origin = _page_origin(table_id, table_rows)
             connection_id = mapping[origin].connection_id if origin is not None else ""
-            body, complete = _migrate_page_body(
-                str(row["body"]), table_id, str(row["source_id"] or ""), connection_id
-            )
+            body, complete = _migrate_page_body(str(row["body"]), table_id, str(row["source_id"] or ""), connection_id)
             if not complete:
                 rebuild_required.append(table_id)
                 failures[table_id] = "metadata_incomplete"
@@ -156,11 +154,7 @@ async def migrate_schema_graph(
             )
 
         for origin, spec in sorted(mapping.items()):
-            origin_failures = {
-                key: value
-                for key, value in failures.items()
-                if _page_origin(key, table_rows) == origin
-            }
+            origin_failures = {key: value for key, value in failures.items() if _page_origin(key, table_rows) == origin}
             failed_objects = {"__migration__": "build_required", **origin_failures}
             await conn.execute(
                 "INSERT INTO graph_connections "
@@ -215,10 +209,7 @@ def _validate_mapping(mapping: dict[str, ConnectionSpec]) -> None:
 
 def _mapping_digest(mapping: dict[str, ConnectionSpec]) -> str:
     """Hash only non-secret mapping metadata for restart provenance."""
-    payload = {
-        origin: spec.model_dump(mode="json")
-        for origin, spec in sorted(mapping.items())
-    }
+    payload = {origin: spec.model_dump(mode="json") for origin, spec in sorted(mapping.items())}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -294,18 +285,8 @@ def _completed_report(
         for marker in selected
     ):
         return None
-    failures = {
-        key: value
-        for marker in selected
-        for key, value in dict(marker.get("failures", {})).items()
-    }
-    rebuild_required = tuple(
-        sorted(
-            item
-            for marker in selected
-            for item in marker.get("rebuild_required", [])
-        )
-    )
+    failures = {key: value for marker in selected for key, value in dict(marker.get("failures", {})).items()}
+    rebuild_required = tuple(sorted(item for marker in selected for item in marker.get("rebuild_required", [])))
     return MigrationReport(
         backup_path=backup_path,
         schema_version=GRAPH_SCHEMA_VERSION,
