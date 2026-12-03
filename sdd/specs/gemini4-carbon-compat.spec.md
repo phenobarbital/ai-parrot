@@ -946,6 +946,10 @@ Verified against: `8e152a7dd5`
 | `packages/ai-parrot-client-google/src/parrot/clients/google/__init__.py` | MODIFY | `    "GEMINI_OPENAI_BASE_URL",` | `__init__.py:15` | 1 |
 | `packages/ai-parrot-client-google/pyproject.toml` | MODIFY | `google-compat = "parrot.clients.google:GeminiOpenAICompatClient"` | `pyproject.toml:50` | 1 |
 | `packages/ai-parrot/src/parrot/bots/flows/crew/credentials.py` | MODIFY | `GOOGLE_PROVIDER_KEYS: frozenset[str] = frozenset({"google", "gemini-live", "google-compat"})` | `credentials.py:24` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/gemini4_runtime.py` | CREATE | — | review follow-up | — |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/gemini4_agents.py` | CREATE | — | review follow-up | — |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/openai_compat.py` | MODIFY | `    models = GoogleModel` | review follow-up | — |
+| `packages/ai-parrot/src/parrot/observability/attributes.py` | MODIFY | `PROVIDER_TO_GEN_AI_SYSTEM` | review follow-up | — |
 
 ---
 

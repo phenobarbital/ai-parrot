@@ -220,8 +220,9 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-`run_managed_agent()` and `stream_managed_agent()` pass function-tool declarations through to the provider but do not
-run a function-tool execution loop. Do not rely on them to execute local tools. Background managed runs always enable
+Foreground `run_managed_agent()` and `stream_managed_agent()` execute the local function tools the agent asks
+for, in the sandbox the provider returned. Background managed runs do not: `wait_for_interaction()` reports
+their calls in `metadata["pending_function_calls"]`. Background runs always enable
 automatic continuation. To fork a persistent environment, pass `EnvironmentConfig(environment_id="...")` to
 `create_environment()`; it cannot also contain `sources`. `create_environment()` rejects `config.env`; remote file
 paths also reject parent-directory traversal.
@@ -236,6 +237,21 @@ paths also reject parent-directory traversal.
 - Interrupted requests retain partial output and continuation metadata only when requested with
   `return_partial_on_interrupt=True`; otherwise `ContinuationInterruptedError` is re-raised with recovery state.
   Treat this as partial work, not a successful completion.
+- `failed`, `cancelled` and `budget_exceeded` interactions raise `InvokeError`. An `incomplete` response from
+  `ask()`/`ask_stream()` carries `metadata["truncated"]`; with structured output, and always in `invoke()`, it
+  raises `TruncatedResponseError`.
+- A `GenerationBudget` disables automatic continuation (except for background requests), because continuation
+  hops cannot be reserved. Only `antigravity` managed agents can be capped; other types raise under a budget.
+- A capacity error on the first request of a call is retried once on `gemini-4-hydrogen`.
+- With `enable_redaction`, `raw_response` holds only identifiers, status and usage. A human-in-the-loop
+  suspension state is internal persistence data: with `store=False` it contains the exchange to replay.
+- `resume()` restores the suspended request's configuration. Request-scoped tool objects are not serializable,
+  so register tools that may still be pending when a human answers.
+- Tool results are limited like in `GoogleGenAIClient`; DataFrames are sent as at most 500 rows.
+- Output media is returned in `metadata["media_outputs"]`. Inline input media is limited to 20 MiB per item,
+  and a URI without a recognised file extension needs `mime_type`.
+- `ask_to_image()`, `ask_batch()`, `deep_research()`, `generate_image()`, `summarize_text()`,
+  `translate_text()` and Vertex AI are not supported; use `GoogleGenAIClient`.
 - `get_interaction()` is a snapshot. `wait_for_interaction()` raises for `failed` or `cancelled` states and on its
   timeout; non-success terminal states such as `requires_action`, `incomplete`, and `budget_exceeded` are returned
   with their status.

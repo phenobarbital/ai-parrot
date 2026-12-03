@@ -6,6 +6,7 @@ import mimetypes
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -37,6 +38,8 @@ _DOCUMENT_MIME_TYPES_BY_SUFFIX = {
     ".odp": "application/vnd.oasis.opendocument.presentation",
 }
 SUPPORTED_DOCUMENT_MIME_TYPES: frozenset[str] = frozenset(_DOCUMENT_MIME_TYPES_BY_SUFFIX.values())
+#: Largest media item sent inline; bigger content must be referenced by URI.
+MAX_INLINE_MEDIA_BYTES = 20 * 1024 * 1024
 
 
 class MediaInput(BaseModel):
@@ -94,18 +97,27 @@ class EnvironmentConfig(BaseModel):
         return self.model_dump(mode="json", exclude_none=True)
 
 
+def managed_agent_type(agent: str) -> str:
+    """Derive the ``agent_config`` type from a managed-agent identifier."""
+    for known in ("antigravity", "deep-research"):
+        if known in agent:
+            return known
+    return "dynamic"
+
+
 class ManagedAgentConfig(BaseModel):
     """Managed agent invocation settings (Antigravity / Deep Research / dynamic)."""
 
     agent: Union[str, ManagedAgent] = ManagedAgent.ANTIGRAVITY
-    agent_type: Literal["antigravity", "deep-research", "dynamic"] = "antigravity"
+    agent_type: Optional[Literal["antigravity", "deep-research", "dynamic"]] = None
     model: Optional[Union[str, Gemini4Model]] = None
     max_total_tokens: Optional[int] = None
     thinking_summaries: Optional[Literal["auto", "none"]] = None
 
     def to_agent_config_dict(self) -> Dict[str, Any]:
         """Validate optional ``model`` against ``Gemini4Model`` and return ``agent_config`` dict."""
-        agent_config: Dict[str, Any] = {"type": self.agent_type}
+        agent = self.agent.value if isinstance(self.agent, ManagedAgent) else str(self.agent)
+        agent_config: Dict[str, Any] = {"type": self.agent_type or managed_agent_type(agent)}
         if self.model is not None:
             model = self.model.value if isinstance(self.model, Gemini4Model) else self.model
             if model not in {candidate.value for candidate in Gemini4Model}:
@@ -170,6 +182,23 @@ def _infer_media_mime_type(path: Path) -> str:
     return mime_type
 
 
+def _check_inline_size(size: int) -> None:
+    """Reject media too large to be sent inline."""
+    if size > MAX_INLINE_MEDIA_BYTES:
+        raise ValueError(
+            f"Media of {size} bytes exceeds the inline limit of {MAX_INLINE_MEDIA_BYTES}; "
+            "upload it and pass its URI instead"
+        )
+
+
+def _uri_mime_type(uri: str) -> str:
+    """Infer the MIME type of a media URI, which the provider content block type depends on."""
+    try:
+        return _infer_media_mime_type(Path(urlsplit(uri).path))
+    except ValueError as exc:
+        raise ValueError(f"mime_type is required for uri {uri!r}: it has no recognised file extension") from exc
+
+
 def _media_block(
     *, data: Optional[bytes], uri: Optional[str], mime_type: str, resolution: Optional[str]
 ) -> Dict[str, Any]:
@@ -187,6 +216,7 @@ def _media_block(
 
     block: Dict[str, Any] = {"type": content_type, "mime_type": mime_type}
     if data is not None:
+        _check_inline_size(len(data))
         block["data"] = base64.b64encode(data).decode("ascii")
     else:
         block["uri"] = uri
@@ -201,6 +231,7 @@ def _local_media_block(
     """Read and encode a local media file into an Interactions content block."""
     if not path.is_file():
         raise FileNotFoundError(path)
+    _check_inline_size(path.stat().st_size)
     return _media_block(
         data=path.read_bytes(),
         uri=None,
@@ -235,7 +266,7 @@ def build_interaction_input(
                 _media_block(
                     data=None,
                     uri=item.uri,
-                    mime_type=item.mime_type or _infer_media_mime_type(Path(item.uri)),
+                    mime_type=item.mime_type or _uri_mime_type(item.uri),
                     resolution=item.resolution,
                 )
             )
@@ -331,6 +362,8 @@ class ParsedSSEEvent(BaseModel):
     status: Optional[str] = None
     text_delta: Optional[str] = None
     thought_delta: Optional[str] = None
+    thought_signature: Optional[str] = None
+    media_delta: Optional[Dict[str, Any]] = None
     function_calls: List[Dict[str, Any]] = Field(default_factory=list)
     usage: Optional[CompletionUsage] = None
     is_terminal: bool = False
@@ -535,7 +568,14 @@ def parse_sse_event(event: Any) -> ParsedSSEEvent:
     text_delta: Optional[str] = None
     thought_delta: Optional[str] = None
     function_calls: List[Dict[str, Any]] = []
+    thought_signature: Optional[str] = None
+    media_delta: Optional[Dict[str, Any]] = None
     if event_type == "step.delta":
+        delta_type = _value(delta, "type")
+        if delta_type == "thought_signature":
+            thought_signature = _value(delta, "signature")
+        elif delta_type in ("image", "audio", "video"):
+            media_delta = _media_output(delta, delta_type)
         text = _value(delta, "text", "output_text") or _value(step, "text", "output_text")
         thought = _value(delta, "thought_summary", "thought") or _value(step, "thought_summary", "thought")
         if thought is None and _value(delta, "type") == "thought_summary":
@@ -560,6 +600,8 @@ def parse_sse_event(event: Any) -> ParsedSSEEvent:
         status=status,
         text_delta=text_delta,
         thought_delta=thought_delta,
+        thought_signature=thought_signature,
+        media_delta=media_delta,
         function_calls=function_calls,
         usage=extract_interaction_usage(usage_obj) if usage_obj is not None else None,
         is_terminal=event_type == "error"
