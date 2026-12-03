@@ -39,14 +39,14 @@
       "feature_id": "FEAT-945",
       "feature": "wiki-federation-fixes",
       "spec": "sdd/specs/wiki-federation-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single task of the feature; touches only federation.py and test_mcp_mount.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T02:39:11Z",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5940-generic-bare-id-kind-pattern.md"
     }
