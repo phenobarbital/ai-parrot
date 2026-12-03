@@ -24,7 +24,7 @@ docs:
 **Feature ID**: FEAT-942
 **Date**: 2026-12-03
 **Author**: Jesus Lara, with Claude
-**Status**: draft
+**Status**: approved
 **Target version**: next minor after 2.2.0 (release number unassigned)
 
 > Source: `sdd/proposals/memory-overlay.proposal.md` (status `review`), research state
@@ -34,7 +34,9 @@ docs:
 > **Phase gates.** Phase 1 is modules M1–M6, Phase 2 is M7–M9, Phase 3 is M10–M13.
 > `/sdd-task` decomposes Phases 1 and 2 first. **Phase 3 is not eligible for decomposition**
 > until Phase 2 is merged and `memory_gate_receipts` from a real deployment show at least one
-> `admitted` cluster — or the owner waives that gate in §8 (proposal risk C12).
+> `admitted` cluster (proposal risk C12; kept in §8 Q3). If eight weeks of receipts from a
+> deployment with `enable_user_consolidation` on show no `admitted` cluster, Phase 3 is
+> re-scoped or dropped, not waived.
 
 ---
 
@@ -101,12 +103,13 @@ capture reminders; and `ReminderToolkit` already ships push reminders.
 - Deferred: cross-agent visibility of intentions or schemas — an amendment to the FEAT-892 isolation policy.
 - Deferred: GraphIndex projection and a trained memory writer — already deferred in the brainstorm.
 - Deferred: schema substitution of member atoms in context — evidence that the duplicated tokens matter.
+- The legal basis, transparency text and profiling assessment of a deployment: obligations of the controller that deploys ai-parrot (§8 Q2). The framework supplies the mechanisms and documents those obligations.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:89db3ff0816c26b74a4b82640f7af74692a323f12d6be56de7f02b4eff0aa1fe evaluation_digest=sha256:6ab842ba3097ecd4355c5d78a6aa3155d227a9213c30acdb4dad79bbedec6026 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c5252e84aa247519343216f03064942a916462ca5d8fe1a620185e4cf06d9f40 evaluation_digest=sha256:50d067837367e0bc08652068d2706a94f90c69a80ad51519f8919e897d13734f rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -261,6 +264,9 @@ class GateConfig(BaseModel):                    # extra="forbid"
     link_threshold: float = 0.75
     attach_threshold: float = 0.80
     max_clusters: int = 5
+    # Provisional v1 defaults (§8 Q1), tunable per agent through `user_consolidation`.
+    # model_validator: every int >= 1; every threshold in (0, 1];
+    # link_threshold <= attach_threshold <= dup_threshold. Violations raise ValueError.
 
 class GateItem(BaseModel):                      # frozen
     item_id: str
@@ -372,7 +378,7 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 | M7: Gate core | yes | Stage order, reason codes and determinism rules fixed below | — |
 | M8: User consolidation | no | — | Trigger placement in the background write path and failure isolation |
 | M9: Brain adapter | yes | One flag, one branch | — |
-| M10: Special-category filter | no | — | Lexicon content is a privacy decision (§8 Q2) |
+| M10: Special-category filter | no | — | The categories are fixed by GDPR art. 9(1). Choosing lexicon terms means trading EN/ES recall against false positives (§8 Q2) |
 | M11: Schema ledger | yes | DDL, statuses, served rule and cascade SQL fixed below | — |
 | M12: Schema induction | no | — | Prompt wording and client-session refactor of shipped extraction code |
 | M13: Schema surfaces | yes | Mirrors M5/M6 | — |
@@ -635,7 +641,7 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 - **Interface Skeleton**:
   ```python
   # memory/gate.py  (new)
-  class GateConfig(BaseModel): ...     # §2 Data Models
+  class GateConfig(BaseModel): ...     # §2 Data Models, including its model_validator
   class GateItem(BaseModel): ...
   class GateAnchor(BaseModel): ...
   class GateReceipt(BaseModel): ...
@@ -747,13 +753,14 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   ```python
   # memory/user/special_categories.py  (new)
   SPECIAL_CATEGORIES: tuple[str, ...]
-  """health, religion, political_opinion, union_membership, sexual_orientation, ethnic_origin, biometric_genetic."""
+  """The eight categories of GDPR art. 9(1): ethnic_origin, political_opinion, religious_belief,
+  union_membership, genetic, biometric, health, sex_life_orientation (§8 Q2)."""
 
   def special_category(text: str) -> str | None:
       """Return the first special category whose closed lexicon (English and Spanish) matches ``text``, else None.
 
       Case- and accent-insensitive whole-word matching. Deterministic and offline.
-      # shortcut: keyword lexicon, misses paraphrase; replace with a classifier when one is approved by the DPO.
+      # shortcut: keyword lexicon, misses paraphrase; replace with a classifier when one beats it on the EN/ES samples.
       """
   ```
 
@@ -896,6 +903,7 @@ Test paths are under `packages/ai-parrot/tests/memory/`.
 | `test_gate.py::test_stage_reasons` | M7 | Each stop reason and its counts, with and without vectors |
 | `test_gate.py::test_partition_never_mixes` | M7 | Items of different `partition` never share a cluster |
 | `test_gate.py::test_attach_and_budget` | M7 | Anchored clusters are attached; overflow is `deferred` deterministically |
+| `test_gate.py::test_config_rejects_incoherent_values` | M7 | An int below 1, a threshold outside (0, 1], `link > attach` or `attach > dup` raises `ValueError` |
 | `user/test_consolidation.py::test_receipts_persisted_and_run_skipped_when_unchanged` | M8 | One row per stage; second run returns `None` |
 | `user/test_consolidation.py::test_receipts_hold_no_content` | M8 | Stored rows contain reason codes and integers only |
 | `user/test_consolidation.py::test_embedding_failure_degrades` | M8 | Provider error → vector-less path, no exception |
@@ -918,6 +926,7 @@ Test paths are under `packages/ai-parrot/tests/memory/`.
 |---|---|
 | `unified/test_manager.py::test_intention_round_trip` | Tool create → due in `prepare_context` → complete → absent; real SQLite in `tmp_path` |
 | `unified/test_manager.py::test_expired_intention_becomes_fact_in_profile` | After expiry the fact is in `user_knowledge` and the intention section is empty |
+| `user/test_intentions.py::test_virtual_week_scenario` | Original data in the style of PM-Bench's "Virtual Week", which is not vendored (§8 Q4). Seven simulated days driven through `IntentionStore` with an explicit `now`; intentions come due, are rescheduled, completed, cancelled and expire. Each day `open(now, horizon)` returns exactly the expected set and every expired intention becomes exactly one `fact` |
 | `agent_memory/test_background_extraction.py::test_extraction_unchanged_with_client_session` | The moved client-acquisition block keeps the existing extraction behaviour |
 | `user/test_schema_induction.py::test_atoms_to_pending_schema_end_to_end` | Atoms across sessions → gate → fake client → pending schema → confirm → served |
 
@@ -1002,6 +1011,8 @@ class FakeClient:               # induction and extraction; records calls, retur
 - [ ] AC30 — At most `max_schema_llm_calls_per_day` induction calls per tenant per UTC day.
 - [ ] AC31 — A confirmed schema is delivered in a `user_schemas` block marked as contextual data.
 - [ ] AC32 — Guards: no user-derived candidate can carry a dynamics state; no module under `memory/dream` imports the intention or schema modules.
+- [ ] AC33 — `GateConfig` refuses an integer below 1, a threshold outside (0, 1] and any ordering other than `link_threshold <= attach_threshold <= dup_threshold`.
+- [ ] AC34 — Over seven simulated days, every day's open intentions match the expected set and every expired intention yields exactly one `fact`.
 - [ ] All tests of the Validation Contract pass.
 - [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`)
 - [ ] No breaking changes to existing public API
@@ -1215,7 +1226,7 @@ Verified against: `789529a0a9` (`origin/dev`). Paths relative to `packages/ai-pa
 - **`memory/dream/runner.py` belongs to FEAT-889**, whose Phase 2 will edit it (proposal U5). The M9 change is one flag-guarded branch; whoever decomposes FEAT-889 Phase 2 rebases over it. FEAT-944 (`dream-runner-fixes`) is also open on `run_cycle` in the same file and goes first.
 - **Two reminder-like tools** on agents that also load `ReminderToolkit`; the model may choose inconsistently.
 - **No multi-host lease on the user plane.** Sweep and consolidation are idempotent in SQL instead.
-- **Thresholds are uncalibrated** (`dup_threshold` 0.92 was never confirmed in the literature review). Receipts are the calibration data.
+- **Thresholds are uncalibrated** (`dup_threshold` 0.92 was never confirmed in the literature review). The §2 defaults are provisional v1 values (§8 Q1); receipts are the calibration data, and recalibrating is a follow-up that blocks nothing.
 - **The client-session extraction in M12 moves shipped code.** `test_background_extraction.py` is in the Validation Contract for that reason.
 
 ### External Dependencies
@@ -1234,7 +1245,7 @@ No `numpy`, `scikit-learn`, `hdbscan` or `datasketch`.
 | M7 | O(n²) pairwise cosine in pure Python | Fine for hundreds of atoms per user | A user plane or dream cycle exceeds ~2000 items per run |
 | M8 | `session_key` falls back to the creation date | Under-counts sessions on the same day | Evidence carries a session for every atom |
 | M9 | Brain receipts live in the logged report only | Not queryable | Brain clustering needs calibration |
-| M10 | Keyword lexicon (EN/ES) | Misses paraphrase and other languages | The DPO approves a classifier |
+| M10 | Keyword lexicon (EN/ES) | Misses paraphrase and other languages | A classifier beats the lexicon on the EN/ES samples, or a deployment needs another language |
 
 ---
 
@@ -1302,7 +1313,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:89db3ff0816c26b74a4b82640f7af74692a323f12d6be56de7f02b4eff0aa1fe evaluation_digest=sha256:6ab842ba3097ecd4355c5d78a6aa3155d227a9213c30acdb4dad79bbedec6026 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c5252e84aa247519343216f03064942a916462ca5d8fe1a620185e4cf06d9f40 evaluation_digest=sha256:50d067837367e0bc08652068d2706a94f90c69a80ad51519f8919e897d13734f rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1348,7 +1359,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:6ab842ba3097ecd4355c5d78a6aa3155d227a9213c30acdb4dad79bbedec6026",
+  "evaluation_digest": "sha256:50d067837367e0bc08652068d2706a94f90c69a80ad51519f8919e897d13734f",
   "exit_code": 0,
   "findings": [
     {
@@ -1373,7 +1384,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:89db3ff0816c26b74a4b82640f7af74692a323f12d6be56de7f02b4eff0aa1fe",
+  "input_digest": "sha256:c5252e84aa247519343216f03064942a916462ca5d8fe1a620185e4cf06d9f40",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1389,7 +1400,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:6fe6052df12fa98b2f0f61af84f7d98ba687a2fdf4b03c93420d9cbe0a3ed61e",
+    "structural_revision": "sha256:c11dc084a4d0980f132cf3193bf43f38d4bd9bc504bd4856cb592b7c764f97ad",
     "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
   },
   "status": "pass"
@@ -1415,12 +1426,14 @@ Decided while writing this spec (each is a default the owner can overturn before
 - [x] R5 — Does a schema replace its member atoms in context? — *Resolved in spec*: it precedes them; dropping explicit atoms when a schema misses the budget would lose user constraints.
 - [x] R6 — Which toolkit hosts the agent tools? — *Resolved in spec*: a new request-scoped `UserMemoryToolkit`, not `AgentMemoryToolkit` as the proposal assumed; the latter derives scope from a static namespace (`toolkit.py:247`) and cannot act for the requesting user.
 
-Unresolved:
+Resolved by the owner on 2026-12-03:
 
-- [ ] Q1 — Initial values of `min_support`/`min_sessions`/`min_span_days` and of the three cosine thresholds. Defaults in `GateConfig` are placeholders to calibrate with receipts. — *Owner: Jesus*
-- [ ] Q2 — Content of the special-category lexicon, legal basis, transparency text and whether a confirmed schema is "profiling" (GDPR art. 4(4), 13, 22). Blocks Phase 3 release, not Phases 1–2. — *Owner: DPO / legal*
-- [ ] Q3 — Waive the Phase 3 gate (receipts showing admitted clusters) or keep it? — *Owner: Jesus*
-- [ ] Q4 — Adopt PM-Bench (licence unverified) as a regression suite for intentions? — *Owner: Jesus*
+- [x] Q1 — Initial values of `min_support`/`min_sessions`/`min_span_days` and of the three cosine thresholds? — *Resolved*: the current defaults ship as provisional v1 values (k=3, s=2, d=7 days; `dup` 0.92, `link` 0.75, `attach` 0.80) and stay tunable per agent through `user_consolidation`. They are conservative on purpose: with 4–5 active atoms per session (F027), most users stay below the gate for a while. `GateConfig` gains a validator: every int >= 1, every threshold in (0, 1], `link <= attach <= dup`. Recalibrating from receipts is a follow-up and blocks nothing. → §2 `GateConfig`, M7, AC33.
+- [x] Q2 — Special-category lexicon, legal basis, transparency text, and whether a confirmed schema is "profiling" (GDPR art. 4(4), 13, 22)? — *Resolved*: these belong to the controller that deploys ai-parrot, not to the framework. The framework supplies the mechanisms: every capability off by default, the art. 9 pre-LLM filter, explicit confirmation, the erasure cascade and receipts without content. `SPECIAL_CATEGORIES` is fixed in code as the eight categories of art. 9(1). The EN/ES lexicon terms are chosen and tested in the M10 task. As a conservative assumption, the documentation treats a confirmed schema as profiling under art. 4(4). Schemas are used only as context; no decision with legal or similarly significant effect is taken from them. `wiki/memory/consolidation-gate.md` carries a deployer checklist: legal basis, transparency text, the right to object and to erasure, and the limits of the lexicon. The DPO no longer owns this question. → Non-Goals, M10, §10.
+- [x] Q3 — Waive the Phase 3 gate (receipts showing admitted clusters) or keep it? — *Resolved*: kept, with an exit criterion. If eight weeks of receipts from a deployment with `enable_user_consolidation` on show no `admitted` cluster, Phase 3 (M10–M13) is re-scoped or dropped, not waived. → Header "Phase gates".
+- [x] Q4 — Adopt PM-Bench as a regression suite for intentions? — *Resolved*: no. On 2026-12-03 the GitHub API returned `license: null` for `genglinliu/PMBench`, and its README names no licence, so neither its code nor its data can be vendored. PM-Bench also measures the LLM's decision to act on a deferred task, while this design keeps the clock and the triggers in code, so a CI run would depend on the LLM. Instead an original, deterministic "Virtual Week" scenario is added. → §4 `test_virtual_week_scenario`, AC34.
+
+Unresolved: none.
 
 ---
 
@@ -1441,7 +1454,7 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Pages**:
   - `wiki/memory/user-memory.md` — update: confirm/reject, schema version 4, forget cascade, agent-facing tools
   - `wiki/memory/prospective-intentions.md` — create: lifecycle, tool contract, boundary with `ReminderToolkit`, expiry and demotion
-  - `wiki/memory/consolidation-gate.md` — create: stages, reason codes, receipts, embeddings opt-in, Schema Ledger and privacy rules
+  - `wiki/memory/consolidation-gate.md` — create: stages, reason codes, receipts, embeddings opt-in, Schema Ledger and privacy rules, provisional threshold defaults, and a deployer privacy checklist (legal basis, transparency text, profiling assumption, right to object and to erasure, lexicon limits; §8 Q2)
   - `wiki/memory/dream-cycle.md` — update: `deterministic_clustering` flag and the amendment over FEAT-889
   - `wiki/memory/agent-memory.md` — update: new configuration keys and their dependencies
 - **API modules**:
@@ -1484,3 +1497,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-03 | Jesus Lara, with Claude | Initial draft from the FEAT-942 proposal |
+| 0.2 | 2026-12-03 | Jesus Lara, with Claude | Open questions Q1–Q4 resolved: provisional threshold defaults plus a `GateConfig` validator, privacy obligations assigned to the deployer, Phase 3 gate kept with an exit criterion, PM-Bench not adopted and replaced by an original Virtual Week scenario |
