@@ -316,7 +316,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -327,8 +327,9 @@
       "parallelism_notes": "EXCLUSIVE: writes the generated committed artifact and lock that every later task's drift tests read. Needs the gated export from TASK-5963 (export.py) and the guide header text from TASK-5971 (the artifact's `instructions` embed it; the SCHEMAs/prose of TASK-5964..5967 arrive transitively). Spec v0.6: also owns scripts/a2ui/check_catalog_version.py and the CI guard step in .github/workflows/ci.yml.",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5974-catalog-artifact-and-version-lock.md"
+      "completed_at": "2026-12-03T22:44:35+00:00",
+      "file": "sdd/tasks/completed/TASK-5974-catalog-artifact-and-version-lock.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5975",
