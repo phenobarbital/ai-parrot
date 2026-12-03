@@ -3,7 +3,7 @@
 **Feature**: FEAT-946 — Engine lint autofix keeps unused imports (F401)
 **Spec**: `sdd/specs/sdd-coder-lint-fixes.spec.md`
 **Discovered-from**: `issue:681bedd01be1`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -324,10 +324,19 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude Opus 5.5 (`/sdd-fix fixgroup:c6a10f0964df`, `agent:sdd-fix:1910d5a2`)
+**Date**: 2026-12-03
+**Notes**: `LintConfig.autofix_unfixable` (default `["F401"]`) is passed to the engine autofix as one
+`--unfixable <code>` pair per code (`lint.py`), documented in the `LintConfig` and module docstrings.
+`test_merge_autofixes_formats_and_commits` now expects the import to be kept and reported (residual_count 1).
+Four new tests cover the default, the kept-and-reported import, `[]` restoring removal, and the repo's own
+`unfixable` staying in force. Validation: `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_lint.py`
+15 passed (with `PYTHONPATH=packages/ai-parrot/src`); `test_engine_validation_gate.py` 19 passed; ruff and
+black (120) clean on the three files. Mutation check: dropping `*unfixable` from the argv makes
+`test_merge_autofixes_formats_and_commits`, `test_autofix_keeps_unused_import_and_reports_it` and
+`test_autofix_unfixable_keeps_repo_unfixable` fail; restoring it makes them pass.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: the expected file text in the two "import kept" tests is
+`'<import>\n\nx = {"a": 1}\n'`, not `'<import>\nx = {"a": 1}\n'` as the spec §4 / blueprint wrote:
+`ruff format` inserts the blank line after an import block, which only shows now that the import survives.
+One redundant residual assertion from the blueprint was dropped in favour of the explicit `t.py:1:` F401 check.
