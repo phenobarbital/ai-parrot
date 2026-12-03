@@ -180,8 +180,12 @@ Longer explanation.
   still text the model reads: treat who may call `glossary_add` accordingly.
 - Bots record no gaps unless `glossary_record_gaps = True`. Enable it only where users are not expected to
   type secrets.
-- The gap queue skips any text that mentions a password, secret, token, key or PIN, and skips secret-shaped
-  tokens, long digit runs, e-mail addresses and URLs. This is a filter, not a guarantee.
+- The gap queue records nothing from a text that names a credential: a password, passphrase, API / access / private
+  key or client secret, also inside a compound such as `dbpassword`. The words `token`, `pin`, `secret`, `clave` and
+  `seed` count only when a value follows (`my token is …`, `pin: …`), so "token bucket" still records its jargon.
+- It also skips e-mail addresses, URLs, IBANs, base64-like and password-like runs, and tokens shaped like keys, hashes,
+  TOTP seeds, account numbers or random strings. This is a filter, not a guarantee: a lower-case password or a quoted
+  passphrase with no credential word near it looks like jargon and is recorded.
 - A glossary failure never fails a request, a query or a hook; the answer simply has no definitions.
 
 ## Related
