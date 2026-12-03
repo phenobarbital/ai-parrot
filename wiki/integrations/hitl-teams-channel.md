@@ -297,6 +297,16 @@ safe (returns `False` on the second call when no sent record exists).
 2. Verify the app ID and password match the Bot Channel Registration.
 3. Check the `Authorization` header is forwarded by your reverse proxy.
 
+### Webhook answers 401
+
+The log line `Teams HITL webhook: request rejected before the turn started (...)`
+means the Bot Framework adapter refused the request: a missing or malformed
+`Authorization` header, or a token for another app ID or tenant. Check that
+`MSTEAMS_HITL_APP_ID`, `MSTEAMS_HITL_APP_TYPE` and `MSTEAMS_HITL_TENANT_ID`
+match the bot registration. A hand-made probe with a fake token gets this
+answer by design. A failure inside the turn is logged with its traceback as
+`Error processing Teams HITL activity` and answers 500.
+
 ### Late replies after timeout
 
 Expected behavior: the channel sends an in-thread ack ("solicitud ya expirada")

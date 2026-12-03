@@ -205,25 +205,45 @@ class TeamsHumanChannel(HumanChannel):
             request: Incoming aiohttp request.
 
         Returns:
-            An aiohttp ``web.Response``.
+            An aiohttp ``web.Response``: 400 for a body that is not JSON, 401 (one warning line, no
+            traceback) when the adapter rejects the request before the turn starts, and 500 with the
+            traceback when the turn itself fails.
         """
         if "application/json" not in request.content_type:
             return web.Response(status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
 
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            self.logger.warning("Teams HITL webhook: request body is not valid JSON")
+            return web.Response(status=HTTPStatus.BAD_REQUEST)
         activity = Activity().deserialize(body)
         auth_header = request.headers.get("Authorization", "")
 
+        # The adapter authenticates the request before it calls the turn handler, so a failure
+        # raised while the turn has not started is a rejected request, not a processing error.
+        turn_started = False
+
+        async def _on_turn(turn_context: TurnContext) -> None:
+            nonlocal turn_started
+            turn_started = True
+            await self.on_turn(turn_context)
+
         try:
-            response = await self._adapter.process_activity(
-                auth_header, activity, self.on_turn
-            )
+            response = await self._adapter.process_activity(auth_header, activity, _on_turn)
             if response:
                 return web.json_response(
                     data=response.body, status=response.status
                 )
             return web.Response(status=HTTPStatus.OK)
         except Exception as exc:  # noqa: BLE001
+            if not turn_started:
+                self.logger.warning(
+                    "Teams HITL webhook: request rejected before the turn started (%s: %s)",
+                    type(exc).__name__,
+                    exc,
+                )
+                return web.Response(status=HTTPStatus.UNAUTHORIZED)
             self.logger.error(
                 "Error processing Teams HITL activity: %s", exc, exc_info=True
             )
