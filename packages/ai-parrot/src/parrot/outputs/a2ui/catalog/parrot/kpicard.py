@@ -10,6 +10,11 @@ from typing import Any
 
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
+from parrot.outputs.a2ui.catalog.parrot._interactions import (
+    LENGTH_CAPS,
+    TONE_THRESHOLDS_SCHEMA,
+    interactions_schema,
+)
 from parrot.outputs.a2ui.models import Component
 
 KPICARD_SCHEMA: dict[str, Any] = {
@@ -92,6 +97,54 @@ KPICARD_SCHEMA: dict[str, Any] = {
                 "window's edges."
             ),
         },
+        # FEAT-950 System A props. SCHEMA holds the full contract; the offered
+        # (phase-gated) view is computed lazily by `offered_schema` (D16).
+        "sub": {
+            "type": "string",
+            "maxLength": LENGTH_CAPS["KPICard.sub"],
+            "description": "Secondary line under the label, e.g. '14 still open'.",
+        },
+        "tone": {
+            "type": "string",
+            "enum": ["good", "warn", "bad", "hl", "neutral"],
+            "description": (
+                "Explicit tile tone; wins over `thresholds`. Colours the tile and value; `higherIsBetter` "
+                "still colours the delta only. `hl` = highlight in the accent colour, no good/bad meaning."
+            ),
+        },
+        "thresholds": {
+            **TONE_THRESHOLDS_SCHEMA,
+            "description": (
+                "Tone derived from the numeric `value` (a number or a binding to one): good at/beyond `goodAt`, "
+                "warn at/beyond `warnAt`, else bad. direction 'higher' for rates, 'lower' for cost or defects."
+            ),
+        },
+        "tag": {
+            "type": "string",
+            "maxLength": LENGTH_CAPS["KPICard.tag"],
+            "description": "Small pill after the label (Proposed, Proxy, Needs data).",
+        },
+        "target": {"type": "number", "description": "Progress toward a target."},
+        "aggregate": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["source", "column", "fn"],
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "Id of a DataTable/Chart on this surface, or a data-model path starting with '/'.",
+                },
+                "column": {"type": "string", "description": "Column of the source rows."},
+                "fn": {"enum": ["sum", "count", "avg", "min", "max", "countDistinct"]},
+            },
+            "description": (
+                "Recompute the figure from the rows of `source` (a DataTable/Chart id on this surface, or a "
+                "/path to a row array) when interaction filters narrow them; `value` is the initial and "
+                "fallback figure. Use it for any KPI that must follow a cross-filter on a report page or "
+                "static canvas; a linked A2uiCanvas ignores it (the lane recomputes)."
+            ),
+        },
+        "interactions": interactions_schema("KPICard", enabled_only=False),
     },
     "required": ["label", "value"],
 }
@@ -108,6 +161,12 @@ KPICARD_INSTRUCTIONS = (
     "delta, deltaAbs, trend, label, from, to}), `series` ([{date, value}] daily), "
     "`defaultPeriod` and `seriesNote`: every figure must be computed by you, the "
     "renderer only selects one. "
+    "Optional System A props: `sub` (secondary line, <= 80 chars), `tone` (good/warn/bad/hl/neutral; wins "
+    "over `thresholds`), `thresholds` ({goodAt, warnAt, direction}: 'higher' for rates, 'lower' for "
+    "cost/defects; `value` must be numeric), `tag` (pill, <= 24 chars), `target` (number) and `aggregate` "
+    "({source, column, fn}: recompute the figure from rows of a DataTable/Chart so the KPI follows a "
+    "cross-filter on report pages; `value` stays the fallback). `interactions` takes `kpiClick` only; "
+    "`/$event` carries {metric, value, period} (period is null without a period selector). "
     "Display-only."
 )
 
@@ -194,6 +253,15 @@ class KPICardComponent:
                 },
             ),
         ]
+        if props.get("sub") is not None:
+            children.insert(
+                1,
+                BasicNode(
+                    component="Text",
+                    text=_as_text(props["sub"]),
+                    metadata={"extensions": {"parrot_role": "sub"}},
+                ),
+            )
         delta, trend = props.get("delta"), props.get("trend")
         if delta is not None or trend is not None:
             # Text.text is REQUIRED on the Basic Catalog primitive (unlike
@@ -230,6 +298,9 @@ class KPICardComponent:
             card_extensions["parrot_color"] = props["color"]
         if props.get("comparisonPeriod") is not None:
             card_extensions["parrot_comparison_period"] = props["comparisonPeriod"]
+
+        if props.get("tone") is not None:
+            card_extensions["parrot_tone"] = props["tone"]
 
         return BasicNode(
             id=component.id,
