@@ -168,3 +168,100 @@ def test_guard_fails_closed_on_unusable_baseline(repo: Path, bad: str):
     _write_pair(repo, version="1.1.0")
     _commit(repo, "pair")
     assert _run(repo, bad) == 1
+
+
+# --------------------------------------------------------------------------- revendor (TASK-5975)
+
+
+def _revendor():
+    spec = importlib.util.spec_from_file_location("revendor", ROOT / "scripts/a2ui/revendor.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_FIXTURES_REL = "src/lib/components/agents/canvas/a2ui/__fixtures__/agent-output"
+_SCHEMA_REL = "src/lib/components/agents/canvas/a2ui/schema"
+
+
+def test_revendor_merges_source_md(tmp_path: Path):
+    mod = _revendor()
+    schema = tmp_path / _SCHEMA_REL
+    schema.mkdir(parents=True)
+    original = "# Vendored schemas\n\nHand-written text.\n\n- keep: me\n"
+    (schema / "SOURCE.md").write_text(original, encoding="utf-8")
+    assert mod.main(["--target", "svelte", "--path", str(tmp_path)]) == 0
+    merged = (schema / "SOURCE.md").read_text(encoding="utf-8")
+    assert merged.startswith(original)
+    assert merged.count(mod.BEGIN) == 1 and merged.count(mod.END) == 1
+    assert f"parrot-catalog@{PARROT_CATALOG_VERSION}" in merged
+    # a second run replaces the block, never duplicates it, and leaves the rest byte-for-byte
+    assert mod.main(["--target", "svelte", "--path", str(tmp_path)]) == 0
+    again = (schema / "SOURCE.md").read_text(encoding="utf-8")
+    assert again == merged and again.count(mod.BEGIN) == 1
+    # text AFTER the block survives a later merge too
+    (schema / "SOURCE.md").write_text(merged + "\nTrailing notes.\n", encoding="utf-8")
+    assert mod.main(["--target", "svelte", "--path", str(tmp_path)]) == 0
+    assert (schema / "SOURCE.md").read_text(encoding="utf-8") == merged + "\nTrailing notes.\n"
+    assert (schema / "parrot_catalog.json").read_bytes() == ARTIFACT.read_bytes()
+    assert (schema / "version.lock").read_bytes() == LOCK.read_bytes()
+
+
+def test_revendor_creates_source_md_when_absent(tmp_path: Path):
+    mod = _revendor()
+    assert mod.main(["--target", "svelte", "--path", str(tmp_path)]) == 0
+    text = (tmp_path / _SCHEMA_REL / "SOURCE.md").read_text(encoding="utf-8")
+    assert text.startswith(mod.BEGIN) and text.rstrip().endswith(mod.END)
+
+
+def test_revendor_report_builder_honours_subdir(tmp_path: Path):
+    mod = _revendor()
+    assert mod.main(["--target", "report-builder", "--path", str(tmp_path), "--subdir", "feat-034/a2ui"]) == 0
+    base = tmp_path / "feat-034/a2ui"
+    assert (base / "parrot_catalog.json").is_file() and (base / "version.lock").is_file()
+    assert (base / "__fixtures__/agent-output/valid/cross_filter.json").is_file()
+    assert not (base / "__fixtures__/agent-output/interactions-agent-authored.json").exists()
+    with pytest.raises(SystemExit):
+        mod.main(["--target", "report-builder", "--path", str(tmp_path)])
+
+
+def test_revendor_shared_golden(tmp_path: Path):
+    mod = _revendor()
+    assert mod.main(["--target", "svelte", "--path", str(tmp_path)]) == 0
+    d = tmp_path / _FIXTURES_REL
+    assert (d / "interactions-agent-authored.json").read_bytes() == (d / "valid/cross_filter.json").read_bytes()
+
+
+def test_revendor_expected_json_shape_and_fixtures_equal_the_dicts(tmp_path: Path):
+    from parrot.outputs.a2ui.catalog.parrot.guide_examples import EXAMPLES
+
+    mod = _revendor()
+    assert mod.main(["--target", "svelte", "--path", str(tmp_path)]) == 0
+    d = tmp_path / _FIXTURES_REL
+    expected = json.loads((d / "expected.json").read_text(encoding="utf-8"))
+    assert set(expected["valid"]) == set(EXAMPLES)
+    for name, entry in expected["valid"].items():
+        assert set(entry) == {"requires", "degrades"}
+        assert entry["requires"] == sorted(EXAMPLES[name]["requires"])
+        assert json.loads((d / "valid" / f"{name}.json").read_text(encoding="utf-8")) == EXAMPLES[name]["surface"]
+    assert expected["valid"]["cross_filter"]["degrades"] == {"phase1": 0}
+    assert expected["valid"]["modal_chain"]["degrades"] == {}
+    assert (d / "lowered").is_dir()
+
+
+def test_render_fixtures_preserves_the_invalid_entries(tmp_path: Path):
+    mod = _revendor()
+    (tmp_path / "expected.json").write_text(json.dumps({"invalid": {"x": {"codes": ["A"]}}}), encoding="utf-8")
+    mod.render_fixtures(tmp_path)
+    expected = json.loads((tmp_path / "expected.json").read_text(encoding="utf-8"))
+    assert expected["invalid"] == {"x": {"codes": ["A"]}} and "valid" in expected
+
+
+def test_render_fixtures_flag_writes_into_the_repo_fixture_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    mod = _revendor()
+    monkeypatch.setattr(mod, "FIXTURES_DIR", tmp_path / "agent_output")
+    target = tmp_path / "checkout"
+    target.mkdir()
+    assert mod.main(["--target", "svelte", "--path", str(target), "--render-fixtures"]) == 0
+    assert (tmp_path / "agent_output/valid/cross_filter.json").is_file()
+    assert (tmp_path / "agent_output/expected.json").is_file()
