@@ -140,6 +140,46 @@ async def test_setup_registers_teams_channel() -> None:
 
     manager.register_channel.assert_called_once_with("teams", channel)
     assert isinstance(channel, TeamsHumanChannel)
+    app.get.assert_called_with("auth")
+    app.get.return_value.add_exclude_list.assert_called_once_with("/api/teams-hitl/messages")
+
+
+@pytest.mark.asyncio
+async def test_setup_without_auth_handler_still_registers(caplog) -> None:
+    """An application without an auth handler gets the channel and a warning."""
+    from parrot.human.channels.teams import setup_teams_hitl
+
+    manager = MagicMock()
+    app = MagicMock()
+    app.get = MagicMock(return_value=None)
+    with (
+        patch("parrot.integrations.msteams.hitl_adapter.HitlCloudAdapter", return_value=MagicMock()),
+        patch("parrot.integrations.msteams.graph.GraphClient", return_value=MagicMock()),
+        patch("redis.asyncio.from_url", return_value=MagicMock()),
+        caplog.at_level("WARNING"),
+    ):
+        channel = await setup_teams_hitl(app, manager, TeamsHitlConfig(app_id="app", app_password="pw"))
+
+    manager.register_channel.assert_called_once_with("teams", channel)
+    assert "not excluded from authentication" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_setup_passes_tenant_only_for_single_tenant() -> None:
+    """The adapter receives the tenant for a single-tenant bot and none for a multi-tenant one."""
+    from parrot.human.channels.teams import setup_teams_hitl
+
+    for app_type, expected_tenant in (("SingleTenant", "tenant"), ("MultiTenant", None)):
+        with (
+            patch("parrot.integrations.msteams.hitl_adapter.HitlCloudAdapter") as adapter_cls,
+            patch("parrot.integrations.msteams.graph.GraphClient", return_value=MagicMock()),
+            patch("redis.asyncio.from_url", return_value=MagicMock()),
+        ):
+            config = TeamsHitlConfig(app_id="app", app_password="pw", tenant_id="tenant", app_type=app_type)
+            await setup_teams_hitl(MagicMock(), MagicMock(), config)
+
+        assert adapter_cls.call_args.kwargs["app_type"] == app_type
+        assert adapter_cls.call_args.kwargs["tenant_id"] == expected_tenant
 
 
 @pytest.mark.asyncio
@@ -272,3 +312,90 @@ def test_teams_hitl_config_reads_from_env(monkeypatch) -> None:
     assert config.app_id == "env-app-id"
     assert config.app_password == "env-pw"
     assert config.tenant_id == "env-tenant"
+
+
+_HITL_ENV = (
+    "MSTEAMS_HITL_APP_ID", "MSTEAMS_HITL_APP_PASSWORD", "MSTEAMS_HITL_APP_TYPE", "MSTEAMS_HITL_TENANT_ID",
+    "MSTEAMS_HITL_GRAPH_CLIENT_ID", "MSTEAMS_HITL_GRAPH_CLIENT_SECRET", "MSTEAMS_HITL_GRAPH_TENANT_ID",
+    "MSTEAMS_HITL_REDIS_URL", "MSTEAMS_TENANT_ID", "MSTEAMS_GRAPH_CLIENT_ID", "MSTEAMS_GRAPH_CLIENT_SECRET",
+    "MSTEAMS_GRAPH_TENANT_ID", "REDIS_URL",
+)
+
+
+@pytest.fixture
+def clean_hitl_env(monkeypatch):
+    """Remove every variable TeamsHitlConfig reads, so each test sets only its own."""
+    for name in _HITL_ENV:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_config_module_specific_names_win(clean_hitl_env) -> None:
+    """MSTEAMS_HITL_* variables take precedence over the shared names."""
+    env = clean_hitl_env
+    env.setenv("MSTEAMS_TENANT_ID", "shared-tenant")
+    env.setenv("MSTEAMS_HITL_TENANT_ID", "hitl-tenant")
+    env.setenv("MSTEAMS_GRAPH_CLIENT_ID", "shared-gid")
+    env.setenv("MSTEAMS_HITL_GRAPH_CLIENT_ID", "hitl-gid")
+    env.setenv("MSTEAMS_HITL_GRAPH_CLIENT_SECRET", "hitl-gs")
+    env.setenv("MSTEAMS_HITL_GRAPH_TENANT_ID", "hitl-gtenant")
+    env.setenv("REDIS_URL", "redis://shared/0")
+    env.setenv("MSTEAMS_HITL_REDIS_URL", "redis://hitl/1")
+
+    config = TeamsHitlConfig()
+
+    assert config.tenant_id == "hitl-tenant"
+    assert config.graph_client_id == "hitl-gid"
+    assert config.graph_client_secret == "hitl-gs"
+    assert config.graph_tenant_id == "hitl-gtenant"
+    assert config.redis_url == "redis://hitl/1"
+
+
+def test_config_falls_back_to_shared_names(clean_hitl_env) -> None:
+    """Deployments that only declare the shared names keep working."""
+    env = clean_hitl_env
+    env.setenv("MSTEAMS_TENANT_ID", "shared-tenant")
+    env.setenv("MSTEAMS_GRAPH_CLIENT_ID", "shared-gid")
+    env.setenv("MSTEAMS_GRAPH_CLIENT_SECRET", "shared-gs")
+    env.setenv("MSTEAMS_GRAPH_TENANT_ID", "shared-gtenant")
+    env.setenv("REDIS_URL", "redis://shared/0")
+
+    config = TeamsHitlConfig()
+
+    assert config.app_type == "MultiTenant"
+    assert config.tenant_id == "shared-tenant"
+    assert (config.graph_client_id, config.graph_client_secret) == ("shared-gid", "shared-gs")
+    assert config.graph_tenant_id == "shared-gtenant"
+    assert config.redis_url == "redis://shared/0"
+
+
+def test_config_single_tenant_from_env(clean_hitl_env) -> None:
+    """A single-tenant bot is selected by env, case-insensitively, and Graph defaults to the bot identity."""
+    env = clean_hitl_env
+    env.setenv("MSTEAMS_HITL_APP_ID", "bot-id")
+    env.setenv("MSTEAMS_HITL_APP_PASSWORD", "bot-pw")
+    env.setenv("MSTEAMS_HITL_APP_TYPE", "singletenant")
+    env.setenv("MSTEAMS_HITL_TENANT_ID", "hitl-tenant")
+
+    config = TeamsHitlConfig()
+
+    assert config.app_type == "SingleTenant"
+    assert (config.graph_client_id, config.graph_client_secret) == ("bot-id", "bot-pw")
+    assert config.graph_tenant_id == "hitl-tenant"
+    assert config.redis_url == "redis://localhost:6379/0"
+
+
+def test_config_rejects_bad_app_type_and_missing_tenant(clean_hitl_env) -> None:
+    """An unknown app type, or a single-tenant bot without a tenant, is a configuration error."""
+    with pytest.raises(ValueError, match="app_type must be"):
+        TeamsHitlConfig(app_id="a", app_password="p", app_type="Managed")
+    with pytest.raises(ValueError, match="needs a tenant id"):
+        TeamsHitlConfig(app_id="a", app_password="p", app_type="SingleTenant")
+
+
+def test_config_keeps_partial_graph_credentials(clean_hitl_env) -> None:
+    """A Graph client id without a secret is not silently paired with the bot's secret."""
+    config = TeamsHitlConfig(app_id="bot-id", app_password="bot-pw", graph_client_id="gid")
+
+    assert config.graph_client_id == "gid"
+    assert config.graph_client_secret == ""

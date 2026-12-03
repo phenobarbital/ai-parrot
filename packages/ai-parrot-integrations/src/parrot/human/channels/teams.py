@@ -44,7 +44,7 @@ from http import HTTPStatus
 from typing import Any, Optional
 
 from navconfig import config as navconfig
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from aiohttp import web
 from botbuilder.core import CardFactory, MessageFactory, TurnContext
@@ -632,6 +632,26 @@ class _FakeResolvedUser:
 
 # ── TeamsHitlConfig ───────────────────────────────────────────────────────────
 
+_APP_TYPES = {"multitenant": "MultiTenant", "singletenant": "SingleTenant"}
+
+
+def _env(*names: str, default: str = "") -> str:
+    """Return the first non-empty navconfig value among ``names``.
+
+    Args:
+        *names: Variable names, most specific first.
+        default: Value used when none of them is set.
+
+    Returns:
+        The first non-empty value, or ``default``.
+    """
+    for name in names:
+        value = navconfig.get(name, "")
+        if value:
+            return str(value)
+    return default
+
+
 class TeamsHitlConfig(BaseModel):
     """Boot configuration for the shared HITL bot identity.
 
@@ -642,14 +662,21 @@ class TeamsHitlConfig(BaseModel):
     Attributes:
         app_id: Microsoft App ID for the HITL bot (``MSTEAMS_HITL_APP_ID``).
         app_password: Microsoft App Password (``MSTEAMS_HITL_APP_PASSWORD``).
-        tenant_id: AAD tenant ID (``MSTEAMS_TENANT_ID``).
-        graph_client_id: Graph app registration client ID.
-        graph_client_secret: Graph app registration client secret.
-        graph_tenant_id: Tenant ID for the Graph app (may differ from bot tenant).
-        redis_url: Async Redis connection URL.
+        app_type: Bot app type, ``"MultiTenant"`` (default) or ``"SingleTenant"``
+            (``MSTEAMS_HITL_APP_TYPE``, case-insensitive). A single-tenant bot requires ``tenant_id``.
+        tenant_id: AAD tenant ID (``MSTEAMS_HITL_TENANT_ID``, then the shared ``MSTEAMS_TENANT_ID``).
+        graph_client_id: Graph app registration client ID (``MSTEAMS_HITL_GRAPH_CLIENT_ID``, then
+            ``MSTEAMS_GRAPH_CLIENT_ID``).
+        graph_client_secret: Graph app registration client secret (``MSTEAMS_HITL_GRAPH_CLIENT_SECRET``,
+            then ``MSTEAMS_GRAPH_CLIENT_SECRET``).
+        graph_tenant_id: Tenant ID for the Graph app (``MSTEAMS_HITL_GRAPH_TENANT_ID``, then
+            ``MSTEAMS_GRAPH_TENANT_ID``, then ``tenant_id``).
+        redis_url: Async Redis connection URL (``MSTEAMS_HITL_REDIS_URL``, then ``REDIS_URL``).
         route: Webhook route for the HITL bot (default: ``/api/teams-hitl/messages``).
         convref_ttl: ConversationReference cache TTL in seconds (default: 30 days).
-        app_type: Bot app type (``"MultiTenant"`` or ``"SingleTenant"``).
+
+    When no Graph client id and secret are configured at all, the bot's own app registration is used
+    for Graph, so one registration holding ``User.Read.All`` is enough.
 
     Per-agent override (OQ-9 / OQ-9-impl):
         A per-agent HITL identity is exposed via keyed channels on the
@@ -675,23 +702,23 @@ class TeamsHitlConfig(BaseModel):
         description="Microsoft App Password for the HITL bot.",
     )
     tenant_id: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_TENANT_ID", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_TENANT_ID", "MSTEAMS_TENANT_ID"),
         description="AAD tenant ID.",
     )
     graph_client_id: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_GRAPH_CLIENT_ID", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_GRAPH_CLIENT_ID", "MSTEAMS_GRAPH_CLIENT_ID"),
         description="Graph app registration client ID.",
     )
     graph_client_secret: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_GRAPH_CLIENT_SECRET", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_GRAPH_CLIENT_SECRET", "MSTEAMS_GRAPH_CLIENT_SECRET"),
         description="Graph app registration client secret.",
     )
     graph_tenant_id: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_GRAPH_TENANT_ID", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_GRAPH_TENANT_ID", "MSTEAMS_GRAPH_TENANT_ID"),
         description="Tenant ID for the Graph app registration.",
     )
     redis_url: str = Field(
-        default_factory=lambda: navconfig.get("REDIS_URL", "redis://localhost:6379/0"),
+        default_factory=lambda: _env("MSTEAMS_HITL_REDIS_URL", "REDIS_URL", default="redis://localhost:6379/0"),
         description="Async Redis connection URL.",
     )
     route: str = Field(
@@ -703,9 +730,31 @@ class TeamsHitlConfig(BaseModel):
         description="ConversationReference cache TTL in seconds (default 30 days).",
     )
     app_type: str = Field(
-        default="MultiTenant",
+        default_factory=lambda: _env("MSTEAMS_HITL_APP_TYPE", default="MultiTenant"),
+        validate_default=True,
         description="Bot app type: 'MultiTenant' or 'SingleTenant'.",
     )
+
+    @field_validator("app_type")
+    @classmethod
+    def _normalise_app_type(cls, value: str) -> str:
+        """Accept the app type in any letter case and return its canonical spelling."""
+        canonical = _APP_TYPES.get(str(value).strip().lower())
+        if canonical is None:
+            raise ValueError(f"app_type must be 'MultiTenant' or 'SingleTenant', got {value!r}")
+        return canonical
+
+    @model_validator(mode="after")
+    def _resolve_dependent_fields(self) -> "TeamsHitlConfig":
+        """Require a tenant for single-tenant bots and default the Graph identity to the bot's."""
+        if self.app_type == "SingleTenant" and not self.tenant_id:
+            raise ValueError("A SingleTenant HITL bot needs a tenant id (MSTEAMS_HITL_TENANT_ID).")
+        if not self.graph_client_id and not self.graph_client_secret:
+            self.graph_client_id = self.app_id
+            self.graph_client_secret = self.app_password
+        if not self.graph_tenant_id:
+            self.graph_tenant_id = self.tenant_id
+        return self
 
 
 # ── setup_teams_hitl ──────────────────────────────────────────────────────────
@@ -720,8 +769,10 @@ async def setup_teams_hitl(
 
     Creates the adapter, GraphClient, Redis connection, and
     :class:`TeamsHumanChannel`, registers the webhook route on the
-    aiohttp app, and registers the channel as ``channel_name`` on
-    the ``HumanInteractionManager``.
+    aiohttp app, excludes that route from the navigator-auth middleware
+    (the Bot Framework JWT is validated by the channel itself), and
+    registers the channel as ``channel_name`` on the
+    ``HumanInteractionManager``.
 
     After this call, ``manager.startup()`` will wire the response and
     cancel handlers by calling :meth:`TeamsHumanChannel.register_response_handler`
@@ -784,6 +835,18 @@ async def setup_teams_hitl(
 
     # Register route and start the channel (registers webhook route).
     await channel.start()
+
+    # The Bot Framework signs its requests with its own JWT, which the channel validates. The
+    # navigator-auth middleware would reject that bearer token, so the route is excluded from it.
+    auth = app.get("auth") if app is not None else None
+    if auth is not None:
+        auth.add_exclude_list(config.route)
+        _logger.info("setup_teams_hitl: excluded %s from the auth middleware", config.route)
+    else:
+        _logger.warning(
+            "setup_teams_hitl: no auth handler on the application; %s is not excluded from authentication.",
+            config.route,
+        )
 
     # Register the channel on the manager.
     manager.register_channel(channel_name, channel)
