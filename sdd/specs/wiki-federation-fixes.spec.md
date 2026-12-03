@@ -57,7 +57,7 @@ Every new overlay kind repeats the defect until someone edits the pattern.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:37a4d71dc94f0542ca7012dbfd44aa32b19336ae759fdb8ec9623b512815e6af evaluation_digest=sha256:f5d4cf79885608417dfbac5d9b6d9fb44788da42cc95b88f172f32826e7a7139 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d46cde2f430e6cb39ab27301f902fc43ef897123c96d987b069529fe34ccc1ea evaluation_digest=sha256:ef22360cf4554a40629f13bf07962daade112cb23896cc9d55fff89f2983688b rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -72,6 +72,13 @@ both call sites already consult:
 - `_overlay_requalify_neighbors` tests the captured kind against `overlay_handle.config.overlay_prefixes`.
 
 Neither method changes. The constant keeps its name; no symbol is added.
+
+Routing a bare overlay seed to its overlay exposes one more gap, found while implementing (rev 0.2). A local
+page references an overlay page by its **bare** id (`sym:m.py#Model -> table:x/a.b`), but for a foreign seed
+`neighbors` only asks the local plane for references to the **qualified** id (`schema::table:x/a.b`). Before
+the fix the bare seed was answered by the local plane, so those references showed up by accident; with
+correct routing they would disappear. `neighbors` therefore also asks the local plane for references to the
+unqualified seed when the seed's namespace is an overlay.
 
 ### Component Diagram
 
@@ -105,9 +112,9 @@ None.
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: generic bare-id kind pattern | R6 | `_prefix_to_namespace` — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:684`; `overlay_prefixes` test — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:1290` | G1, G2, G3, AC1–AC5 | one changed pattern + its comment | ~4 |
+| M1: generic bare-id kind pattern | R6 | `_prefix_to_namespace` — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:684`; `overlay_prefixes` test — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:1290`; `_local_incoming_references` — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:1225` | G1, G2, G3, AC1–AC5, AC8 | one changed pattern + its comment; one extra call in `neighbors` | ~8 |
 
-Totals: 1 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 0 · deferred 0 · est. new LOC 4
+Totals: 1 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 0 · deferred 0 · est. new LOC 8
 
 #### Delegation-eligible modules
 
@@ -128,6 +135,11 @@ Totals: 1 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   #: overlay-owned is decided by each namespace's ``overlay_prefixes``. A ``<ns>::`` prefix does not match.
   _BARE_ID_KIND_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?!:)")  # verified: federation.py:77
   ```
+  In `FederatedWikiStore.neighbors` (federation.py:1096), inside the existing
+  `if namespace is not None and direction in ("in", "both"):` block, after the lookup for the qualified seed:
+  when `handle` is an overlay (`handle.config.overlay_prefixes` is non-empty), also call
+  `self._local_incoming_references(local_id, rel=rel)` and merge its rows before the existing de-duplication.
+
   Contract of the pattern:
   - `issue:3f8a`, `table:x/a.b`, `schema:x/a`, `source:x`, `term:churn`, `sym:pkg.py#F` → group 1 is the kind.
   - `schema::table:x/a.b`, `roblox::class/Players` → no match (the first `:` starts `::`).
@@ -150,7 +162,7 @@ Totals: 1 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 | Test | Description |
 |---|---|
-| `test_two_overlays_cross_kind_neighbors` (existing) | Still passes: ledger + schema overlays with cross-kind references |
+| `test_two_overlays_cross_kind_neighbors` (existing) | Still passes: the bare seed `table:x/a.b` is now answered by the schema overlay and still lists the local page `sym:m.py#Model` that references it (AC8) |
 
 ### Validation Contract
 
@@ -179,6 +191,7 @@ The four new tests build their stores the way `test_two_overlays_cross_kind_neig
 - [ ] AC4: a bare id whose kind no overlay owns is still answered by the local plane.
 - [ ] AC5: `federation.py` contains no list of id kinds for bare-id routing.
 - [ ] AC6: every file in the Validation Contract passes.
+- [ ] AC8: `neighbors` of an overlay seed still lists local pages that reference it by its bare id.
 - [ ] AC7: no public symbol, file or dependency beyond §3 Interface Skeletons and §6 Edit Sites.
 
 ---
@@ -237,6 +250,7 @@ Verified against: `93907c095e`
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
 | `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py` | MODIFY | `_BARE_ID_KIND_RE = re.compile(r"^(issue\|task\|spec\|insight\|term\|file\|dir\|mod\|pkg\|doc\|func\|class\|concept\|page\|sym):")` | `federation.py:77` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py` | MODIFY | `incoming = await self._local_incoming_references(qualified_seed, rel=rel)` | `federation.py:1155` | 1 |
 | `packages/ai-parrot/tests/knowledge/wiki/schema/test_mcp_mount.py` | MODIFY | `async def test_two_overlays_cross_kind_neighbors() -> None:` | `test_mcp_mount.py:80` | 1 |
 
 ---
@@ -254,8 +268,12 @@ Verified against: `93907c095e`
   row gets `namespace = None` and keeps its id, which is the same shape `_qualify_row` gives a local row.
 - A namespace name may contain a single colon (`legal:civil::concept:x`). Such an id reaches
   `_route_bare_overlay_id` only after `split_namespaced_id` found no namespace, so routing is unaffected.
-- The existing `test_two_overlays_cross_kind_neighbors` passed before the fix because the local plane holds the
-  incoming edge; it does not prove overlay routing. The new tests assert on the overlay's own pages and edges.
+- The existing `test_two_overlays_cross_kind_neighbors` passed before the fix because the local plane answered
+  the bare seed; it did not prove overlay routing. With correct routing it fails unless `neighbors` also looks
+  up local references to the bare seed (rev 0.2, AC8). The new tests assert on the overlay's own pages and edges.
+- `test_mcp_mount.py::test_no_schema_plane_keeps_tool_surface_unchanged` is red on `dev` (`93907c095e`): its
+  `BASE_TOOLS` set lacks `wiki_spec_consequences`. The file is in the Validation Contract, so the task adds
+  that one name to the set. It is unrelated to routing.
 
 ### External Dependencies
 
@@ -265,7 +283,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:37a4d71dc94f0542ca7012dbfd44aa32b19336ae759fdb8ec9623b512815e6af evaluation_digest=sha256:f5d4cf79885608417dfbac5d9b6d9fb44788da42cc95b88f172f32826e7a7139 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d46cde2f430e6cb39ab27301f902fc43ef897123c96d987b069529fe34ccc1ea evaluation_digest=sha256:ef22360cf4554a40629f13bf07962daade112cb23896cc9d55fff89f2983688b rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -307,10 +325,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/wiki-federation-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:f5d4cf79885608417dfbac5d9b6d9fb44788da42cc95b88f172f32826e7a7139",
+  "evaluation_digest": "sha256:ef22360cf4554a40629f13bf07962daade112cb23896cc9d55fff89f2983688b",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:37a4d71dc94f0542ca7012dbfd44aa32b19336ae759fdb8ec9623b512815e6af",
+  "input_digest": "sha256:d46cde2f430e6cb39ab27301f902fc43ef897123c96d987b069529fe34ccc1ea",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -370,3 +388,4 @@ Status: skipped (no accepted exploration document; spec authored from ledger `is
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-03 | Claude | Initial draft from ledger `issue:608c334fe494` |
+| 0.2 | 2026-12-03 | Claude | Found in TASK-5940: local references to a bare overlay id (AC8, extra call in `neighbors`); stale `BASE_TOOLS` in the contract test file |

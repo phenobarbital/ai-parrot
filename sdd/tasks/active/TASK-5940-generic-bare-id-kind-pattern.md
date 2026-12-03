@@ -27,6 +27,8 @@ of a schema seed come back unqualified. Implements spec §3 Module 1 (ledger `is
 - Replace the pattern of `_BARE_ID_KIND_RE` with one that captures the kind of any unqualified id.
 - Update the comment above the constant.
 - Add four regression tests to `test_mcp_mount.py`.
+- (spec rev 0.2) In `neighbors`, for an overlay seed also ask the local plane for references to the bare seed (AC8).
+- (spec rev 0.2) Add `wiki_spec_consequences` to the stale `BASE_TOOLS` set in `test_mcp_mount.py`.
 
 **NOT in scope**: `_route_bare_overlay_id` and `_overlay_requalify_neighbors` bodies; `context.py`
 (`_ID_KINDS`, `_BARE_ID_PREFIX_RE`, `split_namespaced_id`); `mcp_server.py`; any new helper, file or symbol.
