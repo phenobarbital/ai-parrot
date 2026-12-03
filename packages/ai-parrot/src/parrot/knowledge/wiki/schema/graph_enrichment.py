@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import logging
 import re
 from typing import Any
 
 import rustworkx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from rapidfuzz import fuzz
 
 from parrot.clients.base import AbstractClient
@@ -32,10 +33,24 @@ _COMMUNITY_ALGORITHM_VERSION = "louvain-v1"
 _MAX_REPAIR_CALLS = 2
 _MAX_DESCRIPTION_CHARS = 240
 _MAX_COMPOSITE_OPTIONS = 64
+_PROMPT_VERSION = "enrichment-v2"
+_REPAIR_PREFIX = "Repair the previous metadata-only response.\n"
+_GENERIC_KEY_NAMES = frozenset({"id", "key", "code", "uuid", "pk"})
+_TYPE_ALIASES = {
+    "character varying": "varchar",
+    "character": "char",
+    "timestamp without time zone": "timestamp",
+    "timestamp with time zone": "timestamptz",
+    "time without time zone": "time",
+    "time with time zone": "timetz",
+    "double precision": "float8",
+}
 
 
 class _EnrichmentOutput(BaseModel):
     """Private structured response accepted from the optional LLM call."""
+
+    model_config = ConfigDict(extra="forbid")
 
     descriptions: dict[str, str] = Field(default_factory=dict)
     categories: dict[str, tuple[str, ...]] = Field(default_factory=dict)
@@ -83,6 +98,7 @@ class GraphEnricher:
         self.client = client
         self.model = model
         self._cache: dict[str, GraphSnapshot] = {}
+        self.logger = logging.getLogger(__name__)
 
     async def enrich(
         self,
@@ -92,38 +108,40 @@ class GraphEnricher:
         samples: dict[str, list[dict[str, Any]]] | None = None,
     ) -> GraphSnapshot:
         """Enrich a snapshot using bounded metadata only and preserve human facts."""
-        cache_key = _cache_key(candidate, self.taxonomy, self.model, samples)
+        cache_key = _cache_key(candidate, previous, self.taxonomy, self.model, samples)
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
-        if (
-            previous is not None
-            and previous.taxonomy_version == self.taxonomy.version
-            and _candidate_structure(candidate) == _candidate_structure(previous)
-            and all(table.enrichment_state != "enrichment_pending" for table in previous.tables)
-        ):
-            self._cache[cache_key] = previous
-            return previous
-
         tables = _deterministic_tables(candidate.tables, self.taxonomy, previous)
-        llm_output, llm_failed = await self._request_enrichment(tables, samples)
-        tables = _apply_llm_output(tables, self.taxonomy, llm_output, previous, llm_failed, samples)
+        targets = _tables_needing_enrichment(tables, self.taxonomy, previous)
+        prompt, prompted = _enrichment_prompt(
+            targets, self.taxonomy, samples, self.limits.max_context_chars - len(_REPAIR_PREFIX)
+        )
+        llm_output, llm_failed = await self._request_enrichment(prompt) if prompted else (None, False)
+        tables = _apply_llm_output(tables, targets, prompted, self.taxonomy, llm_output, samples)
 
-        inferred = infer_relations(tuple(tables), self.taxonomy, self.limits)
-        relations = _merge_relations(candidate.relations, inferred, previous)
-        categories = _merge_categories(candidate.categories, self.taxonomy.categories)
+        inferred = infer_relations(tables, self.taxonomy, self.limits)
+        relations, stale = _merge_relations(tables, candidate.relations, inferred, previous)
         failed_objects = dict(candidate.failed_objects)
+        failed_objects.pop("enrichment", None)
+        failed_objects.update({f"relation:{relation_id}": "stale_human_relation" for relation_id in stale})
+        pending = {table.node_id for table in tables if table.enrichment_state == "enrichment_pending"}
+        incomplete = False
         if llm_failed:
             failed_objects["enrichment"] = "llm_failed"
-        elif self.client is None or self.model is None:
-            failed_objects.setdefault("enrichment", "llm_unavailable")
+        elif targets and (self.client is None or self.model is None or self.limits.max_llm_calls <= 0):
+            failed_objects["enrichment"] = "llm_unavailable"
+        elif pending:
+            incomplete = True
+            omitted = any(table.node_id not in prompted for table in targets)
+            failed_objects["enrichment"] = "context_truncated" if omitted else "incomplete_response"
 
         base = candidate.model_copy(
             update={
-                "tables": tuple(tables),
+                "tables": tables,
                 "relations": relations,
-                "categories": categories,
+                "categories": _merge_categories(candidate.categories, self.taxonomy.categories),
                 "communities": (),
                 "taxonomy_version": self.taxonomy.version,
                 "failed_objects": failed_objects,
@@ -131,33 +149,23 @@ class GraphEnricher:
         )
         communities = build_communities(base)
         enriched = base.model_copy(
-            update={
-                "communities": communities,
-                "enrichment_digest": _snapshot_digest(base, communities),
-            }
+            update={"communities": communities, "enrichment_digest": _snapshot_digest(base, communities)}
         )
-        self._cache[cache_key] = enriched
+        enriched = GraphSnapshot.model_validate(enriched.model_dump(mode="python"))
+        # Failed or partial LLM results must stay retryable.
+        if not (llm_failed or incomplete):
+            self._cache[cache_key] = enriched
         return enriched
 
-    async def _request_enrichment(
-        self,
-        tables: tuple[TableNode, ...],
-        samples: dict[str, list[dict[str, Any]]] | None,
-    ) -> tuple[_EnrichmentOutput | None, bool]:
+    async def _request_enrichment(self, prompt: str) -> tuple[_EnrichmentOutput | None, bool]:
         """Make at most one structured request and one bounded repair request."""
         if self.client is None or self.model is None or self.limits.max_llm_calls <= 0:
             return None, False
 
-        prompt = _enrichment_prompt(tables, samples, self.limits.max_context_chars)
         for attempt in range(min(_MAX_REPAIR_CALLS, self.limits.max_llm_calls)):
             try:
-                request_prompt = (
-                    prompt
-                    if attempt == 0
-                    else (f"Repair the previous metadata-only response.\n{prompt}")[: self.limits.max_context_chars]
-                )
                 response = await self.client.ask(
-                    prompt=request_prompt,
+                    prompt=prompt if attempt == 0 else _REPAIR_PREFIX + prompt,
                     model=self.model,
                     max_tokens=self.limits.max_llm_output_tokens,
                     structured_output=_EnrichmentOutput,
@@ -167,8 +175,9 @@ class GraphEnricher:
                 parsed = _parse_enrichment_response(response)
                 if parsed is not None:
                     return parsed, False
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - provider failures degrade to deterministic metadata
+                # Only the exception type is logged: messages may echo prompt metadata.
+                self.logger.warning("Graph enrichment LLM call failed: %s", type(exc).__name__)
         return None, True
 
 
@@ -214,16 +223,18 @@ def infer_relations(
 
     grouped: dict[tuple[str, tuple[tuple[str, ...], ...]], list[_RelationCandidate]] = {}
     for candidate in unique.values():
-        if candidate.score >= taxonomy.relation_threshold:
-            grouped.setdefault(candidate.source_key, []).append(candidate)
+        grouped.setdefault(candidate.source_key, []).append(candidate)
 
     selected: list[tuple[_RelationCandidate, str]] = []
     for alternatives in grouped.values():
         alternatives.sort(key=lambda item: (-item.score, item.target.node_id, _pair_key(item.pairs)))
         top = alternatives[0]
-        tied = len(alternatives) > 1 and top.score - alternatives[1].score < taxonomy.ambiguity_margin
-        if tied:
-            selected.extend((item, "ambiguous") for item in alternatives)
+        if top.score < taxonomy.relation_threshold:
+            continue
+        # The margin is measured against every alternative, including sub-threshold ones.
+        rivals = [item for item in alternatives[1:] if top.score - item.score < taxonomy.ambiguity_margin]
+        if rivals:
+            selected.extend((item, "ambiguous") for item in (top, *rivals))
         else:
             selected.append((top, "eligible"))
 
@@ -232,7 +243,7 @@ def infer_relations(
         by_source.setdefault(candidate.source.node_id, []).append((candidate, state))
 
     records: list[RelationRecord] = []
-    for source_id, source_candidates in by_source.items():
+    for source_candidates in by_source.values():
         source_candidates.sort(key=lambda item: (-item[0].score, item[0].target.node_id, _pair_key(item[0].pairs)))
         for candidate, state in source_candidates[: limits.max_candidates_per_table]:
             records.append(_materialize_relation(candidate, state, taxonomy))
@@ -318,81 +329,120 @@ def build_communities(snapshot: GraphSnapshot) -> tuple[CommunityRecord, ...]:
 def _deterministic_tables(
     tables: tuple[TableNode, ...], taxonomy: Taxonomy, previous: GraphSnapshot | None
 ) -> tuple[TableNode, ...]:
-    """Apply deterministic categories and descriptions while preserving prior humans."""
+    """Apply deterministic categories and descriptions, carrying over unchanged prior enrichment."""
     previous_by_id = {table.node_id: table for table in previous.tables} if previous is not None else {}
     result: list[TableNode] = []
     for table in sorted(tables, key=lambda item: item.node_id):
         prior = previous_by_id.get(table.node_id)
         if prior is not None and prior.structural_hash == table.structural_hash:
-            result.append(prior)
-            continue
-        categories = table.category_ids or _matching_categories(table, taxonomy)
-        description = table.description.strip() or _deterministic_description(table)
-        result.append(
-            table.model_copy(update={"category_ids": tuple(sorted(set(categories))), "description": description})
-        )
+            update = {
+                "category_ids": prior.category_ids,
+                "description": prior.description,
+                "enrichment_state": prior.enrichment_state,
+            }
+        else:
+            categories = table.category_ids or _matching_categories(table, taxonomy)
+            update = {
+                "category_ids": tuple(sorted(set(categories))),
+                "description": table.description.strip() or _deterministic_description(table),
+            }
+        result.append(table.model_copy(update=update))
     return tuple(result)
+
+
+def _tables_needing_enrichment(
+    tables: tuple[TableNode, ...], taxonomy: Taxonomy, previous: GraphSnapshot | None
+) -> tuple[TableNode, ...]:
+    """Select new, structurally changed, pending, or re-taxonomized tables."""
+    if previous is None or previous.taxonomy_version != taxonomy.version:
+        return tables
+    settled = {
+        table.node_id: table.structural_hash
+        for table in previous.tables
+        if table.enrichment_state != "enrichment_pending"
+    }
+    return tuple(table for table in tables if settled.get(table.node_id) != table.structural_hash)
 
 
 def _apply_llm_output(
     tables: tuple[TableNode, ...],
+    targets: tuple[TableNode, ...],
+    prompted: frozenset[str],
     taxonomy: Taxonomy,
     output: _EnrichmentOutput | None,
-    previous: GraphSnapshot | None,
-    llm_failed: bool,
     samples: dict[str, list[dict[str, Any]]] | None,
 ) -> tuple[TableNode, ...]:
-    """Apply only validated taxonomy IDs and short non-value descriptions."""
-    previous_by_id = {table.node_id: table for table in previous.tables} if previous is not None else {}
+    """Apply validated taxonomy IDs and short descriptions; unanswered targets stay pending."""
+    target_ids = {table.node_id for table in targets}
     valid_category_ids = {category.category_id for category in taxonomy.categories}
     result: list[TableNode] = []
     for table in tables:
-        prior = previous_by_id.get(table.node_id)
-        updates: dict[str, Any] = {}
-        if output is not None and prior is None:
-            category_ids = tuple(
-                sorted(set(table.category_ids) | (set(output.categories.get(table.node_id, ())) & valid_category_ids))
-            )
-            if category_ids:
-                updates["category_ids"] = category_ids
-            description = _clean_description(output.descriptions.get(table.node_id), samples)
-            if description:
-                updates["description"] = description
-        if llm_failed or output is None:
-            updates["enrichment_state"] = "enrichment_pending"
-        elif not updates and table.enrichment_state == "enrichment_pending":
-            updates["enrichment_state"] = "enriched"
-        result.append(table.model_copy(update=updates) if updates else table)
+        if table.node_id not in target_ids:
+            result.append(table)
+            continue
+        answered = (
+            output is not None
+            and table.node_id in prompted
+            and (table.node_id in output.descriptions or table.node_id in output.categories)
+        )
+        if not answered:
+            result.append(table.model_copy(update={"enrichment_state": "enrichment_pending"}))
+            continue
+        proposed = set(output.categories.get(table.node_id, ())) & valid_category_ids
+        updates: dict[str, Any] = {
+            "category_ids": tuple(sorted(set(table.category_ids) | proposed)),
+            "enrichment_state": "enriched",
+        }
+        description = _clean_description(output.descriptions.get(table.node_id), samples)
+        if description:
+            updates["description"] = description
+        result.append(table.model_copy(update=updates))
     return tuple(result)
 
 
-def _merge_relations(
-    existing: tuple[RelationRecord, ...], inferred: tuple[RelationRecord, ...], previous: GraphSnapshot | None
-) -> tuple[RelationRecord, ...]:
-    """Preserve declared and human relations while avoiding duplicate identities."""
-    prior = (
-        tuple(relation for relation in previous.relations if any(item.kind == "human" for item in relation.evidence))
-        if previous is not None
-        else ()
+def _is_human(relation: RelationRecord) -> bool:
+    """Whether a person asserted or rejected this relation."""
+    return any(item.kind == "human" for item in relation.evidence)
+
+
+def _columns_exist(relation: RelationRecord, columns: dict[Any, set[tuple[str, ...]]]) -> bool:
+    """Whether both tables and every paired column are still present."""
+    if relation.source not in columns or relation.target not in columns:
+        return False
+    return all(
+        source.path in columns[relation.source] and target.path in columns[relation.target]
+        for source, target in relation.column_pairs
     )
-    all_relations = (*existing, *prior, *inferred)
-    records: dict[str, RelationRecord] = {}
-    protected_endpoints: set[tuple[Any, Any]] = set()
-    for relation in all_relations:
-        endpoint = (relation.source, relation.target)
-        is_protected = relation.kind == "declared-key" or any(item.kind == "human" for item in relation.evidence)
-        if is_protected:
-            protected_endpoints.add(endpoint)
-        if relation.relation_id not in records or is_protected:
+
+
+def _is_superseded(inferred: RelationRecord, authority: RelationRecord) -> bool:
+    """Whether a declared or human relation already answers an inferred one."""
+    if inferred.source != authority.source:
+        return False
+    same = inferred.target == authority.target and inferred.column_pairs == authority.column_pairs
+    if authority.kind != "declared-key" and authority.state != "eligible":
+        return same
+    claimed = {source.path for source, _target in authority.column_pairs}
+    return same or any(source.path in claimed for source, _target in inferred.column_pairs)
+
+
+def _merge_relations(
+    tables: tuple[TableNode, ...],
+    existing: tuple[RelationRecord, ...],
+    inferred: tuple[RelationRecord, ...],
+    previous: GraphSnapshot | None,
+) -> tuple[tuple[RelationRecord, ...], tuple[str, ...]]:
+    """Merge declared, human and inferred relations; report human relations whose columns vanished."""
+    columns = {table.ref: {column.ref.path for column in table.columns} for table in tables}
+    human = tuple(relation for relation in previous.relations if _is_human(relation)) if previous is not None else ()
+    stale = tuple(sorted(relation.relation_id for relation in human if not _columns_exist(relation, columns)))
+    records = {relation.relation_id: relation for relation in existing}
+    records.update({relation.relation_id: relation for relation in human if relation.relation_id not in stale})
+    authorities = tuple(item for item in records.values() if item.kind == "declared-key" or _is_human(item))
+    for relation in inferred:
+        if relation.relation_id not in records and not any(_is_superseded(relation, item) for item in authorities):
             records[relation.relation_id] = relation
-    records = {
-        relation_id: relation
-        for relation_id, relation in records.items()
-        if relation.kind != "inferred-key"
-        or (relation.source, relation.target) not in protected_endpoints
-        or any(item.kind == "human" for item in relation.evidence)
-    }
-    return tuple(sorted(records.values(), key=lambda relation: relation.relation_id))
+    return tuple(records[key] for key in sorted(records)), stale
 
 
 def _target_keys(table: TableNode) -> tuple[tuple[ColumnRef, ...], ...]:
@@ -409,7 +459,6 @@ def _candidate_pairs(
     source: TableNode, target: TableNode, target_key: tuple[ColumnRef, ...], threshold: float
 ) -> tuple[tuple[tuple[ColumnFact, ColumnFact], ...], ...]:
     """Create ordered simple/composite candidates without Cartesian explosion."""
-    source_by_path = {column.ref.path: column for column in source.columns}
     target_columns = {column.ref.path: column for column in target.columns}
     options: list[list[ColumnFact]] = []
     for target_ref in target_key:
@@ -434,7 +483,7 @@ def _candidate_pairs(
         source_paths = tuple(column.ref.path for column in combination)
         if len(set(source_paths)) != len(source_paths):
             continue
-        result.append(tuple(zip(combination, (target_columns[ref.path] for ref in target_key))))
+        result.append(tuple(zip(combination, (target_columns[ref.path] for ref in target_key), strict=True)))
     return tuple(result)
 
 
@@ -513,8 +562,12 @@ def _name_similarity(source: ColumnRef, target: ColumnRef, target_table: Any) ->
     source_name = _normalise(source.path[-1])
     target_name = _normalise(target.path[-1])
     table_name = _normalise(getattr(target_table, "table", ""))
-    variants = (target_name, f"{table_name} {target_name}", f"{_singular(table_name)} {target_name}")
-    return max(fuzz.token_set_ratio(source_name, variant) for variant in variants) / 100.0
+    variants = [f"{table_name} {target_name}", f"{_singular(table_name)} {target_name}"]
+    # A bare surrogate key name says nothing about which table is referenced.
+    if target_name not in _GENERIC_KEY_NAMES:
+        variants.append(target_name)
+    # Plain ratio: token-set scoring rates any token subset as a perfect match.
+    return max(fuzz.ratio(source_name, variant) for variant in variants) / 100.0
 
 
 def _type_similarity(source: str, target: str) -> float:
@@ -528,7 +581,7 @@ def _type_compatible(source: str, target: str) -> bool:
     right = _normalise_type(target)
     if left == right:
         return True
-    integer_types = {"smallint", "integer", "int", "bigint", "int2", "int4", "int8", "serial", "bigserial"}
+    integer_types = {"smallint", "integer", "int", "bigint", "int2", "int4", "int8", "int64", "serial", "bigserial"}
     if left in integer_types and right in integer_types:
         return True
     numeric_types = {"numeric", "decimal", "number"}
@@ -560,8 +613,9 @@ def _normalise(value: str) -> str:
 
 
 def _normalise_type(value: str) -> str:
-    """Normalize a catalog type while ignoring precision decorations."""
-    return re.sub(r"\s*\(.*\)", "", value.casefold()).strip().split()[-1]
+    """Normalize a full catalog type name while ignoring precision decorations."""
+    name = " ".join(re.sub(r"\([^)]*\)", " ", value.casefold()).split())
+    return _TYPE_ALIASES.get(name, name)
 
 
 def _singular(value: str) -> str:
@@ -598,7 +652,11 @@ def _clean_description(value: str | None, samples: dict[str, list[dict[str, Any]
         for sample_value in row.values()
         if sample_value is not None
     }
-    if any(sample_value and sample_value in value.casefold() for sample_value in sample_values):
+    lowered = value.casefold()
+    if any(
+        sample_value and re.search(rf"(?<!\w){re.escape(sample_value)}(?!\w)", lowered)
+        for sample_value in sample_values
+    ):
         return None
     return value
 
@@ -628,22 +686,39 @@ def _parse_enrichment_response(response: Any) -> _EnrichmentOutput | None:
             },
         }
     try:
-        return _EnrichmentOutput.model_validate(value)
-    except Exception:
+        parsed = _EnrichmentOutput.model_validate(value)
+    except ValidationError:
         return None
+    return parsed if parsed.descriptions or parsed.categories else None
 
 
 def _enrichment_prompt(
-    tables: tuple[TableNode, ...], samples: dict[str, list[dict[str, Any]]] | None, limit: int
-) -> str:
-    """Build a bounded metadata-only prompt; sample values never enter it."""
-    support = sorted(samples or {})
-    lines = ["Classify database tables from metadata only. Return JSON with descriptions and categories."]
+    tables: tuple[TableNode, ...],
+    taxonomy: Taxonomy,
+    samples: dict[str, list[dict[str, Any]]] | None,
+    limit: int,
+) -> tuple[str, frozenset[str]]:
+    """Build a bounded metadata-only prompt of whole table lines; sample values never enter it."""
+    categories = "; ".join(f"{item.category_id} ({item.label})" for item in taxonomy.categories)
+    lines = [
+        "Classify database tables from metadata only. Return JSON with descriptions and categories keyed by table id.",
+        f"Allowed category ids: {categories}",
+    ]
+    size = len("\n".join(lines))
+    included: set[str] = set()
     for table in tables:
-        lines.append(f"{table.node_id}: {table.ref.schema_name}.{table.ref.table}; comment={table.comment or ''}")
-    if support:
-        lines.append("Authorized sample support exists for tables: " + ", ".join(support))
-    return "\n".join(lines)[:limit]
+        columns = ", ".join(f"{'.'.join(column.ref.path)} {column.data_type}" for column in table.columns)
+        support = "; sample support authorized" if table.node_id in (samples or {}) else ""
+        line = (
+            f"{table.node_id}: {table.ref.schema_name}.{table.ref.table}; "
+            f"comment={table.comment or ''}; columns={columns}{support}"
+        )
+        if size + len(line) + 1 > limit:
+            continue
+        lines.append(line)
+        size += len(line) + 1
+        included.add(table.node_id)
+    return "\n".join(lines), frozenset(included)
 
 
 def _merge_categories(
@@ -655,24 +730,22 @@ def _merge_categories(
     return tuple(categories[key] for key in sorted(categories))
 
 
-def _candidate_structure(snapshot: GraphSnapshot) -> str:
-    """Hash only the candidate structure used to decide whether enrichment changed."""
-    payload = {
-        "tables": [
-            (table.node_id, table.structural_hash, table.ref.model_dump(mode="json")) for table in snapshot.tables
-        ],
-        "relations": [relation.model_dump(mode="json") for relation in snapshot.relations],
-        "categories": [category.model_dump(mode="json") for category in snapshot.categories],
-    }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-
-
 def _cache_key(
-    snapshot: GraphSnapshot, taxonomy: Taxonomy, model: str | None, samples: dict[str, list[dict[str, Any]]] | None
+    snapshot: GraphSnapshot,
+    previous: GraphSnapshot | None,
+    taxonomy: Taxonomy,
+    model: str | None,
+    samples: dict[str, list[dict[str, Any]]] | None,
 ) -> str:
-    """Cache by structure, taxonomy, model, and sample-support presence only."""
-    support = tuple(sorted((key, len(value)) for key, value in (samples or {}).items()))
-    payload = [_candidate_structure(snapshot), taxonomy.model_dump(mode="json"), model, support]
+    """Cache by the full inputs, prompt version, model, and sample-support presence only."""
+    payload = [
+        _PROMPT_VERSION,
+        snapshot.model_dump(mode="json"),
+        previous.model_dump(mode="json") if previous is not None else None,
+        taxonomy.model_dump(mode="json"),
+        model,
+        sorted((key, len(value)) for key, value in (samples or {}).items()),
+    ]
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
