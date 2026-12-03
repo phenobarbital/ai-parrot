@@ -8,7 +8,6 @@ that closes the socket when the session ends. Every step fails closed.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import uuid
 from typing import Any, Dict, Optional
@@ -167,8 +166,7 @@ class AuthenticatedVoiceWS:
         finally:
             if watcher is not None:
                 watcher.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await watcher
+                await asyncio.wait([watcher])  # does not swallow our own cancellation
             # The socket only reads the session. Left on the request, the (already "changed") object would be saved
             # by navigator-session's middleware after we return, reviving a logged-out or expired session.
             request.pop(SESSION_OBJECT, None)
@@ -269,7 +267,7 @@ class AuthenticatedVoiceWS:
                 return None
             try:
                 data = json.loads(msg.data)
-            except (json.JSONDecodeError, TypeError):
+            except (ValueError, TypeError):
                 raise _MalformedHandshake from None
             if not isinstance(data, dict) or data.get("type") != "auth":
                 raise _MalformedHandshake

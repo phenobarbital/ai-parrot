@@ -2057,7 +2057,8 @@ class BotManager:
         try:
             from parrot.voice.tts.synthesizer import close_shared_synthesizers
         except ImportError as exc:
-            # The handlers import the voice stack lazily, so this is where a missing extra first shows at boot.
+            # The handlers import the voice stack lazily, so a missing distribution first shows here. A missing
+            # provider extra is only detected when a request needs it.
             self.logger.warning(
                 "Voice stack unavailable (%s); speech routes will answer 'unavailable' until "
                 "'ai-parrot-integrations[voice]' is installed.",

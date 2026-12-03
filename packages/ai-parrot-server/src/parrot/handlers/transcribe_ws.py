@@ -69,7 +69,7 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
                 elif msg.type == WSMsgType.TEXT:
                     try:
                         data = json.loads(msg.data)
-                    except (json.JSONDecodeError, TypeError):
+                    except (ValueError, TypeError):
                         await self.send_error(ctx.ws, "BAD_REQUEST", "Expected a JSON object.")
                         continue
                     if not isinstance(data, dict):
@@ -107,8 +107,7 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
         finally:
             if state.worker is not None:
                 state.worker.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await state.worker
+                await asyncio.wait([state.worker])  # does not swallow our own cancellation
             if state.transcriber is not None:
                 with contextlib.suppress(Exception):
                     await state.transcriber.close()
@@ -159,7 +158,7 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
         """
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError):
             return False
         return isinstance(data, dict) and data.get("type") == "ping"
 

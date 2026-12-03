@@ -40,7 +40,7 @@ class SpeakWSHandler(AuthenticatedVoiceWS):
                     continue
                 try:
                     data = json.loads(msg.data)
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, TypeError):
                     data = None
                 if not isinstance(data, dict):
                     await self.send_error(ctx.ws, "BAD_REQUEST", "Expected a JSON object.")

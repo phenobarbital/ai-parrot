@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import re
+import traceback
 import wave
 from typing import TYPE_CHECKING, Any, AsyncIterator, List, Literal, Optional, Sequence, Tuple
 
@@ -226,6 +227,7 @@ async def _speak(request: web.Request) -> web.Response:
             extra["valid"] = list(exc.valid)
         raise _json_error(web.HTTPBadRequest, str(exc), **extra) from None
     except ValueError as exc:
+        logger.warning("Narration rejected (%s)", type(exc).__name__)
         raise _json_error(web.HTTPBadRequest, str(exc)) from None
     except (ImportError, VoiceBackendUnavailable) as exc:
         logger.warning("Narration unavailable (%s)", type(exc).__name__)
@@ -234,8 +236,9 @@ async def _speak(request: web.Request) -> web.Response:
         logger.warning("Narration failed (%s)", type(exc).__name__)
         raise _json_error(web.HTTPBadGateway, str(exc)) from None
     except Exception as exc:  # noqa: BLE001 - provider SDK errors are a backend failure (502), not a server bug
-        # Such errors may echo the narrated text: report and log the type only.
-        logger.warning("Narration failed (%s)", type(exc).__name__)
+        # Such errors may echo the narrated text: log the type and the call frames, never the message.
+        frames = "".join(traceback.format_tb(exc.__traceback__))
+        logger.warning("Narration failed (%s)\n%s", type(exc).__name__, frames)
         raise _json_error(web.HTTPBadGateway, "Narration failed.") from None
 
     response = SpeakResponse(

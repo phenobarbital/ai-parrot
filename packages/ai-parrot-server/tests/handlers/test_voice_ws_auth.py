@@ -219,7 +219,9 @@ async def test_voice_ws_first_message_auth_and_timeout(aiohttp_client: Any) -> N
     await _assert_closed(timed_out, voice_ws.WS_CLOSE_UNAUTHORIZED)
 
 
-@pytest.mark.parametrize("first_frame", ["{not json", "[1]", '{"type": "ping"}'], ids=["syntax", "array", "type"])
+@pytest.mark.parametrize(
+    "first_frame", ["{not json", "[1]", '{"type": "ping"}', "1" * 5000], ids=["syntax", "array", "type", "huge_int"]
+)
 async def test_voice_ws_malformed_handshake_closes_4400(aiohttp_client: Any, first_frame: str) -> None:
     """A first frame that is not an ``auth`` object is a malformed handshake, not a failed login."""
     client = await aiohttp_client(_make_app())
