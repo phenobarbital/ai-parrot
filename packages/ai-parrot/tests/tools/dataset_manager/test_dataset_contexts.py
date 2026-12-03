@@ -76,9 +76,7 @@ def test_secret_paths_finds_context_secrets() -> None:
     """Secret traversal follows a context map's additionalProperties schema."""
     schema = DatasetManager.config_schema("dataset_manager")["schema"]
     params = {
-        "datasources": [
-            {"kind": "sql", "name": "base", "sql": "SELECT 1", "driver": "postgres", "dsn": "base-dsn"}
-        ],
+        "datasources": [{"kind": "sql", "name": "base", "sql": "SELECT 1", "driver": "postgres", "dsn": "base-dsn"}],
         "contexts": {
             "vz": [
                 {
