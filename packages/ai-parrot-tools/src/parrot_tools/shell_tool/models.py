@@ -10,7 +10,11 @@ import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from pydantic import BaseModel, Field, field_validator
-from parrot.security.command_sanitizer import git_config_problem, sandbox_git_environment
+from parrot.security.command_sanitizer import (
+    git_config_problem,
+    sandbox_git_environment,
+    secure_pager_environment,
+)
 from ..abstract import AbstractToolArgsSchema
 
 if TYPE_CHECKING:
@@ -332,11 +336,15 @@ class BaseAction:
     def _command_env(self) -> Dict[str, str]:
         """Return the environment the action's process runs with.
 
-        Under a ``sandbox_dir``, ``HOME`` is ``SANDBOX_HOME`` and git runs with
-        ``sandbox_git_environment()``, after the variables the caller supplied.
+        With a sanitizer, at every level, ``secure_pager_environment()``. Under a
+        ``sandbox_dir``, also ``HOME`` is ``SANDBOX_HOME`` and git runs with
+        ``sandbox_git_environment()``. Both come after the variables the caller supplied.
         """
         env = os.environ.copy()
         env.update(self.env)
+        if self._sanitizer is not None:
+            # Input written to the PTY must not make less run a command (!cmd, |cmd, v).
+            env.update(secure_pager_environment())
         if self.sandboxed:
             env["HOME"] = SANDBOX_HOME
             # A command may write a repository's .git without naming it: git must

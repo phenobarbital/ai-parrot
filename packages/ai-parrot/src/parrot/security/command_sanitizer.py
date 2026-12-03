@@ -2026,6 +2026,28 @@ def sandbox_git_environment() -> Dict[str, str]:
     return env
 
 
+# less's secure mode: no shell commands ("!"), pipes ("|"), editor ("v"), log
+# files or LESSOPEN. An executor can feed a command's input to its terminal, and
+# less reads its commands from there (TASK-5936).
+_SECURE_PAGER_VARIABLES: Dict[str, str] = {"LESSSECURE": "1"}
+
+
+def secure_pager_environment() -> Dict[str, str]:
+    """Return the environment variables every command must run with when a sanitizer checks it.
+
+    ``less`` reads commands from its terminal, ``!cmd`` and ``|cmd``
+    included, and an executor that writes a command's input to a PTY lets
+    that input reach it. In secure mode (``LESSSECURE=1``) ``less`` runs no
+    command, pipe or editor and opens no log file. An executor must add these
+    variables after the ones a caller supplied, at every security level; the
+    sanitizer refuses ``env -u`` of them, and refuses assigning them.
+
+    Returns:
+        A new dict of variable names and values.
+    """
+    return dict(_SECURE_PAGER_VARIABLES)
+
+
 # Repository config keys that name a program git runs and that no variable or
 # "git -c" setting can neutralize (TASK-5934): section -> variables, for keys
 # with a subsection ("filter.<driver>.clean").
@@ -4296,6 +4318,11 @@ class CommandSanitizer:
             if problem:
                 reasons.append(problem)
         risk = 0.8 if reasons else 0.0
+        # The executor sets secure_pager_environment() at every level.
+        for variable in launched.unset:
+            if variable in _SECURE_PAGER_VARIABLES:
+                reasons.append(f"launcher '{name}' unsets '{variable}', which keeps less from running commands")
+                risk = max(risk, 0.8)
         if self._sandbox_resolved is not None:
             if launched.chdir:
                 reasons.append(f"launcher '{name}' changes the working directory (-C/--chdir)")

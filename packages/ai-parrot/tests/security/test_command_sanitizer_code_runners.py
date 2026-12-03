@@ -13,7 +13,13 @@ from __future__ import annotations
 
 import pytest
 
-from parrot.security.command_sanitizer import CommandSanitizer, CommandVerdict, SecurityPolicy, ValidationResult
+from parrot.security.command_sanitizer import (
+    CommandSanitizer,
+    CommandVerdict,
+    SecurityPolicy,
+    ValidationResult,
+    secure_pager_environment,
+)
 
 # Spec rev 0.8, item 1: the names PERMISSIVE denies under a sandbox_dir.
 SANDBOX_PERMISSIVE_DENIED = (
@@ -253,3 +259,44 @@ class TestPermissiveSandboxMoreRunners:
     def test_custom_denied_set_gets_them(self, tmp_path):
         policy = SecurityPolicy.permissive(denied_commands={"foo"}, sandbox_dir=str(tmp_path))
         assert {"foo", "setarch", "fakeroot", "chroot", "tmux", "gcc"} <= policy.denied_commands
+
+
+LESS_MARKER = "keeps less from running commands"
+
+
+@pytest.mark.parametrize("sandboxed", [False, True], ids=["no-sandbox", "sandbox"])
+@pytest.mark.parametrize("level", ["moderate", "permissive"])
+class TestLessSecureMode:
+    """Rev 0.9 (TASK-5936, issue:6bfbae368128): ShellTool runs every command with LESSSECURE=1.
+
+    ``env -u LESSSECURE`` was ALLOWED at MODERATE and PERMISSIVE on 30fc6b19e8.
+    """
+
+    @staticmethod
+    def _sanitizer(level: str, sandboxed: bool, tmp_path) -> CommandSanitizer:
+        factory = getattr(SecurityPolicy, level)
+        return CommandSanitizer(factory(sandbox_dir=str(tmp_path)) if sandboxed else factory())
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "env -u LESSSECURE less f",
+            "env --unset=LESSSECURE git log",
+            "env -uLESSSECURE less f",
+            "env -u LC_ALL -u LESSSECURE less f",
+        ],
+    )
+    def test_unset_refused(self, level, sandboxed, tmp_path, command):
+        result = _verdict(self._sanitizer(level, sandboxed, tmp_path), command)
+        assert _refused(result, LESS_MARKER), (command, result.reasons)
+
+    def test_unrelated_unset_keeps_its_verdict(self, level, sandboxed, tmp_path):
+        result = _verdict(self._sanitizer(level, sandboxed, tmp_path), "env -u LC_ALL less f")
+        assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+def test_secure_pager_environment():
+    env = secure_pager_environment()
+    assert env == {"LESSSECURE": "1"}
+    env["LESSSECURE"] = "0"
+    assert secure_pager_environment() == {"LESSSECURE": "1"}

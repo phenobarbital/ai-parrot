@@ -848,3 +848,43 @@ class TestSandboxLaunchers:
         with pytest.raises(CommandSecurityError):
             await _tool(SecurityPolicy.permissive, layout)._execute(command=f"{launcher} sh -c 'touch {marker}'")
         assert not marker.exists()
+
+
+@pytest.mark.skipif(shutil.which("less") is None, reason="less is not installed")
+class TestLessSecureMode:
+    """Rev 0.9 (TASK-5936, issue:6bfbae368128): input written to the PTY cannot make less run a command.
+
+    On 30fc6b19e8, ``less f`` with ``stdin: ["!touch …"]`` ran the command at MODERATE (less is a
+    default there) and at PERMISSIVE.
+    """
+
+    @staticmethod
+    async def _page(tool: ShellTool, layout: SimpleNamespace, work_dir: str) -> tuple[dict, Path]:
+        (layout.sandbox / "f").write_text("".join(f"{n}\n" for n in range(400)))
+        marker = layout.outside / "ran"
+        # In secure mode less reads the rest of the "!" line as its own keys ("h" opens help): quit both.
+        stdin = [f"!touch {marker}", "", "q", "q", "q"]
+        spec = {"command": "less f", "pty": True, "timeout": 10, "stdin": stdin}
+        out = await tool._execute(command=[spec], work_dir=work_dir)
+        await asyncio.sleep(0.3)
+        return _first(out), marker
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "level, sandboxed",
+        [(SecurityPolicy.moderate, True), (SecurityPolicy.moderate, False), (SecurityPolicy.permissive, True)],
+        ids=["moderate-sandbox", "moderate-no-sandbox", "permissive-sandbox"],
+    )
+    async def test_shell_command_not_run(self, layout, level, sandboxed):
+        tool = _tool(level, layout) if sandboxed else ShellTool(security_policy=level())
+        res, marker = await self._page(tool, layout, str(layout.sandbox))
+        assert res["ok"], res
+        assert not marker.exists()
+
+    @pytest.mark.asyncio
+    async def test_shell_command_runs_without_secure_mode(self, layout, monkeypatch):
+        """Mutation check: without secure_pager_environment the planted !touch runs."""
+        monkeypatch.setattr(shell_models, "secure_pager_environment", dict)
+        monkeypatch.delenv("LESSSECURE", raising=False)
+        _, marker = await self._page(_tool(SecurityPolicy.moderate, layout), layout, str(layout.sandbox))
+        assert marker.exists()
