@@ -228,4 +228,3 @@ async def test_enrichment_is_bounded_and_idempotent() -> None:
     assert len(client.calls) == 1
     assert client.calls[0]["max_tokens"] == 120
     assert client.calls[0]["structured_output"] is not None
-

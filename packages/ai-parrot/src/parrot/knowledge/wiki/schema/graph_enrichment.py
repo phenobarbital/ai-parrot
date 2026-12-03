@@ -28,7 +28,6 @@ from parrot.knowledge.wiki.schema.graph_models import (
     Taxonomy,
 )
 
-
 _COMMUNITY_ALGORITHM_VERSION = "louvain-v1"
 _MAX_REPAIR_CALLS = 2
 _MAX_DESCRIPTION_CHARS = 240
@@ -75,7 +74,9 @@ class _RelationCandidate:
 class GraphEnricher:
     """Enrich checked metadata without changing physical identity or access."""
 
-    def __init__(self, taxonomy: Taxonomy, limits: GraphLimits, client: AbstractClient | None, model: str | None) -> None:
+    def __init__(
+        self, taxonomy: Taxonomy, limits: GraphLimits, client: AbstractClient | None, model: str | None
+    ) -> None:
         """Configure deterministic enrichment and an optional structured LLM client."""
         self.taxonomy = taxonomy
         self.limits = limits
@@ -150,9 +151,11 @@ class GraphEnricher:
         prompt = _enrichment_prompt(tables, samples, self.limits.max_context_chars)
         for attempt in range(min(_MAX_REPAIR_CALLS, self.limits.max_llm_calls)):
             try:
-                request_prompt = prompt if attempt == 0 else (
-                    f"Repair the previous metadata-only response.\n{prompt}"
-                )[: self.limits.max_context_chars]
+                request_prompt = (
+                    prompt
+                    if attempt == 0
+                    else (f"Repair the previous metadata-only response.\n{prompt}")[: self.limits.max_context_chars]
+                )
                 response = await self.client.ask(
                     prompt=request_prompt,
                     model=self.model,
@@ -169,7 +172,9 @@ class GraphEnricher:
         return None, True
 
 
-def infer_relations(tables: tuple[TableNode, ...], taxonomy: Taxonomy, limits: GraphLimits) -> tuple[RelationRecord, ...]:
+def infer_relations(
+    tables: tuple[TableNode, ...], taxonomy: Taxonomy, limits: GraphLimits
+) -> tuple[RelationRecord, ...]:
     """Infer bounded typed key pairs with evidence and explicit ambiguity."""
     ordered_tables = tuple(sorted(tables, key=lambda table: table.node_id))
     candidates: list[_RelationCandidate] = []
@@ -249,7 +254,9 @@ def build_communities(snapshot: GraphSnapshot) -> tuple[CommunityRecord, ...]:
         for table in tables
     ]
     graph = rustworkx.PyDiGraph()
-    node_indices = {node.node_id: graph.add_node({"node_id": node.node_id, "kind": NodeKind.CONCEPT.value}) for node in nodes}
+    node_indices = {
+        node.node_id: graph.add_node({"node_id": node.node_id, "kind": NodeKind.CONCEPT.value}) for node in nodes
+    }
     table_ids = {table.ref: table.node_id for table in tables}
     edge_weights: dict[tuple[str, str], float] = {}
     for relation in snapshot.relations:
@@ -274,9 +281,7 @@ def build_communities(snapshot: GraphSnapshot) -> tuple[CommunityRecord, ...]:
         algorithm="louvain",
     )
     relation_lookup = {
-        relation.relation_id: relation
-        for relation in snapshot.relations
-        if relation.state == "eligible"
+        relation.relation_id: relation for relation in snapshot.relations if relation.state == "eligible"
     }
     table_lookup = {table.node_id: table for table in tables}
     records: list[CommunityRecord] = []
@@ -323,7 +328,9 @@ def _deterministic_tables(
             continue
         categories = table.category_ids or _matching_categories(table, taxonomy)
         description = table.description.strip() or _deterministic_description(table)
-        result.append(table.model_copy(update={"category_ids": tuple(sorted(set(categories))), "description": description}))
+        result.append(
+            table.model_copy(update={"category_ids": tuple(sorted(set(categories))), "description": description})
+        )
     return tuple(result)
 
 
@@ -343,7 +350,9 @@ def _apply_llm_output(
         prior = previous_by_id.get(table.node_id)
         updates: dict[str, Any] = {}
         if output is not None and prior is None:
-            category_ids = tuple(sorted(set(table.category_ids) | (set(output.categories.get(table.node_id, ())) & valid_category_ids)))
+            category_ids = tuple(
+                sorted(set(table.category_ids) | (set(output.categories.get(table.node_id, ())) & valid_category_ids))
+            )
             if category_ids:
                 updates["category_ids"] = category_ids
             description = _clean_description(output.descriptions.get(table.node_id), samples)
@@ -362,11 +371,7 @@ def _merge_relations(
 ) -> tuple[RelationRecord, ...]:
     """Preserve declared and human relations while avoiding duplicate identities."""
     prior = (
-        tuple(
-            relation
-            for relation in previous.relations
-            if any(item.kind == "human" for item in relation.evidence)
-        )
+        tuple(relation for relation in previous.relations if any(item.kind == "human" for item in relation.evidence))
         if previous is not None
         else ()
     )
@@ -383,7 +388,8 @@ def _merge_relations(
     records = {
         relation_id: relation
         for relation_id, relation in records.items()
-        if relation.kind != "inferred-key" or (relation.source, relation.target) not in protected_endpoints
+        if relation.kind != "inferred-key"
+        or (relation.source, relation.target) not in protected_endpoints
         or any(item.kind == "human" for item in relation.evidence)
     }
     return tuple(sorted(records.values(), key=lambda relation: relation.relation_id))
@@ -416,7 +422,9 @@ def _candidate_pairs(
             if _type_compatible(source_column.data_type, target_column.data_type)
             and _name_similarity(source_column.ref, target_column.ref, target.ref) >= threshold
         ]
-        compatible.sort(key=lambda column: (-_name_similarity(column.ref, target_column.ref, target.ref), column.ref.path))
+        compatible.sort(
+            key=lambda column: (-_name_similarity(column.ref, target_column.ref, target.ref), column.ref.path)
+        )
         options.append(compatible[:4])
     if any(not option for option in options):
         return ()
@@ -434,7 +442,9 @@ def _materialize_relation(candidate: _RelationCandidate, state: str, taxonomy: T
     """Create a stable relation record from a scored candidate."""
     source_key = _pair_key(candidate.pairs)
     relation_id = hashlib.sha256(
-        json.dumps([candidate.source.node_id, candidate.target.node_id, source_key], separators=(",", ":")).encode("utf-8")
+        json.dumps([candidate.source.node_id, candidate.target.node_id, source_key], separators=(",", ":")).encode(
+            "utf-8"
+        )
     ).hexdigest()
     source_columns = tuple(pair[0].ref for pair in candidate.pairs)
     source_unique = source_columns == tuple(candidate.source.primary_keys) or any(
@@ -442,12 +452,30 @@ def _materialize_relation(candidate: _RelationCandidate, state: str, taxonomy: T
     )
     cardinality = "one-to-one" if source_unique else "many-to-one"
     evidence = [
-        Evidence(kind="name", source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair), detail="fuzzy metadata name match"),
-        Evidence(kind="type", source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair), detail="compatible declared types"),
-        Evidence(kind="constraint", source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair[1:]), detail="target primary or unique key"),
+        Evidence(
+            kind="name",
+            source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair),
+            detail="fuzzy metadata name match",
+        ),
+        Evidence(
+            kind="type",
+            source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair),
+            detail="compatible declared types",
+        ),
+        Evidence(
+            kind="constraint",
+            source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair[1:]),
+            detail="target primary or unique key",
+        ),
     ]
     if candidate.comment_score:
-        evidence.append(Evidence(kind="comment", source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair), detail="corroborating metadata comment"))
+        evidence.append(
+            Evidence(
+                kind="comment",
+                source_refs=tuple(_column_ref_text(column.ref) for pair in candidate.pairs for column in pair),
+                detail="corroborating metadata comment",
+            )
+        )
     return RelationRecord(
         relation_id=relation_id,
         source=candidate.source.ref,
@@ -470,7 +498,11 @@ def _matching_categories(table: TableNode, taxonomy: Taxonomy) -> tuple[str, ...
     result: list[str] = []
     for category in taxonomy.categories:
         category_surfaces = (category.label, *category.aliases)
-        score = max(fuzz.token_set_ratio(_normalise(surface), _normalise(candidate)) for surface in surfaces for candidate in category_surfaces)
+        score = max(
+            fuzz.token_set_ratio(_normalise(surface), _normalise(candidate))
+            for surface in surfaces
+            for candidate in category_surfaces
+        )
         if score >= taxonomy.fuzzy_threshold:
             result.append(category.category_id)
     return tuple(sorted(set(result)))
@@ -545,7 +577,11 @@ def _column_ref_text(ref: ColumnRef) -> str:
 
 def _deterministic_description(table: TableNode) -> str:
     """Describe a table from safe metadata only."""
-    return table.comment.strip() if table.comment and table.comment.strip() else f"Table {table.ref.schema_name}.{table.ref.table}."
+    return (
+        table.comment.strip()
+        if table.comment and table.comment.strip()
+        else f"Table {table.ref.schema_name}.{table.ref.table}."
+    )
 
 
 def _clean_description(value: str | None, samples: dict[str, list[dict[str, Any]]] | None = None) -> str | None:
@@ -597,7 +633,9 @@ def _parse_enrichment_response(response: Any) -> _EnrichmentOutput | None:
         return None
 
 
-def _enrichment_prompt(tables: tuple[TableNode, ...], samples: dict[str, list[dict[str, Any]]] | None, limit: int) -> str:
+def _enrichment_prompt(
+    tables: tuple[TableNode, ...], samples: dict[str, list[dict[str, Any]]] | None, limit: int
+) -> str:
     """Build a bounded metadata-only prompt; sample values never enter it."""
     support = sorted(samples or {})
     lines = ["Classify database tables from metadata only. Return JSON with descriptions and categories."]
@@ -608,7 +646,9 @@ def _enrichment_prompt(tables: tuple[TableNode, ...], samples: dict[str, list[di
     return "\n".join(lines)[:limit]
 
 
-def _merge_categories(existing: tuple[CategoryRecord, ...], taxonomy: tuple[CategoryRecord, ...]) -> tuple[CategoryRecord, ...]:
+def _merge_categories(
+    existing: tuple[CategoryRecord, ...], taxonomy: tuple[CategoryRecord, ...]
+) -> tuple[CategoryRecord, ...]:
     """Deduplicate category records by ID while retaining supplied evidence."""
     categories = {category.category_id: category for category in existing}
     categories.update({category.category_id: category for category in taxonomy})
@@ -618,7 +658,9 @@ def _merge_categories(existing: tuple[CategoryRecord, ...], taxonomy: tuple[Cate
 def _candidate_structure(snapshot: GraphSnapshot) -> str:
     """Hash only the candidate structure used to decide whether enrichment changed."""
     payload = {
-        "tables": [(table.node_id, table.structural_hash, table.ref.model_dump(mode="json")) for table in snapshot.tables],
+        "tables": [
+            (table.node_id, table.structural_hash, table.ref.model_dump(mode="json")) for table in snapshot.tables
+        ],
         "relations": [relation.model_dump(mode="json") for relation in snapshot.relations],
         "categories": [category.model_dump(mode="json") for category in snapshot.categories],
     }
