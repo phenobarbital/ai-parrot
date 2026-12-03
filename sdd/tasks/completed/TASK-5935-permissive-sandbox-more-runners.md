@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.9, Module 21)
 **Discovered-from**: `issue:96ae06853ba1`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5934
@@ -109,4 +109,19 @@ Implemented directly in the `/sdd-fix` SDD lane (actor `agent:sdd-fix:821158fb`)
 
 ## Completion Note
 
-_To be filled in when the task closes._
+**Closed**: 2026-12-03 by `agent:sdd-fix:821158fb` (verified). **Resolves**, with TASK-5933:
+`issue:96ae06853ba1`. **Commit**: `e12ed220c9`.
+
+**Origin**: review of rev 0.8 (adversarial Claude subagent). Its list was re-checked by hand on `30fc6b19e8`:
+`cargo`, `go`, `java`, `tclsh`, `rake`, `sqlite3`, `emacs`, `m4`, `tmux` and `gcc` were ALLOWED at PERMISSIVE
+with a `sandbox_dir`. Probing the base denylist found three more installed launchers it misses; through
+ShellTool `setarch x86_64 sh -c …`, `fakeroot sh -c …` and `dbus-run-session sh -c …` wrote outside the
+sandbox. Not adopted from the review: `less` (fixed by TASK-5936 instead), `more` (did not run `!cmd` when
+probed) and `patch` (runs `ed` only for validated ed-style diffs).
+
+**Tests**: `TestPermissiveSandboxMoreRunners` (201 cases) and `TestSandboxLaunchers` (3, none skipped here);
+TASK-5935's three Validation Commands, 2103 passed. Old-code check on `30fc6b19e8`: every deny case fails
+except `chroot`, `nsenter` and `runuser`, which the base denylist already refused; they are listed anyway
+because a caller's own `denied_commands` replaces the base list and still receives the sandbox names.
+
+**Notes**: a denylist is never complete (spec Module 21); this is not OS containment.
