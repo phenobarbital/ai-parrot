@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from aiohttp import web
 
-from parrot.handlers.client_input import sanitize_search_kwargs
+from parrot.handlers.client_input import sanitize_search_kwargs, sanitize_search_params
 
 
 def test_identifier_bearing_search_arguments_are_dropped() -> None:
@@ -31,16 +32,52 @@ def test_identifier_bearing_search_arguments_are_dropped() -> None:
         {"source": ['x"']},
         {"source": "x\\"},
         {"source": {"nested": "x"}},
+        "source",
     ],
 )
-def test_unsafe_metadata_filters_are_dropped(filters: dict) -> None:
-    """Keys or values that could break out of a store query are removed."""
-    assert sanitize_search_kwargs({"metadata_filters": filters}) is None
+def test_unsafe_metadata_filters_are_rejected_not_dropped(filters: object) -> None:
+    """Dropping a filter would widen the search, so the request fails instead."""
+    with pytest.raises(web.HTTPBadRequest):
+        sanitize_search_kwargs({"metadata_filters": filters})
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"), [(None, None), ("x", None), ({"k": "5"}, None), ({"k": 10**9}, {"k": 100})]
+    "data",
+    [
+        {"score_threshold": "1 OR TRUE) --"},
+        {"score_threshold": float("nan")},
+        {"limit": "1; DROP TABLE x"},
+        {"limit": 0},
+        {"limit": True},
+        {"ensemble_config": {"final_limit": "all"}},
+        {"search_kwargs": {"k": "many"}},
+    ],
 )
-def test_search_arguments_are_type_checked_and_bounded(value: object, expected: object) -> None:
-    """Non-objects and non-integer k are ignored; k is capped."""
-    assert sanitize_search_kwargs(value) == expected
+def test_injectable_or_malformed_search_params_are_rejected(data: dict) -> None:
+    """Numeric search arguments never carry text into a store query."""
+    with pytest.raises(web.HTTPBadRequest):
+        sanitize_search_params(data)
+
+
+def test_search_params_are_coerced_bounded_and_defaults_restored() -> None:
+    """Numeric strings are coerced, sizes capped and null values removed."""
+    data = {
+        "prompt": "kept",
+        "limit": "1000000",
+        "score_threshold": "0.5",
+        "ensemble_config": {"final_limit": 10**9, "rerank_method": "rrf"},
+        "search_kwargs": {"fetch_k": 10**9, "lambda_mult": 0.5, "table": "x"},
+    }
+
+    sanitize_search_params(data)
+
+    assert data == {
+        "prompt": "kept",
+        "limit": 100,
+        "score_threshold": 0.5,
+        "ensemble_config": {"final_limit": 100, "rerank_method": "rrf"},
+        "search_kwargs": {"fetch_k": 500, "lambda_mult": 0.5},
+    }
+    empty = {"limit": None, "search_kwargs": {"table": "x"}}
+    sanitize_search_params(empty)
+    assert empty == {}

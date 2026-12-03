@@ -17,7 +17,7 @@ from parrot.core.events.lifecycle import ToolCallFailedEvent, TraceContext
 from parrot.core.events.lifecycle.turn_scope import TURN_SCOPE
 from parrot.handlers.scope import RequestScope
 from parrot.handlers.stream import StreamHandler, _tool_event_frame
-from parrot.models.basic import CompletionUsage
+from parrot.models.basic import CompletionUsage, ToolCall
 from parrot.models.responses import AIMessage
 
 
@@ -621,3 +621,39 @@ async def test_websocket_route_attaches_token_user_and_never_persists_the_sessio
     assert frames == ["stream_start", "content", "ai_message", "stream_complete"]
     assert bot.calls[0]["user_id"] == "token-user"
     assert SESSION_OBJECT not in seen[0]
+
+
+@pytest.mark.parametrize("method_name", ["stream_sse", "stream_ndjson", "stream_chunked"])
+async def test_final_message_hides_raw_tool_errors(method_name: str, monkeypatch) -> None:
+    """Tool exception text recorded on the AIMessage never reaches the client."""
+
+    class _ToolErrorBot(_Bot):
+        async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
+            """Yield a final message carrying a failed tool call."""
+            yield AIMessage(
+                input=prompt,
+                output="done",
+                model="test",
+                provider="test",
+                usage=CompletionUsage(),
+                tool_calls=[ToolCall(id="1", name="t", arguments={}, error="dsn=secret")],
+            )
+
+    handler, request, _, manager = _handler_request({"prompt": "hello"})
+    manager.bot = _ToolErrorBot()
+    monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
+
+    response = await getattr(handler, method_name)(request)
+    body = bytes(response.body).decode()
+
+    assert "Tool execution failed" in body
+    assert "secret" not in body
+
+
+async def test_superuser_max_tokens_is_still_validated() -> None:
+    """The superuser exemption covers the cap, not the type check."""
+    handler, request, bot, _ = _handler_request({"prompt": "hello", "max_tokens": -1}, superuser=True)
+
+    with pytest.raises(web.HTTPBadRequest):
+        await handler.stream_sse(request)
+    assert bot.calls == []

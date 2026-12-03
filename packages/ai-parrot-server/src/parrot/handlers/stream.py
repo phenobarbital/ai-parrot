@@ -22,7 +22,7 @@ from parrot.core.events.lifecycle import (
 )
 from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope  # provided by TASK-3402
 
-from .client_input import sanitize_search_kwargs
+from .client_input import sanitize_search_params
 from .scope import get_scope_resolver, has_installed_resolver
 
 try:
@@ -129,6 +129,15 @@ def _tool_event_frame(event: Any, *, turn_id: str, seq: int) -> Dict[str, Any]:
             error_message="Tool execution failed",
         )
     return {"type": "tool_event", "data": data}
+
+
+def _public_message(message: AIMessage) -> Dict[str, Any]:
+    """Serialize a final ``AIMessage`` for a client, hiding raw tool exception text."""
+    data = message.to_dict()
+    for call in data.get("tool_calls") or []:
+        if call.get("error"):
+            call["error"] = "Tool execution failed"
+    return data
 
 
 async def _drain(queue: "asyncio.Queue[Dict[str, Any]]", response: web.StreamResponse) -> None:
@@ -246,19 +255,18 @@ class StreamHandler(BaseHandler):
         self, ask_kwargs: Dict[str, Any], connection: _StreamConnection, bot_id: str | None
     ) -> None:
         """Constrain client-supplied ``ask_stream`` arguments in place."""
-        if "search_kwargs" in ask_kwargs:
-            ask_kwargs["search_kwargs"] = sanitize_search_kwargs(ask_kwargs["search_kwargs"])
+        sanitize_search_params(ask_kwargs)
+        max_tokens = ask_kwargs.get("max_tokens")
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens <= 0):
+            raise web.HTTPBadRequest(reason="Invalid max_tokens.")
         if connection.is_superuser:
             return
         for key in _SUPERUSER_ASK_KEYS:
             if ask_kwargs.pop(key, None) is not None:
                 self.logger.warning("Ignoring client-supplied %s for stream bot %s", key, bot_id)
-        max_tokens = ask_kwargs.pop("max_tokens", None)
-        if max_tokens is None:
-            return
-        if type(max_tokens) is not int or max_tokens <= 0:
-            raise web.HTTPBadRequest(reason="Invalid max_tokens.")
-        ask_kwargs["max_tokens"] = min(max_tokens, _MAX_CLIENT_TOKENS)
+        ask_kwargs.pop("max_tokens", None)
+        if max_tokens is not None:
+            ask_kwargs["max_tokens"] = min(max_tokens, _MAX_CLIENT_TOKENS)
 
     async def _prepare_stream_request(
         self,
@@ -415,7 +423,7 @@ class StreamHandler(BaseHandler):
             await _drain(queue, response)
 
             if ai_message is not None:
-                message_data = ai_message.to_dict()
+                message_data = _public_message(ai_message)
                 message_data["session_id"] = context.session_id
                 meta_event = f"data: {json_encoder({'type': 'ai_message', 'data': message_data})}\n\n"
                 await response.write(meta_event.encode("utf-8"))
@@ -484,7 +492,7 @@ class StreamHandler(BaseHandler):
                     json_encoder(
                         {
                             "type": "ai_message",
-                            "data": {**ai_message.to_dict(), "session_id": context.session_id},
+                            "data": {**_public_message(ai_message), "session_id": context.session_id},
                         }
                     )
                     + "\n"
@@ -550,7 +558,7 @@ class StreamHandler(BaseHandler):
                 await response.drain()
 
             if ai_message is not None:
-                trailer = {**ai_message.to_dict(), "session_id": context.session_id}
+                trailer = {**_public_message(ai_message), "session_id": context.session_id}
                 await response.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
                 await response.drain()
         except asyncio.CancelledError:
@@ -624,12 +632,16 @@ class StreamHandler(BaseHandler):
                     except Exception as exc:
                         self.logger.warning("WebSocket message rejected: %s", exc, exc_info=True)
                         decoded = isinstance(data, dict)
+                        turn_id = None
+                        if decoded and data.get("turn_id") is not None:
+                            with contextlib.suppress(web.HTTPBadRequest):
+                                turn_id = self._client_id(data["turn_id"], "turn_id")
                         await ws.send_json(
                             {
                                 "type": "error",
                                 "message": "Internal streaming error" if decoded else "Invalid JSON",
                                 "session_id": default_session_id,
-                                "turn_id": data.get("turn_id") if decoded else None,
+                                "turn_id": turn_id,
                             }
                         )
                 elif msg.type == web.WSMsgType.ERROR:
@@ -819,7 +831,7 @@ class StreamHandler(BaseHandler):
                         if isinstance(chunk, AIMessage):
                             frame = {
                                 "type": "ai_message",
-                                "data": {**chunk.to_dict(), "session_id": context.session_id},
+                                "data": {**_public_message(chunk), "session_id": context.session_id},
                             }
                             # AIMessage carries datetimes the stdlib encoder rejects.
                             await ws.send_json(frame, dumps=json_encoder)

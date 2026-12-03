@@ -30,7 +30,7 @@ try:
 except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
-from .client_input import sanitize_search_kwargs
+from .client_input import sanitize_search_params
 from .models import BotModel
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -455,8 +455,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, 'name', chatbot)
             )
         tenant = await resolve_request_tenant(app, self.request)
-        if "search_kwargs" in data:
-            data["search_kwargs"] = sanitize_search_kwargs(data["search_kwargs"])
+        sanitize_search_params(data)
         try:
             async with chatbot.session(request=self.request, app=app, llm=llm,
                                        **await studio_scope_kwargs(app, self.request, chatbot)) as bot:
@@ -534,7 +533,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     await response.prepare(self.request)
 
                     try:
-                        async for event in await bot.ask_stream(
+                        async for event in bot.ask_stream(
                             question=question,
                             session_id=session_id,
                             user_id=user_id,
@@ -551,9 +550,10 @@ class ChatHandler(SafeUploadMixin, BaseView):
                             message = f"data: {payload}\n\n"
                             await response.write(message.encode('utf-8'))
                     except Exception as exc:
+                        self.logger.error("Chat stream failed for %s: %s", name, exc, exc_info=True)
                         error_payload = json_encoder({
                             "event": "error",
-                            "data": str(exc)
+                            "data": "Internal streaming error"
                         })
                         await response.write(f"data: {error_payload}\n\n".encode('utf-8'))
                         raise
