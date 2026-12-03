@@ -1,126 +1,134 @@
-"""Postgres DatabaseAgent example — FEAT-164 homologation demo.
+"""Opt-in governed PostgreSQL graph demo.
 
-Demonstrates the refactored DatabaseAgent shape:
-- Single PostgresToolkit + configure/cleanup lifecycle.
-- QueryResponse structured output (explanation, query, data).
-- Three query flavours: schema exploration, NL→SQL, raw SQL validation.
-- Retry loop in action: deliberately incorrect column name exercises TASK-1129.
-
-Run::
-
-    python -m examples.database.postgres_agent
-
-Credentials are read from the ``querysource`` default database config or from
-the ``DATABASE_URL`` environment variable as a fallback.  When neither is
-available the script exits 0 with a friendly message.
+Set ``POSTGRES_GRAPH_CONFIG`` to a host-owned JSON policy file. The file holds
+the SQLite catalog path, connection metadata, limits, taxonomy, canonical
+grants, and optional one-shot migration mapping; database credentials remain
+only in the environment variable named by the configured connection.
 """
+
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
-from typing import Optional
+from pathlib import Path
+from typing import Any
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-logger = logging.getLogger("examples.postgres_agent")
+from parrot.bots.database import DatabaseAgent
+from parrot.knowledge.wiki.schema.graph_enrichment import GraphEnricher
+from parrot.knowledge.wiki.schema.graph_migration import migrate_schema_graph
+from parrot.knowledge.wiki.schema.graph_models import (
+    ConnectionSpec,
+    GraphAccess,
+    GraphLimits,
+    SamplePolicy,
+    Taxonomy,
+)
+from parrot.knowledge.wiki.schema.graph_runtime import GraphQueryRuntime
+from parrot.knowledge.wiki.schema.graph_service import DatabaseGraphService
+from parrot.knowledge.wiki.schema.store import SchemaStore
+
+logger = logging.getLogger(__name__)
+
+_CONFIG_ENV = "POSTGRES_GRAPH_CONFIG"
+_DOMAIN_PROMPT = (
+    "Use the governed graph tools to discover authorized metadata before answering. "
+    "Do not infer access, limits, or data permissions from this question."
+)
 
 
-# ---------------------------------------------------------------------------
-# DSN helper — deferred to avoid import-time failure when querysource is not
-# configured (querysource.conf raises RuntimeError at module level if the
-# default PostgreSQL settings are absent).
-# ---------------------------------------------------------------------------
+def _load_host_config() -> dict[str, Any]:
+    """Read the host-owned graph policy and mapping file.
 
-def _get_dsn() -> Optional[str]:
-    """Return the database DSN from querysource config or DATABASE_URL env var."""
+    Returns:
+        Parsed JSON configuration.
+
+    Raises:
+        RuntimeError: If the host configuration variable is absent or invalid.
+    """
+    config_name = os.environ.get(_CONFIG_ENV)
+    if not config_name:
+        raise RuntimeError(f"Set {_CONFIG_ENV} to a host-owned graph policy file.")
     try:
-        from querysource.conf import async_database_url  # type: ignore[import-untyped]
-        return async_database_url("default")
-    except Exception:
-        return os.environ.get("DATABASE_URL")
+        payload = json.loads(Path(config_name).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("PostgreSQL graph policy could not be read.") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("PostgreSQL graph policy must be a JSON object.")
+    return payload
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+def _configuration(payload: dict[str, Any]) -> tuple[SchemaStore, ConnectionSpec, GraphLimits, Taxonomy, GraphAccess]:
+    """Validate host configuration without granting access from user input."""
+    try:
+        connection = ConnectionSpec.model_validate(payload["connection"])
+        limits = GraphLimits.model_validate(payload["limits"])
+        taxonomy = Taxonomy.model_validate(payload["taxonomy"])
+        access = GraphAccess.model_validate(payload["access"])
+        store_path = Path(str(payload["store_path"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("PostgreSQL graph policy is incomplete or invalid.") from exc
+    if connection.driver != "pg":
+        raise RuntimeError("PostgreSQL graph demo requires a pg connection.")
+    if not os.environ.get(connection.credentials_env):
+        raise RuntimeError("PostgreSQL credentials are not configured in the host environment.")
+    if connection.connection_id not in access.connection_ids:
+        raise RuntimeError("PostgreSQL graph policy does not authorize its configured connection.")
+    return SchemaStore(store_path), connection, limits, taxonomy, access
 
-def _print_response(label: str, output: object) -> None:
-    """Print a labelled QueryResponse section."""
-    from parrot.bots.database import QueryResponse  # local import — no side effects
 
-    print(f"\n=== {label} ===")
-    if not isinstance(output, QueryResponse):
-        print("(no structured output)")
+async def _migrate_if_requested(store: SchemaStore, payload: dict[str, Any]) -> None:
+    """Run the explicit one-shot migration only when the host requests it."""
+    migration = payload.get("migration")
+    if migration is None:
         return
-    print(f"Explanation : {output.explanation}")
-    print(f"Query       : {output.query}")
-    if output.data is not None:
-        print(f"Rows        : {output.data.row_count}  columns: {output.data.columns}")
+    if not isinstance(migration, dict):
+        raise RuntimeError("PostgreSQL migration policy must be an object.")
+    try:
+        mapping = {
+            str(origin): ConnectionSpec.model_validate(spec) for origin, spec in dict(migration["mapping"]).items()
+        }
+        backup_path = Path(str(migration["backup_path"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("PostgreSQL migration mapping is incomplete or invalid.") from exc
+    report = await migrate_schema_graph(store, mapping, backup_path=backup_path)
+    logger.info("Migrated %d legacy schema origins into graph metadata.", len(report.markers))
 
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 async def main() -> None:
-    """Run the DatabaseAgent demo."""
-    dsn = _get_dsn()
-    if not dsn:
-        print(
-            "No database URL configured.  "
-            "Set DATABASE_URL or configure querysource default settings."
-        )
+    """Migrate when requested, build governed metadata, and clean up resources."""
+    try:
+        payload = _load_host_config()
+        store, connection, limits, taxonomy, access = _configuration(payload)
+    except RuntimeError as exc:
+        logger.error("PostgreSQL graph demo is not configured: %s", exc)
         return
 
-    from parrot.bots.database import DatabaseAgent, PostgresToolkit
-    from parrot.bots.database.models import UserRole
-    from parrot.bots.database.retries import QueryRetryConfig
+    async def access_provider() -> GraphAccess:
+        """Return the host-resolved authorization snapshot for this run."""
+        return access
 
-    toolkit = PostgresToolkit(
-        dsn=dsn,
-        allowed_schemas=["public"],
-        primary_schema="public",
-        read_only=True,
+    sample_policy = SamplePolicy(enabled=False, max_rows=limits.max_rows, max_bytes=limits.max_result_bytes)
+    service = DatabaseGraphService(
+        store,
+        (connection,),
+        limits,
+        GraphEnricher(taxonomy, limits, client=None, model=None),
     )
-    agent = DatabaseAgent(
-        name="postgres-demo",
-        toolkits=[toolkit],
-        default_user_role=UserRole.DATA_ANALYST,
-        retry_config=QueryRetryConfig(max_retries=2),
-    )
-
+    runtime = GraphQueryRuntime(store, (connection,), limits, access_provider)
+    agent = DatabaseAgent(name="postgres-graph-demo", graph_runtime=runtime)
     try:
+        await _migrate_if_requested(store, payload)
+        await service.build(connection.connection_id, sample_policy=sample_policy, access=access)
         await agent.configure()
-    except Exception as exc:
-        logger.warning("Could not configure agent (Postgres unreachable?): %s", exc)
-        return
-
-    try:
-        # 1. Schema exploration
-        msg = await agent.ask("List the tables in the public schema.")
-        _print_response("schema exploration", msg.output)
-
-        # 2. NL → SQL
-        msg = await agent.ask("How many rows are in the users table?")
-        _print_response("nl->sql", msg.output)
-
-        # 3. Raw SQL validation
-        msg = await agent.ask("Validate this query: SELECT 1 FROM dual")
-        _print_response("raw sql validation", msg.output)
-
-        # 4. Retry demo — deliberate column typo exercises the retry loop
-        try:
-            msg = await agent.ask(
-                "Get the usrname column (typo) from auth.users table"
-            )
-            _print_response("retry demo", msg.output)
-        except Exception as exc:
-            logger.warning("Retry demo raised (expected if no auth schema): %s", exc)
-
-    except Exception as exc:
-        logger.warning("Agent ask() failed: %s", exc)
+        response = await agent.ask(_DOMAIN_PROMPT)
+        logger.info("PostgreSQL graph demo completed: %s", response.output)
+    except Exception:
+        logger.exception("PostgreSQL graph demo did not complete.")
     finally:
         await agent.cleanup()
+        await service.close()
 
 
 if __name__ == "__main__":
