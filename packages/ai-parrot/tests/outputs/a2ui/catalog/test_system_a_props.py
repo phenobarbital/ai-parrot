@@ -42,3 +42,41 @@ def test_kpicard_lower_sub_and_tone():
     assert roles == ["label", "sub", "value"]
     assert texts[1].text == "14 still open"
     assert tree.metadata.extensions.model_dump()["parrot_tone"] == "warn"
+
+
+
+# --- DataTable (TASK-5966) ------------------------------------------------------------------
+
+import jsonschema  # noqa: E402
+
+from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # noqa: E402
+from parrot.outputs.a2ui.catalog.parrot._interactions import offered_schema  # noqa: E402
+from parrot.outputs.a2ui.catalog.parrot.datatable import DATATABLE_INSTRUCTIONS, DATATABLE_SCHEMA  # noqa: E402
+
+
+def test_datatable_new_props(monkeypatch):
+    assert "ledger" in DATATABLE_SCHEMA["properties"]["style"]["enum"]
+    assert DATATABLE_SCHEMA["properties"]["groupBy"]["maxItems"] == 4
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"cross-filter"}))
+    assert offered_schema("DataTable", DATATABLE_SCHEMA)["properties"]["groupBy"]["maxItems"] == 2
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"cross-filter", "nested-grouping"}))
+    assert offered_schema("DataTable", DATATABLE_SCHEMA)["properties"]["groupBy"]["maxItems"] == 4
+    assert DATATABLE_SCHEMA["properties"]["groupBy"]["maxItems"] == 4
+
+
+def test_datatable_full_contract_interactions():
+    assert set(DATATABLE_SCHEMA["properties"]["interactions"]["properties"]) == {"rowClick", "cellClick"}
+
+
+def test_datatable_formats_reject_legacy_threshold_shape():
+    formats = DATATABLE_SCHEMA["properties"]["formats"]
+    v = jsonschema.Draft202012Validator(formats)
+    ok = {"state": {"kind": "threshold", "thresholds": {"goodAt": 9, "warnAt": 5, "direction": "higher"}}}
+    assert v.is_valid(ok)
+    assert v.is_valid({"a": {"kind": "badge"}, "b": {"kind": "bar", "max": 10}, "c": {"kind": "heat"}})
+    assert not v.is_valid({"state": {"kind": "threshold", "good": 9, "warn": 5, "higherIsBetter": True}})
+
+
+def test_datatable_prose_names_props():
+    for tok in ("`ledger`", "`variant`", "`groupBy`", "`measures`", "`pivot`", "`formats`", "`title`", "`interactions`"):
+        assert tok in DATATABLE_INSTRUCTIONS

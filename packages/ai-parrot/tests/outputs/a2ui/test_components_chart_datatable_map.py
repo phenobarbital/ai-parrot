@@ -151,6 +151,7 @@ class TestDataTableComponent:
             "bordered",
             "compact",
             "comparison",
+            "ledger",  # FEAT-950 TASK-5966
         }
 
     def test_datatable_lower_records_style_extension(self):
