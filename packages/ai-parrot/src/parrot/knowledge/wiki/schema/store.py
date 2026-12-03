@@ -260,9 +260,7 @@ class SchemaStore(SQLiteWikiStore):
         removed = tuple(sorted(old_ids - new_ids))
         updated = tuple(
             sorted(
-                node_id
-                for node_id in old_ids & new_ids
-                if old_table_payloads[node_id] != new_table_payloads[node_id]
+                node_id for node_id in old_ids & new_ids if old_table_payloads[node_id] != new_table_payloads[node_id]
             )
         )
         unchanged = tuple(sorted((old_ids & new_ids) - set(updated)))
@@ -277,9 +275,7 @@ class SchemaStore(SQLiteWikiStore):
             failures=snapshot.failed_objects,
             enrichment_pending=tuple(
                 sorted(
-                    table.node_id
-                    for table in snapshot.tables
-                    if table.enrichment_state not in {"complete", "ready"}
+                    table.node_id for table in snapshot.tables if table.enrichment_state not in {"complete", "ready"}
                 )
             ),
         )
@@ -435,9 +431,7 @@ class SchemaStore(SQLiteWikiStore):
                 for column in table_columns
             )
             labels = [
-                category_labels[category_id]
-                for category_id in table.category_ids
-                if category_id in category_labels
+                category_labels[category_id] for category_id in table.category_ids if category_id in category_labels
             ]
             frontmatter = {
                 "origin": snapshot.connection_id,

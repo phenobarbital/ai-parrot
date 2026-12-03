@@ -132,15 +132,11 @@ async def test_publication_is_atomic(store: SchemaStore, monkeypatch: pytest.Mon
     assert await store.read_graph("warehouse") == first
     page = await store.get_page(table_id)
     assert page is not None and page["summary"] == first.tables[0].description
-    assert [row["concept_id"] for row in await store.neighbors(table_id) if row["rel"] == "about"] == [
-        "memory:orders"
-    ]
+    assert [row["concept_id"] for row in await store.neighbors(table_id) if row["rel"] == "about"] == ["memory:orders"]
 
     monkeypatch.undo()
     await store.publish_graph(_snapshot(2, description="Updated description"), expected_revision=1)
-    assert [row["concept_id"] for row in await store.neighbors(table_id) if row["rel"] == "about"] == [
-        "memory:orders"
-    ]
+    assert [row["concept_id"] for row in await store.neighbors(table_id) if row["rel"] == "about"] == ["memory:orders"]
 
 
 async def test_cas_rejects_stale_writer(store: SchemaStore) -> None:
