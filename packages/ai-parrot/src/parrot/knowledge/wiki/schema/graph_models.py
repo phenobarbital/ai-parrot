@@ -336,13 +336,17 @@ class GraphSnapshot(BaseModel):
             raise ValueError("Snapshot table categories must reference declared categories.")
         if any(member_id not in table_ids for community in self.communities for member_id in community.member_ids):
             raise ValueError("Community members must reference snapshot tables.")
-        if any(relation_id not in relation_ids for community in self.communities for relation_id in community.relation_ids):
+        if any(
+            relation_id not in relation_ids for community in self.communities for relation_id in community.relation_ids
+        ):
             raise ValueError("Community relations must reference snapshot relations.")
 
         object.__setattr__(self, "tables", tuple(table.model_copy(deep=True) for table in self.tables))
         object.__setattr__(self, "relations", tuple(relation.model_copy(deep=True) for relation in self.relations))
         object.__setattr__(self, "categories", tuple(category.model_copy(deep=True) for category in self.categories))
-        object.__setattr__(self, "communities", tuple(community.model_copy(deep=True) for community in self.communities))
+        object.__setattr__(
+            self, "communities", tuple(community.model_copy(deep=True) for community in self.communities)
+        )
         object.__setattr__(self, "failed_objects", dict(self.failed_objects))
         return self
 
