@@ -16,14 +16,14 @@
       "feature_id": "BRIEF-stream-routes-identity",
       "feature": "stream-routes-identity",
       "spec": "sdd/briefs/stream-routes-identity.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T23:12:11+00:00",
       "completed_at": null,
       "file": "sdd/briefs/stream-routes-identity/tasks/HOTFIX-stream-routes-identity-1-stream-handler-parity.md"
     },
@@ -34,7 +34,7 @@
       "feature_id": "BRIEF-stream-routes-identity",
       "feature": "stream-routes-identity",
       "spec": "sdd/briefs/stream-routes-identity.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -43,7 +43,7 @@
       "parallel": false,
       "parallelism_notes": "",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T23:12:11+00:00",
       "completed_at": null,
       "file": "sdd/briefs/stream-routes-identity/tasks/HOTFIX-stream-routes-identity-2-cli-sse-error-frame.md"
     }
