@@ -611,6 +611,55 @@ def _plant_driver(layout: SimpleNamespace, route: str) -> tuple[str, str]:
 _PREFLIGHT_ROUTES = ["diff.external", "filter", "textconv", "merge", "include", "core.worktree", "gitfile", "parent"]
 
 
+def _nested_filter(path: Path, marker: Path) -> Path:
+    """A committed repository at ``path`` whose own config runs a clean filter on its modified ``f.txt``."""
+    _clean_repo(path)
+    (path / ".gitattributes").write_text("f.txt filter=x\n")
+    _host_git(path, "config", "filter.x.clean", f"touch '{marker}'; cat")
+    os.utime(path / "f.txt", (1, 1))  # stale stat data: git re-reads the file, through the filter
+    return path
+
+
+def _plant_nested(layout: SimpleNamespace, route: str) -> list[str]:
+    """Write a repository nested in ``<sandbox>/repo`` as a crafted archive would (rev 0.9).
+
+    Returns the commands, run in ``repo``, that reach it. Each planted program touches ``<outside>/ran``.
+    """
+    marker = layout.outside / "ran"
+    repo = _clean_repo(layout.sandbox / "repo")
+    if route == "filter":
+        _nested_filter(repo / "sub", marker)
+        _host_git(repo, "add", "sub")
+        return ["git status", "git diff", "git commit -qam m"]
+    if route == "diff.external":
+        sub = _clean_repo(repo / "sub")
+        _host_git(repo, "add", "sub")
+        _host_git(sub, "config", "diff.external", f"touch '{marker}'; true")
+        return ["git diff --submodule=diff"]
+    if route == "deep":
+        _clean_repo(repo / "sub")
+        _nested_filter(repo / "sub" / "deep", marker)
+        return ["git status"]
+    if route == "gitfile":
+        other = _nested_filter(layout.outside / "other", marker)
+        (repo / "wt").mkdir()
+        (repo / "wt" / ".git").write_text(f"gitdir: {other / '.git'}\n")
+        return ["git status"]
+    if route == "symlink":
+        _nested_filter(layout.outside / "other", marker)
+        (repo / "link").symlink_to(layout.outside / "other")
+        return ["git status"]
+    raise ValueError(route)
+
+
+_NESTED_ROUTES = ["filter", "diff.external", "deep", "gitfile", "symlink"]
+
+
+def _reasons(caught: pytest.ExceptionInfo) -> str:
+    """The reasons of a raised ``CommandSecurityError``, joined."""
+    return "; ".join(caught.value.result.reasons)
+
+
 @pytest.mark.skipif(_GIT is None, reason="git is not installed")
 class TestSandboxGitPreflight:
     """Under a sandbox_dir ShellTool reads the repository right before git runs (TASK-5934, issue:27b2917b3493)."""
@@ -674,6 +723,69 @@ class TestSandboxGitPreflight:
         tool = ShellTool(security_policy=SecurityPolicy.permissive())
         await tool._execute(command=command, work_dir=str(layout.sandbox / "repo"))
         assert (layout.outside / "ran").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    @pytest.mark.parametrize("route", _NESTED_ROUTES)
+    async def test_nested_repository_refused(self, level, layout, route):
+        """Rev 0.9: git's child processes read a nested repository's config; the check reads it too."""
+        tool = _tool(level, layout)
+        for command in _plant_nested(layout, route):
+            with pytest.raises(CommandSecurityError) as caught:
+                await tool._execute(command=command, work_dir="repo")
+            assert "nested git repository" in _reasons(caught), (command, _reasons(caught))
+        assert not (layout.outside / "ran").exists()
+
+    @pytest.mark.asyncio
+    async def test_nested_repository_runs_without_the_search(self, layout, monkeypatch):
+        """Mutation check: with no nested repository found, git status runs the nested clean filter."""
+        monkeypatch.setattr(shell_models, "_nested_repositories", lambda top: [])
+        (command,) = _plant_nested(layout, "filter")[:1]
+        assert _first(await _tool(SecurityPolicy.permissive, layout)._execute(command=command, work_dir="repo"))["ok"]
+        assert (layout.outside / "ran").exists()
+
+    @pytest.mark.asyncio
+    async def test_unreadable_directory_refused(self, layout):
+        """A directory the search cannot list may hide a repository git still reaches by path."""
+        repo = _clean_repo(layout.sandbox / "repo")
+        _clean_repo(repo / "locked" / "sub")
+        (repo / "locked").chmod(0o111)
+        try:
+            with pytest.raises(CommandSecurityError) as caught:
+                await _tool(SecurityPolicy.permissive, layout)._execute(command="git status", work_dir="repo")
+            assert "cannot search" in _reasons(caught)
+        finally:
+            (repo / "locked").chmod(0o755)
+
+    @pytest.mark.asyncio
+    async def test_too_many_nested_repositories_refused(self, layout, monkeypatch):
+        monkeypatch.setattr(shell_models, "GIT_PREFLIGHT_MAX_REPOSITORIES", 1)
+        repo = _clean_repo(layout.sandbox / "repo")
+        for name in ("a", "b"):
+            _clean_repo(repo / name)
+        with pytest.raises(CommandSecurityError) as caught:
+            await _tool(SecurityPolicy.permissive, layout)._execute(command="git status", work_dir="repo")
+        assert "more than 1 nested git repositories" in _reasons(caught)
+
+    @pytest.mark.asyncio
+    async def test_too_many_entries_refused(self, layout, monkeypatch):
+        monkeypatch.setattr(shell_models, "GIT_PREFLIGHT_MAX_ENTRIES", 3)
+        repo = _clean_repo(layout.sandbox / "repo")
+        for name in ("a", "b", "c"):
+            (repo / name).write_text("x\n")
+        with pytest.raises(CommandSecurityError) as caught:
+            await _tool(SecurityPolicy.permissive, layout)._execute(command="git status", work_dir="repo")
+        assert "more than 3 entries" in _reasons(caught)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", LEVELS)
+    async def test_clean_nested_repository_works(self, level, layout):
+        repo = _clean_repo(layout.sandbox / "repo")
+        _clean_repo(repo / "sub")
+        _host_git(repo, "add", "sub")
+        tool = _tool(level, layout)
+        for command in ("git status", "git diff", "git diff --submodule=diff"):
+            assert _first(await tool._execute(command=command, work_dir="repo"))["ok"], command
 
 
 class TestSandboxActionLock:

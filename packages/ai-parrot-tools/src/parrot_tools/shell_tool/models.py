@@ -176,6 +176,14 @@ SANDBOX_HOME = "/nonexistent"
 #: that runs git is refused (``sandbox_dir`` only).
 GIT_PREFLIGHT_TIMEOUT = 10
 
+#: Most git repositories nested in a work tree that the repository check reads;
+#: a work tree holding more is refused (``sandbox_dir`` only).
+GIT_PREFLIGHT_MAX_REPOSITORIES = 32
+
+#: Most directory entries the search for nested repositories reads; a larger
+#: work tree is refused (``sandbox_dir`` only).
+GIT_PREFLIGHT_MAX_ENTRIES = 200_000
+
 # Under a sandbox_dir, one action at a time per sandbox root and event loop
 # (TASK-5934): no other ShellTool action writes the sandbox between the checks
 # right before a command and the command itself.
@@ -215,6 +223,56 @@ def _repository_location_problem(output: bytes, root: Path) -> Optional[str]:
         if not Path(line).resolve().is_relative_to(root):
             return f"git would use '{line}', outside the sandbox"
     return None
+
+
+def _nested_repositories(top: Path) -> List[Path]:
+    """List the git repositories nested in a work tree, the work tree itself excluded.
+
+    Git runs child git processes inside a populated nested repository (a
+    submodule, or any directory a gitlink names that holds a ``.git``), and
+    they read that repository's own config: ``git status`` in the outer
+    repository runs a nested ``filter.<driver>.clean``. Every directory that
+    holds a ``.git`` entry (directory or file) is listed. ``.git``
+    directories are not entered. A symbolic link to a directory is listed
+    when it holds a ``.git`` and is never entered.
+
+    Args:
+        top: The work tree git uses.
+
+    Returns:
+        The nested repository directories.
+
+    Raises:
+        _GitPreflightError: When a directory cannot be read (git may still
+            reach a repository below it), or the work tree holds more than
+            ``GIT_PREFLIGHT_MAX_ENTRIES`` entries or more than
+            ``GIT_PREFLIGHT_MAX_REPOSITORIES`` nested repositories.
+    """
+
+    def _unreadable(exc: OSError) -> None:
+        raise _GitPreflightError(f"cannot search '{exc.filename}' for nested git repositories: {exc.strerror}")
+
+    found: List[Path] = []
+    entries = 0
+    for dirpath, dirnames, filenames in os.walk(top, onerror=_unreadable):
+        here = Path(dirpath)
+        entries += len(dirnames) + len(filenames)
+        if entries > GIT_PREFLIGHT_MAX_ENTRIES:
+            raise _GitPreflightError(
+                f"the work tree holds more than {GIT_PREFLIGHT_MAX_ENTRIES} entries to search for nested git repositories"
+            )
+        if here != top and (".git" in dirnames or ".git" in filenames):
+            found.append(here)
+        dirnames[:] = [name for name in dirnames if name != ".git"]
+        # os.walk does not enter a symbolic link: check where it leads instead.
+        found.extend(
+            here / name for name in dirnames if (here / name).is_symlink() and os.path.lexists(here / name / ".git")
+        )
+        if len(found) > GIT_PREFLIGHT_MAX_REPOSITORIES:
+            raise _GitPreflightError(
+                f"the work tree holds more than {GIT_PREFLIGHT_MAX_REPOSITORIES} nested git repositories to check"
+            )
+    return found
 
 
 class BaseAction:
@@ -293,33 +351,60 @@ class BaseAction:
         ``LC_ALL=C``): ``git rev-parse --absolute-git-dir --show-toplevel``
         must name a git directory and a work tree inside the sandbox, or say
         "not a git repository"; and ``git config --list --show-scope --includes
-        -z`` must name no program git would run (``git_config_problem``). Any
-        other failure, or a check over ``GIT_PREFLIGHT_TIMEOUT`` seconds, is a
-        reason to refuse too.
+        -z`` must name no program git would run (``git_config_problem``). Both
+        checks then run in every repository nested in the work tree
+        (``_nested_repositories``), whose config git's child processes read.
+        Any other failure, or a check over ``GIT_PREFLIGHT_TIMEOUT`` seconds,
+        is a reason to refuse too.
 
         Returns:
             The reason to refuse the command, or ``None``.
         """
-        root = self._sanitizer.sandbox_root
         env = self._command_env()
         env["LC_ALL"] = "C"
         try:
-            code, out, err = await self._run_git_check(["rev-parse", "--absolute-git-dir", "--show-toplevel"], env)
-            if code == 0:
-                problem = _repository_location_problem(out, root)
+            problem, top = await self._repository_problem(self.work_dir, env)
+            if problem or top is None:
+                return problem
+            for nested in await asyncio.to_thread(_nested_repositories, top):
+                problem, _ = await self._repository_problem(str(nested), env)
                 if problem:
-                    return problem
-            elif b"not a git repository" not in err:
-                return f"cannot check the git repository: {err.decode(errors='replace').strip()[:200]}"
-            code, out, err = await self._run_git_check(["config", "--list", "--show-scope", "--includes", "-z"], env)
+                    return f"nested git repository '{nested.relative_to(top)}': {problem}"
         except _GitPreflightError as exc:
             return str(exc)
-        if code != 0:
-            return f"cannot read the git config: {err.decode(errors='replace').strip()[:200]}"
-        return git_config_problem(out)
+        return None
 
-    async def _run_git_check(self, args: Sequence[str], env: Dict[str, str]) -> Tuple[int, bytes, bytes]:
-        """Run one git command of the repository check; it never reads stdin.
+    async def _repository_problem(self, cwd: str, env: Dict[str, str]) -> Tuple[Optional[str], Optional[Path]]:
+        """Check the repository git finds from ``cwd``: where it lies and what its config runs.
+
+        Args:
+            cwd: The directory git runs in.
+            env: The environment of the command, with ``LC_ALL=C``.
+
+        Returns:
+            The reason to refuse (or ``None``) and the repository's work tree
+            (``None`` outside a repository or with a reason).
+
+        Raises:
+            _GitPreflightError: When a git command cannot run or times out.
+        """
+        top: Optional[Path] = None
+        code, out, err = await self._run_git_check(["rev-parse", "--absolute-git-dir", "--show-toplevel"], env, cwd)
+        if code == 0:
+            problem = _repository_location_problem(out, self._sanitizer.sandbox_root)
+            if problem:
+                return problem, None
+            top = Path(out.decode("utf-8", "surrogateescape").splitlines()[1])
+        elif b"not a git repository" not in err:
+            return f"cannot check the git repository: {err.decode(errors='replace').strip()[:200]}", None
+        code, out, err = await self._run_git_check(["config", "--list", "--show-scope", "--includes", "-z"], env, cwd)
+        if code != 0:
+            return f"cannot read the git config: {err.decode(errors='replace').strip()[:200]}", None
+        problem = git_config_problem(out)
+        return problem, None if problem else top
+
+    async def _run_git_check(self, args: Sequence[str], env: Dict[str, str], cwd: str) -> Tuple[int, bytes, bytes]:
+        """Run one git command of the repository check in ``cwd``; it never reads stdin.
 
         Raises:
             _GitPreflightError: When git cannot start or exceeds ``GIT_PREFLIGHT_TIMEOUT``.
@@ -331,7 +416,7 @@ class BaseAction:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=self.work_dir,
+                cwd=cwd,
                 env=env,
             )
         except OSError as exc:
