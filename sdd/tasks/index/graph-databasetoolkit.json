@@ -71,7 +71,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -81,8 +81,9 @@
       "parallelism_notes": "TASK-5881: serialize writes to packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py, packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py; Same declared models/test files are extended; preserve preceding contracts and serialize the writers.",
       "assigned_to": null,
       "started_at": "2026-12-03T14:54:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5882-graph-physical-contracts.md"
+      "completed_at": "2026-12-03T15:21:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5882-graph-physical-contracts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5883",
