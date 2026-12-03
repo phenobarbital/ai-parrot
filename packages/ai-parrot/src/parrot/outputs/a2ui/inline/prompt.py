@@ -45,6 +45,7 @@ _FIXED_RULES: Final[str] = (
     "- Compute every figure yourself in the tool loop before answering; values such as "
     "`value` and `delta` are literals, never bindings.\n"
     "- Never emit data rows, positions or `action`.\n"
+    "- Never emit `interactions`.\n"
     "- Return only the component config: no prose, no markdown, no code fences."
 )
 

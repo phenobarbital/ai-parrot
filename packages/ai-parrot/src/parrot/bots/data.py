@@ -2365,7 +2365,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     # fast-path JSON addendum below) makes it reliably emit the
                     # config + embedded data rows.
                     if output_mode == OutputMode.A2UI and component_hint:
-                        _forced_output_type = component_model(component_hint)
+                        _forced_output_type = component_model(component_hint, exclude=("interactions",))
                     elif output_mode == OutputMode.STRUCTURED_CHART:
                         _forced_output_type = StructuredChartConfig
                     else:
