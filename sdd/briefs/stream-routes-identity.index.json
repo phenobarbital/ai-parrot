@@ -16,7 +16,7 @@
       "feature_id": "BRIEF-stream-routes-identity",
       "feature": "stream-routes-identity",
       "spec": "sdd/briefs/stream-routes-identity.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -24,7 +24,7 @@
       "parallelism_notes": "",
       "assigned_to": null,
       "started_at": "2026-12-03T23:12:11+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-03T23:31:01+00:00",
       "file": "sdd/briefs/stream-routes-identity/tasks/HOTFIX-stream-routes-identity-1-stream-handler-parity.md"
     },
     {

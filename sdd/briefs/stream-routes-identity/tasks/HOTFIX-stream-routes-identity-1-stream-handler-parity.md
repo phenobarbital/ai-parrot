@@ -149,4 +149,21 @@ from navigator_session import get_session
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by seat `gpt-5.6-terra` (codex, attempt 1, 802 s, token usage not reported), merged, then corrected in review
+commit `8ae4c90fd2` (24 tests pass; merge tier green).
+
+Review corrections:
+- WS subprotocol preauth middleware runs before the session middleware; the delivery loaded a session there, so
+  subprotocol-only clients would always get 401. Preauth now only validates signature/revocation; the route handler
+  loads the session user and fails closed.
+- A WS `auth` message could replace `request.user` mid-connection; it now only validates the token.
+- WS error frames sent an empty `turn_id` when the server had generated it; the outer loop could echo a previous message's `turn_id`.
+- Chunked `ai_message` trailer lacked `session_id`.
+- Client `session_id`/`turn_id` are coerced to header-safe strings (400 otherwise); an empty superuser `user_id` is ignored.
+
+Not verified: the WS JWT path against a live navigator-auth session store (tests use doubles). It was read against the
+installed navigator-auth/navigator-session sources; a valid token with no live session is rejected (fail closed).
+
+Model feedback NOT recorded: `coder_record_feedback` accepts only `TASK-<n>` ids, not brief ids. Pattern for
+codex:gpt-5.6-terra: `unverified-middleware-order` (session loaded in a middleware that precedes session storage).
+Review recorded as `coder-review:1f5ca9ad31a1c86baff66e1e`.
