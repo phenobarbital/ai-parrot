@@ -6,6 +6,8 @@ Later FEAT-940 tasks append their tests to this module.
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -746,3 +748,28 @@ def test_uuid_policy_id_with_callback_warns(hitl_manager, caplog) -> None:
     hitl_manager.register_policy(policy)
 
     assert "UUID policy_id" in caplog.text
+
+
+_REPO_ROOT_FOR_DOCS = Path(__file__).resolve().parents[4]
+_DOCS_PAGE = _REPO_ROOT_FOR_DOCS / "wiki" / "integrations" / "hitl-tier-callbacks.md"
+
+
+def test_hitl_tier_callbacks_docs_page() -> None:
+    """The FEAT-940 wiki page exists, has a hyphen-free title and names the public symbols."""
+    assert _DOCS_PAGE.is_file()
+    text = _DOCS_PAGE.read_text(encoding="utf-8")
+    title = re.search(r'^title:\s*"?([^"\n]+)"?', text, re.M)
+
+    assert title is not None
+    assert "-" not in title.group(1)
+    for symbol in (
+        "HitlTierEvent",
+        "TierCallback",
+        "EscalationTier.interact",
+        "EscalationTier.notify",
+        "EscalationPolicy.build",
+        "NotifyConfig",
+        "HumanApprovalTool",
+        "setup_hitl_policy",
+    ):
+        assert symbol in text
