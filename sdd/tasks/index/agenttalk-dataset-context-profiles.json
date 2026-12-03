@@ -62,7 +62,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -72,8 +72,9 @@
       "parallelism_notes": "Imports CONTEXT_NAME_PATTERN from TASK-5946 (tools/dataset_manager/config.py) and appends to test_dataset_contexts.py, which TASK-5946 creates.",
       "assigned_to": null,
       "started_at": "2026-12-03T18:09:57+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5947-dataset-context-request-models.md"
+      "completed_at": "2026-12-03T18:22:24+00:00",
+      "file": "sdd/tasks/completed/TASK-5947-dataset-context-request-models.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5948",

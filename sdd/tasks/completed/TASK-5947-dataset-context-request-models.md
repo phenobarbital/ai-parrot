@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-949 — Dataset context profiles for AgentTalk
 **Spec**: `sdd/specs/agenttalk-dataset-context-profiles.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5946
@@ -256,10 +256,15 @@ Spec §4 Unit Tests, Module M2: `test_context_request_coerces_bare_slug`,
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-5947
+- Feature: agenttalk-dataset-context-profiles
+- Implementation SHA: ad34d2c5d3a3305147325c3042aba194656ce814
+- Closed at (UTC): 2026-12-03T18:22:24+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 193.4s · Tokens: n/a |
