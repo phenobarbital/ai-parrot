@@ -91,9 +91,7 @@ class AgentMemoryConfig(BaseModel):
         default=None, description="Opt-in vectors for the gate only, never recall"
     )
     enable_user_schemas: bool = Field(default=False, description="Enable user schemas (Phase 3)")
-    schema_context_tokens: int = Field(
-        default=200, ge=0, description="Fixed token cap of the user_schemas section"
-    )
+    schema_context_tokens: int = Field(default=200, ge=0, description="Fixed token cap of the user_schemas section")
     max_schema_llm_calls_per_day: int = Field(
         default=20, ge=0, description="Per-tenant daily induction call budget (Phase 3)"
     )
