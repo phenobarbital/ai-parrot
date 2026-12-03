@@ -33,7 +33,7 @@ class GraphDatabaseToolkit(AbstractToolkit):
         return await self._runtime.context(request)
 
     async def describe_table(self, table_id: str) -> TableNode:
-        """Describe visible columns and usage permissions without sampling rows."""
+        """Describe the columns visible to the subject without sampling rows."""
         return await self._runtime.describe(table_id)
 
     async def plan_join(self, connection_id: str, table_ids: list[str], question: str = "") -> GraphContext:

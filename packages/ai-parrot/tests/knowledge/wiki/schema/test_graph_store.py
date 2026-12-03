@@ -298,3 +298,16 @@ async def test_legacy_write_race_denies(tmp_path: Path, monkeypatch: pytest.Monk
         await legacy_store._upsert_schema_slice("warehouse", [legacy_page], [], [])
     with pytest.raises(GraphError, match="Legacy writes"):
         await legacy_store.fold_ddl_table(legacy_page, [], [])
+
+
+async def test_first_publication_never_replaces_unmigrated_legacy_metadata(store: SchemaStore) -> None:
+    """Legacy rows of the same origin require the explicit migration."""
+    await store.initialize_graph()
+    legacy = WikiPageRecord(concept_id="table:warehouse/public.legacy", category="table", source_id="schema:warehouse")
+    await store.upsert_pages([legacy])
+
+    with pytest.raises(GraphError) as caught:
+        await store.publish_graph(_snapshot(1), expected_revision=0)
+
+    assert caught.value.code == "migration_required"
+    assert await store.get_page("table:warehouse/public.legacy") is not None

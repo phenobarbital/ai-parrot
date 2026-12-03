@@ -136,6 +136,9 @@ _SAFE_BINARY = (
     exp.EQ,
     exp.GT,
     exp.GTE,
+    exp.ILike,
+    exp.Is,
+    exp.Like,
     exp.LT,
     exp.LTE,
     exp.Mod,
@@ -401,6 +404,12 @@ class GraphQueryRuntime:
             raise GraphError("unsupported_sql", "The query contains an unsupported SQL operation.")
         if tree.find(exp.UnicodeString) is not None:
             raise GraphError("unsupported_sql", "Unicode escape literals are not supported.")
+        # An alias column list renames columns by position, defeating name-based authorization.
+        if any(alias.columns for alias in tree.find_all(exp.TableAlias)):
+            raise GraphError("unsupported_sql", "Alias column lists are not supported.")
+        # EXCEPT/REPLACE/RENAME would be lost when the star is expanded.
+        if any(any(star.args.values()) for star in tree.find_all(exp.Star)):
+            raise GraphError("unsupported_sql", "Star modifiers are not supported.")
         for join in tree.find_all(exp.Join):
             if join.args.get("using") is not None or str(join.args.get("method") or ""):
                 raise GraphError("join_unverified", "USING and NATURAL joins are not supported.")

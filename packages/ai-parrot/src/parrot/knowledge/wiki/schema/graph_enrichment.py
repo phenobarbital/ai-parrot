@@ -436,7 +436,12 @@ def _merge_relations(
     columns = {table.ref: {column.ref.path for column in table.columns} for table in tables}
     human = tuple(relation for relation in previous.relations if _is_human(relation)) if previous is not None else ()
     stale = tuple(sorted(relation.relation_id for relation in human if not _columns_exist(relation, columns)))
-    records = {relation.relation_id: relation for relation in existing}
+    # Inferred relations are recomputed every time, so a new rival revokes earlier eligibility.
+    records = {
+        relation.relation_id: relation
+        for relation in existing
+        if relation.kind != "inferred-key" or _is_human(relation)
+    }
     records.update({relation.relation_id: relation for relation in human if relation.relation_id not in stale})
     authorities = tuple(item for item in records.values() if item.kind == "declared-key" or _is_human(item))
     for relation in inferred:

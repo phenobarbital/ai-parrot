@@ -127,7 +127,8 @@ class DatabaseGraphService:
             previous = None
         candidate = self._merge_scan(connection, previous, scan, old_revision + 1, full=full)
 
-        if previous is not None and self._physical_signature(candidate) == self._physical_signature(previous):
+        unchanged = previous is not None and self._physical_signature(candidate) == self._physical_signature(previous)
+        if unchanged and not self._can_retry_enrichment(previous):
             return self._unchanged_report(previous, scan.failures)
 
         samples = await adapter.sample(candidate, sample_policy, access) if sample_policy.enabled else None
@@ -136,6 +137,8 @@ class DatabaseGraphService:
             raise GraphError("metadata_incomplete", "Enrichment returned metadata for another connection generation.")
         if enriched.revision != candidate.revision:
             raise GraphError("metadata_incomplete", "Enrichment changed the candidate graph revision.")
+        if unchanged and self._enriched_facts(enriched) == self._enriched_facts(previous):
+            return self._unchanged_report(previous, scan.failures)
         return await self.store.publish_graph(enriched, expected_revision=old_revision)
 
     def _merge_scan(
@@ -261,7 +264,33 @@ class DatabaseGraphService:
             for relation in sorted(snapshot.relations, key=lambda item: item.relation_id)
             if relation.kind == "declared-key" or any(item.kind == "human" for item in relation.evidence)
         )
-        return snapshot.generation, tables, relations, tuple(sorted(snapshot.failed_objects.items()))
+        # Enrichment outcomes are not physical facts; they must not force a new revision.
+        failures = tuple(
+            sorted(
+                (key, value)
+                for key, value in snapshot.failed_objects.items()
+                if key != "enrichment" and not key.startswith("relation:")
+            )
+        )
+        return snapshot.generation, tables, relations, failures
+
+    def _can_retry_enrichment(self, snapshot: GraphSnapshot) -> bool:
+        """Whether a configured LLM client could still complete pending enrichment."""
+        if self.enricher.client is None or self.enricher.model is None:
+            return False
+        return "enrichment" in snapshot.failed_objects or any(
+            table.enrichment_state == "enrichment_pending" for table in snapshot.tables
+        )
+
+    @staticmethod
+    def _enriched_facts(snapshot: GraphSnapshot) -> tuple[Any, ...]:
+        """Compare the enrichment content of two snapshots, ignoring revision bookkeeping."""
+        return (
+            tuple(sorted(snapshot.tables, key=lambda item: item.node_id)),
+            tuple(sorted(snapshot.relations, key=lambda item: item.relation_id)),
+            snapshot.categories,
+            snapshot.failed_objects,
+        )
 
     @staticmethod
     def _unchanged_report(snapshot: GraphSnapshot, failures: dict[str, str]) -> RefreshReport:

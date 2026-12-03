@@ -97,6 +97,14 @@ def _deny_whole_row(tree: exp.Expression) -> None:
         raise _fail("A whole-row reference has no safe column lineage")
 
 
+def _deny_renamed_sources(tree: exp.Expression) -> None:
+    """Fail closed on physical tables whose alias list renames columns by position."""
+    for table in tree.find_all(exp.Table):
+        alias = table.args.get("alias")
+        if isinstance(alias, exp.TableAlias) and alias.columns:
+            raise _fail("A physical table alias cannot rename columns")
+
+
 def _resolve_references(
     expression: exp.Expression,
     scope: Scope,
@@ -139,6 +147,7 @@ def _resolve_column(
             raise _fail("A column source cannot be resolved")
         _, source = selected
         if isinstance(source, exp.Table):
+            _deny_renamed_sources(source)
             table_parts = _table_parts(source)
             columns = _table_columns(schema, table_parts)
             if column.name not in columns:
@@ -263,6 +272,7 @@ def resolve_qualified_uses(tree: exp.Expression, *, schema: dict[str, Any]) -> t
         SqlAnalysisError: If any source or column cannot be resolved safely.
     """
     _deny_whole_row(tree)
+    _deny_renamed_sources(tree)
     root = build_scope(tree)
     if root is None:
         raise _fail("The query has no resolvable scope")
@@ -286,7 +296,7 @@ def resolve_output_dependencies(
     *,
     schema: dict[str, Any],
 ) -> dict[str, tuple[PhysicalColumnUse, ...]]:
-    """Resolve physical dependencies for each final root projection.
+    """Resolve physical dependencies for each uniquely named root projection.
 
     Args:
         tree: Qualified SQLGlot query AST.
@@ -298,21 +308,46 @@ def resolve_output_dependencies(
     Raises:
         SqlAnalysisError: If an output is ambiguous or cannot be resolved safely.
     """
+    positional = resolve_positional_dependencies(tree, schema=schema)
+    outputs: dict[str, tuple[PhysicalColumnUse, ...]] = {}
+    for index, (projection, uses) in enumerate(zip(tree.expressions, positional, strict=True)):
+        output_name = _output_name(projection, index)
+        if output_name in outputs:
+            raise _fail("Root output names must be unique")
+        outputs[output_name] = uses
+    return outputs
+
+
+def resolve_positional_dependencies(
+    tree: exp.Expression,
+    *,
+    schema: dict[str, Any],
+) -> tuple[tuple[PhysicalColumnUse, ...], ...]:
+    """Resolve physical dependencies of each root projection by position.
+
+    Args:
+        tree: Qualified SQLGlot query AST.
+        schema: Explicit SQLGlot schema map.
+
+    Returns:
+        One tuple of dependencies per root projection; output names may repeat.
+
+    Raises:
+        SqlAnalysisError: If an output cannot be resolved safely.
+    """
     if not isinstance(tree, exp.Select):
         raise _fail("Output lineage requires a single SELECT root")
     _deny_whole_row(tree)
+    _deny_renamed_sources(tree)
     root = build_scope(tree)
     if root is None:
         raise _fail("The query has no resolvable scope")
     scopes = _scope_index(root)
 
-    outputs: dict[str, tuple[PhysicalColumnUse, ...]] = {}
-    for index, projection in enumerate(tree.expressions):
+    outputs: list[tuple[PhysicalColumnUse, ...]] = []
+    for projection in tree.expressions:
         if any(isinstance(node, exp.Star) and not isinstance(node.parent, exp.Count) for node in projection.walk()):
             raise _fail("A star projection must be expanded before output analysis")
-        output_name = _output_name(projection, index)
-        if output_name in outputs:
-            raise _fail("Root output names must be unique")
 
         resolved: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
         for column in projection.find_all(exp.Column):
@@ -320,8 +355,10 @@ def resolve_output_dependencies(
             if not column.table and scope is root:
                 raise _fail("A projected column is not qualified")
             resolved.update(_resolve_column(column, scope, schema, set()))
-        outputs[output_name] = tuple(
-            PhysicalColumnUse(table_parts=table_parts, column_path=column_path, context="projection")
-            for table_parts, column_path in sorted(resolved)
+        outputs.append(
+            tuple(
+                PhysicalColumnUse(table_parts=table_parts, column_path=column_path, context="projection")
+                for table_parts, column_path in sorted(resolved)
+            )
         )
-    return outputs
+    return tuple(outputs)

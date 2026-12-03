@@ -222,6 +222,15 @@ class SchemaStore(SQLiteWikiStore):
                 (snapshot.connection_id,),
             )
             old_table_payloads = {row["node_id"]: row["payload"] for row in await cursor.fetchall()}
+            if current is None:
+                cursor = await conn.execute(
+                    "SELECT 1 FROM pages WHERE source_id = ? LIMIT 1", (f"schema:{snapshot.connection_id}",)
+                )
+                if await cursor.fetchone() is not None:
+                    raise GraphError(
+                        "migration_required",
+                        "Legacy schema metadata exists for this origin; run migrate_schema_graph first.",
+                    )
             old_legacy_origin = current["legacy_origin"] if current is not None else snapshot.connection_id
             await conn.execute(
                 "INSERT INTO graph_connections "

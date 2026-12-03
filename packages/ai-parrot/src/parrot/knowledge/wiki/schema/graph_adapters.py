@@ -141,6 +141,8 @@ def _normalize_sql(request: QueryRequest, dialect: str) -> tuple[exp.Select, tup
         tree = normalize_identifiers(tree, dialect=dialect)
     if tree.find(exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into, exp.Lock):
         raise GraphError("unsupported_sql", "The query contains a forbidden clause.")
+    if any(alias.columns for alias in tree.find_all(exp.TableAlias)):
+        raise GraphError("unsupported_sql", "Alias column lists are not executable.")
     if tree.find(exp.Parameter, exp.SessionParameter):
         raise GraphError("invalid_parameter", "Parameters must use named ':name' placeholders.")
     names = [parameter.name for parameter in request.parameters]
@@ -292,6 +294,9 @@ class PgGraphAdapter:
                 self._assert_open()
                 await self._toolkit.start()
                 async with self._toolkit._acquire_asyncdb_connection() as raw:
+                    # Catalog text (types, defaults) depends on search_path: scan under the same
+                    # path execution verifies with. The unpooled session is discarded afterwards.
+                    await raw.execute("SELECT pg_catalog.set_config('search_path', $1, false)", "pg_catalog")
                     await self._assert_database(raw)
                     return await self._scan(raw, target_refs)
         except GraphError:

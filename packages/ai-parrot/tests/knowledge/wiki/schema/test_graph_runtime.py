@@ -224,6 +224,8 @@ class _Enricher:
     def __init__(self) -> None:
         self.taxonomy = SimpleNamespace(version="taxonomy-v1")
         self.calls = 0
+        self.client = None
+        self.model = None
 
     async def enrich(
         self,
@@ -762,3 +764,115 @@ async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> No
     after = await store.read_graph("warehouse")
     assert [item.state for item in after.relations] == ["stale"]
     assert orders.node_id not in after.failed_objects
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT c.tenant_id FROM public.orders AS c(id, x, tenant_id)",
+        "SELECT * FROM public.orders AS c(id, x, tenant_id)",
+        "SELECT o.id FROM public.orders o JOIN public.customers AS c(tenant_id, id) ON o.customer_id = c.id",
+        "WITH w AS (SELECT c.tenant_id FROM public.orders c(id, x, tenant_id)) SELECT tenant_id FROM w",
+        "SELECT t.tenant_id FROM (SELECT c.tenant_id FROM public.orders c(id, x, tenant_id)) t",
+        "SELECT (SELECT max(c.tenant_id) FROM public.orders c(id, x, tenant_id)) AS top FROM public.orders",
+        "SELECT tenant_id FROM (public.orders) AS c(id, x, tenant_id)",
+        "SELECT tenant_id FROM (public.orders AS c(id, x, tenant_id))",
+    ],
+)
+async def test_alias_column_lists_never_reach_the_engine(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    """Renaming physical columns by position cannot smuggle a hidden column past its grant."""
+    tables = await _governed(store)
+    secret = encode_column_id(tables[0].columns[3].ref)
+    grants = _access(tables, functions=frozenset({"max"}))
+    table_grants = {key: dict(value) for key, value in grants.table_grants.items()}
+    del table_grants[tables[0].node_id][secret]
+    runtime, sent = _pg_runtime(store, grants.model_copy(update={"table_grants": table_grants}), monkeypatch)
+
+    with pytest.raises(GraphError):
+        await runtime.execute(_request(sql))
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * EXCEPT (secret) FROM public.orders",
+        "SELECT * REPLACE (secret AS id) FROM public.orders",
+        "SELECT o.* EXCEPT (secret) FROM public.orders o",
+    ],
+)
+async def test_star_modifiers_deny(store: SchemaStore, monkeypatch: pytest.MonkeyPatch, sql: str) -> None:
+    """A star modifier is denied instead of being silently dropped by expansion."""
+    tables = await _governed(store)
+    with pytest.raises(GraphError):
+        GraphQueryRuntime._parse_subset(sql, "bigquery", _connection())
+    runtime, sent = _pg_runtime(store, _access(tables), monkeypatch)
+    with pytest.raises(GraphError):
+        await runtime.execute(_request(sql))
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    ["secret IS NULL", "secret IS NOT NULL", "secret LIKE 'a%'", "secret ILIKE 'a%'", "(id > 0) IS TRUE"],
+)
+async def test_basic_predicates_run_and_require_use(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch, predicate: str
+) -> None:
+    """IS and LIKE predicates execute, and still need the use grant on every column read."""
+    tables = await _governed(store)
+    sql = f"SELECT id FROM public.orders WHERE {predicate}"
+    runtime, sent = _pg_runtime(store, _access(tables), monkeypatch)
+    assert (await runtime.execute(_request(sql))).rows == ((1,),)
+    assert len(sent) == 1
+
+    if "secret" in predicate:
+        secret = encode_column_id(tables[0].columns[3].ref)
+        grants = _access(tables)
+        table_grants = {key: dict(value) for key, value in grants.table_grants.items()}
+        del table_grants[tables[0].node_id][secret]
+        denied, unsent = _pg_runtime(store, grants.model_copy(update={"table_grants": table_grants}), monkeypatch)
+        with pytest.raises(GraphError):
+            await denied.execute(_request(sql))
+        assert unsent == []
+
+
+class _PendingEnricher(_Enricher):
+    """Enricher without a client that reports the usual unavailable outcome."""
+
+    def __init__(self, client: object | None = None) -> None:
+        super().__init__()
+        self.client = client
+        self.model = "model" if client is not None else None
+
+    async def enrich(
+        self,
+        candidate: GraphSnapshot,
+        previous: GraphSnapshot | None,
+        *,
+        samples: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> GraphSnapshot:
+        """Keep enrichment pending, as a missing or failing client does."""
+        self.calls += 1
+        return candidate.model_copy(update={"failed_objects": {"enrichment": "llm_unavailable"}})
+
+
+@pytest.mark.parametrize(("client", "calls"), [(None, 1), (object(), 3)])
+async def test_identical_refresh_keeps_revision_with_pending_enrichment(
+    store: SchemaStore, client: object | None, calls: int
+) -> None:
+    """Unchanged facts never bump the revision; a configured client is still retried."""
+    alpha = _table("alpha", ("id",))
+    enricher = _PendingEnricher(client)
+    service = DatabaseGraphService(store, (_connection(),), _limits(), enricher)  # type: ignore[arg-type]
+    service._adapters["warehouse"] = _BuildAdapter([_scan((alpha,)), _scan((alpha,)), _scan((alpha,))])
+    access = _access((alpha,))
+
+    reports = [await service.build("warehouse", sample_policy=_sample_policy(), access=access)]
+    for _ in range(2):
+        reports.append(await service.refresh("warehouse", sample_policy=_sample_policy(), access=access))
+
+    assert [report.new_revision for report in reports] == [1, 1, 1]
+    assert enricher.calls == calls

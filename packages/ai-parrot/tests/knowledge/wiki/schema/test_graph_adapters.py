@@ -491,3 +491,16 @@ async def test_disabled_sampling_and_cancellation(monkeypatch: pytest.MonkeyPatc
         await task
     assert any(method == "cancel" for _, method, _ in running.calls)
     assert not other._pending_jobs
+
+
+async def test_pg_scan_and_execution_share_search_path_and_deny_alias_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catalog text is read under the verification search_path; alias column lists are refused."""
+    adapter, raw, _toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"),))
+    snapshot = _snapshot(adapter.connection, await adapter.scan())
+    sql, args = raw.calls[0]
+    assert "set_config('search_path'" in sql and args == ("pg_catalog",)
+
+    raw.calls.clear()
+    request = QueryRequest(connection_id="pg", sql="SELECT x.a FROM public.t AS x(b, a)", revision=1, generation=1)
+    assert await _code(adapter.execute(request, snapshot)) == "unsupported_sql"
+    assert raw.calls == []

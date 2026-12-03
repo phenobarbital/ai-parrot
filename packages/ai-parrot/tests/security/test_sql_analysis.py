@@ -147,3 +147,17 @@ def test_quoted_identifier_components() -> None:
     dependency = analysis.outputs["preserved"][0]
     assert dependency.table_parts == ("Schema.With.Dot", "Table.With.Dot")
     assert dependency.column_path == ("Column.With.Dot",)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT c.name FROM public.users AS c(secret, name)",
+        "SELECT t.n FROM (SELECT c.name AS n FROM public.users c(secret, name)) AS t",
+    ],
+)
+def test_physical_alias_column_lists_deny(sql: str) -> None:
+    """Positional renaming of a physical table has no safe name-based lineage."""
+    schema = {"public": {"users": {"name": "TEXT", "secret": "TEXT"}}}
+    with pytest.raises(SqlAnalysisError):
+        analyze_sql(sql, dialect="postgres", schema=schema)

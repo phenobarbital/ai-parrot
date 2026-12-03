@@ -31,7 +31,7 @@ It ships with the existing dependencies of `ai-parrot` (the runtime and service)
 | Tool | Does |
 |---|---|
 | `graphdb_search_tables` | Finds authorized tables for a question; asks for clarification when the connection is ambiguous. |
-| `graphdb_describe_table` | Describes the visible columns and usage permissions of one table. It samples no rows. |
+| `graphdb_describe_table` | Describes the visible columns of one table, without per-column permission flags. It samples no rows. |
 | `graphdb_plan_join` | Returns evidenced join paths between tables. Ambiguous paths are not presented as executable. |
 | `graphdb_validate_query` | Validates SQL without executing it. The report never authorizes a later execution. |
 | `graphdb_execute_query` | Revalidates, then runs one bounded read. |
@@ -96,7 +96,8 @@ deterministic projection of eligible relations. Without an LLM client (`client=N
 It writes a consistent SQLite backup before changing anything, applies the migration in one transaction, and
 removes stored samples. Rerunning a completed mapping with its original backup is idempotent. Migrated origins
 reject legacy writes and have no graph until you run an explicit build; the report lists tables in
-`rebuild_required` and `failures`. Nothing is repaired implicitly. To roll back, stop every writer and restore the
+`rebuild_required` and `failures`. A first build over unmigrated legacy metadata of the same name fails with `migration_required`.
+Nothing is repaired implicitly. To roll back, stop every writer and restore the
 backup file over the catalog.
 
 ## Usage Examples
@@ -203,6 +204,7 @@ in it; that check counts names and does not separate the two lists.
 - Only `INNER` and `LEFT` joins, with an `ON` condition backed by an eligible relation.
 - Rejected: set operations, `USING`, `NATURAL`, comma or cross joins, `LATERAL`, `UNNEST`, set-returning
   functions, and subqueries in predicates or `ORDER BY`.
+- Alias column lists (`AS t(a, b)`) and star modifiers (`EXCEPT`, `REPLACE`, `RENAME`) are rejected.
 - Parameters are `:name` only and must match the declared list. Values are never interpolated.
 - Array, enum or user-defined, `json`/`jsonb`, `interval` and `inet` columns are denied.
 - Lineage that cannot be resolved is denied (`unresolved_lineage`).

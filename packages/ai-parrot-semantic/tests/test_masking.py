@@ -119,3 +119,18 @@ def test_three_dialect_adversarial_matrix(tmp_path: Path, dialect: str) -> None:
     uses = resolve_column_uses(qualify(raw.copy(), schema=schema.sqlglot_schema(), dialect=dialect), schema)
     with pytest.raises(SemanticAccessError):
         apply_masks(parse_one("SELECT * FROM sales.customers", read=dialect), uses, _policy(), frozenset(), dialect)
+
+
+def test_duplicate_output_names_are_masked_by_position() -> None:
+    """Repeated root output names stay supported and each masked projection is rewritten."""
+    tree, masked, _trusted = _mask(
+        "SELECT c.email, c.id, o.id FROM sales.customers c JOIN sales.orders o ON o.customer_id = c.id"
+    )
+    assert masked == ("sales.customers.email",)
+    assert len(tree.expressions) == 3
+
+
+def test_physical_alias_column_list_cannot_evade_masks() -> None:
+    """Renaming columns positionally is refused instead of reading a masked column unmasked."""
+    with pytest.raises((SemanticAccessError, ValueError)):
+        _mask("SELECT c.region FROM sales.customers AS c(id, region, ssn, phone, email)")

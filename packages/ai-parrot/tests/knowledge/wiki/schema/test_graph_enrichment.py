@@ -294,3 +294,20 @@ async def test_human_decisions_survive_and_stale_ones_are_reported() -> None:
     third = await enricher.enrich(_snapshot((customers, changed)), second)
     assert third.relations == ()
     assert third.failed_objects[f"relation:{rejected.relation_id}"] == "stale_human_relation"
+
+
+@pytest.mark.asyncio
+async def test_new_rival_revokes_an_earlier_eligible_inference() -> None:
+    """A carried inferred relation is recomputed, so later ambiguity removes eligibility."""
+    orders = _table("orders", (("customer_id", "integer"),), primary_keys=(), schema="sales")
+    first = _table("customers", (("id", "integer"),), schema="a")
+    rival = _table("customers", (("id", "integer"),), schema="b")
+    enricher = GraphEnricher(_taxonomy(), _limits(), None, None)
+    before = await enricher.enrich(_snapshot((orders, first)), None)
+    assert [relation.state for relation in before.relations] == ["eligible"]
+
+    candidate = _snapshot((orders, first, rival), before.relations).model_copy(update={"revision": 2})
+    after = await enricher.enrich(candidate, before)
+
+    assert len(after.relations) == 2
+    assert {relation.state for relation in after.relations} == {"ambiguous"}

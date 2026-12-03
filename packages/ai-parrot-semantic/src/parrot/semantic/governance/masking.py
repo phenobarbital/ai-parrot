@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from parrot.security.sql_analysis import SqlAnalysisError, resolve_output_dependencies
+from parrot.security.sql_analysis import SqlAnalysisError, resolve_positional_dependencies
 
 from ..errors import SemanticAccessError
 from ..loader import PhysicalSchema
@@ -93,7 +93,7 @@ def apply_masks(
         raise SemanticAccessError("unresolved_lineage", "Masked columns require a single SELECT root")
     schema = _schema_from_uses(uses)
     try:
-        output_dependencies = tuple(resolve_output_dependencies(tree, schema=schema.sqlglot_schema()).values())
+        output_dependencies = resolve_positional_dependencies(tree, schema=schema.sqlglot_schema())
     except SqlAnalysisError as exc:
         raise SemanticAccessError(exc.code, str(exc)) from exc
 
