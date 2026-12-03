@@ -109,7 +109,7 @@ capture reminders; and `ReminderToolkit` already ships push reminders.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c5252e84aa247519343216f03064942a916462ca5d8fe1a620185e4cf06d9f40 evaluation_digest=sha256:50d067837367e0bc08652068d2706a94f90c69a80ad51519f8919e897d13734f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:9c7fd6eae2b319505f10bd75584cb8adbd62fc57594534d88a49950424065f8b evaluation_digest=sha256:d16eba78ae7e61790e63b14aec54d4aa98d897806dcd2b5658c888d95e57bb83 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -941,21 +941,25 @@ tests:
 - packages/ai-parrot/tests/memory/user/test_intentions.py
 - packages/ai-parrot/tests/memory/user/test_tools.py
 - packages/ai-parrot/tests/memory/user/test_consolidation.py
-- packages/ai-parrot/tests/memory/user/test_special_categories.py
-- packages/ai-parrot/tests/memory/user/test_schemas.py
-- packages/ai-parrot/tests/memory/user/test_schema_induction.py
 - packages/ai-parrot/tests/memory/unified/test_context.py
 - packages/ai-parrot/tests/memory/unified/test_context_sections.py
 - packages/ai-parrot/tests/memory/unified/test_manager.py
+- packages/ai-parrot/tests/memory/unified/test_mixin.py
 - packages/ai-parrot/tests/memory/agent_memory/test_config.py
 - packages/ai-parrot/tests/memory/agent_memory/test_config_contract.py
 - packages/ai-parrot/tests/memory/agent_memory/test_factory.py
 - packages/ai-parrot/tests/memory/agent_memory/test_background_extraction.py
+- packages/ai-parrot/tests/memory/agent_memory/test_agent_end_to_end.py
 - packages/ai-parrot/tests/memory/agent_memory/test_documentation.py
 - packages/ai-parrot/tests/memory/dream/test_runner_privacy.py
 - packages/ai-parrot/tests/memory/dream/test_eligibility.py
 - packages/ai-parrot/tests/memory/dream/test_runner_gate.py
+- packages/ai-parrot/tests/memory/dream/test_runner_fairness.py
 markers: none
+
+> Phase 3 (M10–M13) is decomposed only after its gate (§8 Q3). That decomposition adds
+> `user/test_special_categories.py`, `user/test_schemas.py` and `user/test_schema_induction.py`
+> to this contract. They are not operands now, because no Phase 1–2 task creates them.
 
 ### Test Data / Fixtures
 
@@ -1313,7 +1317,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c5252e84aa247519343216f03064942a916462ca5d8fe1a620185e4cf06d9f40 evaluation_digest=sha256:50d067837367e0bc08652068d2706a94f90c69a80ad51519f8919e897d13734f rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:9c7fd6eae2b319505f10bd75584cb8adbd62fc57594534d88a49950424065f8b evaluation_digest=sha256:d16eba78ae7e61790e63b14aec54d4aa98d897806dcd2b5658c888d95e57bb83 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1359,7 +1363,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:50d067837367e0bc08652068d2706a94f90c69a80ad51519f8919e897d13734f",
+  "evaluation_digest": "sha256:d16eba78ae7e61790e63b14aec54d4aa98d897806dcd2b5658c888d95e57bb83",
   "exit_code": 0,
   "findings": [
     {
@@ -1384,7 +1388,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:c5252e84aa247519343216f03064942a916462ca5d8fe1a620185e4cf06d9f40",
+  "input_digest": "sha256:9c7fd6eae2b319505f10bd75584cb8adbd62fc57594534d88a49950424065f8b",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
