@@ -204,7 +204,7 @@
       "feature_id": "FEAT-942",
       "feature": "memory-overlay",
       "spec": "sdd/specs/memory-overlay.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "L",
       "depends_on": [
@@ -217,8 +217,9 @@
       "parallelism_notes": "TASK-5952: writes memory_gate_receipts and the embedding column; TASK-5953: calls run_gate/GateConfig; TASK-5956: both modify agent_memory/factory.py and it reads enable_user_consolidation; TASK-5957: both modify memory/unified/manager.py.",
       "assigned_to": null,
       "started_at": "2026-12-03T18:10:20+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5959-user-consolidation-gate-adapter.md"
+      "completed_at": "2026-12-03T18:52:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5959-user-consolidation-gate-adapter.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5960",
