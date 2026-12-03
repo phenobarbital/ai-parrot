@@ -36,14 +36,14 @@
       "feature_id": "FEAT-946",
       "feature": "sdd-coder-lint-fixes",
       "spec": "sdd/specs/sdd-coder-lint-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "single task; touches only sdd_coder/lint.py, sdd_coder/models.py and test_lint.py, no shared resource",
-      "assigned_to": null,
-      "started_at": null,
+      "assigned_to": "agent:sdd-fix:1910d5a2",
+      "started_at": "2026-12-03T02:43:53+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5941-autofix-keeps-unused-imports.md"
     }
