@@ -231,14 +231,17 @@ class Narrator:
         text = " ".join(segments[k] for k in keys if not k.startswith("pause:"))
         return NarrationPlan(text=text, audio_keys=keys, segments=segments)
 
-    def reject_options(self, q: AudioQuestion, meta: FieldVoiceMeta) -> tuple[str, str] | None:
+    def reject_options(
+        self, q: AudioQuestion, meta: FieldVoiceMeta, cfg: VoiceFormConfig
+    ) -> tuple[str, str] | None:
         """``(segment key, text)`` a NO_MATCH rejection says after ``sys:no_match`` (NAV-10726), or None.
 
         A yes/no question reuses its own ``q:<uid>:options`` segment ("Please answer yes or no."),
         already synthesised with the question. A choice question names its enabled labels, or says
         how many there are when the author chose ``count_only`` or the list is longer than
-        ``_MAX_SPOKEN_LABELS``. ``enumerate: never`` (and a question with no enabled option) says
-        nothing more.
+        ``_MAX_SPOKEN_LABELS``; when the question itself already says that count (its
+        ``q:<uid>:options`` segment has the same text), that segment is reused. ``enumerate: never``
+        (and a question with no enabled option) says nothing more.
         """
         uid = str(q.field_uid)
         if q.field_type == FieldType.BOOLEAN.value:
@@ -250,7 +253,10 @@ class Narrator:
         if not labels:
             return None
         if meta.enumerate == "count_only" or len(labels) > _MAX_SPOKEN_LABELS:
-            return reject_key(uid), self.render("options_count_only", count=len(labels))
+            text = self.render("options_count_only", count=len(labels))
+            if self._options_text(q, cfg, meta) == text:
+                return f"q:{uid}:options", text  # the question already says it: no new segment
+            return reject_key(uid), text
         return reject_key(uid), self.render("reject_options", labels=", ".join(labels))
 
     def plan_review(self, items: list[ReviewItemData], cfg: VoiceFormConfig) -> NarrationPlan:

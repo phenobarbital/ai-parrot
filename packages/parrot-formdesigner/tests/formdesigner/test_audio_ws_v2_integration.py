@@ -6,22 +6,14 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
-from aiohttp import WSMsgType, web
+from aiohttp import web
 
 from parrot_formdesigner.api.routes import setup_form_api
-from parrot_formdesigner.core.constraints import ConditionOperator, DependencyRule, FieldCondition
 from parrot_formdesigner.core.llm_validation import LLMValidationConfig
-from parrot_formdesigner.core.resolution import resolve_rule_references
-from parrot_formdesigner.core.options import FieldOption
-from parrot_formdesigner.core.schema import FormField, FormSchema, FormSection
-from parrot_formdesigner.core.types import FieldType
-from parrot_formdesigner.core.voice import VoiceFormConfig
-from parrot_formdesigner.services.partial_saves import PartialSaveStore
-from parrot_formdesigner.services.plausibility import PlausibilityBatch
-from parrot_formdesigner.services.submissions import FormSubmissionStorage
+from parrot_formdesigner.core.schema import FormSchema
 from tests.formdesigner.audio_ws_harness import (
     _TENANT,
     FakeLLM,

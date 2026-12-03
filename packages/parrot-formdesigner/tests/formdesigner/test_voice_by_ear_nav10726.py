@@ -164,8 +164,10 @@ _RGB = [
 ]
 
 
-def _reject(form: FormSchema, text: str = "purple elephant") -> tuple[AudioFormSession, list, list, AnswerRejected]:
-    s, log = _session(form)
+def _reject(
+    form: FormSchema, text: str = "purple elephant", *, cfg: VoiceFormConfig | None = None
+) -> tuple[AudioFormSession, list, list, AnswerRejected]:
+    s, log = _session(form, cfg=cfg)
     log += _advance(s)
     out = _say(s, "color", text, log)
     return s, log, out, next(o for o in out if isinstance(o, AnswerRejected))
@@ -199,15 +201,47 @@ def test_changed_options_are_synthesised_again() -> None:
     assert synth and synth[0].texts[rej.audio_keys[1]] == "The options are: Yellow."
 
 
-def test_count_only_and_long_lists_say_the_count_not_the_labels() -> None:
+def test_count_only_rejection_reuses_the_question_options_segment() -> None:
     form = _select_form(enumerate_meta="count_only", options=_RGB)
+    _, log, out, rej = _reject(form)
+    key = f"q:{_by_uid(form, 'color')}:options"  # the question already says "There are 2 options on screen."
+    assert rej.audio_keys == ["sys:no_match", key]
+    assert _synth_texts(log)[key] == Narrator("en").render("options_count_only", count=2)
+    assert not any(isinstance(o, Synthesize) for o in out)
+
+
+_STORES = [FieldOption(value=f"s{i}", label=f"Store {i}") for i in range(40)]
+
+
+def test_long_list_read_item_by_item_gets_its_own_count_segment() -> None:
+    form = _select_form(enumerate_meta=None, options=_STORES)  # enumerate_options=True: items are read one by one
     _, _, out, rej = _reject(form)
-    synth = next(o for o in out if isinstance(o, Synthesize))
-    assert synth.texts[rej.audio_keys[1]] == Narrator("en").render("options_count_only", count=2)
-    many = [FieldOption(value=f"s{i}", label=f"Store {i}") for i in range(40)]
-    _, _, out, rej = _reject(_select_form(enumerate_meta=None, options=many))
-    text = next(o for o in out if isinstance(o, Synthesize)).texts[rej.audio_keys[1]]
+    key = f"q:{_by_uid(form, 'color')}:reject"
+    assert rej.audio_keys == ["sys:no_match", key]
+    text = next(o for o in out if isinstance(o, Synthesize)).texts[key]
     assert text == Narrator("en").render("options_count_only", count=40) and "Store" not in text
+
+
+def test_long_list_with_a_count_question_reuses_the_question_options_segment() -> None:
+    form = _select_form(enumerate_meta=None, options=_STORES)
+    _, log, out, rej = _reject(form, cfg=VoiceFormConfig(max_questions=None, enumerate_options=False))
+    key = f"q:{_by_uid(form, 'color')}:options"
+    assert rej.audio_keys == ["sys:no_match", key]
+    assert _synth_texts(log)[key] == Narrator("en").render("options_count_only", count=40)
+    assert not any(isinstance(o, Synthesize) for o in out)
+
+
+def test_count_rejection_never_reuses_question_audio_that_says_another_count() -> None:
+    form = _select_form(enumerate_meta="count_only", options=_RGB)
+    s, log, _, first = _reject(form)
+    s._questions["color"].options = [{"value": "y", "label": "Yellow"}]  # e.g. a dynamic select refreshed
+    again = _say(s, "color", "pink", log)
+    rej = next(o for o in again if isinstance(o, AnswerRejected))
+    key = f"q:{_by_uid(form, 'color')}:reject"  # the question audio still says "2 options"
+    assert first.audio_keys[1].endswith(":options") and rej.audio_keys == ["sys:no_match", key]
+    synth = next(o for o in again if isinstance(o, Synthesize))
+    assert synth.texts[key] == Narrator("en").render("options_count_only", count=1)
+    assert again.index(synth) < again.index(rej)
 
 
 def test_enumerate_never_speaks_only_the_no_match_phrase() -> None:
@@ -355,6 +389,17 @@ class TestRejectionAndReviewOverTheSocket:
         announced = [m["key"] for m in jsons(frames, "audio_segment")]
         assert prompt["audio_keys"][0] == "review:intro" and prompt["audio_keys"][-1] == "review:close"
         assert set(prompt["audio_keys"]) <= set(announced)
+        await ws.close()
+
+    async def test_v2_review_re_prompt_names_a_key_announced_at_start(self, aiohttp_client) -> None:
+        env = _Env(_voice_form(), FakeLLM())
+        ws = await connect(await aiohttp_client(env.app), env)
+        frames = await start(ws, env)
+        frames += await _fill(ws, env)
+        frames += await until(ws, "review_prompt")
+        fr = await say(ws, env, "purple elephant", 0.95, "review_prompt", "error")
+        assert fr[-1]["type"] == "review_prompt" and fr[-1]["audio_keys"] == ["sys:review_all_correct"]
+        assert "sys:review_all_correct" in {m["key"] for m in jsons(frames, "audio_segment")}
         await ws.close()
 
 

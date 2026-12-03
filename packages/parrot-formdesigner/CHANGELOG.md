@@ -22,10 +22,12 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
 - **Rules — yes/no answers match legacy `"0"`/`"1"` values (NAV-10726)**: `RuleEvaluator`
   now reads a boolean answer as yes/no when it compares it with a rule value (`eq`, `neq`, `in`,
   `not_in`, `contains`, `not_contains`), the same way navigator-svelte's `condition-engine.ts`
-  does (`"true"`/`"yes"`/`"y"`/`"1"` and `"false"`/`"no"`/`"n"`/`"0"`). Submission validation uses
-  the same evaluator, so a `false` answer now shows a follow-up that an adopted legacy form
-  guards with `eq "0"`, for every submission (web and voice). When that follow-up is required,
-  an API client that omitted it now gets a required-field error.
+  does (`"true"`/`"yes"`/`"y"`/`"1"` and `"false"`/`"no"`/`"n"`/`"0"`). This works in both
+  directions: `false` now matches `eq "0"` and `true` now matches `eq "1"`, and `neq` / `not_in`
+  stop matching in the same cases. Submission validation uses the same evaluator, for every
+  submission (web and voice). So a follow-up an adopted legacy form guards with such a rule can
+  now be shown where it was hidden, or hidden where it was shown: a required follow-up can now
+  produce a required-field error for an API client that omitted it, or stop producing one.
 - **Voice forms — spoken rejection, review and success line (NAV-10726, protocol v2)**:
   `answer_rejected` (code `NO_MATCH`), `review_prompt` (the full review and every short
   re-prompt) and `form_complete` carry `audio_keys`, the segments a client plays. v1 is unchanged.

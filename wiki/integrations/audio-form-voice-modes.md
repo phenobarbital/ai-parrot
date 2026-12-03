@@ -774,13 +774,16 @@ NAV-10726 (v2): a `NO_MATCH` rejection is spoken. `audio_keys` lists the segment
 
 - yes/no question: its own `q:<field_uid>:options` segment ("Please answer yes or no."), already sent with the question;
 - choice question: `q:<field_uid>:reject` — "The options are: <enabled labels>.", or the option count when the field's voice `enumerate` is `count_only` or it has more than 6 enabled options; nothing for `enumerate: never`. The server sends this segment as an `audio_segment` BEFORE the `answer_rejected` frame, again only when its text changed.
+- when the rejection says the option count and the question itself already said the same words (its `q:<field_uid>:options` segment), the rejection reuses that segment instead of a new `:reject` one, as long as the audio sent for it still says the same count.
+
+The rejection policy does not follow the question's narration: with `enumerate: auto` and a form-level `enumerate_options = false`, the question says only "There are N options on screen.", but a rejection for a list of 6 or fewer still reads the labels. A rep who answers by ear needs the labels at that point.
 
 `error` carries the same words as text. A client plays only the keys it received audio for, then opens the mic again (hands-free), the same way it does after a question. v1 clients never see `audio_keys`.
 
 ```json
 {"type": "answer_rejected", "field_id": "field_10854", "code": "NO_MATCH",
  "error": "Sorry, I could not match that answer. Please try again. Please answer yes or no.",
- "audio_keys": ["sys:no_match", "q:303d9ed1-afa1-5c84-950a-2c01ca07b9a7:options"]}
+ "audio_keys": ["sys:no_match", "q:15ad907e-2359-5306-98fa-94a29a460cce:options"]}
 ```
 
 ---
