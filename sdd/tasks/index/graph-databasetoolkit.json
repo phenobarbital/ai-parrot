@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T18:07:26+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-03T17:55:59+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -369,7 +369,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -393,8 +393,9 @@
       "parallelism_notes": "TASK-5881: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5882: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5883: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5884: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5885: consume packages/ai-parrot/pyproject.toml, uv.lock; TASK-5886: consume packages/ai-parrot/src/parrot/security/sql_analysis.py, packages/ai-parrot-semantic/src/parrot/semantic/governance/lineage.py; TASK-5887: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/store.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py; TASK-5888: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py; TASK-5889: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py; TASK-5890: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py; TASK-5891: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py; TASK-5892: consume packages/ai-parrot-tools/src/parrot_tools/graph_database.py; TASK-5893: consume packages/ai-parrot/src/parrot/bots/database/agent.py; TASK-5894: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_migration.py; TASK-5895: consume packages/ai-parrot/examples/database/navigator_graph_agent.py, packages/ai-parrot/examples/database/postgres_agent.py; Required docs task consumes every documented symbol/config/fixture delivered above; direct dependencies are intentional per sdd-task documentation rule.",
       "assigned_to": null,
       "started_at": "2026-12-03T14:54:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5896-graph-documentation.md"
+      "completed_at": "2026-12-03T17:55:59+00:00",
+      "file": "sdd/tasks/completed/TASK-5896-graph-documentation.md",
+      "verification": "verified"
     }
   ]
 }
