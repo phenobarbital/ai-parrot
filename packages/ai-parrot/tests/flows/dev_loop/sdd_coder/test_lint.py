@@ -326,3 +326,16 @@ async def test_autofix_unfixable_keeps_repo_unfixable(tmp_path):
     assert (repo / "t.py").read_text() == content
     assert report.formatter == "none" and report.commit == "" and report.tool_error == ""
     assert {r.split(": ")[1].split(" ")[0] for r in report.residual} == {"F401", "F541"}
+
+
+async def test_autofix_unknown_unfixable_code_is_reported(tmp_path):
+    repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
+
+    report = await run_lint_pass(
+        str(repo), ["t.py"], config=LintConfig(autofix_unfixable=["BOGUS"]), commit_message="style"
+    )
+
+    # ruff rejects the selector and fixes nothing: the pass records it instead of reporting a clean run.
+    assert "ruff --fix exit 2" in report.tool_error
+    assert "from os import path" in (repo / "t.py").read_text()
+    assert any(r.startswith("t.py:1:") and "F401" in r for r in report.residual)

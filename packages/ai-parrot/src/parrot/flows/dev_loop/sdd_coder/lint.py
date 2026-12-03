@@ -245,7 +245,12 @@ async def run_lint_pass(
     if config.autofix:
         # Never-autofixed rules (F401 by default: its fix deletes intentional re-exports) stay reported below.
         unfixable = [arg for code in config.autofix_unfixable for arg in ("--unfixable", code)]
-        await _run([ruff, "check", "--fix", "--exit-zero", "--quiet", *unfixable, *py_files], cwd)
+        fix_rc, _fix_out, fix_err = await _run(
+            [ruff, "check", "--fix", "--exit-zero", "--quiet", *unfixable, *py_files], cwd
+        )
+        if fix_rc not in (0, 1):
+            # e.g. an unknown code in `autofix_unfixable`: ruff applies no fix at all, so say so.
+            tool_errors.append(f"ruff --fix exit {fix_rc}: {fix_err.strip()}")
         # Ranges are computed AFTER `ruff --fix` so ruff's own edits are inside what gets formatted.
         if formatter == "black":
             black = resolve_bin("black")
