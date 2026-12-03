@@ -32,6 +32,7 @@ _GENERATION_OVERRIDES = frozenset(
 #: Inherited ``generate_content`` / batch features that bypass the Gemini 4 rules, events and budget.
 _LEGACY_ASYNC_METHODS = (
     "ask_batch",
+    "generate_music_clip",
     "batch_ask",
     "ask_to_image",
     "cancel_batch_job",

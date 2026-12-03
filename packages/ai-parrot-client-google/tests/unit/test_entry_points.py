@@ -49,6 +49,8 @@ PREEXISTING_EXPORTS = {
     "VertexAIModel",
     "GeminiOpenAICompatClient",
     "GEMINI_OPENAI_BASE_URL",
+    "LyriaLiveSession",
+    "LyriaStreamEvent",
 }
 
 
