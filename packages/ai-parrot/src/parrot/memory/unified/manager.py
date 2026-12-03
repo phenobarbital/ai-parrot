@@ -35,6 +35,7 @@ from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, Memor
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.memory.episodic.visibility import recall_scopes, visible_to_scope
 from parrot.memory.unified.models import MemoryCandidate
+from parrot.memory.user.consolidation import UserConsolidator
 from parrot.memory.user.extraction import extract_user_knowledge
 from parrot.memory.user.intentions import IntentionStore
 from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand, UserMemoryReceipt
@@ -123,6 +124,7 @@ class UnifiedMemoryManager:
         extraction_client: Any | None = None,
         brain_service: Any | None = None,
         extraction_client_factory: Callable[[], Any] | None = None,
+        user_embedding_provider: Any | None = None,
     ) -> None:
         self.namespace = namespace
         self.conversation = conversation_memory
@@ -139,6 +141,16 @@ class UnifiedMemoryManager:
         self.intentions: IntentionStore | None = (
             IntentionStore(user_memory_store, grace=timedelta(hours=self.config.intention_grace_hours))
             if self.config.enable_intentions and user_memory_store is not None
+            else None
+        )
+        self._user_embedding_provider = user_embedding_provider
+        self.consolidator: UserConsolidator | None = (
+            UserConsolidator(
+                user_memory_store,
+                config=self.config.user_consolidation,
+                embedding_provider=user_embedding_provider,
+            )
+            if self.config.enable_user_consolidation and user_memory_store is not None
             else None
         )
         self._memory_exposures: dict[str, MemoryExposure] = {}
@@ -185,6 +197,14 @@ class UnifiedMemoryManager:
                     self.logger.warning("Cleanup of subsystem %s failed: %s", name, type(exc).__name__)
                     if first_error is None:
                         first_error = exc
+        provider, self._user_embedding_provider = self._user_embedding_provider, None
+        if provider is not None:
+            try:
+                await provider.close()
+            except Exception as exc:  # noqa: BLE001 - release failures must not hide an earlier cleanup failure
+                self.logger.warning("Cleanup of user embedding provider failed: %s", type(exc).__name__)
+                if first_error is None:
+                    first_error = exc
         if first_error is not None:
             raise first_error
 
@@ -1127,7 +1147,18 @@ class UnifiedMemoryManager:
             statuses.append(receipt.status)
             if receipt.knowledge_id is not None:
                 knowledge_ids.append(receipt.knowledge_id)
+        if "applied" in statuses:
+            await self._run_user_consolidation(event.scope)
         return statuses, knowledge_ids, failures
+
+    async def _run_user_consolidation(self, scope: MemoryRequestScope) -> None:
+        """Run the consolidator after extraction applied at least one record; never raise."""
+        if self.consolidator is None or scope.user_id is None:
+            return
+        try:
+            await self.consolidator.run(scope=scope, now=datetime.now(timezone.utc))
+        except Exception as exc:  # noqa: BLE001 - consolidation must never fail the write path
+            self.logger.warning("User consolidation failed: %s", type(exc).__name__)
 
     @staticmethod
     def _namespace_for_scope(scope: MemoryRequestScope) -> MemoryNamespace:
