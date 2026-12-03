@@ -206,9 +206,11 @@ class GraphRetriever:
         )
 
         columns = tuple(
-            column
-            if grants[encode_column_id(column.ref)].project
-            else column.model_copy(update={"comment": None, "default": None})
+            (
+                column
+                if grants[encode_column_id(column.ref)].project
+                else column.model_copy(update={"comment": None, "default": None})
+            )
             for column in visible_columns
         )
         primary_keys = tuple(ref for ref in table.primary_keys if encode_column_id(ref) in kept_ids)
@@ -254,8 +256,7 @@ class GraphRetriever:
         return frozenset(
             node_id
             for hit in hits
-            if (node_id := hit.get("node_id")) in visible_ids
-            and query_tokens.intersection(_tokens(safe_text[node_id]))
+            if (node_id := hit.get("node_id")) in visible_ids and query_tokens.intersection(_tokens(safe_text[node_id]))
         )
 
     def _rank_tables(
@@ -440,7 +441,9 @@ class GraphRetriever:
             if len(tables) > 1:
                 removed = tables.pop()
                 relations = [
-                    relation for relation in relations if relation.source != removed.ref and relation.target != removed.ref
+                    relation
+                    for relation in relations
+                    if relation.source != removed.ref and relation.target != removed.ref
                 ]
                 relation_ids = {relation.relation_id for relation in relations}
                 join_paths = [path for path in join_paths if all(item in relation_ids for item in path)]
@@ -466,7 +469,9 @@ def _column_support_ref(ref: ColumnRef) -> str:
 
 def _evidence_is_visible(evidence: tuple[Evidence, ...], visible_support: set[str]) -> bool:
     """Reject sampled or unresolved support before category ranking."""
-    return all(item.kind != "sample" and all(source in visible_support for source in item.source_refs) for item in evidence)
+    return all(
+        item.kind != "sample" and all(source in visible_support for source in item.source_refs) for item in evidence
+    )
 
 
 def _visible_table_description(table: TableNode, columns: tuple[ColumnFact, ...]) -> str:

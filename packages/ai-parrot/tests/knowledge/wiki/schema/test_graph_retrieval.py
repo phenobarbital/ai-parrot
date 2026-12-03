@@ -203,7 +203,11 @@ async def test_nonlexical_bridge_is_retrieved(store: SchemaStore) -> None:
     assert len(context.join_paths) == 1
     assert set(context.join_paths[0]) == {"alpha-link", "link-omega"}
     assert tuple(relation.relation_id for relation in context.relations) == ("alpha-link", "link-omega")
-    assert all(evidence.detail == "Visible constraint metadata support." for item in context.relations for evidence in item.evidence)
+    assert all(
+        evidence.detail == "Visible constraint metadata support."
+        for item in context.relations
+        for evidence in item.evidence
+    )
 
 
 async def test_hidden_support_never_leaks(store: SchemaStore) -> None:
