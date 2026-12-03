@@ -61,14 +61,14 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py, which every later test module of this feature loads (shared `phase1` / `enable_all_features` fixtures). Creates _interactions.py; every other module imports its phase functions, ToneThresholds schema and interactions_schema. No dependency of its own; touches catalog/parrot/__init__.py only to import the new module.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5962-interactions-module.md"
     },
@@ -79,7 +79,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -88,7 +88,7 @@
       "parallel": true,
       "parallelism_notes": "imports shipped_reactions and the registered reactions from TASK-5962 (_interactions.py); modifies export.py, which TASK-5974 also edits (it depends on this task).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5963-export-reaction-functions.md"
     },
@@ -99,7 +99,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,7 +108,7 @@
       "parallel": true,
       "parallelism_notes": "imports TONE_THRESHOLDS_SCHEMA, LENGTH_CAPS, interactions_schema from TASK-5962; creates test_system_a_props.py that TASK-5966 and TASK-5967 append to.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5964-kpicard-system-a-props.md"
     },
@@ -119,14 +119,14 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: uses no symbol from other tasks (InfoCard has no interactions); only its own file and the existing kpicard/infocard test module, which no other task edits.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5965-infocard-system-a-props.md"
     },
@@ -137,7 +137,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -147,7 +147,7 @@
       "parallel": true,
       "parallelism_notes": "imports ToneThresholds/interactions_schema/max_group_levels from TASK-5962 (_interactions.py); appends to test_system_a_props.py created by TASK-5964.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5966-datatable-system-a-props.md"
     },
@@ -158,7 +158,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -168,7 +168,7 @@
       "parallel": true,
       "parallelism_notes": "imports interactions_schema from TASK-5962; appends to test_system_a_props.py (last edited by TASK-5966).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5967-chart-map-system-a-props.md"
     },
@@ -179,7 +179,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -192,7 +192,7 @@
       "parallel": true,
       "parallelism_notes": "validates InfoCard props defined by TASK-5965 (infocard.py schema), KPICard by TASK-5964, DataTable by TASK-5966, Chart by TASK-5967 (chart.py + StructuredChartConfig) and reads offered_schema/max_group_levels from TASK-5962; creates _conformance.py that TASK-5969 extends; edits base.py (error-code constants).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5968-conformance-props.md"
     },
@@ -203,7 +203,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -213,7 +213,7 @@
       "parallel": true,
       "parallelism_notes": "extends _conformance.py created by TASK-5968 (same file) and uses the 17 constants it adds to base.py. Spec v0.6: also depends on TASK-5963 (call-instance parity against the exported wrapper, appended to test_interactions.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5969-conformance-interactions.md"
     },
@@ -224,7 +224,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -233,7 +233,7 @@
       "parallel": true,
       "parallelism_notes": "imports validate_components and strip_unknown_props from TASK-5968/5969 (_conformance.py); edits catalog/__init__.py, which TASK-5971 also edits (it depends on this task).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5970-conformance-callsites.md"
     },
@@ -244,7 +244,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -253,7 +253,7 @@
       "parallel": true,
       "parallelism_notes": "examples are validated through validate_envelope wired by TASK-5970; edits catalog/__init__.py (catalog_header_instructions) after TASK-5970's edits to the same file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5971-agent-guide-and-examples.md"
     },
@@ -264,7 +264,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -273,7 +273,7 @@
       "parallel": true,
       "parallelism_notes": "appends the inline test to test_guide.py created by TASK-5971 (same file); relies on `interactions` being in SCHEMA (TASK-5964, 5966, 5967) and on `allow_interactions` (TASK-5970).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5972-inline-path-hides-interactions.md"
     },
@@ -284,7 +284,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -293,7 +293,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-5962 only for the `enable_all_features` fixture in tests/outputs/a2ui/conftest.py (overlay characterization test); the strip is one line in baking.py and the tests carry the E1/E5 surfaces as literals; touches no file any other task edits.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5973-bake-drops-interactions.md"
     },
@@ -304,7 +304,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -314,7 +314,7 @@
       "parallel": false,
       "parallelism_notes": "EXCLUSIVE: writes the generated committed artifact and lock that every later task's drift tests read. Needs the gated export from TASK-5963 (export.py) and the guide header text from TASK-5971 (the artifact's `instructions` embed it; the SCHEMAs/prose of TASK-5964..5967 arrive transitively). Spec v0.6: also owns scripts/a2ui/check_catalog_version.py and the CI guard step in .github/workflows/ci.yml.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5974-catalog-artifact-and-version-lock.md"
     },
@@ -325,7 +325,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -335,7 +335,7 @@
       "parallel": true,
       "parallelism_notes": "reads the committed artifact/lock from TASK-5974 and EXAMPLES from TASK-5971 (guide_examples.py); appends to test_export_artifact.py created by TASK-5974.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5975-revendor-script.md"
     },
@@ -346,7 +346,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -356,7 +356,7 @@
       "parallel": true,
       "parallelism_notes": "valid fixtures are rendered by revendor --render-fixtures (TASK-5975) from EXAMPLES (TASK-5971); edits golden files TASK-5964/5965 did not.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5976-agent-output-fixtures-and-sweep.md"
     },
@@ -367,7 +367,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -378,7 +378,7 @@
       "parallel": true,
       "parallelism_notes": "runs the real producer (TASK-5970) over the guide's intents (TASK-5971); its dry-run test lives in test_guide.py, last edited by TASK-5972 (same file, so it follows it).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5977-measure-first-shot-script.md"
     },
@@ -389,7 +389,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -402,7 +402,7 @@
       "parallel": true,
       "parallelism_notes": "also documents the fixtures/sweep of TASK-5976 and the measure script of TASK-5977; documents symbols created by TASK-5962 (_interactions), TASK-5968/5969 (_conformance), TASK-5971 (guide), TASK-5973 (baking), TASK-5975 (revendor); last in the graph before the gate task.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5978-documentation-wiki-page.md"
     },
@@ -413,7 +413,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -426,7 +426,7 @@
       "parallel": false,
       "parallelism_notes": "EXCLUSIVE: flips the shared gate and regenerates the committed artifact/lock/fixtures that other tests read. PRECONDITION OUTSIDE THIS REPO: navigator-svelte FEAT-1075 M1-M8 (and M10 for `aggregate`) merged to its dev; do not start before that.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T22:17:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5979-open-phase1-gate.md"
     }
