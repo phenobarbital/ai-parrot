@@ -76,7 +76,7 @@
       "feature_id": "FEAT-942",
       "feature": "memory-overlay",
       "spec": "sdd/specs/memory-overlay.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -84,8 +84,9 @@
       "parallelism_notes": "No dependencies: creates memory/gate.py (pure module, new test file) that TASK-5956, TASK-5959 and TASK-5960 import.",
       "assigned_to": null,
       "started_at": "2026-12-03T18:10:20+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5953-deterministic-consolidation-gate.md"
+      "completed_at": "2026-12-03T18:18:35+00:00",
+      "file": "sdd/tasks/completed/TASK-5953-deterministic-consolidation-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5954",
