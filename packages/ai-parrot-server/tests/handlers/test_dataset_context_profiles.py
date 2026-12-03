@@ -16,6 +16,7 @@ from aiohttp import web
 import parrot.handlers.agent as agent_module
 from parrot.bots.data import PandasAgent
 from parrot.handlers.agent import AgentTalk
+from parrot.handlers.datasets import DatasetManagerHandler
 from parrot.handlers.user_objects import UnknownDatasetContextError, UserObjectsHandler
 from parrot.models.datasets import ExtraQuerySlug
 from parrot.tools.dataset_manager import DatasetManager
@@ -434,3 +435,44 @@ async def test_post_stale_pointer_falls_back(monkeypatch: pytest.MonkeyPatch) ->
 
     assert configure.await_args.kwargs["context"] is None
     assert "sales_agent_dataset_context" not in session
+
+
+@pytest.mark.asyncio
+async def test_datasets_handler_honours_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dataset endpoints resolve requested, active, and default context catalogs."""
+    agent = _pandas_agent()
+    session: dict[str, Any] = _Session()
+    handler = DatasetManagerHandler.__new__(DatasetManagerHandler)
+    handler.logger = MagicMock(spec=logging.Logger)
+    handler._request = SimpleNamespace(
+        query={"dataset_context": "verizon"},
+        app={"bot_manager": SimpleNamespace(_bots={"sales_agent": agent})},
+    )
+    handler._user_objects_handler = UserObjectsHandler()
+    handler.json_response = lambda body, status=200: web.json_response(body, status=status)
+    monkeypatch.setattr("parrot.handlers.datasets.get_session", AsyncMock(return_value=session))
+
+    requested = await handler._get_dataset_manager("sales_agent")
+
+    assert set(requested._datasets) == {"vz_sales"}
+
+    handler._request.query = {}
+    handler.user_objects_handler.set_active_dataset_context(session, agent.name, "verizon")
+    active = await handler._get_dataset_manager("sales_agent")
+
+    assert active is requested
+
+    handler.user_objects_handler.set_active_dataset_context(session, agent.name, "stale")
+    default = await handler._get_dataset_manager("sales_agent")
+
+    assert default is session["sales_agent_dataset_manager"]
+    assert "sales_agent_dataset_context" not in session
+    assert "vz_sales" not in default._datasets
+
+    handler._request.query = {"dataset_context": "Bad.Name"}
+    invalid = await handler._dataset_manager_or_error("sales_agent")
+    handler._request.query = {"dataset_context": "nope"}
+    unknown = await handler._dataset_manager_or_error("sales_agent")
+
+    assert invalid.status == 400
+    assert unknown.status == 404

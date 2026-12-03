@@ -11,6 +11,7 @@ Provides REST endpoints for dataset operations:
 """
 from __future__ import annotations
 
+import re
 from io import BytesIO
 from typing import TYPE_CHECKING
 
@@ -30,8 +31,9 @@ from ..models.datasets import (
     DatasetUploadResponse,
 )
 from ..tools.dataset_manager import DatasetEntry, DatasetManager
+from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
 from ..tools.dataset_manager.sources import request_scoped_copy
-from .user_objects import UserObjectsHandler
+from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 
 if TYPE_CHECKING:
     pass
@@ -164,19 +166,58 @@ class DatasetManagerHandler(BaseView):
     async def _get_dataset_manager(self, agent_id: str) -> DatasetManager:
         """Get or create user's DatasetManager from session.
 
-        If the session DM is absent or empty, the agent's catalog is cloned
-        into a new user-scoped DatasetManager.
+        A ``dataset_context`` query parameter selects an agent-declared context
+        catalog. Without that parameter, the session's active context is used
+        when it remains declared by the agent; otherwise the default catalog is
+        resolved. If the default session DM is absent or empty, the agent's
+        catalog is cloned into a new user-scoped DatasetManager.
 
         Raises:
             KeyError: If the agent is not found in BotManager and there is no
                 existing session DatasetManager for this agent_id.
+            ValueError: If ``dataset_context`` is not a valid context name.
+            UnknownDatasetContextError: If the context is not declared by the
+                agent.
         """
+        context = self.request.query.get("dataset_context") or None
+        if context is not None and not re.fullmatch(CONTEXT_NAME_PATTERN, context):
+            raise ValueError(f"Invalid dataset_context '{context}'.")
+
+        bot_manager = self.request.app.get("bot_manager")
+        agent = bot_manager._bots.get(agent_id) if bot_manager else None
+        if context is None and agent is not None:
+            request_session = await get_session(self.request)
+            active_context = self.user_objects_handler.get_active_dataset_context(request_session, agent.name)
+            contexts = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+            if active_context in contexts:
+                context = active_context
+            elif active_context is not None:
+                self.user_objects_handler.set_active_dataset_context(request_session, agent.name, None)
+
+        if context is not None:
+            if agent is None:
+                raise KeyError(agent_id)
+            return await self.user_objects_handler.configure_dataset_manager(
+                await get_session(self.request), agent, agent_name=agent.name, context=context
+            )
+
         session_key = self.user_objects_handler.get_session_key(
             agent_id, "dataset_manager"
         )
         return await _resolve_dataset_manager(
             self.request, agent_id, session_key, self.logger
         )
+
+    async def _dataset_manager_or_error(self, agent_id: str) -> DatasetManager | web.Response:
+        """Map unknown agents or contexts to 404, and bad names to 400."""
+        try:
+            return await self._get_dataset_manager(agent_id)
+        except UnknownDatasetContextError as exc:
+            return self.json_response({"error": str(exc)}, status=404)
+        except KeyError:
+            return self.json_response({"error": f"Agent '{agent_id}' not found"}, status=404)
+        except ValueError as exc:
+            return self.json_response({"error": str(exc)}, status=400)
 
     async def get(self) -> web.Response:
         """List all datasets or describe a single dataset.
@@ -201,7 +242,9 @@ class DatasetManagerHandler(BaseView):
             return self.json_response({"error": "agent_id is required"}, status=400)
 
         try:
-            dm = await self._get_dataset_manager(agent_id)
+            dm = await self._dataset_manager_or_error(agent_id)
+            if isinstance(dm, web.Response):
+                return dm
         except KeyError:
             return self.json_response(
                 {"error": f"Agent '{agent_id}' not found"}, status=404
@@ -278,7 +321,9 @@ class DatasetManagerHandler(BaseView):
             return self.json_response({"error": f"Invalid JSON: {e}"}, status=400)
 
         try:
-            dm = await self._get_dataset_manager(agent_id)
+            dm = await self._dataset_manager_or_error(agent_id)
+            if isinstance(dm, web.Response):
+                return dm
 
             if request_body.action == DatasetAction.ACTIVATE:
                 result = dm.activate(request_body.dataset_name)
@@ -363,7 +408,9 @@ class DatasetManagerHandler(BaseView):
                     filename.rsplit(".", 1)[0] if filename else "uploaded_dataset"
                 )
 
-            dm = await self._get_dataset_manager(agent_id)
+            dm = await self._dataset_manager_or_error(agent_id)
+            if isinstance(dm, web.Response):
+                return dm
             dm.add_dataframe(dataset_name, df)
 
             response = DatasetUploadResponse(
@@ -406,7 +453,9 @@ class DatasetManagerHandler(BaseView):
             return self.json_response({"error": f"Invalid JSON: {e}"}, status=400)
 
         try:
-            dm = await self._get_dataset_manager(agent_id)
+            dm = await self._dataset_manager_or_error(agent_id)
+            if isinstance(dm, web.Response):
+                return dm
 
             if request_body.datasource:
                 ds = request_body.datasource
@@ -579,7 +628,9 @@ class DatasetManagerHandler(BaseView):
             )
 
         try:
-            dm = await self._get_dataset_manager(agent_id)
+            dm = await self._dataset_manager_or_error(agent_id)
+            if isinstance(dm, web.Response):
+                return dm
             dm.remove(dataset_name)
 
             response = DatasetDeleteResponse(name=dataset_name)
@@ -597,5 +648,3 @@ class DatasetManagerHandler(BaseView):
         except Exception as e:
             self.logger.error("Error deleting dataset: %s", e)
             return self.json_response({"error": str(e)}, status=500)
-
-
