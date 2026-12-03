@@ -10,7 +10,9 @@ from typing import Any, Literal, Optional
 import aiosqlite
 
 from parrot.knowledge.wiki.schema.graph_models import GraphError, GraphSnapshot, RefreshReport
+from parrot.knowledge.wiki.schema.ids import schema_concept_id, source_concept_id
 from parrot.knowledge.wiki.schema.models import ColumnRecord
+from parrot.knowledge.wiki.schema.render import render_schema_page
 from parrot.knowledge.wiki.store import SQLitePragmaPolicy
 from parrot.knowledge.wiki.store import SQLiteWikiStore, WikiPageRecord
 
@@ -197,7 +199,6 @@ class SchemaStore(SQLiteWikiStore):
             )
 
         graph_rows = self._serialize_graph_rows(snapshot)
-        pages, columns, edges = self._graph_projection(snapshot)
         new_table_payloads = {node_id: payload for node_id, _position, payload in graph_rows["tables"]}
         async with self._write("publish_graph") as conn:
             if not await self._graph_schema_present_conn(conn):
@@ -228,7 +229,7 @@ class SchemaStore(SQLiteWikiStore):
                 "VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(connection_id) DO UPDATE SET generation=excluded.generation, revision=excluded.revision, "
                 "taxonomy_version=excluded.taxonomy_version, enrichment_digest=excluded.enrichment_digest, "
-                "failed_objects=excluded.failed_objects, legacy_origin=excluded.legacy_origin",
+                "failed_objects=excluded.failed_objects",
                 (
                     snapshot.connection_id,
                     snapshot.generation,
@@ -236,7 +237,7 @@ class SchemaStore(SQLiteWikiStore):
                     snapshot.taxonomy_version,
                     snapshot.enrichment_digest,
                     json.dumps(snapshot.failed_objects, sort_keys=True),
-                    snapshot.connection_id,
+                    old_legacy_origin,
                 ),
             )
             await self._replace_graph_rows_conn(conn, snapshot.connection_id, graph_rows)
@@ -247,7 +248,24 @@ class SchemaStore(SQLiteWikiStore):
                 (source_id,),
             )
             old_table_ids = {row["concept_id"] for row in await cursor.fetchall()}
-            projection = await self._replace_source_slice_conn(conn, source_id, pages, edges)
+            pages, columns, edges = self._graph_projection(snapshot, old_legacy_origin)
+            keep: set[str] = set()
+            async with conn.execute(
+                "SELECT 1 FROM pages WHERE concept_id = ?", (source_concept_id(old_legacy_origin),)
+            ) as cur:
+                if await cur.fetchone() is not None:
+                    keep.add(source_concept_id(old_legacy_origin))
+            if not keep:
+                pages.append(
+                    WikiPageRecord(
+                        concept_id=source_concept_id(old_legacy_origin),
+                        title=old_legacy_origin,
+                        category="source",
+                        source_id=source_id,
+                        origin="ingest",
+                    )
+                )
+            projection = await self._replace_source_slice_conn(conn, source_id, pages, edges, keep=keep)
             projection["columns_written"] = await self._replace_columns_conn(
                 conn,
                 columns,
@@ -363,11 +381,11 @@ class SchemaStore(SQLiteWikiStore):
         return candidate
 
     def _graph_projection(
-        self, snapshot: GraphSnapshot
+        self, snapshot: GraphSnapshot, origin: str
     ) -> tuple[list[WikiPageRecord], list[ColumnRecord], list[tuple[str, str, str]]]:
-        """Build deterministic compatible wiki projections outside the publication transaction."""
+        """Build deterministic compatible wiki projections under the connection's legacy alias."""
         candidates = {
-            table.node_id: self._legacy_table_id(snapshot.connection_id, table.ref.schema_name, table.ref.table)
+            table.node_id: self._legacy_table_id(origin, table.ref.schema_name, table.ref.table)
             for table in snapshot.tables
         }
         counts: dict[str, int] = {}
@@ -434,7 +452,7 @@ class SchemaStore(SQLiteWikiStore):
                 category_labels[category_id] for category_id in table.category_ids if category_id in category_labels
             ]
             frontmatter = {
-                "origin": snapshot.connection_id,
+                "origin": origin,
                 "dialect": "postgres" if table.ref.driver == "pg" else table.ref.driver,
                 "schema": table.ref.schema_name,
                 "table": table.ref.table,
@@ -471,13 +489,20 @@ class SchemaStore(SQLiteWikiStore):
                     category="table",
                     summary=table.description or table.comment or "",
                     body=body,
-                    source_id=f"schema:{snapshot.connection_id}",
+                    source_id=f"schema:{origin}",
                     origin="ingest",
                     content_hash=table.structural_hash,
                     attrs={"graph_node_id": table.node_id, "graph_connection_id": snapshot.connection_id},
                 )
             )
-            edges.append((f"schema:{snapshot.connection_id}/{table.ref.schema_name}", table_id, "contains"))
+            edges.append((schema_concept_id(origin, table.ref.schema_name), table_id, "contains"))
+        schema_tables: dict[str, list[str]] = {}
+        for table in snapshot.tables:
+            if table.node_id in legacy_ids:
+                schema_tables.setdefault(table.ref.schema_name, []).append(legacy_ids[table.node_id])
+        for schema, table_ids in sorted(schema_tables.items()):
+            pages.append(render_schema_page(origin, schema, table_ids))
+            edges.append((source_concept_id(origin), schema_concept_id(origin, schema), "contains"))
         return pages, columns, edges
 
     @staticmethod
@@ -568,28 +593,43 @@ class SchemaStore(SQLiteWikiStore):
         source_id: str,
         pages: list[WikiPageRecord],
         edges: list[tuple[str, str, str]],
+        *,
+        keep: set[str] | None = None,
     ) -> dict[str, int]:
-        """Replace a page slice using an existing transaction."""
-        new_ids = {page.concept_id for page in pages}
+        """Replace a page slice using an existing transaction, leaving ``keep`` pages untouched."""
+        kept = keep or set()
+        new_ids = {page.concept_id for page in pages} | kept
         async with conn.execute("SELECT concept_id FROM pages WHERE source_id = ?", (source_id,)) as cur:
-            old_ids = [row["concept_id"] for row in await cur.fetchall()]
+            old_ids = [row["concept_id"] for row in await cur.fetchall() if row["concept_id"] not in kept]
 
-        preserved: list[tuple[str, str, str]] = []
+        preserved: list[tuple[str, str, str, str]] = []
         if old_ids:
             old_set = set(old_ids)
             placeholders = ",".join("?" for _ in old_ids)
             async with conn.execute(
-                "SELECT src, dst, rel FROM edges WHERE dst IN (" + placeholders + ")",
-                old_ids,
+                "SELECT src, dst, rel, provenance FROM edges WHERE dst IN ("
+                + placeholders
+                + ") OR src IN ("
+                + placeholders
+                + ")",
+                [*old_ids, *old_ids],
             ) as cur:
                 preserved = [
-                    (row["src"], row["dst"], row["rel"])
+                    (row["src"], row["dst"], row["rel"], row["provenance"])
                     for row in await cur.fetchall()
-                    if row["src"] not in old_set and row["dst"] in new_ids
+                    # Foreign pages keep pointing at survivors; authored edges survive in both directions.
+                    if (row["src"] not in old_set and row["dst"] in new_ids)
+                    or (
+                        row["provenance"] == "asserted"
+                        and row["src"] in new_ids
+                        and (row["dst"] not in old_set or row["dst"] in new_ids)
+                    )
                 ]
             await conn.executemany("DELETE FROM embeddings WHERE concept_id = ?", [(cid,) for cid in old_ids])
             await conn.executemany("DELETE FROM edges WHERE src = ? OR dst = ?", [(cid, cid) for cid in old_ids])
-            await conn.execute("DELETE FROM pages WHERE source_id = ?", (source_id,))
+            if await self._attrs_table_present(conn):
+                await conn.executemany("DELETE FROM page_attrs WHERE concept_id = ?", [(cid,) for cid in old_ids])
+            await conn.executemany("DELETE FROM pages WHERE concept_id = ?", [(cid,) for cid in old_ids])
 
         await conn.execute("DELETE FROM symbols WHERE source_id = ?", (source_id,))
         await self._upsert_pages_conn(conn, pages)
@@ -697,7 +737,9 @@ class SchemaStore(SQLiteWikiStore):
 
     @staticmethod
     def _legacy_origin_from_page(page: WikiPageRecord) -> str:
-        """Extract the legacy origin from the fixed table concept-id grammar."""
+        """Extract the legacy origin, preferring the page's source slice over its concept id."""
+        if page.source_id and page.source_id.startswith("schema:"):
+            return page.source_id.removeprefix("schema:")
         remainder = page.concept_id.removeprefix("table:")
         origin, separator, _qualified = remainder.partition("/")
         if not page.concept_id.startswith("table:") or not separator or not origin:

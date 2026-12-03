@@ -139,6 +139,51 @@ async def test_publication_is_atomic(store: SchemaStore, monkeypatch: pytest.Mon
     assert [row["concept_id"] for row in await store.neighbors(table_id) if row["rel"] == "about"] == ["memory:orders"]
 
 
+async def test_publication_keeps_annotations_alias_and_views(store: SchemaStore) -> None:
+    """Authored edges, the legacy alias and source/schema views survive republication."""
+    await store.initialize_graph()
+    await store.publish_graph(_snapshot(1), expected_revision=0)
+    async with store._write("test_alias") as conn:
+        await conn.execute("UPDATE graph_connections SET legacy_origin = 'navold'")
+    await store.publish_graph(_snapshot(2), expected_revision=1)
+    table_id = "table:navold/public.orders"
+    await store.upsert_pages([WikiPageRecord(concept_id="memory:n", category="note", title="Note")])
+    await store.add_edges([(table_id, "memory:n", "see", "asserted"), ("memory:n", table_id, "about", "asserted")])
+
+    await store.publish_graph(_snapshot(3), expected_revision=2)
+
+    async with store._read() as conn:
+        cursor = await conn.execute("SELECT provenance FROM edges WHERE src = 'memory:n' OR dst = 'memory:n'")
+        assert [row["provenance"] for row in await cursor.fetchall()] == ["asserted", "asserted"]
+        cursor = await conn.execute("SELECT legacy_origin FROM graph_connections")
+        assert (await cursor.fetchone())["legacy_origin"] == "navold"
+        cursor = await conn.execute(
+            "SELECT 1 FROM edges WHERE src = 'source:navold' AND dst = 'schema:navold/public' AND rel = 'contains'"
+        )
+        assert await cursor.fetchone() is not None
+    assert await store.get_page("source:navold") is not None
+    assert await store.get_page("schema:navold/public") is not None
+    with pytest.raises(GraphError, match="Legacy writes"):
+        await store.assert_legacy_write_allowed("navold")
+
+    await store.publish_graph(_snapshot(4, table="customers"), expected_revision=3)
+
+    async with store._read() as conn:
+        cursor = await conn.execute("SELECT 1 FROM page_attrs WHERE concept_id = ?", (table_id,))
+        assert await cursor.fetchone() is None
+
+
+async def test_ddl_fold_guard_uses_the_page_source(store: SchemaStore) -> None:
+    """A managed origin containing a slash is still protected inside the write transaction."""
+    await store.initialize_graph()
+    await store.publish_graph(_snapshot(1), expected_revision=0)
+    async with store._write("test_alias") as conn:
+        await conn.execute("UPDATE graph_connections SET legacy_origin = 'a/b'")
+    page = WikiPageRecord(concept_id="table:a/b/public.z", category="table", source_id="schema:a/b")
+    with pytest.raises(GraphError, match="Legacy writes"):
+        await store.fold_ddl_table(page, [], [])
+
+
 async def test_cas_rejects_stale_writer(store: SchemaStore) -> None:
     """Two writers built from revision zero cannot both publish revision one."""
     await store.initialize_graph()
