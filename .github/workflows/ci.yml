@@ -72,6 +72,11 @@ jobs:
       - name: Sync all workspace packages
         run: uv sync --all-packages
 
+      - name: Check A2UI catalog version bump (FEAT-950 D25)
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: uv run --no-sync python scripts/a2ui/check_catalog_version.py --base-commit "$BASE_SHA"
+
       - name: Check registry freshness
         run: uv run python scripts/generate_tool_registry.py --check
 

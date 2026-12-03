@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -51,6 +51,9 @@ __all__ = [
 
 #: The Parrot custom catalog id. Extends the A2UI Basic Catalog (spec D2).
 DEFAULT_CATALOG_ID = "https://parrot.dev/catalogs/v1"
+
+#: Version of the Parrot catalog schema; rides in the exported document's ``title`` (FEAT-950 D12).
+PARROT_CATALOG_VERSION: Final[str] = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Validation error codes (spec §2/§7 — v1.0 catalog validation, Module 2)

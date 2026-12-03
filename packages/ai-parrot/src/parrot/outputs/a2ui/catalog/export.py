@@ -19,7 +19,11 @@ G8.
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,7 +34,7 @@ from parrot.outputs.a2ui.catalog import (
     list_components,
     list_functions,
 )
-from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
+from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID, PARROT_CATALOG_VERSION
 from parrot.outputs.a2ui.catalog.basic import (
     BASIC_CATALOG_ID,
     basic_components,
@@ -333,7 +337,7 @@ def export_catalog_definition(
                 )
             functions[name] = spec
 
-    return {
+    document: dict[str, Any] = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "protocolVersion": "1.0",
         "catalogId": catalog_id,
@@ -341,6 +345,9 @@ def export_catalog_definition(
         "components": components,
         "functions": functions,
     }
+    if catalog_id == DEFAULT_CATALOG_ID:
+        document["title"] = f"parrot-catalog@{PARROT_CATALOG_VERSION}"
+    return document
 
 
 def write_catalog_definition(path: Path, *, catalog_id: str = DEFAULT_CATALOG_ID) -> None:
@@ -352,6 +359,53 @@ def write_catalog_definition(path: Path, *, catalog_id: str = DEFAULT_CATALOG_ID
             (FEAT-529 Module 0 — was previously hardcoded to the default;
             now forwarded so a caller can write the viz-core document too).
     """
-    import json
-
     path.write_text(json.dumps(export_catalog_definition(catalog_id=catalog_id), indent=2, sort_keys=True) + "\n")
+
+
+def schema_sha256(document: dict[str, Any]) -> str:
+    """Canonical hash of ``document`` without its ``title`` (the version rides in the title)."""
+    payload = {key: value for key, value in document.items() if key != "title"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def render_artifact(catalog_id: str = DEFAULT_CATALOG_ID) -> tuple[str, str]:
+    """Return the ``(artifact_text, lock_text)`` pair for the current gate state."""
+    document = export_catalog_definition(catalog_id=catalog_id)
+    artifact = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    lock = {"version": PARROT_CATALOG_VERSION, "schema_sha256": schema_sha256(document)}
+    return artifact, json.dumps(lock, indent=2, sort_keys=True) + "\n"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``--write PATH`` writes the artifact + sibling ``version.lock``; ``--check [PATH]`` returns 1 on drift."""
+    parser = argparse.ArgumentParser(prog="parrot.outputs.a2ui.catalog.export", description=main.__doc__)
+    parser.add_argument("--write", metavar="PATH", help="write the artifact (and the sibling version.lock)")
+    parser.add_argument(
+        "--check", nargs="?", const=True, metavar="PATH", help="compare the committed artifact and lock; 1 on drift"
+    )
+    args = parser.parse_args(argv)
+    target_arg = args.write or (args.check if isinstance(args.check, str) else None)
+    if target_arg is None:
+        parser.error("a PATH is required (--write PATH, --check PATH or --write PATH --check)")
+    target = Path(target_arg)
+    lock_path = target.with_name("version.lock")
+    artifact, lock = render_artifact()
+    if args.check:
+        stale = [
+            str(path)
+            for path, text in ((target, artifact), (lock_path, lock))
+            if not path.is_file() or path.read_text(encoding="utf-8") != text
+        ]
+        if stale:
+            logger.error("A2UI catalog artifact out of date: %s (regenerate with --write)", ", ".join(stale))
+            return 1
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(artifact, encoding="utf-8")
+    lock_path.write_text(lock, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry
+    raise SystemExit(main())
