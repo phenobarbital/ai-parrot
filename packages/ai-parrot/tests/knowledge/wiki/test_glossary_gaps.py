@@ -1,5 +1,6 @@
 """Tests for glossary gap candidate extraction and persistence."""
 
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -105,6 +106,13 @@ def test_apostrophes_are_not_quotes():
         "token: abc-123",
         "the token for ACME is Xy12-ab",
         "pin 4821-b",
+        # review of TASK-5937: more spellings, a symbol at the end of the run
+        "pw hunter2x",
+        "passw0rd hunter2x",
+        "mi contrasena es hunter2",
+        "wachtwoord Abc1",
+        "пароль Abc1",
+        "it was Summer2024# last year",
     ],
 )
 def test_secret_looking_text_is_never_a_candidate(text):
@@ -196,3 +204,12 @@ async def test_record_gaps_purges_stale_gaps_at_most_once_a_day(service: Glossar
     assert {gap.token for gap in await service.list_gaps()} == {"FRESH", "OLD"}
     await service.record_gaps(["FRESH"], now=later + timedelta(days=1, hours=1))
     assert [gap.token for gap in await service.list_gaps()] == ["FRESH"]
+
+
+def test_long_text_records_nothing_and_stays_fast():
+    """A run without "@" used to cost quadratic time in the address pattern."""
+    assert jargon_candidates("SdrPlanner " * 400, []) == []
+    started = time.perf_counter()
+    assert jargon_candidates("a" * 200_000, []) == []
+    assert jargon_candidates("KPI2 " + "a" * 3_900, []) == ["KPI2"]
+    assert time.perf_counter() - started < 1.0

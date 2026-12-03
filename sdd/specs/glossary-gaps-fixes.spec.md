@@ -66,7 +66,7 @@ On 2026-12-01 the user decided to turn gap recording off by default (`GlossaryMi
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:036ecde90c3113880ca577eeaf7b6091c8ecf8ec391cd4c875b797c1bf06b2a7 evaluation_digest=sha256:3dc59173d53ad560d3b848ba8f754b09b025c8bd5d701be2f20aca88257edf28 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c340ab9937d18d7d5a142df76d40d05e77e136eee8323049a320ffce4139b100 evaluation_digest=sha256:26c0e1e220f4d453256281bd663da49524ec09048881e1e1f1f420944d0e2b56 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -77,20 +77,22 @@ and each stage is made more precise.
 
 1. **Credential context** (`_names_a_credential`). The text is NFKC-normalised for this check only (spans still refer to
    the original text). Two patterns:
-   - *Unambiguous words* silence the whole text. `pass(word|wd|code|phrase)`, `passwort`, `kennwort`, `contraseña`,
+   - *Unambiguous words* silence the whole text. `pass(word|w0rd|wd|code|phrase)`, `passwort`, `kennwort`, `wachtwoord`,
+     `contraseña` / `contrasena`, `пароль`, `密码`,
      `(api|private|access|secret)[ _-]?key`, `client[ _-]?secret` match **anywhere, also inside a compound**
-     (`dbpassword`, `myApiKey`); `pwd`, `credential(s)`, `bearer`, `senha(s)`, `mot de passe` match as whole words.
+     (`dbpassword`, `myApiKey`); `pwd`, `pw`, `credential(s)`, `bearer`, `senha(s)`, `mot de passe` match as whole words.
    - *Ambiguous words* — `token(s)`, `pin(s)`, `secret(s)`, `clave(s)`, `seed(s)` — silence the text only inside a
      value-like construction: after a possessive with at most two words between (`my 2FA seed`), followed within four
      words by `:`, `=` or a copula (`the token for ACME is …`), or directly followed by a token that carries a digit
      (`pin 4821-b`). `token bucket`, `pin the version`, `palabra clave`, `secret santa` do not match.
-2. **Private spans** (`_private_spans`). Besides addresses and URLs:
+2. **Private spans** (`_private_spans`). Addresses and URLs are now found per whitespace-delimited run with substring
+   tests (`@`, `://`, `www.`): the former `\S+@\S+` pattern took quadratic time on a long run without `@`. Besides them:
    - an **IBAN** (`[A-Z]{2}\d{2}` followed by two to seven groups of four, optional separators) with at least eight
      digits;
    - a **secret-shaped chunk**: a whitespace-delimited run (edge punctuation and quotes stripped) that is either
      base64-like — at least 20 characters of `[A-Za-z0-9+/=_-]`, containing one of `+/=`, an upper-case letter, a
      lower-case letter and a digit — or password-like — at least 8 characters with a letter, a digit and one of
-     `!#$%^&*~|\+=?` strictly inside it. The whole chunk becomes private, so its pieces and a quote around it are skipped.
+     `!#$%^&*~|\+=?` after its first character. The whole chunk becomes private, so its pieces and a quote around it are skipped.
 3. **Token test** (`_looks_secret`). Unchanged: longer than 40 characters, a known key prefix, 16+ hex characters. Changed:
    - **base32**: `[A-Z2-7]{16,}` with optional padding (TOTP seeds);
    - **number shape** replaces "7 or more digits": a single run of 6 or more digits, or 10 or more digits in total
@@ -98,7 +100,9 @@ and each stage is made more precise.
    - **random-looking** replaces "mixed case, a digit and 12+ characters": the token has both cases, at least 8
      alphanumeric characters, and its pieces (`[A-Z]+[a-z]*`, `[a-z]+`, `\d+`) average fewer than 2 characters
      (`Tr0ub4dor` → 1.8, `Xk9fQ2mTz7Lp` → 1.3; `OAuth2Provider` → 4.7, `GPT4oMini` → 2.25, `k8sCluster` → 2.5).
-4. **Quoted phrases**. The character cap rises from 40 to `MAX_QUOTED_CHARS = 80`; the 5-word limit, the 7-digit limit
+4. **Length guard**. A text longer than `MAX_TEXT_CHARS = 4000` records nothing: it is not a source of jargon, and the
+   span tests compare every token with every private span.
+5. **Quoted phrases**. The character cap rises from 40 to `MAX_QUOTED_CHARS = 80`; the 5-word limit, the 7-digit limit
    and the per-word `_looks_secret` test stay.
 
 **Decision — value-like constructions, not a longer deny list.** Dropping the ambiguous words from the list would store
@@ -157,6 +161,7 @@ review's examples on both sides without a dictionary.
 | `test_ambiguous_words_do_not_silence_a_text` | M1 | `token bucket`, `pin the …`, `secret santa`, `palabra clave`, `seed data` still record the other candidates |
 | `test_worded_identifiers_survive_the_secret_filter` | M1 | `OAuth2Provider`, `S3BucketPolicy`, `ISO27001-2022`, `CVE-2024-12345`, `GPT4oMini`, `IPv4Addr`, `k8sCluster` are recorded |
 | `test_quoted_phrase_cap` | M1 | a 5-word phrase of 41–80 characters is recorded; one over 80 is not |
+| `test_long_text_records_nothing_and_stays_fast` | M1 | a text over 4000 characters returns `[]`; a 200 000-character run finishes within a second |
 | `test_ordinary_jargon_survives_the_secret_filter` (existing) | M1 | unchanged, still passes |
 | `test_unquoted_addresses_are_never_candidates` (existing) | M1 | unchanged, still passes |
 | `test_page_documents_cli_and_hooks` (existing) | M1 | the wiki page still names its required items |
@@ -253,7 +258,7 @@ Verified against: `789529a0a9`
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:036ecde90c3113880ca577eeaf7b6091c8ecf8ec391cd4c875b797c1bf06b2a7 evaluation_digest=sha256:3dc59173d53ad560d3b848ba8f754b09b025c8bd5d701be2f20aca88257edf28 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c340ab9937d18d7d5a142df76d40d05e77e136eee8323049a320ffce4139b100 evaluation_digest=sha256:26c0e1e220f4d453256281bd663da49524ec09048881e1e1f1f420944d0e2b56 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -261,7 +266,7 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/6c6497c8-a129-4298-a406-c1801756d814/scratchpad/dev-clone/sdd/specs/glossary-gaps-fixes.spec.md; message: no fenced yaml block under '## Decisions'
+- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-943-glossary-gaps-fixes/sdd/specs/glossary-gaps-fixes.spec.md; message: no fenced yaml block under '## Decisions'
 
 Coverage:
 - Subsystems: knowledge-wiki
@@ -292,13 +297,13 @@ Coverage:
       "code": "SPEC_BLOCK_MISSING",
       "decision_id": null,
       "message": "no fenced yaml block under '## Decisions'",
-      "path": "/tmp/claude-1000/-home-jesuslara-proyectos-ai-parrot/6c6497c8-a129-4298-a406-c1801756d814/scratchpad/dev-clone/sdd/specs/glossary-gaps-fixes.spec.md"
+      "path": "/home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-943-glossary-gaps-fixes/sdd/specs/glossary-gaps-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:3dc59173d53ad560d3b848ba8f754b09b025c8bd5d701be2f20aca88257edf28",
+  "evaluation_digest": "sha256:26c0e1e220f4d453256281bd663da49524ec09048881e1e1f1f420944d0e2b56",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:036ecde90c3113880ca577eeaf7b6091c8ecf8ec391cd4c875b797c1bf06b2a7",
+  "input_digest": "sha256:c340ab9937d18d7d5a142df76d40d05e77e136eee8323049a320ffce4139b100",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -345,3 +350,4 @@ Skipped optional design research: one localized filter whose fixes the originati
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-03 | Claude (`agent:sdd-fix:1f9c6f89`) | Initial spec for FEAT-943 resolving `issue:49bf39f15331`, `issue:4f71498cf5c7` |
+| 0.2 | 2026-12-03 | Claude (`agent:sdd-fix:1f9c6f89`) | Review of TASK-5937: linear address detection, `MAX_TEXT_CHARS`, more credential spellings, trailing password symbol |

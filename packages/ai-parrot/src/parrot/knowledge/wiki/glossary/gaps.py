@@ -23,9 +23,9 @@ _RIGHT = r"(?![^\W\d_])"
 # A text that names a credential records nothing: a password has no shape of its own. The first group also
 # matches inside a compound ("dbpassword", "DB_PASSWORD", "myApiKey"); the second only as a whole word.
 _CREDENTIAL_CONTEXT_RE = re.compile(
-    r"pass(?:word|wd|code|phrase)|passwort|kennwort|contraseña"
+    r"pass(?:w[o0]rd|wd|code|phrase)|passwort|kennwort|wachtwoord|contrase[ñn]a|пароль|密码|密碼"
     r"|(?:api|private|access|secret)[\s_-]?keys?|client[\s_-]?secret"
-    rf"|{_LEFT}(?:pwd|credentials?|bearer|senhas?|mot\s+de\s+passe){_RIGHT}",
+    rf"|{_LEFT}(?:pwd|pw|credentials?|bearer|senhas?|mot\s+de\s+passe){_RIGHT}",
     re.IGNORECASE,
 )
 # Words that are a credential in one sentence and plain jargon in the next ("token bucket", "pin the
@@ -51,8 +51,10 @@ _BASE32_RE = re.compile(r"[A-Z2-7]{16,}={0,6}")
 _DIGIT_RUN_RE = re.compile(r"\d+")
 # Pieces of an identifier: "OAuth2Provider" -> OAuth, 2, Provider; "Xk9fQ2mT" -> Xk, 9, f, Q, 2, m, T.
 _SEGMENT_RE = re.compile(r"[A-Z]+[a-z]*|[a-z]+|\d+")
-# E-mail addresses and URLs: nothing inside them is a candidate (names, hosts, reset tokens).
-_ADDRESS_RE = re.compile(r"\S+@\S+|[A-Za-z][\w+.-]*://\S+|www\.\S+")
+# E-mail addresses and URLs: nothing inside them is a candidate (names, hosts, reset tokens). They are found
+# per whitespace-delimited run with plain substring tests; a pattern such as ``\S+@\S+`` is quadratic on a long
+# run without "@".
+_ADDRESS_MARKS = ("@", "://", "www.")
 # An IBAN, grouped or not; its first group ("ES91") looks like jargon on its own.
 _IBAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?(?![A-Za-z0-9])")
 _CHUNK_RE = re.compile(r"\S+")
@@ -66,6 +68,9 @@ MIN_RANDOM_CHARS = 8
 MIN_SEGMENT_AVERAGE = 2.0
 MAX_DIGIT_RUN = 5
 MAX_DIGITS = 9
+# A longer text records nothing: a question that long is not a source of jargon, and the span tests below
+# compare every token with every private span.
+MAX_TEXT_CHARS = 4000
 
 # A single quote only delimits a phrase when it is not inside a word: apostrophes ("don't", "John's") are
 # not quotes, and treating them as such would store fragments of the question in the gap queue.
@@ -139,21 +144,18 @@ def _is_secret_chunk(chunk: str) -> bool:
     ):
         return True
     return (
-        len(chunk) >= MIN_PASSWORD_CHARS
-        and has_letter
-        and has_digit
-        and any(c in _PASSWORD_SYMBOLS for c in chunk[1:-1])
+        len(chunk) >= MIN_PASSWORD_CHARS and has_letter and has_digit and any(c in _PASSWORD_SYMBOLS for c in chunk[1:])
     )
 
 
 def _private_spans(text: str) -> list[tuple[int, int]]:
     """Spans of ``text`` in which nothing is a candidate: addresses, URLs, IBANs and secret-shaped runs."""
-    spans = [match.span() for match in _ADDRESS_RE.finditer(text)]
-    spans.extend(
+    spans = [
         match.span() for match in _IBAN_RE.finditer(text) if sum(c.isdigit() for c in match.group()) >= MIN_IBAN_DIGITS
-    )
+    ]
     for match in _CHUNK_RE.finditer(text):
-        if _is_secret_chunk(match.group().strip(_CHUNK_EDGE)):
+        chunk = match.group()
+        if any(mark in chunk for mark in _ADDRESS_MARKS) or _is_secret_chunk(chunk.strip(_CHUNK_EDGE)):
             spans.append(match.span())
     return spans
 
@@ -174,7 +176,7 @@ def jargon_candidates(text: str, consumed: Sequence[tuple[int, int]]) -> list[st
         text: The original text that was matched.
         consumed: Character spans already covered by glossary matches.
     """
-    if _names_a_credential(text):
+    if len(text) > MAX_TEXT_CHARS or _names_a_credential(text):
         return []
     candidates: list[tuple[int, str]] = []
     quoted_spans: list[tuple[int, int]] = []
