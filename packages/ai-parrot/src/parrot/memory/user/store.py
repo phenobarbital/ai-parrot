@@ -702,6 +702,126 @@ class UserMemoryStore:
                 await self._rollback(database)
                 raise
 
+    async def resolve_pending(
+        self,
+        command: UserKnowledgeCommand,
+        *,
+        scope: MemoryRequestScope,
+    ) -> UserMemoryReceipt:
+        """Confirm or reject one ``pending`` record, idempotently by ``event_id``.
+
+        Same transaction shape as ``correct``: ``BEGIN IMMEDIATE``, ``_event_replay``,
+        ``_record_event``. Unknown target or unavailable evidence -> ``ignored``. Target not
+        ``pending`` or revision mismatch -> ``conflict``.
+
+        confirm: status -> ``active`` and ``confirmed_at`` = now, in place (same knowledge_id,
+        same revision, provenance unchanged). An ``active`` record with the same kind,
+        non-null normalized_key and context is superseded first and becomes ``supersedes_id``.
+        reject: the record and its events are deleted and a suppression marker for its claim
+        is written with the record's evidence hashes; no derivative forget is queued.
+
+        Args:
+            command: A ``confirm`` or ``reject`` command with target ID and expected revision.
+            scope: Trusted principal used before any lookup or mutation.
+
+        Returns:
+            A receipt for the committed change, duplicate, conflict, or ignored target.
+
+        Raises:
+            ValueError: missing identity, or an operation other than confirm/reject.
+        """
+        identity = self._require_identity(scope)
+        if command.operation not in ("confirm", "reject"):
+            raise ValueError("invalid_parameters: resolve_pending requires a confirm or reject command")
+        command_payload = self._command_payload(command)
+        async with self._lock:
+            database = await self._configure_locked()
+            await database.execute("BEGIN IMMEDIATE")
+            try:
+                replay = await self._event_replay(database, identity, command.event_id, command_payload)
+                if replay is not None:
+                    await database.execute("COMMIT")
+                    return replay
+
+                current = await self._knowledge_by_id(database, identity, command.knowledge_id or "")
+                if not await self._evidence_available(command, scope) or current is None:
+                    receipt = UserMemoryReceipt(status="ignored")
+                elif current.status != "pending" or current.revision != command.expected_revision:
+                    receipt = UserMemoryReceipt(
+                        knowledge_id=current.knowledge_id,
+                        revision=current.revision,
+                        status="conflict",
+                    )
+                else:
+                    now = datetime.now(timezone.utc)
+                    if command.operation == "confirm":
+                        supersedes_id: str | None = None
+                        if current.normalized_key is not None:
+                            cursor = await database.execute(
+                                "SELECT payload FROM user_knowledge "
+                                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
+                                "AND kind = ? AND normalized_key = ? AND context_key = ? AND status = 'active' "
+                                "ORDER BY updated_at DESC, knowledge_id DESC LIMIT 1",
+                                (
+                                    *identity,
+                                    current.kind,
+                                    current.normalized_key,
+                                    self._context_key(current.context),
+                                ),
+                            )
+                            row = await cursor.fetchone()
+                            if row is not None:
+                                active = UserKnowledge.model_validate_json(row[0])
+                                await self._supersede(database, active, now)
+                                supersedes_id = active.knowledge_id
+                        confirmed = current.model_copy(
+                            update={
+                                "status": "active",
+                                "updated_at": now,
+                                "confirmed_at": now,
+                                "supersedes_id": supersedes_id,
+                            }
+                        )
+                        await database.execute(
+                            "UPDATE user_knowledge SET status = 'active', updated_at = ?, payload = ? "
+                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
+                            (now.isoformat(), confirmed.model_dump_json(), *identity, current.knowledge_id),
+                        )
+                    else:
+                        blocked_hashes = json.dumps(
+                            sorted(self._evidence_hash(reference) for reference in current.evidence_refs),
+                            separators=(",", ":"),
+                        )
+                        await database.execute(
+                            "INSERT INTO user_knowledge_suppressions "
+                            "(tenant_id, agent_id, user_id, claim_key, forgotten_at, blocked_evidence_hashes) "
+                            "VALUES (?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(tenant_id, agent_id, user_id, claim_key) DO UPDATE SET "
+                            "forgotten_at = excluded.forgotten_at, blocked_evidence_hashes = excluded.blocked_evidence_hashes",
+                            (*identity, self._knowledge_claim_key(current), now.isoformat(), blocked_hashes),
+                        )
+                        await database.execute(
+                            "DELETE FROM user_knowledge_events "
+                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
+                            (*identity, current.knowledge_id),
+                        )
+                        await database.execute(
+                            "DELETE FROM user_knowledge "
+                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
+                            (*identity, current.knowledge_id),
+                        )
+                    receipt = UserMemoryReceipt(
+                        knowledge_id=current.knowledge_id,
+                        revision=current.revision,
+                        status="applied",
+                    )
+                await self._record_event(database, identity, command, command_payload, receipt)
+                await database.execute("COMMIT")
+                return receipt
+            except BaseException:
+                await self._rollback(database)
+                raise
+
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
         """Yield the configured connection inside ``BEGIN IMMEDIATE`` under the lifecycle lock.
