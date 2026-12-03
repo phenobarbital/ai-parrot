@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -326,3 +328,134 @@ async def test_budget_and_order(store: SchemaStore) -> None:
     assert all(len(table.columns) == 1 for table in first.tables)
     assert first.truncated is True
     assert len(first.model_dump_json()) <= limits.max_context_chars
+
+
+async def test_hidden_names_cannot_be_confirmed(store: SchemaStore) -> None:
+    """Community IDs, structural hashes, stored prose and ordinals never cover hidden objects."""
+    visible = _table("customers", columns=("id", "salary", "region"), description="Holds executive severance notes")
+    hidden = _table("secret_layoffs")
+    stored_id = hashlib.sha256(
+        json.dumps(["1", hidden.node_id, visible.node_id], separators=(",", ":")).encode()
+    ).hexdigest()
+    community = CommunityRecord(
+        community_id=stored_id,
+        member_ids=(hidden.node_id, visible.node_id),
+        relation_ids=(),
+        description="mixed",
+        algorithm="louvain",
+        seed=42,
+        algorithm_version="1",
+        evidence_refs=(),
+    )
+    await _publish(store, _snapshot((visible, hidden), (), (community,)))
+    partial = _access((visible,))
+    grants = dict(partial.table_grants[visible.node_id])
+    del grants[encode_column_id(visible.columns[1].ref)]
+    access = partial.model_copy(update={"table_grants": {visible.node_id: grants}})
+
+    context = await GraphRetriever(store, _limits()).retrieve(
+        RetrievalRequest(question="customers", connection_id="warehouse"), access
+    )
+
+    table = context.tables[0]
+    assert context.communities[0].community_id != stored_id
+    assert table.structural_hash != visible.structural_hash
+    assert "severance" not in context.model_dump_json()
+    assert [column.ordinal for column in table.columns] == [1, 2]
+
+
+async def test_hidden_tables_consume_no_budget_or_ranking(store: SchemaStore) -> None:
+    """Hidden tables neither crowd out a granted one nor change truncation; noise words match nothing."""
+    hidden = tuple(_table(f"hidden_{index}") for index in range(8))
+    herd = _table("zebra_herd")
+    noise = tuple(_table(f"misc_{index}") for index in range(6))
+    await _publish(store, _snapshot((*hidden, herd, *noise)))
+    retriever = GraphRetriever(store, _limits(max_context_tables=3))
+    access = _access((herd, *noise))
+
+    context = await retriever.retrieve(
+        RetrievalRequest(question="how many of the zebra herd are in a zoo", connection_id="warehouse"), access
+    )
+    nothing = await retriever.retrieve(
+        RetrievalRequest(question="what is the total of a xylophone", connection_id="warehouse"), access
+    )
+
+    assert [table.ref.table for table in context.tables] == ["zebra_herd"]
+    assert context.truncated is False
+    assert nothing.status == "empty"
+    assert (await retriever.describe(herd.node_id, _access((herd,)))).ref.table == "zebra_herd"
+    with pytest.raises(GraphError) as oversized:
+        await GraphRetriever(store, _limits(max_tables=5)).describe(herd.node_id, access)
+    assert oversized.value.code == "catalog_limit_exceeded"
+
+
+async def test_caps_never_hide_a_join_or_an_ambiguity(store: SchemaStore) -> None:
+    """Hop, candidate, column, table and size budgets never yield a ready context with a cut join."""
+    alpha = _table("alpha_accounts")
+    bridge = _table("zz_link", columns=("note", "left_fk", "right_fk"))
+    omega = _table("omega_events")
+    relations = (
+        _relation("alpha-link", bridge, alpha, source_column=1),
+        _relation("link-omega", bridge, omega, source_column=2),
+    )
+    snapshot = _snapshot((alpha, bridge, omega), relations)
+    await _publish(store, snapshot)
+    access = _access(snapshot.tables)
+    request = RetrievalRequest(question="alpha omega", connection_id="warehouse")
+
+    one_hop = await GraphRetriever(store, _limits(max_hops=1)).retrieve(request, access)
+    full = await GraphRetriever(store, _limits(max_candidates_per_table=1)).retrieve(request, access)
+    narrow = await GraphRetriever(store, _limits(max_columns_per_table=1)).retrieve(request, access)
+    two_columns = await GraphRetriever(store, _limits(max_columns_per_table=2)).retrieve(request, access)
+    two_tables = await GraphRetriever(store, _limits(max_context_tables=2)).retrieve(request, access)
+
+    assert one_hop.join_paths == ()
+    assert len(full.relations) == 2
+    assert (narrow.status, narrow.truncated) == ("empty", True)
+    assert [c.ref.path[0] for t in two_columns.tables if t.ref.table == "zz_link" for c in t.columns] == [
+        "left_fk",
+        "right_fk",
+    ]
+    assert (two_tables.status, two_tables.truncated) == ("empty", True)
+    size = len(full.model_dump_json())
+    for percent in (90, 70, 40, 10):
+        limited = await GraphRetriever(store, _limits(max_context_chars=size * percent // 100)).retrieve(
+            request, access
+        )
+        assert limited.truncated is True
+        assert limited.status == "empty" or len(limited.relations) == 2
+
+
+async def test_join_support_requires_use_and_visible_evidence(store: SchemaStore) -> None:
+    """A join needs use grants and non-sample evidence that names only visible objects."""
+    left = _table("left_side")
+    right = _table("right_side")
+    relation = _relation("left-right", left, right)
+    sampled = relation.model_copy(update={"evidence": (Evidence(kind="sample", source_refs=(), detail="s"),)})
+    foreign = relation.model_copy(
+        update={
+            "evidence": (
+                *relation.evidence,
+                Evidence(kind="name", source_refs=(_table("secret").node_id,), detail="s"),
+            )
+        }
+    )
+    request = RetrievalRequest(question="left right", connection_id="warehouse")
+    access = _access((left, right))
+    no_use = access.model_copy(
+        update={
+            "table_grants": {
+                **access.table_grants,
+                right.node_id: {encode_column_id(right.columns[0].ref): ColumnGrant(project=True, use=False)},
+            }
+        }
+    )
+    for revision, candidate, caller, expected in (
+        (1, relation, access, 1),
+        (2, relation, no_use, 0),
+        (3, sampled, access, 0),
+        (4, foreign, access, 0),
+    ):
+        await _publish(store, _snapshot((left, right), (candidate,), revision=revision))
+        context = await GraphRetriever(store, _limits()).retrieve(request, caller)
+        assert len(context.relations) == expected
