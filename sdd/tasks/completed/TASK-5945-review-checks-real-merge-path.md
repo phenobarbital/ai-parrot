@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-947 — Agent memory test gaps — end-to-end ask, child-process crash, real review checks
 **Spec**: `sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -301,8 +301,19 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: Claude (`/sdd-fix fixgroup:bdef32bab214`, `agent:sdd-fix:987ded11`)
+**Date**: 2026-12-03
+**Notes**: New `test_review_checks_merge.py` drives `begin_execution` → `prepare_native` → commit →
+`merge` under a scripted gate double (`_EvidenceSupervisor`). With a passing verdict carrying
+`evidence=("validation-artifact",)` the merge fills `_review_checks`, `record_review` accepts a claim citing
+it, and the recorded `CoderReviewMeasurement.passed_check_ids == ("validation-artifact",)`; a claim citing
+`"unrelated"` is refused ("engine-owned passed check"). With a red verdict the merge is `validation_failed`, the
+claim is refused ("validation receipt") and nothing is recorded. The module never writes `_review_checks` or
+`_feedback_sources`. Commit `a5f8da91d5`. `pytest .../sdd_coder/test_review_checks_merge.py -q`: 2 passed;
+ruff/black clean.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: the module sets `pytestmark = pytest.mark.task_tier_gate`. Without it the
+autouse fixture `_task_tier_gate_green` (`sdd_coder/conftest.py:50`) replaces `_task_tier_gate` with a
+green stub that returns no evidence, so the real gate call never happens. The task contract did not
+mention this; it is the documented opt-out (`pyproject.toml:1121`). A `_measurements` helper reads the
+feature store's log.

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-03T02:54:02+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-03T03:02:50+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -38,17 +38,18 @@
       "feature_id": "FEAT-947",
       "feature": "agent-memory-test-lifecycle-tech-debt",
       "spec": "sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No edges: creates only tests/memory/agent_memory/test_agent_end_to_end.py, a file no other task declares.",
-      "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5943-agent-end-to-end-memory-tests.md",
-      "discovered_from": "issue:cfd8fc592cad"
+      "assigned_to": "agent:sdd-fix:987ded11",
+      "started_at": "2026-12-03T02:54:49+00:00",
+      "completed_at": "2026-12-03T03:02:50+00:00",
+      "file": "sdd/tasks/completed/TASK-5943-agent-end-to-end-memory-tests.md",
+      "discovered_from": "issue:cfd8fc592cad",
+      "verification": "verified"
     },
     {
       "id": "TASK-5944",
@@ -57,17 +58,18 @@
       "feature_id": "FEAT-947",
       "feature": "agent-memory-test-lifecycle-tech-debt",
       "spec": "sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No edges: modifies only tests/memory/dynamics/test_storage.py; uses tmp_path SQLite files and spawned children it owns.",
-      "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5944-child-process-crash-and-citation.md",
-      "discovered_from": "issue:cfd8fc592cad"
+      "assigned_to": "agent:sdd-fix:987ded11",
+      "started_at": "2026-12-03T02:54:49+00:00",
+      "completed_at": "2026-12-03T02:56:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5944-child-process-crash-and-citation.md",
+      "discovered_from": "issue:cfd8fc592cad",
+      "verification": "verified"
     },
     {
       "id": "TASK-5945",
@@ -76,17 +78,18 @@
       "feature_id": "FEAT-947",
       "feature": "agent-memory-test-lifecycle-tech-debt",
       "spec": "sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No edges: creates only tests/flows/dev_loop/sdd_coder/test_review_checks_merge.py; reads the shared conftest fixtures without changing them.",
-      "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5945-review-checks-real-merge-path.md",
-      "discovered_from": "issue:cfd8fc592cad"
+      "assigned_to": "agent:sdd-fix:987ded11",
+      "started_at": "2026-12-03T02:54:49+00:00",
+      "completed_at": "2026-12-03T02:58:56+00:00",
+      "file": "sdd/tasks/completed/TASK-5945-review-checks-real-merge-path.md",
+      "discovered_from": "issue:cfd8fc592cad",
+      "verification": "verified"
     }
   ]
 }

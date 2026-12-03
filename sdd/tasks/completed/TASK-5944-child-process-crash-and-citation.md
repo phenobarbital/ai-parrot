@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-947 — Agent memory test gaps — end-to-end ask, child-process crash, real review checks
 **Spec**: `sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -293,8 +293,17 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: Claude (`/sdd-fix fixgroup:bdef32bab214`, `agent:sdd-fix:987ded11`)
+**Date**: 2026-12-03
+**Notes**: `test_crash_before_and_after_commit` now spawns `_crash_inside_transaction`, waits for its
+readiness event, SIGKILLs it (exit code `-SIGKILL` asserted) and checks the `uncommitted`
+`memory_state` row is absent after reopen before the review applies. The lost-ack half runs
+`_apply_without_ack` (commit, then `os._exit(0)`) and asserts the parent replay is `duplicate` with
+`apply_revision == 1` and a single review row. New `test_citation_crosses_process_boundary`: a spawned
+`_cite_in_child` cites `episode-a`, the parent reviews it (`applied`) and is refused for the uncited
+`episode-b`. Commit `ef68a03776`. `pytest packages/ai-parrot/tests/memory/dynamics/test_storage.py -q`:
+5 passed; `ruff check` and `black --check -l 120` clean.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: two small module-level helpers beyond the blueprint — `_NAMESPACE` (shared
+tenant-a/agent-a/user-a/session-a namespace) and `_count` (scalar count on a fresh backend) — both in
+the task's only file.

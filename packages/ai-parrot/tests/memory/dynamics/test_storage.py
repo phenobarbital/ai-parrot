@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import multiprocessing as mp
+import os
+import signal
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from queue import Empty
@@ -142,6 +145,96 @@ def _run_processes(path: Path, commands: list[ReviewCommand]) -> list[ReviewRece
     return results
 
 
+_NAMESPACE = MemoryNamespace(tenant_id="tenant-a", agent_id="agent-a", user_id="user-a", session_id="session-a")
+
+
+def _crash_inside_transaction(path: str, ready: Any) -> None:
+    """Open a write transaction with one uncommitted memory_state row, signal, then block until killed.
+
+    Args:
+        path: SQLite database shared with the parent test process.
+        ready: Spawn-context event set once the uncommitted row is written.
+    """
+
+    async def _run() -> None:
+        backend = SQLiteEpisodeBackend(Path(path))
+        await backend.configure()
+        assert backend._db is not None
+        await backend._db.execute("BEGIN IMMEDIATE")
+        await backend._db.execute(
+            "INSERT INTO memory_state (ref_key, apply_revision, state, updated_at) VALUES (?, ?, ?, ?)",
+            ("uncommitted", 1, "{}", "now"),
+        )
+        ready.set()
+        await asyncio.Event().wait()  # never set: the parent kills this process mid-transaction
+
+    asyncio.run(_run())
+
+
+def _apply_without_ack(path: str, command_data: dict[str, Any]) -> None:
+    """Commit one review, then exit before any acknowledgement reaches the parent.
+
+    Args:
+        path: SQLite database shared with the parent test process.
+        command_data: JSON-mode dump of the review command to apply.
+    """
+
+    async def _run() -> None:
+        backend = SQLiteEpisodeBackend(Path(path))
+        await backend.configure()
+        try:
+            await backend.apply_review(ReviewCommand.model_validate(command_data))
+        finally:
+            await backend.close()
+
+    asyncio.run(_run())
+    os._exit(0)
+
+
+def _cite_in_child(path: str, memory_ids: list[str], exposure_id: str) -> None:
+    """Cite delivered episodes through an independent store in its own process.
+
+    Args:
+        path: SQLite database shared with the parent test process.
+        memory_ids: Episode identifiers to cite.
+        exposure_id: Runtime exposure the citation binds to.
+    """
+
+    async def _run() -> None:
+        backend = SQLiteEpisodeBackend(Path(path))
+        await backend.configure()
+        try:
+            store = EpisodicMemoryStore(backend, default_ttl_days=0)
+            await store.cite(memory_ids, namespace=_NAMESPACE, exposure_id=exposure_id)
+        finally:
+            await backend.close()
+
+    asyncio.run(_run())
+
+
+async def _count(path: Path, statement: str, parameters: tuple[Any, ...]) -> int:
+    """Return one scalar count from a freshly opened backend.
+
+    Args:
+        path: SQLite database to inspect.
+        statement: Parameterized ``SELECT COUNT(*)`` statement.
+        parameters: Values bound to the statement.
+
+    Returns:
+        The integer count.
+    """
+    backend = SQLiteEpisodeBackend(path)
+    await backend.configure()
+    try:
+        assert backend._db is not None
+        cursor = await backend._db.execute(statement, parameters)
+        row = await cursor.fetchone()
+        assert row is not None
+        return int(row[0])
+    finally:
+        await backend.close()
+
+
 @pytest.mark.asyncio
 async def test_eight_process_zero_loss(tmp_path: Path) -> None:
     """Verify eight isolated processes preserve unique writes and converge duplicates/CAS."""
@@ -208,42 +301,74 @@ async def test_duplicate_and_payload_conflict(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX-only")
 async def test_crash_before_and_after_commit(tmp_path: Path) -> None:
-    """Verify rollback before commit and duplicate replay after a lost acknowledgement."""
+    """Verify a killed child rolls back its open transaction and a lost acknowledgement replays as duplicate."""
     path = tmp_path / "crash-replay.sqlite"
-    await _seed(path, [_episode("episode-1")])
+    await _seed(path, [_episode("episode-1"), _episode("episode-2")])
+    context = mp.get_context("spawn")
+
+    # Crash before commit: the child holds an open write transaction when it is killed.
+    ready = context.Event()
+    crashing = context.Process(target=_crash_inside_transaction, args=(str(path), ready))
+    crashing.start()
+    try:
+        assert ready.wait(30), "crash child never opened its transaction"
+    finally:
+        crashing.kill()
+        crashing.join(30)
+    assert crashing.exitcode == -signal.SIGKILL
+
+    uncommitted = "SELECT COUNT(*) FROM memory_state WHERE ref_key = ?"
+    assert await _count(path, uncommitted, ("uncommitted",)) == 0
+    reopened = SQLiteEpisodeBackend(path)
+    await reopened.configure()
+    try:
+        receipt = await reopened.apply_review(_command("episode-1", outcome_id="crash-before-commit"))
+        assert receipt.status == "applied"
+    finally:
+        await reopened.close()
+
+    # Crash after commit: the child commits and exits before its acknowledgement reaches anyone.
+    lost_ack = _command("episode-2", outcome_id="lost-ack")
+    committing = context.Process(target=_apply_without_ack, args=(str(path), lost_ack.model_dump(mode="json")))
+    committing.start()
+    committing.join(30)
+    assert committing.exitcode == 0
+
+    replayed = SQLiteEpisodeBackend(path)
+    await replayed.configure()
+    try:
+        receipt = await replayed.apply_review(lost_ack)
+        assert receipt.status == "duplicate"
+        assert receipt.apply_revision == 1
+    finally:
+        await replayed.close()
+    assert await _count(path, "SELECT COUNT(*) FROM reviews WHERE outcome_id = ?", ("lost-ack",)) == 1
+
+
+@pytest.mark.asyncio
+async def test_citation_crosses_process_boundary(tmp_path: Path) -> None:
+    """Verify an exposure cited in a child process admits a review from the parent over one database."""
+    path = tmp_path / "cross-process-citation.sqlite"
+    await _seed(path, [_episode("episode-a"), _episode("episode-b")])
+    context = mp.get_context("spawn")
+    citing = context.Process(target=_cite_in_child, args=(str(path), ["episode-a"], "exposure-a"))
+    citing.start()
+    citing.join(30)
+    assert citing.exitcode == 0
+
+    signal_ = _command("episode-a", outcome_id="cross-process").signal
     backend = SQLiteEpisodeBackend(path)
     await backend.configure()
     try:
-        command = _command("episode-1", outcome_id="crash-before-commit")
-        assert backend._db is not None
-        await backend._db.execute("BEGIN IMMEDIATE")
-        await backend._db.execute(
-            "INSERT INTO memory_state (ref_key, apply_revision, state, updated_at) VALUES (?, ?, ?, ?)",
-            ("uncommitted", 1, "{}", "now"),
-        )
-        await backend.close()
-
-        reopened = SQLiteEpisodeBackend(path)
-        await reopened.configure()
-        try:
-            assert (await reopened.apply_review(command)).status == "applied"
-            await reopened.close()
-        finally:
-            if reopened._db is not None:
-                await reopened.close()
-
-        replayed = SQLiteEpisodeBackend(path)
-        await replayed.configure()
-        try:
-            receipt = await replayed.apply_review(command)
-            assert receipt.status == "duplicate"
-            assert receipt.apply_revision == 1
-        finally:
-            await replayed.close()
+        store = EpisodicMemoryStore(backend, default_ttl_days=0)
+        receipts = await store.review(["episode-a"], signal_, namespace=_NAMESPACE, exposure_id="exposure-a")
+        assert [receipt.status for receipt in receipts] == ["applied"]
+        with pytest.raises(ValueError, match="scope or delivered exposure is unavailable"):
+            await store.review(["episode-b"], signal_, namespace=_NAMESPACE, exposure_id="exposure-a")
     finally:
-        if backend._db is not None:
-            await backend.close()
+        await backend.close()
 
 
 @pytest.mark.asyncio
