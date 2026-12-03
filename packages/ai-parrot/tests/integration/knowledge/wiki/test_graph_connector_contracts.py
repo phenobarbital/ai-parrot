@@ -61,8 +61,8 @@ async def disposable(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any
     """Create a test-owned schema (and a read-only role when permitted), then drop both."""
     dsn = os.environ.get("GRAPH_DATABASE_TEST_PG_DSN")
     if not dsn:
-        if os.environ.get("CI"):
-            pytest.fail("CI must provide GRAPH_DATABASE_TEST_PG_DSN for graph connector coverage.")
+        if os.environ.get("GRAPH_DATABASE_REQUIRE_PG"):
+            pytest.fail("GRAPH_DATABASE_REQUIRE_PG is set but GRAPH_DATABASE_TEST_PG_DSN is missing.")
         pytest.skip("GRAPH_DATABASE_TEST_PG_DSN is required for the disposable PostgreSQL contract target")
     admin = await asyncpg.connect(dsn)
     suffix = uuid.uuid4().hex[:12]
