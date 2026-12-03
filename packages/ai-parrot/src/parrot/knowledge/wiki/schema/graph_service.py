@@ -18,6 +18,8 @@ from parrot.knowledge.wiki.schema.graph_models import (
     SamplePolicy,
     TableNode,
     decode_table_id,
+    encode_column_id,
+    encode_table_id,
 )
 from parrot.knowledge.wiki.schema.store import SchemaStore
 
@@ -54,6 +56,7 @@ class DatabaseGraphService:
         self.enricher = enricher
         self._connections = connection_map
         self._adapters: dict[str, PgGraphAdapter | BigQueryGraphAdapter] = {}
+        self._closing = False
         self._closed = False
 
     async def build(
@@ -66,6 +69,7 @@ class DatabaseGraphService:
         """Build a graph explicitly and publish it with one CAS operation."""
         self._assert_open()
         connection = self._connection(connection_id)
+        self._authorize(connection, sample_policy, access)
         await self.store.initialize_graph()
         previous = await self._read_optional(connection_id)
         return await self._refresh(connection, previous, (), sample_policy, access, full=True)
@@ -81,7 +85,10 @@ class DatabaseGraphService:
         """Refresh selected metadata while preserving unvisited and failed objects."""
         self._assert_open()
         connection = self._connection(connection_id)
+        self._authorize(connection, sample_policy, access)
         previous = await self.store.read_graph(connection_id)
+        if table_ids and previous.generation != connection.generation:
+            raise GraphError("stale_context", "A new connection generation requires a full build.")
         targets = self._targets(connection, previous, table_ids)
         return await self._refresh(connection, previous, targets, sample_policy, access, full=not table_ids)
 
@@ -89,8 +96,9 @@ class DatabaseGraphService:
         """Close only adapters owned by this service."""
         if self._closed:
             return
+        self._closing = True
         failures: list[GraphError] = []
-        for adapter in self._adapters.values():
+        for adapter in list(self._adapters.values()):
             try:
                 await adapter.close()
             except GraphError as exc:
@@ -114,17 +122,14 @@ class DatabaseGraphService:
         scan = await adapter.scan(None if full else targets)
         self._validate_scan(connection, scan)
         old_revision = previous.revision if previous is not None else 0
+        if previous is not None and previous.generation != connection.generation:
+            # Facts from another destination must never be republished under the new generation.
+            previous = None
         candidate = self._merge_scan(connection, previous, scan, old_revision + 1, full=full)
 
         if previous is not None and self._physical_signature(candidate) == self._physical_signature(previous):
             return self._unchanged_report(previous, scan.failures)
 
-        if sample_policy.enabled and (
-            not access.subject_id.strip()
-            or not access.policy_revision.strip()
-            or connection.connection_id not in access.connection_ids
-        ):
-            raise GraphError("sampling_denied", "Sampling authorization is unavailable.")
         samples = await adapter.sample(candidate, sample_policy, access) if sample_policy.enabled else None
         enriched = await self.enricher.enrich(candidate, previous, samples=samples)
         if enriched.connection_id != connection.connection_id or enriched.generation != connection.generation:
@@ -144,30 +149,40 @@ class DatabaseGraphService:
     ) -> GraphSnapshot:
         """Merge only complete absences and invalidate relations incident to changed facts."""
         previous_tables = {table.node_id: table for table in previous.tables} if previous is not None else {}
-        tables = dict(previous_tables)
         scanned = {table.node_id: table for table in scan.tables}
-        tables.update(scanned)
+        # A table with a failed facet keeps its previous checked facts.
+        preserved = {
+            node_id
+            for node_id, table in scanned.items()
+            if node_id in previous_tables and any(facet.state == "failed" for facet in table.facets.values())
+        }
+        accepted = {node_id: table for node_id, table in scanned.items() if node_id not in preserved}
+        tables = {**previous_tables, **accepted}
 
         removed: set[str] = set()
         if full:
-            seen = set(scanned)
             for node_id, table in previous_tables.items():
-                if table.ref.schema_name in scan.complete_schemas and node_id not in seen:
+                if table.ref.schema_name in scan.complete_schemas and node_id not in scanned:
                     removed.add(node_id)
                     tables.pop(node_id, None)
 
         changed = removed | {
             node_id
-            for node_id, table in scanned.items()
+            for node_id, table in accepted.items()
             if node_id not in previous_tables or table.structural_hash != previous_tables[node_id].structural_hash
         }
-        table_refs = {table.ref for table in tables.values()}
-        relations = self._merged_relations(previous, scan, changed, table_refs)
+        relations = self._merged_relations(previous, scan, accepted, changed, preserved, tables)
 
-        failures = dict(previous.failed_objects) if previous is not None else {}
-        for node_id in scanned:
-            failures.pop(node_id, None)
+        previous_failures = dict(previous.failed_objects) if previous is not None else {}
+        if full:
+            kept = set(tables) - set(accepted)
+            failures = {key: value for key, value in previous_failures.items() if self._concerns(key, kept)}
+        else:
+            settled = set(accepted) | removed
+            failures = {key: value for key, value in previous_failures.items() if not self._concerns(key, settled)}
         failures.update(scan.failures)
+        for node_id in preserved:
+            failures.setdefault(node_id, "facet_read_failed")
         return GraphSnapshot(
             connection_id=connection.connection_id,
             generation=connection.generation,
@@ -182,36 +197,63 @@ class DatabaseGraphService:
         )
 
     @staticmethod
+    def _concerns(key: str, node_ids: set[str]) -> bool:
+        """Whether a failure key belongs to one of the tables or its facets."""
+        return any(key == node_id or key.startswith(f"{node_id}:") for node_id in node_ids)
+
+    @staticmethod
     def _merged_relations(
         previous: GraphSnapshot | None,
         scan: CatalogScan,
+        accepted: dict[str, TableNode],
         changed: set[str],
-        table_refs: set[Any],
+        preserved: set[str],
+        tables: dict[str, TableNode],
     ) -> tuple[RelationRecord, ...]:
-        """Retain unaffected and human-authored relations, then overlay scanned facts."""
+        """Retain unproven-absent and human facts, then overlay scanned declarations."""
+        columns = {table.ref: {column.ref.path for column in table.columns} for table in tables.values()}
+        ids = {table.ref: node_id for node_id, table in tables.items()}
         records: dict[str, RelationRecord] = {}
-        if previous is not None:
-            for relation in previous.relations:
-                authored = any(evidence.kind == "human" for evidence in relation.evidence)
-                incident = any(
-                    table.node_id in changed
-                    for table in previous.tables
-                    if table.ref in {relation.source, relation.target}
-                )
-                if authored or not incident:
-                    records[relation.relation_id] = relation
-        records.update({relation.relation_id: relation for relation in scan.relations})
+        for relation in previous.relations if previous is not None else ():
+            source, target = ids.get(relation.source), ids.get(relation.target)
+            incident = source is None or target is None or source in changed or target in changed
+            if any(evidence.kind == "human" for evidence in relation.evidence):
+                records[relation.relation_id] = relation
+            elif relation.kind == "declared-key":
+                # Only a rescan of both ends with verified keys proves a declaration was dropped.
+                if source in accepted and target in accepted:
+                    facet = accepted[source].facets.get("foreign_keys")
+                    if facet is not None and facet.state == "verified":
+                        continue
+                records[relation.relation_id] = relation.model_copy(update={"state": "stale"}) if incident else relation
+            elif not incident:
+                records[relation.relation_id] = relation
+        records.update(
+            {relation.relation_id: relation for relation in scan.relations if ids.get(relation.source) not in preserved}
+        )
         return tuple(
-            records[relation_id]
-            for relation_id in sorted(records)
-            if records[relation_id].source in table_refs and records[relation_id].target in table_refs
+            record
+            for _key, record in sorted(records.items())
+            if record.source in columns
+            and record.target in columns
+            and all(
+                left.path in columns[record.source] and right.path in columns[record.target]
+                for left, right in record.column_pairs
+            )
         )
 
     @staticmethod
     def _physical_signature(snapshot: GraphSnapshot) -> tuple[Any, ...]:
         """Compare only checked physical facts and failures, excluding derived metadata."""
         tables = tuple(
-            (table.node_id, table.structural_hash, table.object_kind, tuple(table.columns), tuple(table.facets.items()))
+            (
+                table.node_id,
+                table.structural_hash,
+                table.object_kind,
+                table.comment,
+                tuple(table.columns),
+                tuple(table.facets.items()),
+            )
             for table in sorted(snapshot.tables, key=lambda item: item.node_id)
         )
         relations = tuple(
@@ -237,6 +279,25 @@ class DatabaseGraphService:
                 sorted(table.node_id for table in snapshot.tables if table.enrichment_state == "enrichment_pending")
             ),
         )
+
+    @staticmethod
+    def _authorize(connection: ConnectionSpec, sample_policy: SamplePolicy, access: GraphAccess) -> None:
+        """Require an identified, connection-authorized caller and exact sample grants before any I/O."""
+        if (
+            access is None
+            or not access.subject_id.strip()
+            or not access.policy_revision.strip()
+            or connection.connection_id not in access.connection_ids
+        ):
+            raise GraphError("access_denied", "The subject cannot administer this graph connection.")
+        if not sample_policy.enabled:
+            return
+        for column in sample_policy.columns:
+            grant = access.table_grants.get(encode_table_id(column.table), {}).get(encode_column_id(column))
+            if column.table.connection_id != connection.connection_id or grant is None:
+                raise GraphError("sampling_denied", "Sampling is not authorized.")
+            if not grant.project or not grant.sample:
+                raise GraphError("sampling_denied", "Sampling is not authorized.")
 
     def _adapter(self, connection: ConnectionSpec) -> PgGraphAdapter | BigQueryGraphAdapter:
         """Lazily create exactly one adapter per connection."""
@@ -292,7 +353,7 @@ class DatabaseGraphService:
 
     def _assert_open(self) -> None:
         """Reject operations after owned resources have closed."""
-        if self._closed:
+        if self._closing or self._closed:
             raise GraphError("adapter_closed", "The graph service is closed.")
 
 

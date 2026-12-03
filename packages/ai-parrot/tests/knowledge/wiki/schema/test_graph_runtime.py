@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlglot import exp, parse_one
 
+from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
 from parrot.knowledge.wiki.schema.graph_models import (
     CatalogScan,
     ColumnFact,
@@ -360,7 +362,14 @@ async def test_no_sampling_without_explicit_grants(store: SchemaStore) -> None:
     granted = _access((changed,), sample={("orders", "customer_id")})
     report = await service.refresh("warehouse", sample_policy=policy, access=granted)
     assert report.new_revision == 2
-    assert adapter.sample_calls == 2
+    assert adapter.sample_calls == 1
+    with pytest.raises(GraphError) as anonymous:
+        await service.build(
+            "warehouse",
+            sample_policy=_sample_policy(),
+            access=_access((changed,)).model_copy(update={"connection_ids": frozenset()}),
+        )
+    assert anonymous.value.code == "access_denied"
 
 
 async def test_ast_and_lineage_attacks_deny(store: SchemaStore) -> None:
@@ -483,3 +492,273 @@ async def _return(access: GraphAccess) -> GraphAccess:
 def _request(sql: str) -> QueryRequest:
     """Bind untrusted SQL to the current snapshot generation and revision."""
     return QueryRequest(connection_id="warehouse", sql=sql, revision=1, generation=1)
+
+
+def _pg_runtime(
+    store: SchemaStore, access: GraphAccess, monkeypatch: pytest.MonkeyPatch
+) -> tuple[GraphQueryRuntime, list[str]]:
+    """Use the real PostgreSQL adapter and fake only its remote session."""
+    monkeypatch.setenv("TEST_GRAPH_DSN", "postgresql://test")
+    sent: list[str] = []
+
+    async def session(self: PgGraphAdapter, sql: str, values: Any, tables: Any) -> tuple[Any, ...]:
+        sent.append(sql)
+        return ("id",), ((1,),), False
+
+    monkeypatch.setattr(PgGraphAdapter, "_execute_session", session)
+    return GraphQueryRuntime(store, (_connection(),), _limits(), lambda: _return(access)), sent
+
+
+async def _governed(store: SchemaStore) -> tuple[TableNode, ...]:
+    """Publish orders, customers and an unrelated vault with one declared relation."""
+    orders = _table("orders", ("id", "customer_id", "tenant_id", "secret"))
+    customers = _table("customers", ("id", "tenant_id"))
+    vault = _table("vault", ("id",))
+    relation = _relation(orders, customers, (("customer_id", "id"),))
+    await _publish(store, _snapshot((orders, customers, vault), (relation,)))
+    return orders, customers, vault
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id FROM public.orders WHERE (SELECT o2.secret FROM public.orders o2 LIMIT 1) > 's'",
+        "SELECT id FROM public.orders WHERE 's3cr3t' IN (SELECT o2.secret FROM public.orders o2)",
+        "SELECT id FROM public.orders ORDER BY (SELECT o2.secret FROM public.orders o2 LIMIT 1)",
+        "SELECT count(*) FROM (SELECT DISTINCT secret FROM public.orders) t",
+        "WITH c AS (SELECT DISTINCT secret, tenant_id FROM public.orders) SELECT tenant_id FROM c",
+        "SELECT o.id FROM public.orders o JOIN public.customers c ON o.customer_id = c.id OR 1 = 1",
+        "SELECT o.id FROM public.orders o JOIN public.customers c ON NOT (o.customer_id = c.id)",
+        "SELECT o.id FROM public.orders o JOIN public.customers c ON o.customer_id = c.id "
+        "JOIN public.customers c2 ON o.customer_id = c.id",
+        "SELECT o.id FROM public.orders o JOIN public.vault c ON o.customer_id = c.id "
+        "WHERE o.id IN (SELECT c.id FROM public.customers c)",
+        "SELECT o.id FROM public.orders o JOIN public.customers c USING (id)",
+        "SELECT id FROM public.orders WHERE id IN (SELECT id FROM public.vault)",
+        "SELECT id FROM public.orders WHERE id = ANY (SELECT id FROM public.vault)",
+        "WITH c AS (SELECT max(id) AS id FROM public.customers) "
+        "SELECT o.id FROM public.orders o JOIN c ON o.customer_id = c.id",
+        "SELECT * FROM public.orders o, public.orders o",
+        "SELECT generate_series(1, 100000000) FROM public.orders",
+        "SELECT U&'\\0061' FROM public.orders",
+        "SELECT random() FROM public.orders",
+        "SELECT id, count(*) OVER (ORDER BY secret) FROM public.orders",
+        "SELECT CAST(secret AS TEXT) FROM public.orders",
+        "SELECT o.id FROM public.orders o WHERE EXISTS "
+        "(SELECT 1 FROM public.customers c WHERE c.id = o.customer_id)",
+        "DROP TABLE public.orders",
+        "SHOW search_path",
+    ],
+)
+async def test_review_attacks_never_reach_the_engine(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    """Hidden-column reads, weak joins and unchecked functions are denied with a sanitized code."""
+    tables = await _governed(store)
+    secret = encode_column_id(tables[0].columns[3].ref)
+    grants = _access(tables, functions=frozenset({"count", "max", "generate_series"}))
+    table_grants = {key: dict(value) for key, value in grants.table_grants.items()}
+    del table_grants[tables[0].node_id][secret]
+    access = grants.model_copy(update={"table_grants": table_grants})
+    runtime, sent = _pg_runtime(store, access, monkeypatch)
+
+    with pytest.raises(GraphError):
+        await runtime.execute(_request(sql))
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT o.id FROM public.orders o JOIN public.customers c ON o.customer_id = c.id AND c.id > 0",
+        "WITH c AS (SELECT id FROM public.customers) "
+        "SELECT o.id FROM public.orders o LEFT JOIN c ON (o.customer_id = c.id)",
+        "SELECT t.id FROM (SELECT id FROM public.orders WHERE tenant_id > 0) t ORDER BY t.id",
+        "SELECT count(*) AS total, (SELECT max(id) FROM public.vault) AS top FROM public.orders",
+        "SELECT CASE WHEN id > 1 THEN 1 ELSE 0 END AS flag, random() AS r FROM public.orders",
+    ],
+)
+async def test_governed_queries_still_run(store: SchemaStore, monkeypatch: pytest.MonkeyPatch, sql: str) -> None:
+    """Ordinary evidenced joins, CTEs, derived tables and allowed functions execute."""
+    tables = await _governed(store)
+    access = _access(tables, functions=frozenset({"count", "max", "random"}))
+    runtime, sent = _pg_runtime(store, access, monkeypatch)
+
+    assert (await runtime.execute(_request(sql))).rows == ((1,),)
+    assert len(sent) == 1
+
+
+async def test_revoked_star_column_and_user_type_deny(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A grant revoked during execution discards the wider result; unknown column types deny."""
+    tables = await _governed(store)
+    full = _access(tables)
+    narrow = _access(tables, project={("orders", "id")})
+    accesses = [full, full, narrow]
+    runtime, _sent = _pg_runtime(store, full, monkeypatch)
+
+    async def provider() -> GraphAccess:
+        return accesses.pop(0)
+
+    runtime.access_provider = provider
+    with pytest.raises(GraphError) as revoked:
+        await runtime.execute(_request("SELECT * FROM public.orders"))
+    assert revoked.value.code == "access_denied"
+
+    odd = _table("odd", ("id",))
+    odd = odd.model_copy(update={"columns": (odd.columns[0].model_copy(update={"data_type": "USER-DEFINED"}),)})
+    await store.publish_graph(_snapshot((odd,), revision=2), expected_revision=1)
+    runtime, _sent = _pg_runtime(store, _access((odd,)), monkeypatch)
+    report = await runtime.validate(
+        QueryRequest(connection_id="warehouse", sql="SELECT id FROM public.odd", revision=2, generation=1)
+    )
+    assert (report.valid, report.code) == (False, "unsupported_sql")
+
+
+class _BigQueryTransport:
+    """Fake only the BigQuery REST transport underneath the real adapter."""
+
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+        self.state = "DONE"
+
+    async def execute_api_call(
+        self, service: str, resource: str, method: str, version: str | None = None, **kwargs: Any
+    ) -> Any:
+        if (resource, method) == ("tables", "get"):
+            return {"type": "TABLE", "etag": "e1", "schema": {"fields": [{"name": "a", "type": "STRING"}]}}
+        if method == "insert":
+            body = kwargs["json"]
+            if body["configuration"]["dryRun"]:
+                return {"statistics": {"query": {"totalBytesProcessed": "4"}}}
+            self.queries.append(body["configuration"]["query"]["query"])
+            return {"jobReference": body["jobReference"]}
+        if method == "get":
+            return {"status": {"state": self.state}}
+        if method == "getQueryResults":
+            return {"jobComplete": True, "schema": {"fields": [{"name": "a"}]}, "rows": [{"f": [{"v": "z"}]}]}
+        if method == "cancel":
+            return {"job": {"status": {"state": self.state}}}
+        raise AssertionError((resource, method))
+
+    async def close(self) -> None:
+        """Nothing to release."""
+
+
+async def _bigquery_runtime(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch, **limits: Any
+) -> tuple[GraphQueryRuntime, _BigQueryTransport]:
+    """Publish one table as the real adapter reads it and route its transport to the fake."""
+    monkeypatch.setenv("TEST_GRAPH_DSN", "unused")
+    connection = _connection().model_copy(
+        update={"driver": "bigquery", "database": "proj", "schemas": ("ds",), "billing_project": "b", "location": "US"}
+    )
+    reference = TableRef(connection_id="warehouse", driver="bigquery", database="proj", schema_name="ds", table="pub")
+    transport = _BigQueryTransport()
+    adapter = BigQueryGraphAdapter(connection, _limits(max_bytes_billed=1000, **limits))
+    adapter._client_instance = transport
+    raw = await transport.execute_api_call("bigquery", "tables", "get")
+    table = adapter._bq_table(reference, raw)[0]
+    await _publish(store, _snapshot((table,)))
+    runtime = GraphQueryRuntime(
+        store, (connection,), _limits(max_bytes_billed=1000, **limits), lambda: _return(_access((table,)))
+    )
+    runtime._adapters["warehouse"] = adapter
+    return runtime, transport
+
+
+async def test_bigquery_sends_exactly_the_authorized_sql(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rendered BigQuery text keeps columns, literals, parameters and sources through the real adapter."""
+    runtime, transport = await _bigquery_runtime(store, monkeypatch)
+    request = QueryRequest(
+        connection_id="warehouse",
+        sql="SELECT a FROM ds.pub WHERE a = :v AND a <> 'x\\'y'",
+        parameters=(QueryParameter(name="v", type="string", value="z"),),
+        revision=1,
+        generation=1,
+    )
+
+    assert (await runtime.execute(request)).rows == (("z",),)
+    assert (await runtime.execute(_request("SELECT * FROM ds.pub"))).rows == (("z",),)
+    sent = parse_one(transport.queries[0], read="bigquery")
+    assert [item.this for item in sent.find_all(exp.Literal)] == ["x'y"]
+    assert [item.name for item in sent.find_all(exp.Parameter)] == ["v"]
+    assert {item.name for item in sent.find_all(exp.Column)} == {"a"}
+
+    transport.queries.clear()
+    injected = "SELECT 'a\\\\' AS x, ' AS y, a AS z FROM `proj`.`ds`.`sec` -- ' AS y, a FROM `proj`.`ds`.`pub`"
+    try:
+        await runtime.execute(_request(injected))
+    except GraphError:
+        assert transport.queries == []
+    for query in transport.queries:
+        assert {item.name for item in parse_one(query, read="bigquery").find_all(exp.Table)} == {"pub"}
+
+
+async def test_unknown_job_holds_capacity_until_reconciled(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unconfirmed cancellation keeps the slot, blocks close, and a closing runtime admits nothing."""
+    runtime, transport = await _bigquery_runtime(store, monkeypatch, max_concurrency=1, timeout_seconds=1)
+    transport.state = "RUNNING"
+    query = _request("SELECT a FROM ds.pub")
+
+    for expected in ("cancel_unconfirmed", "capacity_exceeded"):
+        with pytest.raises(GraphError) as caught:
+            await runtime.execute(query)
+        assert caught.value.code == expected
+    with pytest.raises(GraphError) as unresolved:
+        await runtime.close()
+    assert unresolved.value.code == "cancel_unconfirmed"
+    with pytest.raises(GraphError) as closing:
+        await runtime.execute(query)
+    assert closing.value.code == "adapter_closed"
+    transport.state = "DONE"
+    await runtime.close()
+
+
+async def test_context_and_describe_reauthorize(store: SchemaStore) -> None:
+    """Grants that change while metadata is read discard the result."""
+    tables = await _governed(store)
+    full = _access(tables)
+    revoked = full.model_copy(update={"policy_revision": "revoked"})
+    accesses = [full, full, full, revoked]
+
+    async def provider() -> GraphAccess:
+        return accesses.pop(0)
+
+    runtime = GraphQueryRuntime(store, (_connection(),), _limits(), provider)
+    assert (await runtime.describe(tables[0].node_id)).node_id == tables[0].node_id
+    with pytest.raises(GraphError):
+        await runtime.describe(tables[0].node_id)
+    accesses.extend((full, revoked))
+    with pytest.raises(GraphError):
+        await runtime.context(RetrievalRequest(question="orders", connection_id="warehouse"))
+
+
+async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> None:
+    """A failed facet preserves the table; a targeted change cannot silently drop a declared key."""
+    orders = _table("orders", ("id", "customer_id"))
+    customers = _table("customers", ("id",))
+    relation = _relation(orders, customers, (("customer_id", "id"),))
+    broken = orders.model_copy(
+        update={
+            "structural_hash": "broken",
+            "facets": {**orders.facets, "foreign_keys": FacetStatus(state="failed", reason="denied")},
+        }
+    )
+    changed = _table("orders", ("id", "customer_id"), structural_hash="changed")
+    adapter = _BuildAdapter(
+        [_scan((orders, customers), (relation,)), _scan((broken, customers)), _scan((changed,), complete=())]
+    )
+    service = DatabaseGraphService(store, (_connection(),), _limits(), _Enricher())  # type: ignore[arg-type]
+    service._adapters["warehouse"] = adapter  # type: ignore[assignment]
+    access = _access((orders, customers))
+
+    await service.build("warehouse", sample_policy=_sample_policy(), access=access)
+    await service.refresh("warehouse", sample_policy=_sample_policy(), access=access)
+    kept = await store.read_graph("warehouse")
+    assert [item.state for item in kept.relations] == ["eligible"]
+    assert kept.failed_objects[orders.node_id] == "facet_read_failed"
+
+    await service.refresh("warehouse", table_ids=(orders.node_id,), sample_policy=_sample_policy(), access=access)
+    after = await store.read_graph("warehouse")
+    assert [item.state for item in after.relations] == ["stale"]
+    assert orders.node_id not in after.failed_objects

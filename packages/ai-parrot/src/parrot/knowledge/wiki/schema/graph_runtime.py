@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 from collections.abc import Awaitable, Callable
+from functools import cache
 from typing import Any
 
 from sqlglot import exp, parse
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
@@ -81,6 +86,49 @@ _SAFE_TYPES = frozenset(
         "VARCHAR",
     }
 )
+_SCALAR_COLUMN_TYPES = frozenset(
+    {
+        "bigint",
+        "bignumeric",
+        "bool",
+        "boolean",
+        "bytea",
+        "bytes",
+        "char",
+        "character",
+        "character varying",
+        "date",
+        "datetime",
+        "decimal",
+        "double precision",
+        "float",
+        "float4",
+        "float64",
+        "float8",
+        "int",
+        "int2",
+        "int4",
+        "int64",
+        "int8",
+        "integer",
+        "numeric",
+        "real",
+        "smallint",
+        "string",
+        "text",
+        "time",
+        "time with time zone",
+        "time without time zone",
+        "timestamp",
+        "timestamp with time zone",
+        "timestamp without time zone",
+        "timestamptz",
+        "uuid",
+        "varchar",
+    }
+)
+_SET_RETURNING = (exp.Explode, exp.GenerateSeries, exp.ExplodingGenerateSeries)
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SAFE_BINARY = (
     exp.Add,
     exp.And,
@@ -96,6 +144,50 @@ _SAFE_BINARY = (
     exp.Or,
     exp.Sub,
 )
+
+
+@cache
+def _generator_class(dialect: str) -> type:
+    """Return the engine SQL generator, keeping the public ``:name`` placeholder form."""
+    base = Dialect.get_or_raise(dialect).generator_class
+
+    class _NamedPlaceholderGenerator(base):  # type: ignore[misc, valid-type]
+        def placeholder_sql(self, expression: exp.Placeholder) -> str:
+            """Render a named placeholder the way adapters parse it."""
+            return f":{expression.name}"
+
+    return _NamedPlaceholderGenerator
+
+
+def _render(node: exp.Expression, dialect: str) -> str:
+    """Render one expression in the connection dialect."""
+    return _generator_class(dialect)(dialect=dialect).generate(node)
+
+
+def _conjuncts(condition: exp.Expression) -> list[exp.Expression]:
+    """Split a predicate on its top-level AND only, unwrapping parentheses."""
+    while isinstance(condition, exp.Paren):
+        condition = condition.this
+    if isinstance(condition, exp.And):
+        return [*_conjuncts(condition.left), *_conjuncts(condition.right)]
+    return [condition]
+
+
+def _subquery_allowed(query: exp.Expression, root: exp.Expression) -> bool:
+    """Allow only CTE bodies, derived tables, and scalar subqueries in the root projection."""
+    parent = query.parent
+    if isinstance(parent, exp.CTE):
+        return True
+    if not isinstance(parent, exp.Subquery):
+        return False
+    if isinstance(parent.parent, (exp.From, exp.Join)) and parent.arg_key == "this":
+        return True
+    node: exp.Expression = parent
+    while node.parent is not None and node.parent is not root:
+        node = node.parent
+        if isinstance(node, (exp.Predicate, exp.In, exp.Any, exp.All, exp.Exists, exp.Query)):
+            return False
+    return node.parent is root and node.arg_key == "expressions"
 
 
 class GraphQueryRuntime:
@@ -122,20 +214,16 @@ class GraphQueryRuntime:
         self._adapters: dict[str, PgGraphAdapter | BigQueryGraphAdapter] = {}
         self._capacity_locks = {connection_id: asyncio.Lock() for connection_id in connection_map}
         self._active = dict.fromkeys(connection_map, 0)
+        self._closing = False
         self._closed = False
+        self.logger = logging.getLogger(__name__)
 
     async def context(self, request: RetrievalRequest) -> GraphContext:
         """Reauthorize a filtered snapshot; never build a graph on first use."""
         self._assert_open()
         access = await self._access()
-        await self.retriever.retrieve(request, access)
-        retrieval_access = await self._access()
-        self._same_principal(access, retrieval_access)
-        context = await self.retriever.retrieve(request, retrieval_access)
-        release_access = await self._access()
-        self._same_principal(retrieval_access, release_access)
-        if release_access != retrieval_access:
-            context = await self.retriever.retrieve(request, release_access)
+        context = await self.retriever.retrieve(request, access)
+        self._unchanged_access(access, await self._access())
         if context.connection_id is not None:
             connection = self._connection(context.connection_id)
             if context.generation != connection.generation:
@@ -146,22 +234,16 @@ class GraphQueryRuntime:
         """Reauthorize structure and return no sampled data."""
         self._assert_open()
         access = await self._access()
-        await self.retriever.describe(table_id, access)
-        final_access = await self._access()
-        self._same_principal(access, final_access)
         table_ref = decode_table_id(table_id)
-        if table_ref.connection_id not in final_access.connection_ids:
+        if table_ref.connection_id not in access.connection_ids:
             raise GraphError("access_denied", "Table metadata is unavailable.")
-        before = await self.store.read_graph(table_ref.connection_id)
-        table = await self.retriever.describe(table_id, final_access)
-        connection = self._connection(table.ref.connection_id)
+        connection = self._connection(table_ref.connection_id)
+        before = await self.store.read_graph(connection.connection_id)
+        table = await self.retriever.describe(table_id, access)
         snapshot = await self.store.read_graph(connection.connection_id)
-        if (
-            before.connection_id != snapshot.connection_id
-            or before.revision != snapshot.revision
-            or snapshot.generation != connection.generation
-        ):
+        if before.revision != snapshot.revision or snapshot.generation != connection.generation:
             raise GraphError("stale_context", "The described graph generation is stale.")
+        self._unchanged_access(access, await self._access())
         return table
 
     async def validate(self, request: QueryRequest) -> ValidationReport:
@@ -178,7 +260,7 @@ class GraphQueryRuntime:
         """Revalidate policy and freshness before execution and before releasing rows."""
         self._assert_open()
         initial_access = await self._access()
-        report, _snapshot = await self._validate_or_raise(request, initial_access)
+        await self._validate_or_raise(request, initial_access)
 
         execution_access = await self._access()
         self._same_principal(initial_access, execution_access)
@@ -195,11 +277,18 @@ class GraphQueryRuntime:
         release_access = await self._access()
         self._same_principal(execution_access, release_access)
         try:
-            _report, current = await self._validate_or_raise(request, release_access)
+            release_report, current = await self._validate_or_raise(request, release_access)
         except GraphError as exc:
             if exc.code == "stale_context":
                 raise GraphError("schema_changed", "Freshness changed before query data could be released.") from None
             raise
+        if (release_report.normalized_sql, release_report.references, release_report.output_columns) != (
+            report.normalized_sql,
+            report.references,
+            report.output_columns,
+        ):
+            # A narrower grant set would authorize a different query than the one that ran.
+            raise GraphError("access_denied", "Authorization changed before query data could be released.")
         if (
             current.revision != snapshot.revision
             or current.generation != snapshot.generation
@@ -211,14 +300,37 @@ class GraphQueryRuntime:
         return result
 
     async def close(self) -> None:
-        """Close owned adapters while preserving uncertain remote-job evidence."""
+        """Stop admitting work, close every owned adapter, and keep uncertain-job evidence retryable."""
         if self._closed:
             return
-        for adapter in self._adapters.values():
-            await adapter.close()
+        self._closing = True
+        failures: list[GraphError] = []
+        for adapter in list(self._adapters.values()):
+            try:
+                await adapter.close()
+            except GraphError as exc:
+                failures.append(exc)
+        if failures:
+            raise failures[0]
         self._closed = True
 
     async def _validate_or_raise(
+        self,
+        request: QueryRequest,
+        access: GraphAccess,
+    ) -> tuple[ValidationReport, GraphSnapshot]:
+        """Apply the complete boundary, turning any analyzer failure into a sanitized denial."""
+        try:
+            return await self._validate_boundary(request, access)
+        except GraphError:
+            raise
+        except SqlAnalysisError as exc:
+            raise GraphError(exc.code, str(exc)) from None
+        except Exception as exc:
+            self.logger.warning("Graph query analysis failed: %s", type(exc).__name__)
+            raise GraphError("unsupported_sql", "The query could not be analyzed safely.") from None
+
+    async def _validate_boundary(
         self,
         request: QueryRequest,
         access: GraphAccess,
@@ -237,28 +349,35 @@ class GraphQueryRuntime:
 
         dialect = "postgres" if connection.driver == "pg" else "bigquery"
         schema = self._schema(snapshot, connection)
-        safe_sql = self._expand_stars(request.sql, dialect, snapshot, access)
-        try:
-            analysis = analyze_sql(safe_sql, dialect=dialect, schema=schema)
-        except SqlAnalysisError as exc:
-            raise GraphError(exc.code, str(exc)) from None
-        self._check_ast(analysis, request, access)
+        raw = self._parse_subset(request.sql, dialect, connection)
+        self._expand_stars(raw, snapshot, access)
+        analysis = analyze_sql(_render(raw, dialect), dialect=dialect, schema=schema)
+        # The engine text is what runs: reparse it and authorize exactly that.
+        normalized_sql = _render(analysis.tree, dialect)
+        sent = analyze_sql(normalized_sql, dialect=dialect, schema=schema)
+        if (
+            sent.uses != analysis.uses
+            or sent.outputs != analysis.outputs
+            or _render(sent.tree, dialect) != normalized_sql
+        ):
+            raise GraphError("unsupported_sql", "The query cannot be rendered faithfully for this engine.")
+        self._parse_subset(normalized_sql, dialect, connection)
+        self._check_ast(sent, request, access, dialect)
         lookup = self._column_lookup(snapshot, connection)
-        references = self._authorize_lineage(analysis, access, lookup)
-        self._check_sources(analysis, snapshot, connection, access)
-        self._check_joins(analysis, snapshot, connection, schema)
+        references = self._authorize_lineage(sent, access, lookup)
+        self._authorize_inner_columns(sent.tree, access, lookup)
+        self._check_column_types(references, snapshot)
+        self._check_sources(sent, snapshot, connection, access)
+        self._check_joins(sent.tree, snapshot, lookup)
 
-        # The generic renderer preserves the public ``:name`` placeholder contract;
-        # adapters perform the final engine-specific placeholder normalization.
-        normalized_sql = analysis.tree.sql()
         return (
             ValidationReport(
                 valid=True,
                 code="ok",
                 message="Query is valid for the current authorized graph snapshot.",
                 normalized_sql=normalized_sql,
-                references=references,
-                output_columns=tuple(analysis.outputs),
+                references=tuple(references[key] for key in sorted(references)),
+                output_columns=tuple(sent.outputs),
                 revision=snapshot.revision,
                 generation=snapshot.generation,
                 limits=self.limits,
@@ -266,14 +385,42 @@ class GraphQueryRuntime:
             snapshot,
         )
 
-    def _check_ast(self, analysis: SqlAnalysis, request: QueryRequest, access: GraphAccess) -> None:
-        """Deny unsupported statement shapes, functions, types, operators, and parameters."""
-        tree = analysis.tree
+    @staticmethod
+    def _parse_subset(sql: str, dialect: str, connection: ConnectionSpec) -> exp.Select:
+        """Parse one SELECT and deny shapes that cannot be proven before qualification."""
+        try:
+            statements = [statement for statement in parse(sql, read=dialect) if statement is not None]
+        except Exception:
+            raise GraphError("unsupported_sql", "The query could not be parsed safely.") from None
+        if len(statements) != 1 or not isinstance(statements[0], exp.Select):
+            raise GraphError("unsupported_sql", "Exactly one SELECT statement is supported.")
+        tree = statements[0]
+        if dialect == "postgres":
+            tree = normalize_identifiers(tree, dialect=dialect)
         if _DENIED_NODES and tree.find(*_DENIED_NODES) is not None:
             raise GraphError("unsupported_sql", "The query contains an unsupported SQL operation.")
+        if tree.find(exp.UnicodeString) is not None:
+            raise GraphError("unsupported_sql", "Unicode escape literals are not supported.")
+        for join in tree.find_all(exp.Join):
+            if join.args.get("using") is not None or str(join.args.get("method") or ""):
+                raise GraphError("join_unverified", "USING and NATURAL joins are not supported.")
+        if any(query is not tree and not _subquery_allowed(query, tree) for query in tree.find_all(exp.Select)):
+            raise GraphError("unsupported_sql", "Subqueries are supported only as sources or output scalars.")
+        if any(not _NAME.fullmatch(str(item.this or "")) for item in tree.find_all(exp.Placeholder)):
+            raise GraphError("invalid_parameter", "Only named ':name' placeholders are supported.")
+        if dialect == "bigquery":
+            ctes = {cte.alias_or_name for cte in tree.find_all(exp.CTE)}
+            for table in tree.find_all(exp.Table):
+                if table.db and not table.catalog and table.name not in ctes:
+                    table.set("catalog", exp.to_identifier(connection.database, quoted=True))
+        return tree
+
+    def _check_ast(self, analysis: SqlAnalysis, request: QueryRequest, access: GraphAccess, dialect: str) -> None:
+        """Deny unsupported statement shapes, functions, types, operators, and parameters."""
+        tree = analysis.tree
         if tree.args.get("with_") is not None and tree.args["with_"].args.get("recursive"):
             raise GraphError("unsupported_sql", "Recursive queries are not supported.")
-        if tree.find(exp.Into, exp.Lock, exp.Lateral, exp.Pivot, exp.Unnest) is not None:
+        if tree.find(exp.Into, exp.Lock, exp.Lateral, exp.Pivot, exp.Unnest, *_SET_RETURNING) is not None:
             raise GraphError("unsupported_sql", "The query contains an unsupported SQL source or clause.")
 
         names = [parameter.name for parameter in request.parameters]
@@ -283,11 +430,15 @@ class GraphQueryRuntime:
         if tree.find(exp.Parameter, exp.SessionParameter) is not None:
             raise GraphError("invalid_parameter", "Only named ':name' placeholders are supported.")
 
+        allowed = {item.lower() for item in access.allowed_functions}
         for function in tree.find_all(exp.Func):
-            if isinstance(function, (exp.Binary, exp.Cast, exp.Case)):
+            if isinstance(function, (exp.Binary, exp.Connector, exp.Cast, exp.Case)):
                 continue
-            name = function.name if isinstance(function, exp.Anonymous) else function.sql_name()
-            if not name or name.lower() not in {item.lower() for item in access.allowed_functions}:
+            if isinstance(function, exp.If) and isinstance(function.parent, exp.Case):
+                continue
+            # Authorize the function name the engine will receive, not the parser's canonical name.
+            name = _NAME.match(_render(function, dialect))
+            if name is None or name.group().lower() not in allowed:
                 raise GraphError("function_denied", "The query uses a function that is not authorized.")
         for cast in tree.find_all(exp.Cast, exp.TryCast):
             target = cast.args.get("to")
@@ -298,12 +449,57 @@ class GraphQueryRuntime:
             if not isinstance(binary, _SAFE_BINARY):
                 raise GraphError("unsupported_sql", "The query uses an unsupported operator.")
 
+    @staticmethod
+    def _authorize_inner_columns(
+        tree: exp.Expression,
+        access: GraphAccess,
+        lookup: dict[tuple[tuple[str, ...], tuple[str, ...]], ColumnRef],
+    ) -> None:
+        """Require ``use`` for every physical column read outside the root projection list."""
+        root = build_scope(tree)
+        if root is None:
+            raise GraphError("unresolved_lineage", "The query has no resolvable scope.")
+        scopes = {id(scope.expression): scope for scope in root.traverse()}
+        shown = {id(column) for projection in tree.expressions for column in projection.find_all(exp.Column)}
+        shown -= {
+            id(column)
+            for projection in tree.expressions
+            for query in projection.find_all(exp.Query)
+            for column in query.find_all(exp.Column)
+        }
+        for column in tree.find_all(exp.Column):
+            if id(column) in shown or not column.table:
+                continue
+            scope = scopes.get(id(column.find_ancestor(exp.Query)))
+            selected = scope.selected_sources.get(column.table) if scope is not None else None
+            if selected is None:
+                raise GraphError("unresolved_lineage", "A column source cannot be resolved in its own scope.")
+            source = selected[1]
+            if not isinstance(source, exp.Table):
+                continue
+            parts = tuple(part for part in (source.catalog, source.db, source.name) if part)
+            reference = lookup.get((parts, (column.name,)))
+            if reference is None:
+                raise GraphError("unresolved_lineage", "A physical column cannot be resolved safely.")
+            grant = access.table_grants.get(encode_table_id(reference.table), {}).get(encode_column_id(reference))
+            if grant is None or not grant.use:
+                raise GraphError("usage_denied", "A physical column use is not authorized.")
+
+    @staticmethod
+    def _check_column_types(references: dict[str, ColumnRef], snapshot: GraphSnapshot) -> None:
+        """Deny user-defined, nested, and unknown column types."""
+        types = {column.ref: column.data_type for table in snapshot.tables for column in table.columns}
+        for reference in references.values():
+            declared = " ".join(re.sub(r"\([^)]*\)", " ", types.get(reference, "").lower()).split())
+            if declared not in _SCALAR_COLUMN_TYPES:
+                raise GraphError("unsupported_sql", "A referenced column has an unsupported type.")
+
     def _authorize_lineage(
         self,
         analysis: SqlAnalysis,
         access: GraphAccess,
         lookup: dict[tuple[tuple[str, ...], tuple[str, ...]], ColumnRef],
-    ) -> tuple[ColumnRef, ...]:
+    ) -> dict[str, ColumnRef]:
         """Authorize internal uses separately from every derived output dependency."""
         references: dict[str, ColumnRef] = {}
         for use in analysis.uses:
@@ -323,7 +519,7 @@ class GraphQueryRuntime:
                 if grant is None or not grant.project:
                     raise GraphError("projection_denied", "A query output is not authorized.")
                 references[encode_column_id(reference)] = reference
-        return tuple(references[key] for key in sorted(references))
+        return references
 
     def _check_sources(
         self,
@@ -360,74 +556,120 @@ class GraphQueryRuntime:
 
     def _check_joins(
         self,
-        analysis: SqlAnalysis,
+        tree: exp.Expression,
         snapshot: GraphSnapshot,
-        connection: ConnectionSpec,
-        schema: dict[str, Any],
+        lookup: dict[tuple[tuple[str, ...], tuple[str, ...]], ColumnRef],
     ) -> None:
-        """Require every explicit join equality to cover one complete eligible relation."""
-        joins = list(analysis.tree.find_all(exp.Join))
-        if not joins:
+        """Require each joined alias to be constrained to one earlier alias by a complete eligible relation."""
+        total = len(list(tree.find_all(exp.Join)))
+        if not total:
             return
+        root = build_scope(tree)
+        if root is None:
+            raise GraphError("unresolved_lineage", "The query has no resolvable scope.")
         relations = tuple(relation for relation in snapshot.relations if self._eligible_relation(relation))
-        source_lineage = self._source_lineage(analysis.tree, schema, connection, snapshot)
-        for join in joins:
-            if join.args.get("on") is None or join.args.get("using") is not None:
-                raise GraphError("join_unverified", "Every join requires an explicit evidenced ON clause.")
-            if str(join.args.get("side") or "").upper() not in {"", "LEFT"}:
-                raise GraphError("unsupported_sql", "Only INNER and LEFT joins are supported.")
-            if str(join.args.get("kind") or "").upper() not in {"", "INNER"}:
-                raise GraphError("unsupported_sql", "CROSS and NATURAL joins are not supported.")
-            equalities = self._equality_pairs(join.args["on"], source_lineage)
-            right_alias = join.this.alias_or_name
-            right_columns = {reference for (alias, _name), reference in source_lineage.items() if alias == right_alias}
-            matched = any(
-                self._relation_pairs(relation).issubset(equalities)
-                and any(reference in right_columns for pair in relation.column_pairs for reference in pair)
-                for relation in relations
-            )
-            if not equalities or not matched:
-                raise GraphError("join_unverified", "A join does not match a complete eligible relation.")
+        aggregated = tree.find(exp.AggFunc) is not None
+        checked = 0
+        for scope in root.traverse():
+            joins = scope.expression.args.get("joins") or []
+            if not joins:
+                continue
+            origin = scope.expression.args.get("from_") or scope.expression.args.get("from")
+            if origin is None:
+                raise GraphError("join_unverified", "A join has no resolvable left source.")
+            earlier = [origin.this.alias_or_name]
+            for join in joins:
+                checked += 1
+                condition = join.args.get("on")
+                if condition is None:
+                    raise GraphError("join_unverified", "Every join requires an explicit evidenced ON clause.")
+                if str(join.args.get("side") or "").upper() not in {"", "LEFT"}:
+                    raise GraphError("unsupported_sql", "Only INNER and LEFT joins are supported.")
+                if str(join.args.get("kind") or "").upper() not in {"", "INNER"}:
+                    raise GraphError("unsupported_sql", "CROSS and NATURAL joins are not supported.")
+                alias = join.this.alias_or_name
+                pairs: dict[str, set[frozenset[ColumnRef]]] = {}
+                for predicate in _conjuncts(condition):
+                    if not (
+                        isinstance(predicate, exp.EQ)
+                        and isinstance(predicate.left, exp.Column)
+                        and isinstance(predicate.right, exp.Column)
+                    ):
+                        continue
+                    sides = (predicate.left, predicate.right)
+                    for mine, other in (sides, sides[::-1]):
+                        if mine.table != alias or other.table not in earlier:
+                            continue
+                        left = self._join_column(scope, mine.table, mine.name, lookup)
+                        right = self._join_column(scope, other.table, other.name, lookup)
+                        if left is not None and right is not None:
+                            pairs.setdefault(other.table, set()).add(frozenset((left, right)))
+                matched = [
+                    relation
+                    for relation in relations
+                    if any(self._relation_pairs(relation) <= found for found in pairs.values())
+                ]
+                if not matched:
+                    raise GraphError("join_unverified", "A join does not match a complete eligible relation.")
+                if aggregated and all(item.cardinality in {"unknown", "many-to-many"} for item in matched):
+                    raise GraphError(
+                        "join_unverified", "Aggregation over unresolved join cardinality needs clarification."
+                    )
+                earlier.append(alias)
+        if checked != total:
+            raise GraphError("join_unverified", "A join cannot be attributed to a query scope.")
 
-    def _expand_stars(
-        self,
-        sql: str,
-        dialect: str,
-        snapshot: GraphSnapshot,
-        access: GraphAccess,
-    ) -> str:
-        """Expand stars to project-authorized columns before qualification or execution."""
-        try:
-            statements = [statement for statement in parse(sql, read=dialect) if statement is not None]
-        except Exception:
-            raise GraphError("unsupported_sql", "The query could not be parsed safely.") from None
-        if len(statements) != 1 or not isinstance(statements[0], exp.Select):
-            return sql
-        tree = statements[0]
+    @classmethod
+    def _join_column(
+        cls,
+        scope: Scope,
+        alias: str,
+        name: str,
+        lookup: dict[tuple[tuple[str, ...], tuple[str, ...]], ColumnRef],
+    ) -> ColumnRef | None:
+        """Follow one alias through bare column projections to its physical column."""
+        selected = scope.selected_sources.get(alias)
+        if selected is None:
+            return None
+        source = selected[1]
+        if isinstance(source, exp.Table):
+            parts = tuple(part for part in (source.catalog, source.db, source.name) if part)
+            return lookup.get((parts, (name,)))
+        if not isinstance(source, Scope) or not isinstance(source.expression, exp.Select):
+            return None
+        matches = [item for item in source.expression.selects if item.alias_or_name == name]
+        if len(matches) != 1:
+            return None
+        projection = matches[0].this if isinstance(matches[0], exp.Alias) else matches[0]
+        if not isinstance(projection, exp.Column):
+            return None
+        return cls._join_column(source, projection.table, projection.name, lookup)
+
+    def _expand_stars(self, tree: exp.Select, snapshot: GraphSnapshot, access: GraphAccess) -> None:
+        """Expand stars in place to project-authorized columns before qualification."""
         root = build_scope(tree)
         if root is None:
             raise GraphError("unresolved_lineage", "The query has no resolvable scope.")
         tables = {(table.ref.schema_name, table.ref.table): table for table in snapshot.tables}
-        changed_any = False
-        for scope in reversed(list(root.traverse())):
+        for scope in list(root.traverse()):
             replacements: list[exp.Expression] = []
             changed = False
-            sources = self._projectable_sources(scope, tables, access)
-            for selection in scope.expression.expressions:
-                if isinstance(selection, exp.Star):
-                    changed = True
-                    replacements.extend(column for columns in sources.values() for column in columns)
-                elif isinstance(selection, exp.Column) and selection.is_star:
-                    changed = True
-                    replacements.extend(sources.get(selection.table, ()))
-                else:
+            sources = None
+            for selection in scope.expression.selects:
+                star = isinstance(selection, exp.Star)
+                if not star and not (isinstance(selection, exp.Column) and selection.is_star):
                     replacements.append(selection)
+                    continue
+                changed = True
+                sources = sources if sources is not None else self._projectable_sources(scope, tables, access)
+                if star:
+                    replacements.extend(column for columns in sources.values() for column in columns)
+                else:
+                    replacements.extend(sources.get(selection.table, ()))
             if changed:
-                changed_any = True
                 if not replacements:
                     raise GraphError("projection_denied", "A star projection has no authorized columns.")
                 scope.expression.set("expressions", [selection.copy() for selection in replacements])
-        return tree.sql() if changed_any else sql
 
     @staticmethod
     def _projectable_sources(
@@ -444,7 +686,7 @@ class GraphQueryRuntime:
                     continue
                 grants = access.table_grants.get(table.node_id, {})
                 result[alias] = tuple(
-                    exp.column(column.ref.path[0], table=alias, quoted=True)
+                    exp.column(exp.to_identifier(column.ref.path[0], quoted=True), table=alias)
                     for column in table.columns
                     if len(column.ref.path) == 1
                     and (grant := grants.get(encode_column_id(column.ref))) is not None
@@ -452,63 +694,11 @@ class GraphQueryRuntime:
                 )
             elif isinstance(source, Scope):
                 result[alias] = tuple(
-                    exp.column(selection.alias_or_name, table=alias, quoted=True)
+                    exp.column(exp.to_identifier(selection.alias_or_name, quoted=True), table=alias)
                     for selection in source.expression.selects
                     if selection.alias_or_name
                 )
         return result
-
-    def _source_lineage(
-        self,
-        tree: exp.Expression,
-        schema: dict[str, Any],
-        connection: ConnectionSpec,
-        snapshot: GraphSnapshot,
-    ) -> dict[tuple[str, str], ColumnRef]:
-        """Map qualified source columns, including one or more nonrecursive CTE projections."""
-        mapping: dict[tuple[str, str], ColumnRef] = {}
-        tables = {(table.ref.schema_name, table.ref.table): table for table in snapshot.tables}
-        cte_names = {cte.alias_or_name for cte in tree.find_all(exp.CTE)}
-        for source in tree.find_all(exp.Table):
-            if not source.db and source.name in cte_names:
-                continue
-            table = tables.get((source.db, source.name))
-            if table is None:
-                continue
-            alias = source.alias_or_name
-            for column in table.columns:
-                if len(column.ref.path) == 1:
-                    mapping[alias, column.ref.path[0]] = column.ref
-        dialect = "postgres" if connection.driver == "pg" else "bigquery"
-        for cte in tree.find_all(exp.CTE):
-            try:
-                output = analyze_sql(cte.this.sql(dialect=dialect), dialect=dialect, schema=schema).outputs
-            except SqlAnalysisError:
-                continue
-            for name, dependencies in output.items():
-                if len(dependencies) != 1:
-                    continue
-                use = dependencies[0]
-                reference = self._column_lookup(snapshot, connection).get((use.table_parts, use.column_path))
-                if reference is not None:
-                    mapping[cte.alias_or_name, name] = reference
-        return mapping
-
-    @staticmethod
-    def _equality_pairs(
-        condition: exp.Expression,
-        source_lineage: dict[tuple[str, str], ColumnRef],
-    ) -> set[frozenset[ColumnRef]]:
-        """Resolve direct equality predicates to unordered physical column pairs."""
-        pairs: set[frozenset[ColumnRef]] = set()
-        for equality in condition.find_all(exp.EQ):
-            if not isinstance(equality.left, exp.Column) or not isinstance(equality.right, exp.Column):
-                continue
-            left = source_lineage.get((equality.left.table, equality.left.name))
-            right = source_lineage.get((equality.right.table, equality.right.name))
-            if left is not None and right is not None and left.table != right.table:
-                pairs.add(frozenset((left, right)))
-        return pairs
 
     @staticmethod
     def _relation_pairs(relation: RelationRecord) -> set[frozenset[ColumnRef]]:
@@ -551,9 +741,7 @@ class GraphQueryRuntime:
         return lookup
 
     def _invalid_report(self, request: QueryRequest, code: str, message: str) -> ValidationReport:
-        """Create a sanitized non-authorizing validation result."""
-        connection = self._connections.get(request.connection_id)
-        generation = connection.generation if connection is not None else request.generation
+        """Create a sanitized non-authorizing result that echoes only caller-supplied freshness."""
         return ValidationReport(
             valid=False,
             code=code,
@@ -562,7 +750,7 @@ class GraphQueryRuntime:
             references=(),
             output_columns=(),
             revision=request.revision,
-            generation=generation,
+            generation=request.generation,
             limits=self.limits,
         )
 
@@ -576,6 +764,12 @@ class GraphQueryRuntime:
             raise GraphError("access_denied", "Authorization is unavailable.")
         return access
 
+    def _unchanged_access(self, before: GraphAccess, after: GraphAccess) -> None:
+        """Discard metadata when any grant changed while it was being read."""
+        self._same_principal(before, after)
+        if before != after:
+            raise GraphError("stale_context", "Authorization changed during the operation.")
+
     @staticmethod
     def _same_principal(before: GraphAccess, after: GraphAccess) -> None:
         """Treat a changed identity or policy generation as a stale request."""
@@ -584,6 +778,7 @@ class GraphQueryRuntime:
 
     def _adapter(self, connection: ConnectionSpec) -> PgGraphAdapter | BigQueryGraphAdapter:
         """Lazily create one adapter per connection so capacity state is shared."""
+        self._assert_open()
         adapter = self._adapters.get(connection.connection_id)
         if adapter is None:
             adapter = (
@@ -615,7 +810,7 @@ class GraphQueryRuntime:
 
     def _assert_open(self) -> None:
         """Reject operations after resources close."""
-        if self._closed:
+        if self._closing or self._closed:
             raise GraphError("adapter_closed", "The graph runtime is closed.")
 
 
