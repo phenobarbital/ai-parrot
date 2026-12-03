@@ -124,7 +124,9 @@ async def _runtime(tmp_path: Path, *, allowed: bool = True) -> _Runtime:
         policy_revision="policy-v1",
         connection_ids=frozenset({"warehouse"} if allowed else set()),
         table_grants={
-            table.node_id: {encode_column_id(column.ref): ColumnGrant(project=True, use=True) for column in table.columns}
+            table.node_id: {
+                encode_column_id(column.ref): ColumnGrant(project=True, use=True) for column in table.columns
+            }
         },
         allowed_functions=frozenset(),
     )
