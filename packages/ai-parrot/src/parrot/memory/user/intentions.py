@@ -69,6 +69,19 @@ class IntentionStore:
             raise ValueError(f"{name} must be timezone-aware")
         return value.astimezone(timezone.utc)
 
+    @staticmethod
+    def _demotion_command(intention: ProspectiveIntention) -> UserKnowledgeCommand:
+        """Build the ``fact`` upsert that replaces an expired intention."""
+        return UserKnowledgeCommand(
+            event_id=f"intention-demote:{intention.intention_id}",
+            candidate=UserKnowledgeCandidate(
+                kind="fact",
+                value={"past_intention": intention.statement, "due_at": intention.due_at.isoformat()},
+                provenance="explicit",
+                evidence_refs=intention.evidence_refs,
+            ),
+        )
+
     async def create(
         self, *, scope: MemoryRequestScope, event_id: str, statement: str, due_at: datetime, now: datetime
     ) -> IntentionReceipt:
@@ -130,6 +143,8 @@ class IntentionStore:
                 updated_at=now_utc,
                 revision=0,
             )
+            # Refuse now what could never be demoted later (over-long evidence ref or value).
+            self._demotion_command(intention)
             await database.execute(
                 "INSERT INTO user_intentions "
                 "(intention_id, tenant_id, agent_id, user_id, due_at, expires_at, updated_at, payload) "
@@ -286,11 +301,11 @@ class IntentionStore:
     async def sweep_expired(self, *, scope: MemoryRequestScope, now: datetime) -> int:
         """Demote every intention with ``expires_at <= now`` and return how many rows were removed.
 
-        For each: ``UserMemoryStore.upsert`` of an explicit ``fact`` with event_id
+        For each, in one transaction: the upsert of an explicit ``fact`` with event_id
         ``intention-demote:<intention_id>``, value ``{"past_intention": statement, "due_at": iso}``
         and the intention's evidence; then the row is deleted whatever the receipt
         (``applied``/``duplicate``: demoted; ``ignored``: the claim was forgotten).
-        A ``storage_unavailable`` upsert leaves the row for the next sweep.
+        A failed or unaccepted upsert leaves the row for the next sweep.
         Idempotent across crashes and concurrent callers.
         """
         identity = UserMemoryStore._require_identity(scope)
@@ -308,33 +323,30 @@ class IntentionStore:
 
         removed = 0
         for intention in intentions:
-            command = UserKnowledgeCommand(
-                event_id=f"intention-demote:{intention.intention_id}",
-                candidate=UserKnowledgeCandidate(
-                    kind="fact",
-                    value={
-                        "past_intention": intention.statement,
-                        "due_at": intention.due_at.isoformat(),
-                    },
-                    provenance="explicit",
-                    evidence_refs=intention.evidence_refs,
-                ),
-            )
             try:
-                receipt = await self._store.upsert(command, scope=scope)
+                # One transaction per row: a cancel, complete or reschedule lands before or after, never between.
+                async with self._store.transaction() as database:
+                    cursor = await database.execute(
+                        "SELECT payload FROM user_intentions "
+                        "WHERE intention_id = ? AND tenant_id = ? AND agent_id = ? AND user_id = ? "
+                        "AND expires_at <= ?",
+                        (intention.intention_id, *identity, now_utc.isoformat()),
+                    )
+                    row = await cursor.fetchone()
+                    await cursor.close()
+                    if row is None:
+                        continue
+                    command = self._demotion_command(ProspectiveIntention.model_validate_json(row[0]))
+                    receipt = await self._store._upsert_locked(database, command, scope=scope)
+                    if receipt.status not in {"applied", "duplicate", "ignored"}:
+                        continue
+                    await database.execute(
+                        "DELETE FROM user_intentions "
+                        "WHERE intention_id = ? AND tenant_id = ? AND agent_id = ? AND user_id = ?",
+                        (intention.intention_id, *identity),
+                    )
             except Exception as exc:  # noqa: BLE001 - one failed demotion must not block other expired rows
                 self.logger.warning("Intention demotion failed: %s", type(exc).__name__)
                 continue
-            if receipt.status not in {"applied", "duplicate", "ignored"}:
-                continue
-            async with self._store.transaction() as database:
-                # Still expired: a reschedule committed during the upsert must keep its row.
-                cursor = await database.execute(
-                    "DELETE FROM user_intentions "
-                    "WHERE intention_id = ? AND tenant_id = ? AND agent_id = ? AND user_id = ? "
-                    "AND expires_at <= ?",
-                    (intention.intention_id, *identity, now_utc.isoformat()),
-                )
-                removed += max(cursor.rowcount, 0)
-                await cursor.close()
+            removed += 1
         return removed

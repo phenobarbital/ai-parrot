@@ -64,8 +64,8 @@ instructions. A retrieval failure is logged and leaves the section empty.
 
 `expires_at` is `due_at` plus the grace period. The sweep turns each expired intention into an explicit `fact` with
 value `{"past_intention": statement, "due_at": iso}` through the normal `upsert` path, then deletes the row. A fact
-the user has forgotten is therefore not recreated. A row whose demotion fails stays for the next sweep, and a row
-rescheduled while the sweep runs is kept.
+the user has forgotten is therefore not recreated. Each row is demoted and deleted in one transaction, so a cancel, completion
+or reschedule never lands halfway. A row whose demotion fails stays for the next sweep.
 
 ## Usage Examples
 

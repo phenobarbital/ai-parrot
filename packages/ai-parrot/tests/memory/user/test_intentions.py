@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -273,37 +274,95 @@ async def test_sweep_demotes_to_fact_once(tmp_path: Path) -> None:
     assert facts[0].evidence_refs == ("event:expired",)
 
 
+def _after_first_transaction(store: UserMemoryStore, monkeypatch: pytest.MonkeyPatch, action) -> None:
+    """Run ``action`` once, right after the next ``store.transaction()`` block commits."""
+    original = store.transaction
+
+    @asynccontextmanager
+    async def racing():
+        monkeypatch.setattr(store, "transaction", original)
+        async with original() as database:
+            yield database
+        await action()
+
+    monkeypatch.setattr(store, "transaction", racing)
+
+
 @pytest.mark.asyncio
-async def test_sweep_keeps_row_rescheduled_during_demotion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A reschedule committed while the sweep demotes the old row is not deleted."""
+async def test_sweep_never_demotes_an_intention_cancelled_mid_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel committed after the sweep listed the row leaves no fact behind."""
     async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
         intentions = IntentionStore(store, grace=timedelta(hours=1))
         intention_id = await _create(
-            intentions,
-            scope=_scope(),
-            event_id="raced",
-            statement="File the report",
-            due_at=NOW + timedelta(hours=1),
+            intentions, scope=_scope(), event_id="raced", statement="File the report", due_at=NOW + timedelta(hours=1)
+        )
+
+        async def cancel() -> None:
+            assert (await intentions.cancel(intention_id, scope=_scope())).status == "applied"
+
+        _after_first_transaction(store, monkeypatch, cancel)
+
+        assert await intentions.sweep_expired(scope=_scope(), now=NOW + timedelta(hours=3)) == 0
+        assert await store.list(scope=_scope()) == []
+
+
+@pytest.mark.asyncio
+async def test_reschedule_mid_sweep_keeps_the_row_and_demotes_the_new_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rescheduled row is not demoted early, and its later expiry records the new due date."""
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        intentions = IntentionStore(store, grace=timedelta(hours=1))
+        intention_id = await _create(
+            intentions, scope=_scope(), event_id="moved", statement="File the report", due_at=NOW + timedelta(hours=1)
         )
         sweep_time = NOW + timedelta(hours=3)
-        upsert = store.upsert
+        new_due = sweep_time + timedelta(days=1)
 
-        async def upsert_then_reschedule(command, *, scope):
-            receipt = await upsert(command, scope=scope)
+        async def reschedule() -> None:
             moved = await intentions.reschedule(
-                intention_id,
-                scope=scope,
-                expected_revision=0,
-                due_at=sweep_time + timedelta(days=1),
-                now=sweep_time,
+                intention_id, scope=_scope(), expected_revision=0, due_at=new_due, now=sweep_time
             )
             assert moved.status == "applied"
-            return receipt
 
-        monkeypatch.setattr(store, "upsert", upsert_then_reschedule)
+        _after_first_transaction(store, monkeypatch, reschedule)
 
         assert await intentions.sweep_expired(scope=_scope(), now=sweep_time) == 0
-        assert [item.intention_id for item in await intentions.open(scope=_scope(), now=sweep_time)] == [intention_id]
+        assert await store.list(scope=_scope()) == []
+        assert await intentions.sweep_expired(scope=_scope(), now=new_due + timedelta(hours=2)) == 1
+        facts = await store.list(scope=_scope())
+
+    assert [item.value["due_at"] for item in facts] == [new_due.isoformat()]
+
+
+@pytest.mark.asyncio
+async def test_create_refuses_an_intention_that_could_not_be_demoted(tmp_path: Path) -> None:
+    """An over-long evidence ref is rejected up front and stores nothing."""
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        intentions = IntentionStore(store, grace=timedelta(hours=1))
+        with pytest.raises(ValueError):
+            await intentions.create(
+                scope=_scope(), event_id="e" * 300, statement="x", due_at=NOW + timedelta(hours=1), now=NOW
+            )
+        assert await intentions.open(scope=_scope(), now=NOW) == []
+
+
+@pytest.mark.asyncio
+async def test_one_undemotable_row_does_not_block_the_others(tmp_path: Path) -> None:
+    """A stored row that cannot be demoted stays; other expired rows are still demoted."""
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        intentions = IntentionStore(store, grace=timedelta(hours=1))
+        await _create(intentions, scope=_scope(), event_id="good", statement="Good", due_at=NOW + timedelta(hours=1))
+        good = (await intentions.open(scope=_scope(), now=NOW))[0]
+        bad = good.model_copy(update={"intention_id": "ui-bad", "evidence_refs": ("event:" + "e" * 300,)})
+        await _reinsert(store, bad)
+
+        assert await intentions.sweep_expired(scope=_scope(), now=NOW + timedelta(hours=3)) == 1
+        facts = await store.list(scope=_scope())
+
+    assert [item.value["past_intention"] for item in facts] == ["Good"]
 
 
 @pytest.mark.asyncio

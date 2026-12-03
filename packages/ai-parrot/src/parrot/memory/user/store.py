@@ -463,79 +463,93 @@ class UserMemoryStore:
         Raises:
             ValueError: If identity is missing or the command is not an upsert.
         """
+        # Fail closed before the database file is even created.
+        self._require_identity(scope)
+        if command.operation != "upsert" or command.candidate is None:
+            raise ValueError("invalid_parameters: upsert requires an upsert command")
+        async with self.transaction() as database:
+            return await self._upsert_locked(database, command, scope=scope)
+
+    async def _upsert_locked(
+        self,
+        database: aiosqlite.Connection,
+        command: UserKnowledgeCommand,
+        *,
+        scope: MemoryRequestScope,
+    ) -> UserMemoryReceipt:
+        """Apply ``upsert`` inside a transaction the caller already holds; never commits.
+
+        Args:
+            database: Connection yielded by ``transaction()``.
+            command: Validated upsert command and retry-stable event identity.
+            scope: Trusted principal; candidate data cannot override it.
+
+        Returns:
+            The same receipt ``upsert`` returns.
+
+        Raises:
+            ValueError: If identity is missing or the command is not an upsert.
+        """
         identity = self._require_identity(scope)
         if command.operation != "upsert" or command.candidate is None:
             raise ValueError("invalid_parameters: upsert requires an upsert command")
         command_payload = self._command_payload(command)
-        async with self._lock:
-            database = await self._configure_locked()
-            await database.execute("BEGIN IMMEDIATE")
-            try:
-                replay = await self._event_replay(database, identity, command.event_id, command_payload)
-                if replay is not None:
-                    await database.execute("COMMIT")
-                    return replay
+        replay = await self._event_replay(database, identity, command.event_id, command_payload)
+        if replay is not None:
+            return replay
 
-                # Checked inside BEGIN IMMEDIATE so a tombstone landing after the transaction opened is seen.
-                if not await self._evidence_available(command, scope):
-                    receipt = UserMemoryReceipt(status="ignored")
-                    await self._record_event(database, identity, command, command_payload, receipt)
-                    await database.execute("COMMIT")
-                    return receipt
+        # Checked inside BEGIN IMMEDIATE so a tombstone landing after the transaction opened is seen.
+        if not await self._evidence_available(command, scope):
+            receipt = UserMemoryReceipt(status="ignored")
+            await self._record_event(database, identity, command, command_payload, receipt)
+            return receipt
 
-                candidate = command.candidate
-                suppression = await self._suppression(database, identity, self._candidate_claim_key(candidate))
-                if suppression is not None:
-                    if candidate.provenance != "explicit" or not self._has_new_evidence(command, suppression):
-                        receipt = UserMemoryReceipt(status="ignored")
-                        await self._record_event(database, identity, command, command_payload, receipt)
-                        await database.execute("COMMIT")
-                        return receipt
-                    await database.execute(
-                        "DELETE FROM user_knowledge_suppressions "
-                        "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND claim_key = ?",
-                        (*identity, self._candidate_claim_key(candidate)),
-                    )
-                current = await self._matching_active(database, identity, candidate)
-                if candidate.provenance == "inferred" and command.expected_revision is not None:
-                    receipt = UserMemoryReceipt(status="conflict")
-                    await self._record_event(database, identity, command, command_payload, receipt)
-                    await database.execute("COMMIT")
-                    return receipt
-                if command.expected_revision is not None:
-                    current_revision = current.revision if current is not None else 0
-                    if current_revision != command.expected_revision:
-                        receipt = UserMemoryReceipt(
-                            knowledge_id=current.knowledge_id if current is not None else None,
-                            revision=current.revision if current is not None else None,
-                            status="conflict",
-                        )
-                        await self._record_event(database, identity, command, command_payload, receipt)
-                        await database.execute("COMMIT")
-                        return receipt
-
-                now = datetime.now(timezone.utc)
-                knowledge = self._make_knowledge(
-                    command,
-                    scope,
-                    revision=current.revision + 1 if current is not None else 0,
-                    supersedes_id=current.knowledge_id if current is not None else None,
-                    now=now,
-                )
-                if current is not None:
-                    await self._supersede(database, current, now)
-                await self._insert_knowledge(database, knowledge)
+        candidate = command.candidate
+        suppression = await self._suppression(database, identity, self._candidate_claim_key(candidate))
+        if suppression is not None:
+            if candidate.provenance != "explicit" or not self._has_new_evidence(command, suppression):
+                receipt = UserMemoryReceipt(status="ignored")
+                await self._record_event(database, identity, command, command_payload, receipt)
+                return receipt
+            await database.execute(
+                "DELETE FROM user_knowledge_suppressions "
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND claim_key = ?",
+                (*identity, self._candidate_claim_key(candidate)),
+            )
+        current = await self._matching_active(database, identity, candidate)
+        if candidate.provenance == "inferred" and command.expected_revision is not None:
+            receipt = UserMemoryReceipt(status="conflict")
+            await self._record_event(database, identity, command, command_payload, receipt)
+            return receipt
+        if command.expected_revision is not None:
+            current_revision = current.revision if current is not None else 0
+            if current_revision != command.expected_revision:
                 receipt = UserMemoryReceipt(
-                    knowledge_id=knowledge.knowledge_id,
-                    revision=knowledge.revision,
-                    status="applied",
+                    knowledge_id=current.knowledge_id if current is not None else None,
+                    revision=current.revision if current is not None else None,
+                    status="conflict",
                 )
                 await self._record_event(database, identity, command, command_payload, receipt)
-                await database.execute("COMMIT")
                 return receipt
-            except BaseException:
-                await self._rollback(database)
-                raise
+
+        now = datetime.now(timezone.utc)
+        knowledge = self._make_knowledge(
+            command,
+            scope,
+            revision=current.revision + 1 if current is not None else 0,
+            supersedes_id=current.knowledge_id if current is not None else None,
+            now=now,
+        )
+        if current is not None:
+            await self._supersede(database, current, now)
+        await self._insert_knowledge(database, knowledge)
+        receipt = UserMemoryReceipt(
+            knowledge_id=knowledge.knowledge_id,
+            revision=knowledge.revision,
+            status="applied",
+        )
+        await self._record_event(database, identity, command, command_payload, receipt)
+        return receipt
 
     async def correct(
         self,
