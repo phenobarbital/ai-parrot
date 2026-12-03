@@ -838,6 +838,58 @@ ShellTool calls whose `work_dir` or `env` leave the sandbox (rev 0.2).
   async def _git_preflight_problem(self) -> Optional[str]: ...  # BaseAction
   ```
 
+- **Rev 0.9 (review)**: git runs child git processes inside every populated nested repository (a submodule,
+  or any directory a gitlink names that holds a `.git`), and they read that repository's own config:
+  plain `git status`, `git diff` and `git commit -a` run a nested repository's `filter.<d>.clean`, and
+  `git diff --submodule=diff` its `diff.external`. The check therefore also runs in every directory of the
+  work tree that holds a `.git` entry (`_nested_repositories`; `.git` directories are not entered, a
+  symbolic link to a directory is checked but not entered), refuses a directory it cannot read, and
+  refuses a work tree with more than `GIT_PREFLIGHT_MAX_ENTRIES` entries or `GIT_PREFLIGHT_MAX_REPOSITORIES`
+  nested repositories. The environment pins already reach those child processes (git keeps
+  `GIT_CONFIG_COUNT` for submodules): a nested `core.fsmonitor` does not run.
+
+### Module 21: more code runners under PERMISSIVE with a `sandbox_dir` (rev 0.9, TASK-5935)
+
+- **Path**: `command_sanitizer.py` (MODIFY), `tests/security/test_command_sanitizer_code_runners.py`,
+  `tests/shell_tool/test_shell_tool_confinement.py` (MODIFY)
+- **Responsibility**: `_SANDBOX_PERMISSIVE_DENIED` gains the code runners the rev 0.8 list missed:
+  interpreters and REPLs (`tclsh`, `wish`, versioned `lua`/`luajit`, `julia`, `R`, `Rscript`, `guile`,
+  `racket`, `pwsh`, `java`, `jshell`, `groovy`, `scala`, `kotlin`, `erl`, `escript`, `elixir`, `iex`,
+  `ghci`, `runghc`, `runhaskell`, `ocaml`, `swipl`, `emacs`, `m4`); clients with a shell escape
+  (`sqlite3`, `psql`, `mysql`, `mariadb`, `ftp`, `lftp`, `mail`, `mailx`, `pg`); toolchains and build or
+  package runners (`cargo`, `rustc`, `go`, `gcc`, `cc`, `c++`, `g++`, `clang`, `clang++` and their
+  versioned names, `javac`, `mvn`, `gradle`, `sbt`, `ant`, `rake`, `just`, `bundle`, `gem`, `composer`,
+  `dotnet`, `swift`, `meson`, `scons`, `bazel`); launchers that run their argument as a program
+  (`setarch` and its aliases, `fakeroot`, `dbus-run-session`, `dbus-launch`, `valgrind`, `faketime`,
+  `xvfb-run`, `catchsegv`, `proot`, `firejail`, `bwrap`, `nsenter`, `runuser`, `chroot`, `capsh`); and
+  terminal multiplexers, whose server outlives the action (`tmux`, `screen`, `byobu`, `dtach`, `abduco`).
+  Verified on `30fc6b19e8`: `setarch x86_64 sh -c …`, `fakeroot sh -c …` and `dbus-run-session sh -c …`
+  write outside the sandbox through ShellTool. Resolves the rest of `issue:96ae06853ba1`. A denylist is
+  never complete; this is not OS containment.
+- **Interface Skeleton**:
+  ```python
+  _SANDBOX_PERMISSIVE_DENIED: FrozenSet[str]  # + the names above
+  ```
+
+### Module 22: `less` in secure mode (rev 0.9, TASK-5936)
+
+- **Path**: `command_sanitizer.py`, `parrot_tools/shell_tool/models.py` (MODIFY),
+  `tests/security/test_command_sanitizer_code_runners.py`, `tests/shell_tool/test_shell_tool_confinement.py`
+  (MODIFY)
+- **Responsibility**: ShellTool feeds `stdin` lines to the command's PTY, so `less f` with
+  `stdin: ["!cmd"]` runs `cmd` (verified on `30fc6b19e8`, at MODERATE, where `less` is a default, and at
+  PERMISSIVE, with a `sandbox_dir`); `less` also offers `|` and `v`. Every action with a sanitizer runs with
+  `secure_pager_environment()` (`LESSSECURE=1`: no shell, pipe, editor, log files or `LESSOPEN`), after the
+  caller's variables, at every level; `env -u LESSSECURE` is refused at every level (assigning or
+  `unset`ting it is refused already). `env -i` keeps its rev 0.7 verdict: refused under a `sandbox_dir`,
+  allowed without one, so without a `sandbox_dir` `env -i less f` still drops secure mode (re-filed).
+  Resolves `issue:6bfbae368128`.
+- **Interface Skeleton**:
+  ```python
+  _SECURE_PAGER_VARIABLES: Dict[str, str] = {"LESSSECURE": "1"}
+  def secure_pager_environment() -> Dict[str, str]: ...
+  ```
+
 ---
 
 ## 4. Test Specification
@@ -951,6 +1003,23 @@ fails on `f5fe016825` (the FEAT-939 tip before rev 0.8). ALLOWED controls: under
 `rg foo`; with the program allowlisted, `rg --pre-glob '*.gz' foo`, `fd -e py`, `fd -tx`, `man ls`,
 `ag --nopager foo`.
 
+### Rev 0.9 tests
+
+`TestSandboxGitPreflight` (TASK-5934, rev 0.9) gains nested repositories built on the host: a nested
+repository whose config sets a `filter` clean driver (`git status`, `git diff`, `git commit -am m` in the
+outer repository), `diff.external` (`git diff --submodule=diff`), a repository two levels deep, a nested
+`.git` file pointing outside the sandbox, a symbolic link to a repository outside the sandbox, a directory
+mode `0o111` above a nested repository, and more nested repositories than `GIT_PREFLIGHT_MAX_REPOSITORIES`:
+each is refused and the planted program does not run; with `_nested_repositories` patched to return `[]` the
+nested clean filter runs (mutation check); a clean nested repository stays ALLOWED. `test_command_sanitizer_code_runners.py`
+gains `TestPermissiveSandboxMoreRunners` (every Module 21 name DENIED at PERMISSIVE with a `sandbox_dir`,
+ALLOWED without one) and `TestLessSecureMode` (`env -u LESSSECURE …` DENIED at every level;
+`secure_pager_environment()`); `test_shell_tool_confinement.py` gains `TestSandboxLaunchers` (`setarch`,
+`fakeroot`, `dbus-run-session` refused through ShellTool, nothing written outside) and `TestLessSecureMode`
+(`less f` with `pty` and `stdin: ["!touch …"]` does not run the command at MODERATE with and without a
+`sandbox_dir` and at PERMISSIVE with one; with `secure_pager_environment` patched to `{}` it runs: mutation
+check). Every deny case fails on `30fc6b19e8`.
+
 ### Validation Contract
 
 tests:
@@ -1059,6 +1128,22 @@ Rev 0.8:
 - [ ] All ten files of the Validation Contract pass, and so do the other `shell_tool` test files.
 - [ ] `ruff check` clean on the changed files; `black --check` clean on `command_sanitizer.py` and the new
       test files.
+
+Rev 0.9:
+
+- [ ] Through ShellTool under a `sandbox_dir`, a command that runs git is refused and does not run when a
+      nested repository of the work tree (any depth) sets a driver or `diff.external`, holds a `.git` file
+      pointing outside the sandbox or is a symbolic link to a repository outside it, when a directory of the
+      work tree cannot be read, or when the work tree holds more nested repositories or entries than the
+      caps; a clean nested repository stays ALLOWED; mutation check as in §4 "Rev 0.9 tests".
+- [ ] Every Module 21 name is DENIED at PERMISSIVE with a `sandbox_dir` and keeps its verdict without one;
+      through ShellTool, `setarch x86_64 sh -c …`, `fakeroot sh -c …` and `dbus-run-session sh -c …` write
+      nothing outside the sandbox.
+- [ ] Through ShellTool, `less f` with `pty` and `stdin: ["!touch …"]` does not run the command at MODERATE
+      (with and without a `sandbox_dir`) or at PERMISSIVE with one; `env -u LESSSECURE …` is DENIED at every
+      level that allows `env`.
+- [ ] Each deny case fails on `30fc6b19e8`; all ten files of the Validation Contract pass; `ruff check` and
+      `black --check` clean on the changed files.
 
 ---
 
@@ -1290,6 +1375,33 @@ Does not exist before rev 0.8: `_SANDBOX_PERMISSIVE_DENIED`, `_GIT_LINE_COMPANIO
 
 ---
 
+### Rev 0.9 contract
+
+```python
+# packages/ai-parrot/src/parrot/security/command_sanitizer.py @ 30fc6b19e8
+#   imports os (:30); Callable/Dict/FrozenSet/List/Optional/Set/Tuple from typing (:36)
+_SANDBOX_PERMISSIVE_DENIED: FrozenSet[str] = (...)                     # :801
+_SANDBOX_GIT_VARIABLES: Dict[str, str] = {...}                         # :1973
+def sandbox_git_environment() -> Dict[str, str]: ...                   # :1985
+def git_config_problem(listing: bytes) -> Optional[str]: ...           # :2021
+class CommandSanitizer:
+    def _check_launched(self, ...): ...                                # :4250
+    #   :4281 "if self._sandbox_resolved is not None:"; :4290 "for variable in launched.unset:"
+# packages/ai-parrot-tools/src/parrot_tools/shell_tool/models.py @ 30fc6b19e8
+#   imports asyncio (:4), os (:5), Path (:11); Dict/List/Optional/Sequence/Tuple from typing (:3);
+#   git_config_problem, sandbox_git_environment from parrot.security.command_sanitizer (:13)
+GIT_PREFLIGHT_TIMEOUT = 10                                             # :177
+class _GitPreflightError(Exception): ...                               # :197
+def _repository_location_problem(output: bytes, root: Path) -> Optional[str]: ...   # :201
+class BaseAction:
+    def _command_env(self) -> Dict[str, str]: ...                      # :274
+    async def _git_preflight_problem(self) -> Optional[str]: ...       # :289
+    async def _run_git_check(self, args: Sequence[str], env: Dict[str, str]) -> Tuple[int, bytes, bytes]: ...  # :321
+```
+
+Does not exist before rev 0.9: `_nested_repositories`, `GIT_PREFLIGHT_MAX_REPOSITORIES`,
+`GIT_PREFLIGHT_MAX_ENTRIES`, `_SECURE_PAGER_VARIABLES`, `secure_pager_environment`.
+
 ## 7. Implementation Notes & Constraints
 
 - Work only inside the worktree from
@@ -1425,3 +1537,4 @@ Skipped: a one-function fail-closed fix whose shape the issue already prescribes
 | 0.6 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 10–15 (TASK-5903–5908) resolving `issue:5a16bd2cd057` (`source`/`.`), `issue:bdef9404cd5a` (awk at every level, RESTRICTIVE default rules), `issue:ecec1c099eb7` (sed at every level), `issue:7cde092900f9` (pattern words), `issue:5182993c8f59` (name lists) and `issue:16bd7cc9020d` (options that run commands, git config, builtins); re-files `issue:a06075fae131`, files `issue:11d7e1d85efa` |
 | 0.7 | 2026-12-02 | Jesus Lara (with Claude) | Adds Modules 16–18 (TASK-5910–5912) resolving `issue:11d7e1d85efa` (`wget` askpass and wgetrc commands), `issue:855b5230e161` (variables that make a program run a command, at every level) and the hardening part of `issue:a06075fae131` (git's environment and built-in subcommands under a `sandbox_dir`); re-files the rest |
 | 0.8 | 2026-12-03 | Jesus Lara (with Claude) | Adds Modules 19–20 (TASK-5933–5934) resolving `issue:96ae06853ba1` (under a `sandbox_dir` PERMISSIVE denies interpreters, build runners and the issue's programs; their command options and the vi family are refused at every level; no `ExecFile` under a sandbox) and `issue:27b2917b3493` (ShellTool checks where git's repository is and what its config runs before a command that runs git, one action at a time per sandbox; git lines hold only output filters; background `&` and `setsid` refused under a sandbox) |
+| 0.9 | 2026-12-03 | Jesus Lara (with Claude) | Review of rev 0.8: the git check also reads every nested repository of the work tree (TASK-5934); Module 21 (TASK-5935) adds the code runners, launchers and multiplexers PERMISSIVE missed under a `sandbox_dir` (`issue:96ae06853ba1`); Module 22 (TASK-5936) runs every command with `LESSSECURE=1` and refuses `env -u LESSSECURE` (`issue:6bfbae368128`); re-files `env -i less` without a `sandbox_dir` |

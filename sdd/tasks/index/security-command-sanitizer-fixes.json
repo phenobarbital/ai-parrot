@@ -486,6 +486,44 @@
       "file": "sdd/tasks/active/TASK-5934-sandbox-git-repository-preflight.md",
       "discovered_from": "issue:27b2917b3493",
       "started_at": "2026-12-02T23:47:03+00:00"
+    },
+    {
+      "id": "TASK-5935",
+      "slug": "permissive-sandbox-more-runners",
+      "title": "PERMISSIVE under a sandbox_dir also denies the code runners, launchers and multiplexers rev 0.8 missed",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5934"
+      ],
+      "parallelism_notes": "After TASK-5934: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/active/TASK-5935-permissive-sandbox-more-runners.md",
+      "discovered_from": "issue:96ae06853ba1"
+    },
+    {
+      "id": "TASK-5936",
+      "slug": "less-secure-mode",
+      "title": "Run every ShellTool command with LESSSECURE=1; refuse env -u LESSSECURE",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "pending",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5935"
+      ],
+      "parallelism_notes": "After TASK-5935: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/active/TASK-5936-less-secure-mode.md",
+      "discovered_from": "issue:6bfbae368128"
     }
   ]
 }

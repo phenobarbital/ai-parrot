@@ -1,7 +1,7 @@
 # TASK-5934: Check git's repository and config right before git runs under a sandbox_dir; one action at a time per sandbox
 
 **Feature**: FEAT-939 — Sandbox Escapes — CommandSanitizer Path Checks (`~`, Glued Paths, Globs, Redirections) and ShellTool `work_dir` / `env`
-**Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.8, Module 20)
+**Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md` (rev 0.9, Module 20)
 **Discovered-from**: `issue:27b2917b3493`
 **Status**: pending
 **Priority**: critical
@@ -54,6 +54,12 @@ ShellTool:
   refuse, or `None`.
 - `actions.py`: `RunCommand._run_impl`, under a `sandbox_dir`, when `command_programs(self.cmd)` holds
   `git` (or cannot be read), raises `CommandSecurityError` for a preflight problem.
+- Rev 0.9 (review): `_git_preflight_problem` also runs both checks in every nested repository of the
+  work tree: `_nested_repositories(top)` (sync, run with `asyncio.to_thread`) lists each directory
+  holding a `.git` entry and each symbolic link to a directory holding one, never enters `.git` or a
+  link, raises `_GitPreflightError` for an unreadable directory or past `GIT_PREFLIGHT_MAX_ENTRIES`
+  (200 000) entries or `GIT_PREFLIGHT_MAX_REPOSITORIES` (32) repositories; `_run_git_check` takes the
+  directory to run in.
 
 **NOT in scope**: OS containment; writers outside ShellTool; self-daemonizing programs; programs other than
 git that run git; git without a `sandbox_dir`.
@@ -163,6 +169,10 @@ class RunCommand(BaseAction):                                                # :
       `filter` clean driver, a `diff` textconv or a `merge` driver, when `core.worktree` or a `.git` file
       points outside the sandbox, or when the repository is a parent of the sandbox; with the preflight
       patched out the planted `diff.external` runs (mutation check).
+- [ ] Rev 0.9: the same holds for every nested repository of the work tree (spec §5 "Rev 0.9", first
+      item): `git status`, `git diff` and `git commit -am m` in the outer repository do not run a nested
+      clean filter, `git diff --submodule=diff` does not run a nested `diff.external`; with
+      `_nested_repositories` patched to return `[]` the nested clean filter runs (mutation check).
 - [ ] Through ShellTool under a `sandbox_dir`, `git init`, `git status`, `git diff`, `git add` and
       `git commit -m m` work in a clean repository, and non-git commands do not start a preflight.
 - [ ] Two concurrent `_execute` calls on one sandbox do not overlap; without a `sandbox_dir` they may.
@@ -182,7 +192,8 @@ class RunCommand(BaseAction):                                                # :
 
 `TestGitLineCompanions`, `TestSandboxBackground`, `TestCommandPrograms`, `TestGitConfigProblem`
 (`test_command_sanitizer_git_preflight.py`); `TestSandboxGitPreflight`, `TestSandboxActionLock`
-(`test_shell_tool_confinement.py`): see spec §4 "Rev 0.8 tests".
+(`test_shell_tool_confinement.py`): see spec §4 "Rev 0.8 tests" and, for nested repositories,
+"Rev 0.9 tests".
 
 ## Agent Instructions
 
