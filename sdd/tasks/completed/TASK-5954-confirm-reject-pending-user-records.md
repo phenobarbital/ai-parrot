@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-942 — Evolving user memory — confirmation, prospective intentions, deterministic gate and Schema Ledger
 **Spec**: `sdd/specs/memory-overlay.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5952
@@ -310,10 +310,8 @@ async def test_resolve_conflicts_and_replay(tmp_path: Path) -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+- Implementation commit: 93eb109fcc (merge a5632f38e8); no review corrections.
+- Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 343.5s · Tokens: n/a
+- Validation: merge-tier `06be6d5a:chunk1:merge`, 136 passed, exit 0. Review: coder-review:ade01bd57d8ee1d16ba02426.
+- Closed with `scripts/sdd/close_task.sh`, not `parrot sdd task finalize`: the review was recorded after the
+  TASK-5955 fix commit 4d5ebdf5e1, so its head_sha does not precede this task's own commit.
