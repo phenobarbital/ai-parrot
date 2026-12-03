@@ -16,7 +16,7 @@ docs:
 **Feature ID**: FEAT-952
 **Date**: 2026-12-04
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---

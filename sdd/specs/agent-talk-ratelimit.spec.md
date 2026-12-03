@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-953
 **Date**: 2026-12-04
 **Author**: Jesus Lara (with Codex)
-**Status**: review
+**Status**: approved
 **Target version**: next minor release
 
 ## 1. Motivation & Business Requirements
