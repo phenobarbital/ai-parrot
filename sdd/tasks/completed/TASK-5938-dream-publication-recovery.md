@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-944 — Dream runner fixes
 **Spec**: `sdd/specs/dream-runner-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -152,3 +152,18 @@ Assert persisted metadata, readable/deleted pages, unchanged watermark on abort,
 
 Implement only in the feature worktree. Validate, commit scoped implementation, record semantic review,
 and use parrot sdd task finalize with exact HEAD and green evidence. Never hand-move this task file.
+
+## Completion Note
+
+- Task: TASK-5938
+- Feature: dream-runner-fixes
+- Implementation SHA: 3f4aa915f8c30e0dba0d63a49c83a3c171e20f39
+- Closed at (UTC): 2026-12-03T02:28:41+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviations | Two existing zip calls now explicitly retain strict=False behavior; formatter applied to scoped files. |
+| summary | Durable publication intents and all-page forget recovery; 50 tests pass; Ruff and Black pass. |

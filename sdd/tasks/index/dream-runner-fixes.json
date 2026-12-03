@@ -42,7 +42,7 @@
       "feature": "dream-runner-fixes",
       "feature_id": "FEAT-944",
       "spec": "sdd/specs/dream-runner-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -51,8 +51,9 @@
       "assigned_to": "agent:sdd-fix:794d88fb",
       "assigned_at": null,
       "started_at": "2026-12-03T02:23:21.146865+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5938-dream-publication-recovery.md"
+      "completed_at": "2026-12-03T02:28:41+00:00",
+      "file": "sdd/tasks/completed/TASK-5938-dream-publication-recovery.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5939",
