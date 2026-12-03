@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-938 — DatabaseToolkit con grafo ontológico y SQL gobernado
 **Spec**: `sdd/specs/graph-databasetoolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5888, TASK-5889, TASK-5890, TASK-5886
@@ -277,4 +277,15 @@ The test file blueprints above identify behavioral cases, not implementation-mir
 
 ## Completion Note
 
-Pending. The finalizer records implementation evidence here after the task is actually completed.
+
+- Task: TASK-5891
+- Feature: graph-databasetoolkit
+- Implementation SHA: f143557cb109831cd009c7466b07bcb160a8ca8d
+- Closed at (UTC): 2026-12-03T16:47:54+00:00
+- Fix commits: f143557cb109831cd009c7466b07bcb160a8ca8d
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 893.965s · Tokens: n/a |
