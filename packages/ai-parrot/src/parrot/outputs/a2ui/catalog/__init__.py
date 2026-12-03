@@ -29,8 +29,8 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal
 
 import jsonschema
 
@@ -765,6 +765,9 @@ def validate_envelope(
     *,
     origin: ProducerOrigin = ProducerOrigin.TOOL,
     surface_catalog_id: str | None = None,
+    props_mode: Literal["report", "raise"] = "report",
+    allow_interactions: bool = True,
+    existing_components: Mapping[str, Component] | None = None,
 ) -> None:
     """Validate a v1.0 envelope's components against the catalog + structure rules.
 
@@ -795,6 +798,21 @@ def validate_envelope(
       adapter, are exempt and may inline rows directly).
     * Surface-level linked data-source descriptors are TOOL-origin only and
       structurally consistent with bindings, conditions, and transform refs.
+    * FEAT-950 conformance (:mod:`parrot.outputs.a2ui.catalog._conformance`):
+      reactions, events, targets, ``KPICard.aggregate`` and overlay chains are
+      **hard** (always raised); cosmetic props are **soft** (logged in
+      ``props_mode="report"``, raised in ``"raise"``).
+
+    **Partial updates (D24).** For an :class:`UpdateComponents` with a trusted
+    ``existing_components`` snapshot (id -> component), the patch is merged over
+    it without mutating either input and the structural gates (root, references,
+    parents/children, targets, overlays) run on the merged state; the origin
+    gates (action, tool-only, inline data, ``Text`` extensions, ``event``
+    actions) apply to the incoming components only, so unchanged TOOL-authored
+    state is never retroactively rejected. Without a snapshot the root and
+    references outside the patch are not provable: they are not raised, a
+    ``VALIDATION_CONTEXT_INCOMPLETE`` diagnostic is logged, and locally provable
+    errors still raise. Creates keep today's strict checks.
 
     Args:
         envelope: The :class:`CreateSurface`/:class:`UpdateComponents` envelope.
@@ -804,17 +822,40 @@ def validate_envelope(
             omitted, falls back to ``envelope.catalog_id`` when present
             (``CreateSurface`` carries it; ``UpdateComponents`` does not, so
             callers updating an existing surface should pass it explicitly).
+        props_mode: ``"report"`` (default) logs cosmetic findings; ``"raise"``
+            raises them. Chosen by call site, never inferred from ``origin``.
+        allow_interactions: ``False`` (inline surfaces) rejects ``interactions``
+            on incoming components (``INTERACTION_NOT_ALLOWED_INLINE``).
+        existing_components: Update-only: the surface's complete id -> component
+            snapshot (D24).
+
+    Raises (in addition to below):
+        ValueError: If ``existing_components`` is given for a ``CreateSurface``.
 
     Raises:
         CatalogValidationError: Aggregating every problem found, via ``.issues``.
     """
     effective_surface_catalog_id = surface_catalog_id or getattr(envelope, "catalog_id", None)
 
-    components = envelope.components
+    is_update = isinstance(envelope, UpdateComponents)
+    if existing_components is not None and not is_update:
+        raise ValueError("existing_components is only valid for an UpdateComponents envelope.")
+    #: A partial update without a snapshot proves nothing about the root or outside references.
+    partial_without_state = is_update and existing_components is None
+
+    components = envelope.components  # incoming (the patch, or the whole create)
     ids = [c.id for c in components]
     id_counts: dict[str, int] = {}
     for cid in ids:
         id_counts[cid] = id_counts.get(cid, 0) + 1
+    if existing_components is not None:
+        merged_state: dict[str, Component] = dict(existing_components)
+        for c in components:
+            merged_state[c.id] = c
+        all_components: list[Component] = list(merged_state.values())
+    else:
+        all_components = list(components)
+    all_ids = [c.id for c in all_components]
 
     issues: list[dict[str, Any]] = []
     unknown_components: list[str] = []
@@ -826,7 +867,7 @@ def validate_envelope(
     #: happened to insert last once names may collide across catalogs).
     resolved_catalog_by_id: dict[str, str] = {}
 
-    if "root" not in ids:
+    if "root" not in all_ids and not partial_without_state:
         issues.append(
             {
                 "code": MISSING_ROOT,
@@ -844,18 +885,30 @@ def validate_envelope(
                 }
             )
 
-    id_set = set(ids)
-    for comp in components:
-        for child_id in _child_ids(comp):
-            if child_id not in id_set:
-                issues.append(
-                    {
-                        "code": DANGLING_CHILD,
-                        "message": f"Component {comp.id!r} references nonexistent child {child_id!r}.",
-                        "path": comp.id,
-                    }
-                )
+    id_set = set(all_ids)
+    if not partial_without_state:
+        for comp in all_components:
+            for child_id in _child_ids(comp):
+                if child_id not in id_set:
+                    issues.append(
+                        {
+                            "code": DANGLING_CHILD,
+                            "message": f"Component {comp.id!r} references nonexistent child {child_id!r}.",
+                            "path": comp.id,
+                        }
+                    )
 
+    # Unchanged (snapshot) components only feed the keyed lookups below; the origin and
+    # catalog findings concern the incoming components.
+    for comp in all_components:
+        if comp.id in id_counts:
+            continue
+        try:
+            resolved_catalog_by_id[comp.id] = resolve_catalog(comp.catalog_id, effective_surface_catalog_id)
+        except CatalogValidationError:
+            pass
+
+    for comp in components:
         resolved_catalog_id: str | None
         try:
             resolved_catalog_id = resolve_catalog(comp.catalog_id, effective_surface_catalog_id)
@@ -945,8 +998,8 @@ def validate_envelope(
                             }
                         )
 
-    by_id = {c.id: c for c in components}
-    for comp in components:
+    by_id = {c.id: c for c in all_components}
+    for comp in all_components:
         resolved = resolved_catalog_by_id.get(comp.id)
         entry = _CATALOG.get((resolved, comp.component)) if resolved else None
         allowed_children = entry.definition.allowed_children if entry else None
@@ -984,6 +1037,25 @@ def validate_envelope(
         _validate_linked_sources(envelope, origin=origin, issues=issues)
 
     _validate_mermaid_sources(envelope, issues)
+
+    # FEAT-950: props (soft), interactions / aggregate / overlay chains (hard). Imported lazily:
+    # `_conformance` imports this module.
+    from parrot.outputs.a2ui.catalog._conformance import validate_components
+
+    for finding in validate_components(
+        components,
+        origin=origin,
+        surface_catalog_id=effective_surface_catalog_id,
+        is_update=is_update,
+        existing_components=existing_components,
+        props_mode=props_mode,
+        allow_interactions=allow_interactions,
+        data_model=getattr(envelope, "data_model", None),
+    ):
+        if finding["severity"] == "hard":
+            issues.append({k: finding[k] for k in ("code", "message", "path")})
+        else:
+            logger.warning("A2UI conformance %s: %s", finding["code"], finding["message"])
 
     if issues:
         summary = "; ".join(f"{i['code']}: {i['message']}" for i in issues)

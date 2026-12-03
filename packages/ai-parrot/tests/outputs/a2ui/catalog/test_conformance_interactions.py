@@ -233,3 +233,108 @@ def test_deferred_reactions_validate_with_all_features(enable_all_features):
     assert _hard(_check([c])) == []
     overlay = {"functionCall": {"call": "openOverlay", "args": {"contentId": {"path": "/x"}}}}
     assert _check([_chart(overlay)])[0]["code"] == "INVALID_REACTION_ARGS"
+
+
+# --- envelope-level partial updates (D24) ------------------------------------------------------
+
+from parrot.outputs.a2ui.catalog import validate_envelope  # noqa: E402
+from parrot.outputs.a2ui.catalog.base import CatalogValidationError  # noqa: E402
+from parrot.outputs.a2ui.models import CreateSurface, UpdateComponents  # noqa: E402
+
+
+def _update(*components):
+    return UpdateComponents(surfaceId="s", components=list(components))
+
+
+def _codes(exc):
+    return {i["code"] for i in exc.value.issues}
+
+
+def _snapshot(*components):
+    return {c.id: c for c in components}
+
+
+def test_partial_update_merged_state(phase1):
+    table = _c(id="t", component="DataTable", columns=[{"name": "a"}])
+    root = _c(id="root", component="Column", children=["ch", "t"])
+    action = {"functionCall": {"call": "setFilter", "args": {"column": "a", "values": ["x"], "targets": ["t"]}}}
+    chart = _chart(action)
+    state = _snapshot(root, table, chart)
+    # a one-chart patch passes with a complete snapshot (replacing an existing id is normal)
+    validate_envelope(_update(chart), origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, existing_components=state)
+    # an unchanged component now targets the wrong type
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(
+            _update(_c(id="t", component="Text", text="x")),
+            origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, existing_components=state,
+        )
+    assert "INTERACTION_TARGET_TYPE" in _codes(exc)
+    # duplicate ids inside the patch fail
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(_update(chart, chart), origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, existing_components=state)
+    assert "DUPLICATE_ID" in _codes(exc)
+    # a create without root still fails; existing_components is rejected on a create
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(CreateSurface(surfaceId="s", catalogId=DEFAULT_CATALOG_ID, components=[chart]), origin=LLM)
+    assert "MISSING_ROOT" in _codes(exc)
+    with pytest.raises(ValueError):
+        validate_envelope(
+            CreateSurface(surfaceId="s", catalogId=DEFAULT_CATALOG_ID, components=[root]),
+            existing_components=state,
+        )
+
+
+def test_partial_update_without_snapshot_does_not_raise_missing_root(phase1, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        validate_envelope(_update(_chart(SET_FILTER)), origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert any("VALIDATION_CONTEXT_INCOMPLETE" in r.getMessage() for r in caplog.records)
+    # locally provable errors still raise
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(_update(_chart("setFiltr")), origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert "UNKNOWN_REACTION" in _codes(exc)
+
+
+def test_partial_update_dangling_reference_with_snapshot(phase1):
+    state = _snapshot(_c(id="root", component="Column", children=["a"]), _c(id="a", component="Text", text="x"))
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(
+            _update(_c(id="root", component="Column", children=["a", "ghost"])),
+            origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, existing_components=state,
+        )
+    assert "DANGLING_CHILD" in _codes(exc)
+
+
+def test_partial_update_preserves_origin_boundary():
+    tool_only = _c(id="doc", component="HtmlDocument", html="<p>x</p>")
+    state = _snapshot(_c(id="root", component="Column", children=["doc"]), tool_only)
+    patch = _c(id="x", component="Text", text="hi")
+    # unchanged TOOL-only content over trusted state passes for an LLM patch
+    validate_envelope(_update(patch), origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, existing_components=state)
+    # the same content inside the patch is rejected
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(_update(tool_only), origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, existing_components=state)
+    assert "TOOL_ONLY_NOT_ALLOWED_FOR_LLM" in _codes(exc)
+
+
+def test_target_existence_and_type(phase1):
+    def env(targets):
+        action = {"functionCall": {"call": "setFilter", "args": {"column": "s", "values": ["x"], "targets": targets}}}
+        return CreateSurface(
+            surfaceId="s", catalogId=DEFAULT_CATALOG_ID,
+            components=[
+                _c(id="root", component="Column", children=["ch", "t", "x"]),
+                _chart(action),
+                _c(id="t", component="DataTable", columns=[]),
+                _c(id="x", component="Text", text="t"),
+            ],
+        )
+
+    validate_envelope(env(["t"]), origin=LLM)
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(env(["ghost"]), origin=LLM)
+    assert "INTERACTION_TARGET_DANGLING" in _codes(exc)
+    with pytest.raises(CatalogValidationError) as exc:
+        validate_envelope(env(["x"]), origin=LLM)
+    assert "INTERACTION_TARGET_TYPE" in _codes(exc)
