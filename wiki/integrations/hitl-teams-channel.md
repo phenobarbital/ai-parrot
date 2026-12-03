@@ -75,25 +75,41 @@ A Redis instance is required for:
 
 ## Environment Variables
 
-Set these in your navconfig / `.env` file:
+Set these in your navconfig / `.env` file. Every variable of the HITL channel is
+named `MSTEAMS_HITL_*`, so it never collides with the conversational Teams bot.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `MSTEAMS_HITL_APP_ID` | yes | App ID of the HITL bot |
+| `MSTEAMS_HITL_APP_PASSWORD` | yes | Client secret of the HITL bot |
+| `MSTEAMS_HITL_APP_TYPE` | no | `MultiTenant` (default) or `SingleTenant`, any letter case |
+| `MSTEAMS_HITL_TENANT_ID` | single-tenant bots | AAD tenant of the bot |
+| `MSTEAMS_HITL_GRAPH_CLIENT_ID` | no | Graph app registration (`User.Read.All`) |
+| `MSTEAMS_HITL_GRAPH_CLIENT_SECRET` | no | Its client secret |
+| `MSTEAMS_HITL_GRAPH_TENANT_ID` | no | Its tenant; defaults to the bot tenant |
+| `MSTEAMS_HITL_REDIS_URL` | no | Redis URL; defaults to `REDIS_URL`, then `redis://localhost:6379/0` |
 
 ```bash
-# HITL Bot credentials
+# Single-tenant bot whose own app registration also holds User.Read.All
 MSTEAMS_HITL_APP_ID=<bot-app-id>
 MSTEAMS_HITL_APP_PASSWORD=<bot-app-password>
-MSTEAMS_TENANT_ID=<aad-tenant-id>
-
-# Graph app credentials (User.Read.All)
-MSTEAMS_GRAPH_CLIENT_ID=<graph-app-client-id>
-MSTEAMS_GRAPH_CLIENT_SECRET=<graph-app-client-secret>
-MSTEAMS_GRAPH_TENANT_ID=<aad-tenant-id>
-
-# Redis
-REDIS_URL=redis://localhost:6379/0
+MSTEAMS_HITL_APP_TYPE=SingleTenant
+MSTEAMS_HITL_TENANT_ID=<aad-tenant-id>
 ```
 
-Do **not** hardcode credentials in code.  All fields use
-`default_factory=lambda: os.environ.get(...)`.
+Rules:
+
+- A `SingleTenant` bot without a tenant id is a configuration error, and so is
+  any other app type. `setup_hitl_policy` logs it and leaves the Teams tiers
+  disabled.
+- When neither Graph client id nor secret is set, Graph uses the bot's own app
+  registration, which must then hold `User.Read.All`. A client id without a
+  secret is left as it is.
+- The shared names `MSTEAMS_TENANT_ID`, `MSTEAMS_GRAPH_CLIENT_ID`,
+  `MSTEAMS_GRAPH_CLIENT_SECRET` and `MSTEAMS_GRAPH_TENANT_ID` are still read
+  when the `MSTEAMS_HITL_*` one is absent.
+
+Do **not** hardcode credentials in code.
 
 ---
 
@@ -128,7 +144,10 @@ await manager.startup()
 ### 3. Expose the webhook
 
 Your aiohttp app must be reachable at `config.route` (default:
-`/api/teams-hitl/messages`).  If you use a reverse proxy or API gateway,
+`/api/teams-hitl/messages`).  `setup_teams_hitl` excludes that route from
+the navigator-auth middleware: the Bot Framework signs each request with its
+own JWT, which the channel validates, and the middleware would otherwise
+answer 401 to it.  If you use a reverse proxy or API gateway,
 ensure HTTPS termination is in place — the Bot Framework validates the
 JWT from Teams and rejects non-HTTPS endpoints in production.
 
