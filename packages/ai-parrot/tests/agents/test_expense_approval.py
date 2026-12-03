@@ -61,6 +61,10 @@ def test_expense_policy_shape():
     assert tier3.action_metadata["provider"] == "email"
     assert tier3.action_metadata["to"] == [m.TIER1_APPROVER, m.TIER2_APPROVER]
     assert tier3.action_metadata["subject_template"] == "Expense escalation: {question}"
+    assert tier3.action_metadata["user_message"] == m.TIER3_USER_MESSAGE
+    assert m.TIER3_USER_MESSAGE == (
+        "All approval routes have been exhausted and the responsible approvers have been notified."
+    )
     assert policy.policy_id == second_policy.policy_id == "expense-tiered-approval"
     assert policy.on_event is m.audit_expense_decision
 

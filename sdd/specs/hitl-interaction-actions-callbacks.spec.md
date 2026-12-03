@@ -1175,7 +1175,7 @@ Coverage:
 - [x] Q16. Streaming requester context — *Resolved by review against `f7e407900a`*: `agent.session(request=self.request, ...)` at `handlers/agent.py:1997` encloses the awaited `_handle_stream_response` call at lines 2015–2035, which iterates `bot.ask_stream` at line 2912. The streaming tool therefore inherits the bound `RequestContext`; no handler change is required.
 - [x] Q18. `agents/expense_approval.py` is untracked (`/agents/*` gitignored, removed in `1fac04add8`): how is M9 delivered? — *Resolved in /sdd-task, 2026-12-02*: re-add the rewritten file with `git add -f`, so it reaches `dev` through the feature PR and its tests run in CI.
 - [x] Q19. The tracked `packages/ai-parrot/tests/agents/test_expense_approval.py` tests the classes M9 removes — *Resolved in /sdd-task, 2026-12-02*: rewrite it in place as the M9 test file; the planned `tests/human/test_expense_approval_agent.py` is dropped.
-- [ ] Q17. When the chain ends on the email tier, the requester text is the existing "Hemos notificado a los responsables…" notice. Is that wording acceptable as the "no decision" message, or should tier 3 of the expense agent set `user_message`? — *Owner: Jesus Lara (can be decided during implementation)*
+- [x] Q17. When the chain ends on the email tier, the requester text is the existing "Hemos notificado a los responsables…" notice. Is that wording acceptable as the "no decision" message, or should tier 3 of the expense agent set `user_message`? — *Resolved by Jesus Lara, 2026-12-03*: tier 3 sets its own `user_message`, in English (`TIER3_USER_MESSAGE`: "All approval routes have been exhausted and the responsible approvers have been notified."), through the new `user_message` argument of `EscalationTier.notify`.
 
 ---
 

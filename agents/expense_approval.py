@@ -4,7 +4,8 @@ Routes expense / refund approvals through a three-tier escalation policy:
 
 - **Tier 1** — Microsoft Teams Adaptive Card to ``jlara@trocglobal.com`` (5 minutes).
 - **Tier 2** — on Tier 1 timeout or the Escalate button, Teams card to ``jleon@trocglobal.com`` (5 minutes).
-- **Tier 3** — when Tiers 1 and 2 both time out, an email to both approvers (async-notify).
+- **Tier 3** — when Tiers 1 and 2 both time out, an email to both approvers (async-notify); the employee is told
+  so with ``TIER3_USER_MESSAGE``.
 
 The employee who asked (via AgentTalk) gets an MS Teams confirmation of the decision, addressed to the email of
 their authenticated session — never to an address the model supplies. ``audit_expense_decision`` logs every
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 TIER1_APPROVER = "jlara@trocglobal.com"
 TIER2_APPROVER = "jleon@trocglobal.com"
+TIER3_USER_MESSAGE = "All approval routes have been exhausted and the responsible approvers have been notified."
 _POLICY_NAME = "expense-tiered-approval"
 
 _BACKSTORY = """
@@ -135,6 +137,7 @@ def build_expense_policy() -> EscalationPolicy:
                 [TIER1_APPROVER, TIER2_APPROVER],
                 provider="email",
                 subject_template="Expense escalation: {question}",
+                user_message=TIER3_USER_MESSAGE,
             ),
         ],
         on_event=audit_expense_decision,

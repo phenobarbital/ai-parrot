@@ -102,6 +102,14 @@ def test_notify_factory_metadata() -> None:
     }
 
 
+def test_notify_factory_user_message() -> None:
+    """notify() stores the requester notice only when one is given."""
+    tier = EscalationTier.notify("Audit", ["audit@example.com"], user_message="Approvers were notified.")
+
+    assert tier.action_metadata["user_message"] == "Approvers were notified."
+    assert "user_message" not in EscalationTier.notify("Audit", ["audit@example.com"]).action_metadata
+
+
 def test_build_renumbers_and_stable_id() -> None:
     """AC7: levels, callback identity and policy id are deterministic."""
     tiers = [
