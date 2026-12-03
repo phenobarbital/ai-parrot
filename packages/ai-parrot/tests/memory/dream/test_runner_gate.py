@@ -75,9 +75,7 @@ def _runner(backend: SQLiteEpisodeBackend, tmp_path: Path, config: DreamConfig) 
     )
 
 
-def _grouping(
-    runner: DreamCycleRunner, order: tuple[str, ...], episodes: dict[str, EpisodicMemory]
-) -> list[list[str]]:
+def _grouping(runner: DreamCycleRunner, order: tuple[str, ...], episodes: dict[str, EpisodicMemory]) -> list[list[str]]:
     """Cluster the labelled episodes in ``order`` and return the labels of each group."""
     groups = runner._cluster_by_embedding([episodes[label] for label in order], [_vector(label) for label in order])
     return [[episode.situation for episode in group] for group in groups]
@@ -120,7 +118,9 @@ async def test_flag_on_is_order_independent(backend: SQLiteEpisodeBackend, tmp_p
 
     assert not report.aborted
     assert report.groups_formed == 1
-    assert report.gate_receipts == [GateReceipt(stage="cluster", reason="clustered", counts={"items": 3, "clusters": 1})]
+    assert report.gate_receipts == [
+        GateReceipt(stage="cluster", reason="clustered", counts={"items": 3, "clusters": 1})
+    ]
 
 
 def test_dream_package_never_imports_user_derived() -> None:

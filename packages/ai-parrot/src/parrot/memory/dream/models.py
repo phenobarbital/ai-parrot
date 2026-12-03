@@ -13,6 +13,7 @@ This module is intentionally import-light: it only depends on
 ``parrot.memory.gate`` (pure data models), Pydantic and the standard library.
 No wiki or episodic-store imports belong here.
 """
+
 from __future__ import annotations
 
 import json
