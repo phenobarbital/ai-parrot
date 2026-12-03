@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-5962
@@ -153,10 +153,8 @@ def test_bake_drops_interactions():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: _bake_component pops interactions before resolving; aggregate survives; overlay boundary characterized. Tests: 4 bake tests pass (jsonpointer copied to scratch for the run). Renderer-lane test: echarts, adaptive cards, interactive HTML and SSR HTML pass (8/12); the folium and PDF cases need folium/weasyprint, which are absent here, so they pytest-skip in a real env and were NOT executed in this sandbox. Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none
