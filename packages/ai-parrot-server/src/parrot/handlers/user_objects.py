@@ -454,7 +454,7 @@ class UserObjectsHandler:
         adapter = TypeAdapter(DatasourceSpec)
         registered: List[str] = []
         for raw in profile:
-            descriptor_name = getattr(raw, "name", None)
+            descriptor_name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", None)
             try:
                 descriptor = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
                 descriptor_name = descriptor.name

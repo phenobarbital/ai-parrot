@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -104,6 +104,21 @@ async def test_non_slug_descriptor_goes_through_replay(monkeypatch: pytest.Monke
     descriptor = replay_datasources.await_args.args[0][0]
     assert descriptor.kind == "table"
     assert descriptor.name == "orders"
+
+
+@pytest.mark.asyncio
+async def test_invalid_dict_descriptor_is_skipped_and_logged_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dict descriptor that fails validation is named in the warning and does not block the rest."""
+    handler = UserObjectsHandler()
+    warning = MagicMock()
+    monkeypatch.setattr(handler.logger, "warning", warning)
+    agent = _agent(contexts={"verizon": [{"kind": "query_slug", "name": "broken"}, CONTEXTS["verizon"][0]]})
+
+    dataset_manager = await handler.configure_dataset_manager({}, agent, context="verizon")
+
+    assert set(dataset_manager._datasets) == {"vz_sales"}
+    warning.assert_called_once()
+    assert warning.call_args.args[1:3] == ("verizon", "broken")
 
 
 def test_add_query_slugs_skips_existing() -> None:
