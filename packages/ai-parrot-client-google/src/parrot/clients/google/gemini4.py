@@ -21,6 +21,10 @@ from .gemini4_io import EnvironmentConfig, InteractionHandle, MediaInput
 from .gemini4_runtime import Gemini4RuntimeMixin
 from .models import Gemini4Model
 
+#: Request fields a raw ``extra_body`` may not replace.
+_PROTECTED_BODY_FIELDS = frozenset(
+    {"agent_config", "agentConfig", "generation_config", "generationConfig", "model", "temperature", "thinking_budget"}
+)
 #: ``generation_config`` keys a caller may override on a Gemini 4 request.
 _GENERATION_OVERRIDES = frozenset(
     {"max_output_tokens", "seed", "stop_sequences", "thinking_level", "thinking_summaries", "tool_choice", "top_p"}
@@ -151,11 +155,26 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         unsupported = sorted(set(overrides) - _GENERATION_OVERRIDES)
         if unsupported:
             raise ValueError(f"Unsupported Gemini 4 generation_config keys: {', '.join(unsupported)}")
-        checked = dict(overrides)
+        checked = {key: value for key, value in overrides.items() if value is not None}
         if checked.get("thinking_level") is not None:
             level = gemini4_io.build_generation_config(model=model, thinking_level=checked["thinking_level"])
             checked.update(level or {})
         return checked
+
+    @staticmethod
+    def _validate_extra_body(extra_body: Any) -> None:
+        """Refuse a raw body override that would replace a validated Gemini 4 field.
+
+        Raises:
+            ValueError: For a non-mapping, or a body naming a protected field.
+        """
+        if extra_body is None:
+            return
+        if not isinstance(extra_body, dict):
+            raise ValueError("extra_body must be a dict")
+        protected = sorted(set(extra_body) & _PROTECTED_BODY_FIELDS)
+        if protected:
+            raise ValueError(f"extra_body cannot override: {', '.join(protected)}")
 
     async def _prepare_request(
         self,
@@ -211,6 +230,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
             environment=environment.to_wire_dict() if isinstance(environment, EnvironmentConfig) else environment,
         )
         extra = dict(extra)
+        self._validate_extra_body(extra.get("extra_body"))
         overrides = extra.pop("generation_config", None)
         if overrides is not None:
             payload["generation_config"] = {

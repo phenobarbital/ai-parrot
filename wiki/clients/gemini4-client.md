@@ -258,7 +258,6 @@ paths also reject parent-directory traversal.
 - Under a `GenerationBudget`, `extra_body` is rejected because it could override the capped request.
 - A managed-agent `environment` string other than `"remote"` is the id of an existing environment.
 - `wait_for_interaction()` reports the usage and cost of a background result once per client instance.
-- A foreground result that is still `in_progress` raises `InvokeError`.
 - Resume a continuation with `model=message.model`: after a capacity fallback the token belongs to that model.
   The managed-agent methods accept `continuation_token` too. An unstored continuation that then calls a
   tool replays only the original input, the calls and their results.
@@ -266,6 +265,9 @@ paths also reject parent-directory traversal.
   `thinking_level`, `thinking_summaries`, `tool_choice` and `top_p`.
 - With redaction on, a suspended run stores redacted text. A pending call whose arguments held a secret is
   not run on `resume()`; the model receives an error and can ask again.
+- `extra_body` may not name `model`, `generation_config`, `agent_config`, `temperature` or `thinking_budget`.
+- A foreground result that is still `queued`, `idle` or `in_progress` raises `InvokeError`.
+- DataFrames in tool results are sent as at most 500 records; models still follow their `model_dump()` rules.
 - `get_interaction()` is a snapshot. `wait_for_interaction()` raises for `failed` or `cancelled` states and on its
   timeout; non-success terminal states such as `requires_action`, `incomplete`, and `budget_exceeded` are returned
   with their status.

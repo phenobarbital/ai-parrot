@@ -172,7 +172,7 @@ async def test_budget_rejects_extra_body_and_unfinished_foreground_raises() -> N
     create.reset_mock()
     client.generation_budget = SimpleNamespace(max_output_tokens=10, reserve=AsyncMock())
     with pytest.raises(InvokeError, match="extra_body"):
-        await client.ask("Go", extra_body={"generation_config": {"max_output_tokens": 999}})
+        await client.ask("Go", extra_body={"response_format": {}})
     create.assert_not_awaited()
 
 

@@ -767,6 +767,7 @@ async def test_gemini_client_managed_agent_antigravity_and_env(monkeypatch: pyte
 
     create.reset_mock()
     client.get_client.reset_mock()
+    completed.status = "completed"
     await client.run_managed_agent(
         "Typed limit",
         agent_config=ManagedAgentConfig(max_total_tokens=512),

@@ -29,7 +29,10 @@ _MAX_REPORTED_INTERACTIONS = 1000
 #: Statuses whose usage is final, so collecting the interaction again must not report it twice.
 _COLLECTED_STATUSES = frozenset({"completed", "requires_action", "requires_continuation", "incomplete"})
 #: Provider step fields that are identifiers or opaque payloads; rewriting them would corrupt a replay.
-_OPAQUE_STEP_FIELDS = frozenset({"type", "id", "call_id", "name", "signature", "data", "mime_type"})
+_OPAQUE_STEP_FIELDS = frozenset({"type", "id", "call_id", "name", "signature", "mime_type"})
+_CIRCULAR_MARKER = "<circular reference>"
+#: Statuses that mean a foreground request has no result yet.
+_UNFINISHED_STATUSES = frozenset({"in_progress", "queued", "idle"})
 _TRUNCATION_MARKER = "\n...[TRUNCATED]"
 #: Request keys that are rebuilt per round or may carry credentials, so they never enter a suspension state.
 _UNPERSISTED_FIELDS = frozenset(
@@ -379,32 +382,64 @@ class Gemini4RuntimeMixin:
         wire.pop("sources", None)
         return {**payload, "environment": wire}
 
-    def _frames_to_records(self, value: Any) -> Any:
+    @staticmethod
+    def _fields_of(value: Any) -> Optional[Dict[Any, Any]]:
+        """Return the members of a value that may wrap a DataFrame, or ``None`` for a leaf."""
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, (list, tuple)):
+            return dict(enumerate(value))
+        if isinstance(value, ToolResult):
+            return {"result": value.result}
+        if isinstance(value, BaseModel):
+            return dict(value)
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            # Fields hidden from the repr stay hidden.
+            return {item.name: getattr(value, item.name) for item in dataclasses.fields(value) if item.repr}
+        return None
+
+    @classmethod
+    def _contains_frame(cls, value: Any) -> bool:
+        """Whether a DataFrame is reachable from ``value``; safe on cyclic structures."""
+        pending, seen = [value], set()
+        while pending:
+            item = pending.pop()
+            if isinstance(item, pd.DataFrame):
+                return True
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            members = cls._fields_of(item)
+            if members is not None:
+                pending.extend(members.values())
+        return False
+
+    def _frames_to_records(self, value: Any, active: frozenset = frozenset()) -> Any:
         """Replace DataFrames at any depth with at most ``_MAX_FRAME_ROWS`` records, never a repr.
 
-        Containers, models and dataclasses without a DataFrame inside are returned unchanged.
+        A value without a DataFrame inside is returned unchanged. Models are converted through
+        ``model_dump()``, so excluded fields and custom serializers keep applying.
         """
         if isinstance(value, pd.DataFrame):
             if len(value) > _MAX_FRAME_ROWS:
                 self.logger.warning("DataFrame has %d rows, truncating to %d.", len(value), _MAX_FRAME_ROWS)
             return value.head(_MAX_FRAME_ROWS).to_dict(orient="records")
-        if isinstance(value, (list, tuple)):
-            items = [self._frames_to_records(item) for item in value]
-            return value if all(new is old for new, old in zip(items, value, strict=True)) else items
-        if isinstance(value, dict):
-            fields = value
-        elif isinstance(value, BaseModel):
-            fields = dict(value)
-        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-            fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
-        else:
+        if not self._contains_frame(value):
             return value
-        converted = {key: self._frames_to_records(item) for key, item in fields.items()}
-        if all(converted[key] is fields[key] for key in fields):
-            return value
+        if id(value) in active:
+            return _CIRCULAR_MARKER
+        active = active | {id(value)}
         if isinstance(value, ToolResult):
-            return value.model_copy(update=converted)
-        return converted
+            return value.model_copy(update={"result": self._frames_to_records(value.result, active)})
+        if isinstance(value, BaseModel):
+            try:
+                dumped = value.model_dump()
+            except (ValueError, RecursionError):
+                return _CIRCULAR_MARKER
+            return self._frames_to_records(dumped, active)
+        if isinstance(value, (list, tuple)):
+            return [self._frames_to_records(item, active) for item in value]
+        return {key: self._frames_to_records(item, active) for key, item in self._fields_of(value).items()}
 
     def _wire_tool_result(self, value: Any) -> str:
         """Encode a value as the string form of ``FunctionResultStep.result``, within the size limit."""
@@ -452,15 +487,27 @@ class Gemini4RuntimeMixin:
             raise InvokeError(f"Gemini function call {name!r} has non-object arguments")
         return arguments
 
-    def _scrub_state(self, value: Any) -> Any:
-        """Redact the text of a value to be persisted, keeping opaque provider fields intact."""
-        if isinstance(value, dict):
-            return {key: item if key in _OPAQUE_STEP_FIELDS else self._scrub_state(item) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [self._scrub_state(item) for item in value]
-        if isinstance(value, str):
-            return self._maybe_scrub(value, tool_name="gemini_client")
-        return value
+    def _scrub_step(self, step: Any) -> Any:
+        """Redact one replay step or content block, keeping only its opaque envelope fields.
+
+        Everything else is scrubbed as a whole object, so rules keyed on field names apply.
+        """
+        if not isinstance(step, dict):
+            return self._maybe_scrub(step, tool_name="gemini_client")
+        opaque = set(_OPAQUE_STEP_FIELDS)
+        if "mime_type" in step:
+            opaque.add("data")  # inline media of a content block
+        kept = {key: item for key, item in step.items() if key in opaque and not isinstance(item, (dict, list))}
+        blocks = {
+            key: [self._scrub_step(block) for block in step[key]]
+            for key in ("content", "summary")
+            if isinstance(step.get(key), list)
+        }
+        rest = {key: item for key, item in step.items() if key not in kept and key not in blocks}
+        merged = {**(self._maybe_scrub(copy.deepcopy(rest), tool_name="gemini_client") if rest else {})}
+        merged.update(kept)
+        merged.update(blocks)
+        return {key: merged[key] for key in step if key in merged}
 
     def _persisted_call(self, function_call: Dict[str, Any]) -> Dict[str, Any]:
         """Return a pending call for the suspension state.
@@ -471,6 +518,9 @@ class Gemini4RuntimeMixin:
         if not self.enable_redaction:
             return function_call
         arguments = function_call.get("arguments", {})
+        if isinstance(arguments, str):
+            with contextlib.suppress(json.JSONDecodeError):
+                arguments = json.loads(arguments)
         safe = self._maybe_scrub(copy.deepcopy(arguments), tool_name=str(function_call.get("name", "")))
         if safe == arguments:
             return function_call
@@ -522,8 +572,10 @@ class Gemini4RuntimeMixin:
                     # The tool may have built its question and state from the model's arguments.
                     exc.prompt = self._maybe_scrub(exc.prompt, tool_name=name)
                     exc.message = exc.prompt  # ``ParrotError.__str__`` renders ``message``.
-                    earlier = self._scrub_state(earlier)
-                    kept = self._scrub_state(kept)
+                    earlier = self._maybe_scrub(earlier, tool_name=name)
+                    kept = [self._scrub_step(step) for step in kept]
+                    # An exception chained inside the tool can quote the raw arguments.
+                    exc.__cause__ = exc.__context__ = None
                 exc.state = {
                     **earlier,
                     "model": call.model,
@@ -584,7 +636,7 @@ class Gemini4RuntimeMixin:
         status = getattr(interaction, "status", None)
         if status in self._FAILED_STATUSES:
             raise self._status_error(f"Gemini interaction ended with status {status!r}", usage)
-        if not background and status == "in_progress":
+        if not background and status in _UNFINISHED_STATUSES:
             raise self._status_error(
                 f"Gemini interaction is still {status!r}; use background=True and wait_for_interaction()", usage
             )
@@ -1015,10 +1067,11 @@ class Gemini4RuntimeMixin:
                 self._set_interrupt_state(exc, partial_text="".join(call.text), usage=call.usage)
                 raise
 
-            continuation = payload.get("automatic_continuation")
+            # The SDK does not continue agent requests itself, whatever the request flag says.
+            continuation = payload.get("automatic_continuation") and "agent" not in payload
             if state.status is None or (state.status == "requires_continuation" and continuation):
                 raise InvokeError(f"Gemini {label} ended without a final status")
-            if state.status in self._FAILED_STATUSES or state.status == "in_progress":
+            if state.status in self._FAILED_STATUSES or state.status in _UNFINISHED_STATUSES:
                 raise self._status_error(f"Gemini {label} ended with status {state.status!r}", call.usage)
             call.finish_reason = state.status
             function_calls = self._completed_calls(state)
