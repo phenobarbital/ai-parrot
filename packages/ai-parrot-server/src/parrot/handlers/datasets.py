@@ -187,9 +187,7 @@ class DatasetManagerHandler(BaseView):
         agent = bot_manager._bots.get(agent_id) if bot_manager else None
         if context is None and agent is not None:
             request_session = await get_session(self.request)
-            active_context = self.user_objects_handler.get_active_dataset_context(
-                request_session, agent.name
-            )
+            active_context = self.user_objects_handler.get_active_dataset_context(request_session, agent.name)
             contexts = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
             if active_context in contexts:
                 context = active_context
@@ -650,5 +648,3 @@ class DatasetManagerHandler(BaseView):
         except Exception as e:
             self.logger.error("Error deleting dataset: %s", e)
             return self.json_response({"error": str(e)}, status=500)
-
-
