@@ -185,9 +185,11 @@ def _access(
     functions: frozenset[str] = frozenset(),
 ) -> GraphAccess:
     """Grant exact columns, optionally withholding projection or sampling rights."""
-    project = project if project is not None else {
-        (table.ref.table, column.ref.path[0]) for table in tables for column in table.columns
-    }
+    project = (
+        project
+        if project is not None
+        else {(table.ref.table, column.ref.path[0]) for table in tables for column in table.columns}
+    )
     sample = sample or set()
     grants = {
         table.node_id: {
@@ -442,9 +444,7 @@ async def test_each_join_needs_evidence(store: SchemaStore) -> None:
     runtime = GraphQueryRuntime(store, (_connection(),), _limits(), lambda: _return(access))
 
     partial = await runtime.validate(
-        _request(
-            "SELECT o.id FROM public.orders o JOIN public.customers c ON o.customer_id = c.id"
-        )
+        _request("SELECT o.id FROM public.orders o JOIN public.customers c ON o.customer_id = c.id")
     )
     complete = await runtime.validate(
         _request(

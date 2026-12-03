@@ -121,7 +121,7 @@ class GraphQueryRuntime:
         self._connections = connection_map
         self._adapters: dict[str, PgGraphAdapter | BigQueryGraphAdapter] = {}
         self._capacity_locks = {connection_id: asyncio.Lock() for connection_id in connection_map}
-        self._active = {connection_id: 0 for connection_id in connection_map}
+        self._active = dict.fromkeys(connection_map, 0)
         self._closed = False
 
     async def context(self, request: RetrievalRequest) -> GraphContext:
@@ -518,8 +518,10 @@ class GraphQueryRuntime:
     @staticmethod
     def _eligible_relation(relation: RelationRecord) -> bool:
         """Exclude category-only, ambiguous, stale, and rejected relation records."""
-        return relation.state == "eligible" and relation.kind in {"declared-key", "inferred-key"} and bool(
-            relation.column_pairs
+        return (
+            relation.state == "eligible"
+            and relation.kind in {"declared-key", "inferred-key"}
+            and bool(relation.column_pairs)
         )
 
     @staticmethod
