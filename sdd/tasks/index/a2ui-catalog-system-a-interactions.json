@@ -360,7 +360,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -371,8 +371,9 @@
       "parallelism_notes": "valid fixtures are rendered by revendor --render-fixtures (TASK-5975) from EXAMPLES (TASK-5971); edits golden files TASK-5964/5965 did not.",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5976-agent-output-fixtures-and-sweep.md"
+      "completed_at": "2026-12-03T22:48:17+00:00",
+      "file": "sdd/tasks/completed/TASK-5976-agent-output-fixtures-and-sweep.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5977",

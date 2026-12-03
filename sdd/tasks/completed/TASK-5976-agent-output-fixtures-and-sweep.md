@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: TASK-5975, TASK-5971
@@ -174,10 +174,8 @@ def test_invalid_fixtures(phase1, name):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: Valid fixtures rendered by revendor --render-fixtures (E1,E2,E3,E3b,E4,E5) + hand-written system_a_page; 14 invalid fixtures each with exactly its code (overlay_depth_5 under all flags; drill_down asserts REACTION_NOT_YET_AVAILABLE under phase 1; gauge/pivot fixtures keep one event so exactly one issue is reported); expected.json = {valid:{name:{requires,degrades}}, invalid:{name:{codes}}}. test_agent_output_golden.py derives its lists from the directory and expected.json (29 pass). Strict sweep: _assert_conformant in test_all_emitters now uses props_mode=raise; zero UNKNOWN_PROP gaps across the deterministic emitters (remaining failures are missing folium/weasyprint in this sandbox). No lowered golden changed: none of their inputs use the new props, and the byte-identical tests pass. Deviation: scripts/a2ui/revendor.py (TASK-5975) and test_export_artifact.py were adjusted so hand-written fixtures and the invalid set survive render_fixtures and travel to the target. Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none
