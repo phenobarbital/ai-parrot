@@ -48,6 +48,7 @@ dependencies = [
 google = "parrot.clients.google:GoogleGenAIClient"
 gemini-live = "parrot.clients.google:GeminiLiveClient"
 google-compat = "parrot.clients.google:GeminiOpenAICompatClient"
+gemini = "parrot.clients.google:GeminiClient"
 
 [tool.setuptools.packages.find]
 where = ["src"]

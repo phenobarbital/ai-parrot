@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-937 — Gemini 4 Native Client (GeminiClient)
 **Spec**: `sdd/specs/gemini4-carbon-compat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5876
@@ -62,6 +62,21 @@ prospective contracts from the named prerequisite tasks; they are not existing b
 
 - wiki/clients/gemini4-client.md does not exist on base; no additional wiki page or API symbol is authorized.
 - No changes to `parrot/` at repository root: source belongs under `packages/<dist>/src/`.
+
+### Implemented behaviour to document (added after the TASK-5865..5876 reviews)
+
+Read `gemini4.py` / `gemini4_io.py` and describe what the code does; where the spec prose differs, the code wins.
+
+- Redaction is opt-in per client (`enable_redaction`). While it is on, `ask_stream` releases only complete lines.
+- `create_environment` rejects `config.env` with `ValueError`; `environment_id` forks an environment through
+  `from_environment` and cannot be combined with `sources`.
+- `run_managed_agent` / `stream_managed_agent` declare function tools but do **not** execute function calls. Do not
+  write an example or sentence claiming a managed-agent tool loop.
+- With `automatic_continuation` off, a `requires_continuation` interaction is returned with a `continuation_token`
+  in `metadata`; a stream that ends without a final status raises `InvokeError`.
+- Background managed runs always use automatic continuation.
+- The `gemini` provider key is resolved from installed distribution metadata: an editable environment must be
+  reinstalled by its operator before `LLMFactory.create("gemini:...")` finds it.
 
 ## Complexity Contract
 
@@ -182,4 +197,15 @@ The feature-wide cached contract is separate from this task's own validation com
 
 ## Completion Note
 
-Written by the task finalizer after implementation and validation.
+
+- Task: TASK-5877
+- Feature: gemini4-carbon-compat
+- Implementation SHA: e2e802e220d6535f8446a6a990805e7c0cd983b5
+- Closed at (UTC): 2026-12-02T22:29:44+00:00
+- Fix commits: e2e802e220d6535f8446a6a990805e7c0cd983b5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 359.5s · Tokens: n/a · Feedback: coder-feedback:330a22b959fba8f79d416101 (fixed in e2e802e220d6, techwiki check ok) |

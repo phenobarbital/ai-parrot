@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-937 — Gemini 4 Native Client (GeminiClient)
 **Spec**: `sdd/specs/gemini4-carbon-compat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5871
@@ -95,6 +95,10 @@ prospective contracts from the named prerequisite tasks; they are not existing b
 - `await sdk.aio.environments.files.download(*, path, environment_id=None)` returns bytes; `files.list(**kwargs)` is async.
 - `genai_errors.ContinuationInterruptedError(message, *, partial_interaction=None, continuation_token=None, interaction_id=None, continuation_ids=None)` preserves partial state.
 - Pass public wire dictionaries; never import private `_gaos` or the SDK's internal HTTP implementation.
+
+### Client contract (added at orchestration)
+
+- `GeminiClient` (gemini4.py, TASK-5869 + review fix d8e6834bbf): resolve function tools with `self._resolve_function_sources(tools)` gated by `use_tools if use_tools is not None else bool(tools) or self.enable_tools`; send every `function_result.result` through `self._wire_tool_result(...)`; the structured `response_format` is `self._build_response_format(...)` (SDK `TextResponseFormat` shape). `InvokeError` is already imported from `parrot.exceptions`. Validate new wire dictionaries against the SDK types in tests.
 
 ### Does NOT Exist
 
@@ -220,6 +224,23 @@ The feature-wide cached contract is separate from this task's own validation com
 5. Finalize with `parrot sdd task finalize`, real TaskCompletionEvidence and the exact implementation HEAD;
    inspect and commit the resulting SDD state. Do not manually move the task or write its Completion Note.
 
+### Redaction and stream contract (added after TASK-5871 review)
+
+- Redaction is opt-in: use `self._maybe_scrub(value, tool_name=...)`, never `self._scrubber.scrub` directly (spec: only when `enable_redaction` is True).
+- The SDK stream is an `AsyncStream` with `close()` and no `aclose()`: close it with `async with self._closing_stream(stream)`.
+- Shape test fakes after the installed SDK classes; read the class before relying on a method.
+
 ## Completion Note
 
-Written by the task finalizer after implementation and validation.
+
+- Task: TASK-5872
+- Feature: gemini4-carbon-compat
+- Implementation SHA: 2939184719e4ae363d503d7609d32baf1725efa7
+- Closed at (UTC): 2026-12-02T18:01:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 427.2s · Tokens: n/a · No review corrections (17 tests passed) |

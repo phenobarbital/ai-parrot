@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-937 — Gemini 4 Native Client (GeminiClient)
 **Spec**: `sdd/specs/gemini4-carbon-compat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5872
@@ -114,6 +114,14 @@ prospective contracts from the named prerequisite tasks; they are not existing b
 - `await sdk.aio.environments.files.download(*, path, environment_id=None)` returns bytes; `files.list(**kwargs)` is async.
 - `genai_errors.ContinuationInterruptedError(message, *, partial_interaction=None, continuation_token=None, interaction_id=None, continuation_ids=None)` preserves partial state.
 - Pass public wire dictionaries; never import private `_gaos` or the SDK's internal HTTP implementation.
+
+### Stream parser contract (added at orchestration)
+
+- `parse_sse_event` (gemini4_io.py, TASK-5868 + review fix 190a4744fb): a function call streams as a `step.start` entry `{call_id, name, arguments, index}` in `ParsedSSEEvent.function_calls`, followed by `step.delta` entries `{index, arguments_delta}`. Concatenate the fragments per `index` and JSON-decode them as that call's arguments (keep the initial `arguments` when no fragment arrives) before executing the tool.
+
+### Client contract (added at orchestration)
+
+- `GeminiClient` (gemini4.py, TASK-5869 + review fix d8e6834bbf): resolve function tools with `self._resolve_function_sources(tools)` gated by `use_tools if use_tools is not None else bool(tools) or self.enable_tools`; send every `function_result.result` through `self._wire_tool_result(...)`; the structured `response_format` is `self._build_response_format(...)` (SDK `TextResponseFormat` shape). `InvokeError` is already imported from `parrot.exceptions`. Validate new wire dictionaries against the SDK types in tests.
 
 ### Does NOT Exist
 
@@ -283,6 +291,23 @@ The feature-wide cached contract is separate from this task's own validation com
 5. Finalize with `parrot sdd task finalize`, real TaskCompletionEvidence and the exact implementation HEAD;
    inspect and commit the resulting SDD state. Do not manually move the task or write its Completion Note.
 
+### Redaction and stream contract (added after TASK-5871 review)
+
+- Redaction is opt-in: use `self._maybe_scrub(value, tool_name=...)`, never `self._scrubber.scrub` directly (spec: only when `enable_redaction` is True).
+- The SDK stream is an `AsyncStream` with `close()` and no `aclose()`: close it with `async with self._closing_stream(stream)`.
+- Shape test fakes after the installed SDK classes; read the class before relying on a method.
+
 ## Completion Note
 
-Written by the task finalizer after implementation and validation.
+
+- Task: TASK-5873
+- Feature: gemini4-carbon-compat
+- Implementation SHA: 237cb2c4972fd10b44f946bd6115ce4510ecee54
+- Closed at (UTC): 2026-12-02T18:17:49+00:00
+- Fix commits: 237cb2c4972fd10b44f946bd6115ce4510ecee54
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 646.1s · Tokens: n/a · Feedback: coder-feedback:e32db461fa8f3ed38f0110e1 (fixed in 237cb2c4972f, 26 tests passed) |

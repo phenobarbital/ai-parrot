@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-937 — Gemini 4 Native Client (GeminiClient)
 **Spec**: `sdd/specs/gemini4-carbon-compat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5873
@@ -227,6 +227,23 @@ The feature-wide cached contract is separate from this task's own validation com
 5. Finalize with `parrot sdd task finalize`, real TaskCompletionEvidence and the exact implementation HEAD;
    inspect and commit the resulting SDD state. Do not manually move the task or write its Completion Note.
 
+### Redaction and stream contract (added after TASK-5871 review)
+
+- Redaction is opt-in: use `self._maybe_scrub(value, tool_name=...)`, never `self._scrubber.scrub` directly (spec: only when `enable_redaction` is True).
+- The SDK stream is an `AsyncStream` with `close()` and no `aclose()`: close it with `async with self._closing_stream(stream)`.
+- Shape test fakes after the installed SDK classes; read the class before relying on a method.
+
 ## Completion Note
 
-Written by the task finalizer after implementation and validation.
+
+- Task: TASK-5874
+- Feature: gemini4-carbon-compat
+- Implementation SHA: c283e4b327a886a4e9514f3828a718e84b78bc39
+- Closed at (UTC): 2026-12-02T18:29:01+00:00
+- Fix commits: c283e4b327a886a4e9514f3828a718e84b78bc39
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 491.7s · Tokens: n/a · Feedback: coder-feedback:1708e1ba0b06369d74c7765f (fixed in c283e4b327a8, 28 tests passed) |

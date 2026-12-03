@@ -61,6 +61,7 @@ PROVIDER_TO_GEN_AI_SYSTEM: dict[str, str] = {
     "anthropic-bedrock": "aws.bedrock",
     "bedrock": "aws.bedrock",  # alias for the LLMFactory "bedrock:" route key
     "google": "gemini",  # default; override per route when Vertex
+    "gemini": "gemini",  # Gemini 4 Interactions client (FEAT-937)
     "gemini-live": "gemini",
     "groq": "groq",
     "grok": "xai",  # no OTel-standard value; custom
