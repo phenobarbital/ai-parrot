@@ -189,3 +189,32 @@ def test_function_document_rejects_bad_activation_policy():
 def test_executor_name_collision(name):
     with pytest.raises(ValueError):
         export_catalog_definition(executor=_FakeExecutor([name]))
+
+
+def test_function_call_instance_parity_with_validator(phase1):
+    """The exported wrapper and the conformance validator agree on every call instance (AC7)."""
+    from parrot.outputs.a2ui.catalog._conformance import validate_components
+    from parrot.outputs.a2ui.catalog.base import ProducerOrigin
+    from parrot.outputs.a2ui.models import Component
+
+    fns = export_catalog_definition()["functions"]
+    cases = [
+        ("setFilter", "pointClick", {"call": "setFilter", "args": {"column": "s", "values": ["a"]}}),
+        ("setFilter", "pointClick", {"call": "setFilter", "args": {"column": "s", "values": ["a"]}, "catalogId": DEFAULT_CATALOG_ID}),
+        ("setFilter", "pointClick", {"call": "setFilter", "args": {"column": "s", "values": ["a"]}, "catalogId": "https://x/v1"}),
+        ("setFilter", "pointClick", {"call": "setFilter"}),
+        ("setFilter", "pointClick", {"call": "setFilter", "args": {"column": "s"}}),
+        ("setFilter", "pointClick", {"call": "setFilter", "args": {"column": "s", "values": ["a"], "bogus": 1}}),
+        ("clear", "blankClick", {"call": "clear"}),
+        ("clear", "blankClick", {"call": "clear", "args": {}}),
+        ("clear", "blankClick", {"call": "clear", "args": {"scope": "selection"}}),
+        ("clear", "blankClick", {"call": "clear", "args": {"nope": 1}}),
+    ]
+    for name, event, call in cases:
+        wrapper_ok = _instance_ok(fns[name], call)
+        chart = Component.model_validate(
+            {"id": "c", "component": "Chart", "type": "bar", "x": "a", "y": ["b"],
+             "interactions": {event: {"functionCall": call}}}
+        )
+        issues = validate_components([chart], origin=ProducerOrigin.LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+        assert wrapper_ok == (issues == []), (call, issues)

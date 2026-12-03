@@ -17,24 +17,54 @@ import copy
 import difflib
 from typing import Any, Final, Literal, Mapping, Sequence
 
+import jsonschema
+
 from parrot.outputs.a2ui.catalog import _CATALOG, _child_ids, resolve_catalog
 from parrot.outputs.a2ui.catalog.base import (
+    AGGREGATE_INVALID,
+    AGGREGATE_SOURCE_DANGLING,
     DEFAULT_CATALOG_ID,
+    EVENT_NOT_EMITTED_BY_VARIANT,
+    INTERACTION_EVENT_RESERVED,
+    INTERACTION_NOT_ALLOWED_INLINE,
+    INTERACTION_NOT_ALLOWED_ON_COMPONENT,
+    INTERACTION_TARGET_DANGLING,
+    INTERACTION_TARGET_TYPE,
     INVALID_PROP_VALUE,
+    INVALID_REACTION_ARGS,
+    OVERLAY_CYCLE,
+    OVERLAY_DEPTH_EXCEEDED,
+    REACTION_NOT_ALLOWED_ON_EVENT,
+    REACTION_NOT_YET_AVAILABLE,
     UNKNOWN_EXTENSION,
     UNKNOWN_PROP,
+    UNKNOWN_REACTION,
     VALIDATION_CONTEXT_INCOMPLETE,
     CatalogValidationError,
     ProducerOrigin,
 )
 from parrot.outputs.a2ui.catalog.basic import BASIC_CATALOG_ID
-from parrot.outputs.a2ui.catalog.parrot._interactions import LENGTH_CAPS, max_group_levels, offered_schema
-from parrot.outputs.a2ui.models import Component
+from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
+from parrot.outputs.a2ui.catalog.parrot._interactions import (
+    DEFINED_REACTIONS,
+    EVENT_FEATURE,
+    EVENT_REACTIONS,
+    LENGTH_CAPS,
+    MAX_ACTIONS_PER_EVENT,
+    MAX_OVERLAY_DEPTH,
+    POINT_CLICK_CHART_TYPES,
+    max_group_levels,
+    offered_schema,
+    reaction_args_schema,
+    shipped_reactions,
+)
+from parrot.outputs.a2ui.models import Action, Component
 
 __all__ = [
     "COMMON_PROPS",
     "STRIP_COMPONENTS",
     "component_refs",
+    "overlay_chain_issues",
     "strip_unknown_props",
     "validate_components",
 ]
@@ -348,6 +378,411 @@ def _analyze(
     return comp, findings
 
 
+# ---------------------------------------------------------------------------
+# Interactions, aggregate and overlay chains (hard findings)
+# ---------------------------------------------------------------------------
+
+#: Component types each reaction argument may name (spec: target-type table).
+_TARGET_TYPES: Final[dict[tuple[str, str], frozenset[str] | None]] = {
+    ("setFilter", "targets"): frozenset({"Chart", "DataTable", "KPICard", "Map"}),
+    ("drillInto", "widget"): frozenset({"Chart"}),
+    ("back", "widget"): frozenset({"Chart"}),
+    ("selectTab", "tabs"): frozenset({"Tabs"}),
+    ("openOverlay", "contentId"): None,  # any component
+}
+_AGGREGATE_FNS: Final[tuple[str, ...]] = ("sum", "count", "avg", "min", "max", "countDistinct")
+_AGGREGATE_SOURCES: Final[frozenset[str]] = frozenset({"DataTable", "Chart"})
+
+
+def _hard(code: str, message: str, path: str | None) -> dict[str, Any]:
+    return {"code": code, "message": message, "path": path, "severity": "hard"}
+
+
+def _available_text() -> str:
+    shipped = sorted(shipped_reactions())
+    return f"Available reactions: {', '.join(shipped)}." if shipped else "No reactions are available in this version."
+
+
+def _emitted_events(name: str) -> list[str]:
+    """Events ``name`` emits in the enabled phase."""
+    events = EVENT_REACTIONS.get(name) or {}
+    return sorted(e for e in events if EVENT_FEATURE.get((name, e)) in _ix.ENABLED_FEATURES)
+
+
+def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
+    """Why ``comp`` does not emit ``event`` (chart type/variant, table variant), else ``None``."""
+    name = comp.get("component")
+    if name == "Chart":
+        ctype = comp.get("type")
+        if not isinstance(ctype, str):
+            return "the chart `type` must be a literal string for an interactive chart"
+        if ctype not in POINT_CLICK_CHART_TYPES:
+            return f"a {ctype!r} chart emits no clicks (clickable: {', '.join(sorted(POINT_CLICK_CHART_TYPES))})"
+        if comp.get("variant") is not None:
+            return f"a chart with variant {comp.get('variant')!r} emits no clicks"
+    elif name == "DataTable" and event == "rowClick":
+        variant = comp.get("variant")
+        if variant in ("grouped", "pivot"):
+            return f"a {variant!r} table emits no rowClick in this version"
+        if comp.get("truncated") or comp.get("totalRows") is not None:
+            return "a server-paged or capped table (`truncated`/`totalRows`) emits no rowClick"
+    return None
+
+
+def _check_targets(
+    call: str,
+    args: Mapping[str, Any],
+    by_id: Mapping[str, dict[str, Any]],
+    *,
+    complete: bool,
+    owner: str,
+) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for (fn, arg), allowed in _TARGET_TYPES.items():
+        if fn != call or arg not in args:
+            continue
+        value = args[arg]
+        ids = value if isinstance(value, list) else [value]
+        for target in ids:
+            if not isinstance(target, str):
+                continue  # shape errors are INVALID_REACTION_ARGS
+            found = by_id.get(target)
+            if found is None:
+                if complete:
+                    issues.append(
+                        _hard(
+                            INTERACTION_TARGET_DANGLING,
+                            f"{call}.{arg} on {owner!r} names component {target!r}, which does not exist.",
+                            owner,
+                        )
+                    )
+            elif allowed is not None and found.get("component") not in allowed:
+                issues.append(
+                    _hard(
+                        INTERACTION_TARGET_TYPE,
+                        f"{call}.{arg} on {owner!r} names {target!r}, a {found.get('component')!r}; "
+                        f"it must be one of: {', '.join(sorted(allowed))}.",
+                        owner,
+                    )
+                )
+    return issues
+
+
+def _check_action(
+    action: Any,
+    *,
+    comp: dict[str, Any],
+    event: str,
+    by_id: Mapping[str, dict[str, Any]],
+    origin: ProducerOrigin,
+    incoming: bool,
+    complete: bool,
+) -> list[dict[str, Any]]:
+    owner = str(comp.get("id"))
+    where = f"{comp.get('component')}.{event} on {owner!r}"
+    if not isinstance(action, dict):
+        return [_hard(INVALID_REACTION_ARGS, f"{where}: an action must be an object with a functionCall.", owner)]
+    if "event" in action:
+        if origin is ProducerOrigin.LLM:
+            if not incoming:
+                return []
+            return [
+                _hard(
+                    INTERACTION_EVENT_RESERVED,
+                    f"{where}: `event` actions are reserved for the server lane; use a functionCall reaction. "
+                    f"{_available_text()}",
+                    owner,
+                )
+            ]
+        try:
+            Action.model_validate(action)
+        except ValueError as exc:  # pydantic.ValidationError subclasses ValueError
+            return [_hard(INVALID_REACTION_ARGS, f"{where}: malformed event action ({exc.__class__.__name__}).", owner)]
+        return []  # well-formed server-lane payload: preserved, not dispatched as a reaction
+    call_obj = action.get("functionCall")
+    if not isinstance(call_obj, dict) or not isinstance(call_obj.get("call"), str):
+        return [_hard(INVALID_REACTION_ARGS, f"{where}: an action needs functionCall.call.", owner)]
+    extra_keys = set(call_obj) - {"call", "args", "catalogId"}
+    if extra_keys:
+        return [
+            _hard(INVALID_REACTION_ARGS, f"{where}: functionCall has unknown keys {sorted(extra_keys)}.", owner)
+        ]
+    call = call_obj["call"]
+    if call_obj.get("catalogId") not in (None, DEFAULT_CATALOG_ID):
+        return [
+            _hard(
+                INVALID_REACTION_ARGS,
+                f"{where}: functionCall.catalogId must be {DEFAULT_CATALOG_ID!r} when present.",
+                owner,
+            )
+        ]
+    shipped = shipped_reactions()
+    if call not in DEFINED_REACTIONS:
+        close = difflib.get_close_matches(call, sorted(shipped), n=1)
+        hint = f" Did you mean '{close[0]}'?" if close else ""
+        return [_hard(UNKNOWN_REACTION, f"{where}: unknown reaction {call!r}.{hint} {_available_text()}", owner)]
+    if call not in shipped:
+        return [
+            _hard(
+                REACTION_NOT_YET_AVAILABLE,
+                f"{where}: reaction {call!r} is not available in this version. {_available_text()}",
+                owner,
+            )
+        ]
+    allowed_here = EVENT_REACTIONS.get(str(comp.get("component")), {}).get(event, frozenset()) & shipped
+    if call not in allowed_here:
+        listing = ", ".join(sorted(allowed_here)) or "none"
+        return [
+            _hard(
+                REACTION_NOT_ALLOWED_ON_EVENT,
+                f"{where}: reaction {call!r} cannot respond to {event}. Allowed here: {listing}.",
+                owner,
+            )
+        ]
+    args = call_obj.get("args")
+    args = {} if args is None else args
+    if not isinstance(args, dict):
+        return [_hard(INVALID_REACTION_ARGS, f"{where}: {call}.args must be an object.", owner)]
+    errors = sorted(
+        jsonschema.Draft202012Validator(reaction_args_schema(call)).iter_errors(args),
+        key=lambda e: [str(p) for p in e.path],
+    )
+    if errors:
+        detail = "; ".join(
+            f"{'/'.join(str(p) for p in e.path) or 'args'}: {e.message[:120]}" for e in errors[:3]
+        )
+        return [_hard(INVALID_REACTION_ARGS, f"{where}: invalid {call} arguments ({detail}).", owner)]
+    return _check_targets(call, args, by_id, complete=complete, owner=owner)
+
+
+def _check_interactions(
+    comp: dict[str, Any],
+    by_id: Mapping[str, dict[str, Any]],
+    *,
+    origin: ProducerOrigin,
+    incoming: bool,
+    complete: bool,
+    allow_interactions: bool,
+) -> list[dict[str, Any]]:
+    """Hard findings for ``comp['interactions']``."""
+    interactions = comp.get("interactions")
+    if interactions is None:
+        return []
+    owner = str(comp.get("id"))
+    name = str(comp.get("component"))
+    if not allow_interactions:
+        if not incoming:
+            return []
+        return [
+            _hard(
+                INTERACTION_NOT_ALLOWED_INLINE,
+                f"{name} {owner!r}: inline surfaces are static; remove `interactions`.",
+                owner,
+            )
+        ]
+    emitted = _emitted_events(name)
+    if not emitted:
+        return [
+            _hard(
+                INTERACTION_NOT_ALLOWED_ON_COMPONENT,
+                f"{name} {owner!r} emits no interaction events in this version; remove `interactions`.",
+                owner,
+            )
+        ]
+    if not isinstance(interactions, dict):
+        return [_hard(INVALID_REACTION_ARGS, f"{name} {owner!r}: `interactions` must be an object of events.", owner)]
+    issues: list[dict[str, Any]] = []
+    for event, value in interactions.items():
+        if event not in emitted:
+            issues.append(
+                _hard(
+                    REACTION_NOT_ALLOWED_ON_EVENT,
+                    f"{name} {owner!r} does not emit {event!r}. Events it emits: {', '.join(emitted)}.",
+                    owner,
+                )
+            )
+            continue
+        problem = _variant_problem(comp, event)
+        if problem:
+            issues.append(_hard(EVENT_NOT_EMITTED_BY_VARIANT, f"{name} {owner!r}: {problem}.", owner))
+            continue
+        actions = value if isinstance(value, list) else [value]
+        if not 1 <= len(actions) <= MAX_ACTIONS_PER_EVENT:
+            issues.append(
+                _hard(
+                    INVALID_REACTION_ARGS,
+                    f"{name}.{event} on {owner!r}: use one action or 1-{MAX_ACTIONS_PER_EVENT} actions "
+                    f"(got {len(actions)}).",
+                    owner,
+                )
+            )
+            continue
+        for action in actions:
+            issues.extend(
+                _check_action(
+                    action, comp=comp, event=event, by_id=by_id, origin=origin, incoming=incoming, complete=complete
+                )
+            )
+    return issues
+
+
+def _pointer_get(data: Any, pointer: str) -> tuple[bool, Any]:
+    node = data
+    for raw in pointer.lstrip("/").split("/") if pointer != "/" else []:
+        key = raw.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict) and key in node:
+            node = node[key]
+        elif isinstance(node, list) and key.isdigit() and int(key) < len(node):
+            node = node[int(key)]
+        else:
+            return False, None
+    return True, node
+
+
+def _check_aggregate(
+    comp: dict[str, Any],
+    by_id: Mapping[str, dict[str, Any]],
+    data_model: Mapping[str, Any] | None,
+    *,
+    complete: bool,
+) -> list[dict[str, Any]]:
+    """Hard findings for ``KPICard.aggregate`` (D22)."""
+    aggregate = comp.get("aggregate")
+    owner = str(comp.get("id"))
+    if aggregate is None:
+        return []
+    if not isinstance(aggregate, dict):
+        return [_hard(AGGREGATE_INVALID, f"KPICard {owner!r}: `aggregate` must be an object {{source, column, fn}}.", owner)]
+    missing = [k for k in ("source", "column", "fn") if k not in aggregate]
+    if missing:
+        return [_hard(AGGREGATE_INVALID, f"KPICard {owner!r}: aggregate lacks {', '.join(missing)}.", owner)]
+    if aggregate["fn"] not in _AGGREGATE_FNS:
+        return [
+            _hard(
+                AGGREGATE_INVALID,
+                f"KPICard {owner!r}: aggregate.fn {aggregate['fn']!r} must be one of {', '.join(_AGGREGATE_FNS)}.",
+                owner,
+            )
+        ]
+    if not isinstance(aggregate["column"], str) or not isinstance(aggregate["source"], str):
+        return [_hard(AGGREGATE_INVALID, f"KPICard {owner!r}: aggregate.source and aggregate.column must be strings.", owner)]
+    source = aggregate["source"]
+    if source.startswith("/"):
+        if data_model is None:
+            return [
+                {
+                    "code": VALIDATION_CONTEXT_INCOMPLETE,
+                    "message": f"KPICard {owner!r}: aggregate.source path {source!r} could not be checked (no data model).",
+                    "path": owner,
+                    "severity": "diagnostic",
+                }
+            ]
+        found, rows = _pointer_get(data_model, source)
+        if not found or not isinstance(rows, list):
+            return [
+                _hard(
+                    AGGREGATE_SOURCE_DANGLING,
+                    f"KPICard {owner!r}: aggregate.source path {source!r} is not a row array in the data model.",
+                    owner,
+                )
+            ]
+        return []
+    target = by_id.get(source)
+    if target is None:
+        if not complete:
+            return []
+        return [
+            _hard(
+                AGGREGATE_SOURCE_DANGLING,
+                f"KPICard {owner!r}: aggregate.source {source!r} is not a component of this surface.",
+                owner,
+            )
+        ]
+    if target.get("component") not in _AGGREGATE_SOURCES:
+        return [
+            _hard(
+                AGGREGATE_SOURCE_DANGLING,
+                f"KPICard {owner!r}: aggregate.source {source!r} is a {target.get('component')!r}; "
+                "it must be a DataTable or Chart.",
+                owner,
+            )
+        ]
+    return []
+
+
+def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]]:
+    """Longest ``openOverlay.contentId`` chain through component subtrees (D7).
+
+    A chain is a content id opened from a component, whose subtree (walked through
+    :func:`component_refs`, so ``Tabs`` and ``Modal`` count) holds a component that
+    opens another content id, and so on. More than :data:`MAX_OVERLAY_DEPTH` levels is
+    ``OVERLAY_DEPTH_EXCEEDED``; re-opening a content id already on the chain is
+    ``OVERLAY_CYCLE``.
+    """
+    by_id = {c.id: c for c in components}
+    own_opens: dict[str, list[str]] = {}
+    for c in components:
+        interactions = (c.model_extra or {}).get("interactions")
+        found: list[str] = []
+        if isinstance(interactions, dict):
+            for value in interactions.values():
+                for action in value if isinstance(value, list) else [value]:
+                    fc = action.get("functionCall") if isinstance(action, dict) else None
+                    if isinstance(fc, dict) and fc.get("call") == "openOverlay":
+                        cid = (fc.get("args") or {}).get("contentId")
+                        if isinstance(cid, str):
+                            found.append(cid)
+        if found:
+            own_opens[c.id] = found
+
+    def subtree_opens(root: str) -> list[str]:
+        seen: set[str] = set()
+        stack = [root]
+        out: list[str] = []
+        while stack:
+            cid = stack.pop()
+            if cid in seen or cid not in by_id:
+                continue
+            seen.add(cid)
+            out.extend(own_opens.get(cid, []))
+            stack.extend(component_refs(by_id[cid]))
+        return out
+
+    issues: list[dict[str, Any]] = []
+    reported: set[tuple[str, str]] = set()
+
+    def walk(content: str, chain: list[str]) -> None:
+        if content in chain:
+            key = (OVERLAY_CYCLE, content)
+            if key not in reported:
+                reported.add(key)
+                issues.append(
+                    _hard(OVERLAY_CYCLE, f"openOverlay chain {' -> '.join([*chain, content])} re-opens {content!r}.", content)
+                )
+            return
+        if len(chain) + 1 > MAX_OVERLAY_DEPTH:
+            key = (OVERLAY_DEPTH_EXCEEDED, content)
+            if key not in reported:
+                reported.add(key)
+                issues.append(
+                    _hard(
+                        OVERLAY_DEPTH_EXCEEDED,
+                        f"openOverlay chain {' -> '.join([*chain, content])} is deeper than {MAX_OVERLAY_DEPTH} levels; "
+                        "show the detail in the page instead.",
+                        content,
+                    )
+                )
+            return
+        for nxt in subtree_opens(content):
+            walk(nxt, [*chain, content])
+
+    for opener, contents in own_opens.items():
+        for content in contents:
+            if content in by_id:
+                walk(content, [])
+    return issues
+
+
 def _merged_view(
     components: Sequence[Component],
     existing_components: Mapping[str, Component] | None,
@@ -375,8 +810,9 @@ def validate_components(
     existing_components: Mapping[str, Component] | None = None,
     props_mode: Literal["report", "raise"] = "report",
     allow_interactions: bool = True,
+    data_model: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Check the props of ``components`` and return every issue (never logs, never raises on findings).
+    """Check props, interactions and aggregates of ``components``; return every issue (never logs).
 
     Args:
         components: The proposed (or patch) components.
@@ -386,7 +822,8 @@ def validate_components(
         existing_components: Trusted id->component snapshot of the surface (requires ``is_update``).
         props_mode: ``"report"`` keeps cosmetic findings ``soft``; ``"raise"`` marks them ``hard``.
             Diagnostics are never upgraded.
-        allow_interactions: Used by the interaction checks (TASK-5969); unused here.
+        allow_interactions: ``False`` (inline surfaces) rejects ``interactions`` on incoming components.
+        data_model: The envelope's data model, when it carries one (checks ``aggregate.source`` paths).
 
     Returns:
         Issues ``{code, message, path, severity}``.
@@ -411,6 +848,8 @@ def validate_components(
         )
     merged, incoming_ids = _merged_view(components, existing_components)
     soft_severity = "hard" if props_mode == "raise" else "soft"
+    complete = not (is_update and existing_components is None)
+    dicts = {c.id: _to_dict(c) for c in merged}
     for comp in merged:
         _, findings = _analyze(
             comp,
@@ -427,6 +866,27 @@ def validate_components(
                     "severity": soft_severity if f["code"] in _SOFT_CODES else "hard",
                 }
             )
+        data = dicts[comp.id]
+        try:
+            resolved = resolve_catalog(data.get("catalogId") or data.get("catalog_id"), surface_catalog_id)
+        except CatalogValidationError:
+            continue  # unresolved catalog: its structural error stays
+        if resolved not in (DEFAULT_CATALOG_ID, BASIC_CATALOG_ID):
+            continue
+        issues.extend(
+            _check_interactions(
+                data,
+                dicts,
+                origin=origin,
+                incoming=comp.id in incoming_ids,
+                complete=complete,
+                allow_interactions=allow_interactions,
+            )
+        )
+        if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
+            issues.extend(_check_aggregate(data, dicts, data_model, complete=complete))
+    if "openOverlay" in shipped_reactions():
+        issues.extend(overlay_chain_issues(merged))
     return issues
 
 
