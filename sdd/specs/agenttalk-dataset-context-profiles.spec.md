@@ -18,7 +18,7 @@ docs:
 **Feature ID**: FEAT-949
 **Date**: 2026-12-03
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---
@@ -42,7 +42,7 @@ give the agent a dashboard's data is for the client to send dataset definitions 
 - **G1** — A named *dataset context* (`verizon`, `pokemon`) is declared on the server, in the agent's
   `dataset_manager` configuration, as a list of datasource descriptors.
 - **G2** — The frontend activates a context by sending only its identifier:
-  `PATCH /api/v1/agents/chat/{agent_id}` with `{"context": "verizon"}`. The client never sends dataset
+  `PATCH /api/v1/agents/chat/{agent_id}` with `{"dataset_context": "verizon"}`. The client never sends dataset
   definitions for a context.
 - **G3** — While a context is active, the agent sees only that context's datasets. The agent's base
   catalog is replaced, not merged; it remains the catalog when no context is active.
@@ -76,7 +76,7 @@ give the agent a dashboard's data is for the client to send dataset definitions 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:f196fe280dddcce58855a5bb02a34ec99635d8fd580150d47d61c853d93ad1c5 evaluation_digest=sha256:e9bfb7781cc954e94314247acff604c985dad63375a88182454b9ec0583681fd rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8a9a9d9c763f8fae923c88f90dac12c745a295092791776d541e9b9317508874 evaluation_digest=sha256:0decc8f8e2016da59cd94810f9a9ddcf8f1a39f947aa09f239ef55e105becb70 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -89,14 +89,14 @@ to the agent's own `DatasetManager`, which keeps it in a plain `contexts` attrib
 materialized at build time.
 
 **Activation.** `PATCH /api/v1/agents/chat/{agent_id}` gets a dataset-context branch, selected when the
-body carries `context` and/or `query_slugs`:
+body carries `dataset_context` and/or `query_slugs`:
 
 | Body | Effect |
 |---|---|
-| `{"context": "verizon"}` | Get or build the session `DatasetManager` of `verizon`; mark `verizon` active |
-| `{"context": "verizon", "query_slugs": [...]}` | Same, then add the slugs to that `DatasetManager` |
+| `{"dataset_context": "verizon"}` | Get or build the session `DatasetManager` of `verizon`; mark `verizon` active |
+| `{"dataset_context": "verizon", "query_slugs": [...]}` | Same, then add the slugs to that `DatasetManager` |
 | `{"query_slugs": [...]}` | Add the slugs to the currently active context's `DatasetManager` (the default one when none is active) |
-| `{"context": null}` | Clear the active context; the default catalog applies again |
+| `{"dataset_context": null}` | Clear the active context; the default catalog applies again |
 
 A context `DatasetManager` is built once per session: a fresh `DatasetManager` that inherits the agent
 `DatasetManager`'s constructor flags and replays the profile through the existing
@@ -111,7 +111,7 @@ stored in the user session under its own key, so every context has its own insta
 | `{agent}_dataset_manager:{context}` | that context's `DatasetManager` |
 | `{agent}_dataset_context` | name of the last activated context, or absent |
 
-**Chat turn.** `POST` pops an optional `context` from the body (so it never reaches the agent method
+**Chat turn.** `POST` pops an optional `dataset_context` from the body (so it never reaches the agent method
 through `**data`), resolves the effective context — explicit, otherwise the session's active one — and
 asks `UserObjectsHandler.configure_dataset_manager(..., context=...)` for the matching `DatasetManager`.
 Everything after that point (PBAC filtering, `session_dataset_manager_scope`, REPL sync) is unchanged.
@@ -120,7 +120,7 @@ Everything after that point (PBAC filtering, `session_dataset_manager_scope`, RE
 catalog is skipped, so re-sending the same `PATCH` every time the dashboard opens is idempotent.
 
 **Errors.** Unknown context: `404`. Invalid context name or slug: `400`. Agent is not a `PandasAgent`:
-`400` on `PATCH`; on `POST` the `context` key is dropped silently. A session pointer naming a context the
+`400` on `PATCH`; on `POST` the `dataset_context` key is dropped silently. A session pointer naming a context the
 agent no longer declares is cleared and the default catalog is used.
 
 **PATCH response** (dataset-context branch):
@@ -144,7 +144,7 @@ agent config (dataset_manager.params.contexts)
         ▼
 agent DatasetManager.contexts ───────────────┐
                                              │ profile lookup
-PATCH /agents/chat/{id} {context, query_slugs}
+PATCH /agents/chat/{id} {dataset_context, query_slugs}
         │                                    ▼
         └─→ AgentTalk._setup_dataset_context ─→ UserObjectsHandler.configure_dataset_manager(context)
                                                    │  build once: DatasetManager.replay_datasources(profile)
@@ -152,8 +152,8 @@ PATCH /agents/chat/{id} {context, query_slugs}
                                     session["{agent}_dataset_manager:{context}"]
                                     session["{agent}_dataset_context"] = context
                                                    ▲
-POST /agents/chat/{id} {query, context?} ──────────┤  → session_dataset_manager_scope(dm)
-GET|PATCH|PUT|POST|DELETE /agents/datasets/{id}?context= ─┘
+POST /agents/chat/{id} {query, dataset_context?} ─┤  → session_dataset_manager_scope(dm)
+GET|PATCH|PUT|POST|DELETE /agents/datasets/{id}?dataset_context= ─┘
 ```
 
 ### Integration Points
@@ -167,7 +167,7 @@ GET|PATCH|PUT|POST|DELETE /agents/datasets/{id}?context= ─┘
 | `DatasetManager.add_query` | uses | registers client-supplied extra slugs |
 | `UserObjectsHandler.configure_dataset_manager` | extends | new `context` keyword |
 | `AgentTalk.patch` / `AgentTalk.post` | modifies | new branch / context resolution |
-| `DatasetManagerHandler._get_dataset_manager` | modifies | honours `?context=` and the active context |
+| `DatasetManagerHandler._get_dataset_manager` | modifies | honours `?dataset_context=` and the active context |
 | `AgentTalk._filter_datasets_for_user` (PBAC) | unchanged | runs on whichever `DatasetManager` the turn binds |
 
 ### Data Models
@@ -186,15 +186,15 @@ class ExtraQuerySlug(BaseModel):
     description: Optional[str] = None
 
 class DatasetContextRequest(BaseModel):
-    context: Optional[str] = None
+    dataset_context: Optional[str] = None
     query_slugs: list[ExtraQuerySlug] = Field(default_factory=list, max_length=20)
 ```
 
 ### New Public Interfaces
 
-See the Interface Skeletons in §3. The HTTP surface is the two request keys `context` and `query_slugs`
-on `PATCH /api/v1/agents/chat/{agent_id}`, the optional `context` key on `POST` of the same route, and the
-optional `context` query parameter on `/api/v1/agents/datasets/{agent_id}`.
+See the Interface Skeletons in §3. The HTTP surface is the two request keys `dataset_context` and `query_slugs`
+on `PATCH /api/v1/agents/chat/{agent_id}`, the optional `dataset_context` key on `POST` of the same route, and the
+optional `dataset_context` query parameter on `/api/v1/agents/datasets/{agent_id}`.
 
 ---
 
@@ -207,7 +207,7 @@ optional `context` query parameter on `/api/v1/agents/datasets/{agent_id}`.
 | M1: profile registry in the agent config | R6 | `DatasetManagerConfig.datasources` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/config.py:140`; `_register_dataset_manager` — verified: `packages/ai-parrot/src/parrot/interfaces/tools.py:334`; `DatasetManager.__init__` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:741` | G1 | one field + one validator, one ctor keyword, two lines at the registration site | ~35 |
 | M2: request models | R7 | `pydantic.BaseModel`, sibling `DatasetPatchRequest` — verified: `packages/ai-parrot/src/parrot/models/datasets.py:26`. Nothing models a context activation: Does NOT Exist `DatasetContextRequest` (query: `grep -rn "DatasetContextRequest\|dataset_context" packages/*/src`) | G2, G4, AC 4 | 2 models, 2 validators | ~45 |
 | M3: per-context session DatasetManager | R7 | `UserObjectsHandler.configure_dataset_manager` — verified: `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:283`; `DatasetManager.replay_datasources` — verified: `tool.py:2373`; `DatasetManager.add_query` — verified: `tool.py:1686`. No per-context key or pointer exists: Does NOT Exist `UserObjectsHandler.get_dataset_session_key` (query: `grep -rn "dataset_context\|get_dataset_session_key" packages/*/src`) | G3, G4, G5, G6 | 1 exception, 4 small methods, one branch in `configure_dataset_manager` | ~90 |
-| M4: AgentTalk PATCH branch and POST resolution | R7 | `AgentTalk.patch` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:2266`; session DM binding — verified: `agent.py:1936`. PATCH has no dataset branch: Does NOT Exist `AgentTalk._setup_dataset_context` (query: `grep -n "context" packages/ai-parrot-server/src/parrot/handlers/agent.py`) | G2, G4, G6 | 2 private methods, 2 call sites | ~110 |
+| M4: AgentTalk PATCH branch and POST resolution | R7 | `AgentTalk.patch` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:2266`; session DM binding — verified: `agent.py:1936`. PATCH has no dataset branch: Does NOT Exist `AgentTalk._setup_dataset_context` (query: `grep -n "dataset_context" packages/ai-parrot-server/src/parrot/handlers/agent.py`) | G2, G4, G6 | 2 private methods, 2 call sites | ~110 |
 | M5: dataset endpoints honour the context | R6 | `DatasetManagerHandler._get_dataset_manager` — verified: `packages/ai-parrot-server/src/parrot/handlers/datasets.py:164` | G7 | one branch in one method | ~25 |
 
 Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 3 · deferred 3 · est. new LOC ~305
@@ -284,9 +284,9 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   class DatasetContextRequest(BaseModel):
       """Body of the dataset-context branch of PATCH /api/v1/agents/chat/{agent_id}.
-      Built only from the `context` and `query_slugs` keys of the request body."""
+      Built only from the `dataset_context` and `query_slugs` keys of the request body."""
       model_config = ConfigDict(extra="forbid")
-      context: Optional[str] = Field(default=None, pattern=CONTEXT_NAME_PATTERN)
+      dataset_context: Optional[str] = Field(default=None, pattern=CONTEXT_NAME_PATTERN)
       query_slugs: list[ExtraQuerySlug] = Field(default_factory=list, max_length=20)
 
       @field_validator("query_slugs", mode="before")
@@ -296,7 +296,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       @property
       def clears_context(self) -> bool:
-          """True when `context` was sent explicitly as null."""
+          """True when `dataset_context` was sent explicitly as null."""
   ```
 
 ### Module 3: Per-context session DatasetManager
@@ -355,9 +355,9 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       async def _setup_dataset_context(
           self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
       ) -> Union[web.Response, Dict[str, Any]]:
-          """Dataset-context branch of PATCH. Validates `context`/`query_slugs` with
+          """Dataset-context branch of PATCH. Validates `dataset_context`/`query_slugs` with
           DatasetContextRequest (400 on ValidationError), requires a PandasAgent (400),
-          then: clears the pointer when `context` is explicitly null; otherwise resolves the target
+          then: clears the pointer when `dataset_context` is explicitly null; otherwise resolves the target
           context (the requested one, else the active one), gets its DatasetManager through
           `configure_dataset_manager` (404 on UnknownDatasetContextError), sets the pointer when a
           context was requested, and adds the extra slugs. Returns the summary dict of §2, or an
@@ -366,16 +366,21 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       async def _resolve_dataset_context(
           self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
       ) -> Optional[str]:
-          """Pop `context` from a POST body and return the effective context for this turn:
+          """Pop `dataset_context` from a POST body and return the effective context for this turn:
           the popped value when it matches CONTEXT_NAME_PATTERN (ValueError otherwise), else the
           session's active context. Always pops, for every agent type. Returns None for a
           non-PandasAgent. A pointer naming a context the agent no longer declares is cleared
           and None is returned."""
   ```
   Call sites:
-  - `patch()`: run `_setup_dataset_context` when `"context" in data or "query_slugs" in data`, before the
+  - `patch()`: run `_setup_dataset_context` when `"dataset_context" in data or "query_slugs" in data`, before the
     tool branch. When the body has no tool keys, return its summary with status 200; when it has, merge
-    the summary into the tool branch's response. The existing `agent:configure` PBAC guard covers it.
+    the summary into the tool branch's response.
+  - `patch()` PBAC: parse the body **before** the access check (today the check at `agent.py:2302` runs
+    first) and pick the action from it — `agent:chat` when the body carries dataset keys and no tool key
+    (`tools`, `mcp_servers`, `tool_config`); `agent:configure` in every other case, including an empty
+    body (the `refresh_data` branch) and a body with both dataset and tool keys. The check still runs
+    before the agent is resolved and before anything is written to the session.
   - `post()`: call `_resolve_dataset_context` right after the client-supplied `tenant` is dropped
     (`agent.py:1768`); a `ValueError` returns 400. Pass the result as `context=` to
     `configure_dataset_manager` (`agent.py:1936`); `UnknownDatasetContextError` returns 404.
@@ -389,7 +394,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```python
   # parrot/handlers/datasets.py  (modifies DatasetManagerHandler._get_dataset_manager, :164)
   async def _get_dataset_manager(self, agent_id: str) -> DatasetManager:
-      """Effective context = the `context` query parameter (validated against
+      """Effective context = the `dataset_context` query parameter (validated against
       CONTEXT_NAME_PATTERN), else the session's active context for the agent.
       Without one: unchanged. With one: resolve the agent from BotManager (KeyError when absent,
       as today) and return `user_objects_handler.configure_dataset_manager(session, agent,
@@ -416,7 +421,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_register_dataset_manager_assigns_contexts` | M1 | `_register_dataset_manager` sets `contexts` on a reused and on a newly built `DatasetManager` and does not replay them |
 | `test_context_request_coerces_bare_slug` | M2 | `"query_slugs": ["a_slug"]` becomes one `ExtraQuerySlug` |
 | `test_context_request_rejects_invalid` | M2 | bad context name, bad slug, more than 20 slugs, unknown key |
-| `test_context_request_clears_context` | M2 | `{"context": null}` sets `clears_context`; an absent key does not |
+| `test_context_request_clears_context` | M2 | `{"dataset_context": null}` sets `clears_context`; an absent key does not |
 | `test_extra_slug_dataset_name` | M2 | slug with `.`/`-`/`:` yields a valid identifier name |
 | `test_context_dm_built_from_profile_only` | M3 | the context `DatasetManager` holds the profile's datasets and none of the agent's base entries |
 | `test_context_dm_reused_from_session` | M3 | a second call returns the same instance and does not replay |
@@ -429,16 +434,17 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 | Test | Description |
 |---|---|
-| `test_patch_activates_context` | `PATCH {"context": "verizon"}` returns 200 with the profile's dataset names and stores the DM and the pointer in the session |
+| `test_patch_activates_context` | `PATCH {"dataset_context": "verizon"}` returns 200 with the profile's dataset names and stores the DM and the pointer in the session |
 | `test_patch_context_with_extra_slugs` | extra slugs are added to the context catalog; a repeated PATCH reports them as skipped |
 | `test_patch_switch_context_keeps_each_catalog` | activate `verizon` + extra slug, activate `pokemon`, re-activate `verizon`: the extra slug is still there and absent from `pokemon` |
-| `test_patch_clear_context` | `{"context": null}` removes the pointer |
+| `test_patch_clear_context` | `{"dataset_context": null}` removes the pointer |
 | `test_patch_unknown_context_404` / `test_patch_non_pandas_agent_400` / `test_patch_invalid_payload_400` | error mapping |
 | `test_patch_tools_only_unchanged` | a body with only tool keys never reaches the dataset branch |
+| `test_patch_pbac_action_by_body` | dataset keys only → the access check is called with `agent:chat`; tool keys, both, or an empty body → `agent:configure`; a denied check writes nothing to the session |
 | `test_post_uses_active_context` | the turn binds the active context's `DatasetManager` |
-| `test_post_explicit_context_wins` | body `context` overrides the pointer and is not forwarded to the agent method |
+| `test_post_explicit_context_wins` | body `dataset_context` overrides the pointer and is not forwarded to the agent method |
 | `test_post_stale_pointer_falls_back` | pointer to an undeclared context is cleared; default catalog bound |
-| `test_datasets_handler_honours_context` | `GET /agents/datasets/{id}?context=verizon` lists the context catalog; without the parameter and with an active pointer, the same |
+| `test_datasets_handler_honours_context` | `GET /agents/datasets/{id}?dataset_context=verizon` lists the context catalog; without the parameter and with an active pointer, the same |
 
 ### Validation Contract
 
@@ -475,20 +481,23 @@ Query-slug descriptors only: they register lazily, so no test touches a database
 - [ ] AC 1 — An agent whose `dataset_manager` config declares `contexts` exposes them on its own
       `DatasetManager.contexts`; an invalid context name or a duplicate dataset name inside a context is
       rejected by `DatasetManagerConfig`.
-- [ ] AC 2 — `PATCH /api/v1/agents/chat/{agent_id}` with `{"context": "<name>"}` returns 200 and the
-      context's dataset names; the next `POST` without `context` answers from that catalog only.
+- [ ] AC 2 — `PATCH /api/v1/agents/chat/{agent_id}` with `{"dataset_context": "<name>"}` returns 200 and the
+      context's dataset names; the next `POST` without `dataset_context` answers from that catalog only.
 - [ ] AC 3 — With a context active, none of the agent's base datasets is in the bound catalog; with no
       context, behaviour is byte-for-byte the current one.
 - [ ] AC 4 — `query_slugs` sent in the `PATCH` are added and nothing is removed or overwritten; payloads
       with an invalid slug, more than 20 slugs or an unknown key return 400.
 - [ ] AC 5 — Extra slugs added under one context are absent from another and present again when the
       first is re-activated in the same session.
-- [ ] AC 6 — A `POST` carrying `context` uses that context regardless of the pointer, and the key is not
+- [ ] AC 6 — A `POST` carrying `dataset_context` uses that context regardless of the pointer, and the key is not
       forwarded to the agent method.
 - [ ] AC 7 — Unknown context returns 404; a non-`PandasAgent` returns 400 on `PATCH`.
 - [ ] AC 8 — `/api/v1/agents/datasets/{agent_id}` lists and mutates the context catalog when a context is
       named or active.
 - [ ] AC 9 — A `PATCH` with only tool/MCP keys, or with no recognised keys, behaves exactly as before.
+- [ ] AC 10 — A `PATCH` carrying only `dataset_context` / `query_slugs` is authorized with the
+      `agent:chat` action; any body with a tool/MCP key, and the `refresh_data` branch, still require
+      `agent:configure`.
 - [ ] All tests in the Validation Contract pass.
 - [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`)
 - [ ] No breaking changes to existing public API
@@ -601,7 +610,7 @@ class DatasetManagerHandler(BaseView):                         # :143
 - ~~`DatasetManagerConfig.contexts`, `DatasetManager.contexts`~~ — created by M1
 - ~~`UserObjectsHandler.get_dataset_session_key` / `get_active_dataset_context` / `set_active_dataset_context` / `add_query_slugs`~~ — created by M3
 - ~~`AgentTalk._setup_dataset_context` / `_resolve_dataset_context`~~ — created by M4
-- ~~a `context` key read anywhere in `handlers/agent.py`~~ — `grep -n '"context"' handlers/agent.py` is empty; an unpopped `context` would flow into the agent method through `**data`
+- ~~a `dataset_context` key read anywhere in `handlers/agent.py`~~ — `grep -n '"dataset_context"' handlers/agent.py` is empty; an unpopped `dataset_context` would flow into the agent method through `**data`
 - ~~`DatasetManager.replace_datasets()` / `clear()` / `set_context()`~~ — no bulk-replace API; a context gets a fresh instance instead
 - ~~`parrot/models/datasets.py` in ai-parrot-server~~ — the module lives in the **core** distribution
 - ~~`PandasAgent.dataset_contexts`~~ — the mapping lives on the agent's `DatasetManager`, not on the agent
@@ -618,6 +627,7 @@ Verified against: `8cd44daa4a`
 | `packages/ai-parrot/src/parrot/interfaces/tools.py` | MODIFY | `datasources = params.pop("datasources", [])` | `tools.py:334` | 1 |
 | `packages/ai-parrot/src/parrot/models/datasets.py` | MODIFY | `class DatasetQueryRequest(BaseModel):` | `datasets.py:38` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/user_objects.py` | MODIFY | `async def configure_dataset_manager(` | `user_objects.py:283` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `action="agent:configure",` | `agent.py:2304` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `has_tool_config = any(key in data for key in ("tools", "mcp_servers", "tool_config"))` | `agent.py:2327` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `if data.pop("tenant", None) is not None:` | `agent.py:1768` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(` | `agent.py:1936` | 1 |
@@ -644,8 +654,8 @@ Verified against: `8cd44daa4a`
 
 ### Known Risks / Gotchas
 
-- **`context` reaching the agent method.** `post()` forwards the remaining body as `**data`
-  (`agent.py:2033`). `_resolve_dataset_context` must pop `context` for every agent type, before any
+- **`dataset_context` reaching the agent method.** `post()` forwards the remaining body as `**data`
+  (`agent.py:2033`). `_resolve_dataset_context` must pop `dataset_context` for every agent type, before any
   early return.
 - **`replay_datasources` is tolerant.** A failing descriptor is logged and skipped, so activation can
   succeed with a partial catalog. The `PATCH` response lists the registered dataset names so the
@@ -653,6 +663,9 @@ Verified against: `8cd44daa4a`
 - **`table` descriptors open a connection** during `replay_datasources` (schema prefetch). The cost is
   paid once per session and context, on the `PATCH` — or on the first `POST` when the context was never
   activated in this session.
+- **PBAC action depends on the body.** `patch()` must parse the body before the access check and must
+  not fall back to `agent:chat` on a parse failure: an unparseable or empty body keeps
+  `agent:configure`, as today.
 - **PBAC filtering mutates the session catalog.** `_filter_datasets_for_user` removes denied datasets
   in place on every turn; this applies to context catalogs as it does to the default one.
 - **Session key vs agent name.** `AgentTalk` keys by `agent.name`; `DatasetManagerHandler` keys the
@@ -716,7 +729,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:f196fe280dddcce58855a5bb02a34ec99635d8fd580150d47d61c853d93ad1c5 evaluation_digest=sha256:e9bfb7781cc954e94314247acff604c985dad63375a88182454b9ec0583681fd rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8a9a9d9c763f8fae923c88f90dac12c745a295092791776d541e9b9317508874 evaluation_digest=sha256:0decc8f8e2016da59cd94810f9a9ddcf8f1a39f947aa09f239ef55e105becb70 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -764,10 +777,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:e9bfb7781cc954e94314247acff604c985dad63375a88182454b9ec0583681fd",
+  "evaluation_digest": "sha256:0decc8f8e2016da59cd94810f9a9ddcf8f1a39f947aa09f239ef55e105becb70",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:f196fe280dddcce58855a5bb02a34ec99635d8fd580150d47d61c853d93ad1c5",
+  "input_digest": "sha256:8a9a9d9c763f8fae923c88f90dac12c745a295092791776d541e9b9317508874",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -801,13 +814,16 @@ Coverage:
 - [x] Base datasets when a context is active — *Resolved by the user (2026-12-03)*: replaced.
 - [x] Lifetime of extra slugs — *Resolved by the user (2026-12-03)*: they live with their context
       (one session `DatasetManager` per context).
-- [ ] PBAC action for the dataset-context branch. The spec keeps the existing `agent:configure` guard of
-      `PATCH`. If dashboard users are not granted `agent:configure`, activation returns 403 and the
-      branch needs the `agent:chat` action instead — *Owner: Jesus Lara*
-- [ ] Request key name. The spec uses `context` on both `PATCH` and `POST`, as in the original request.
-      A client that already sends an unrelated `context` key in a `POST` body would have it interpreted
-      as a dataset context (400 when it does not match the name pattern); rename to `dataset_context`
-      if such a client exists — *Owner: Jesus Lara*
+- [x] PBAC action for the dataset-context branch — *Resolved from the repository's policy set
+      (2026-12-03)*: `agent:chat`. `policies/agents.yaml` documents `agent:configure` as "change agent
+      tools or MCP server configuration" and grants it only to senior engineers, DevOps and superusers,
+      and `policies/defaults.yaml` denies by default, so a dashboard user holding only `agent:chat`
+      would get 403 on activation. Selecting a server-declared context and adding a query slug grant
+      nothing beyond what `POST /api/v1/agents/datasets/{agent_id}` already allows an authenticated
+      user. Tool/MCP configuration keeps `agent:configure`. The policies deployed in production are
+      not in this repository and were not inspected.
+- [x] Request key name — *Resolved by the user (2026-12-03)*: `dataset_context` on `PATCH`, on `POST`
+      and as the query parameter of the dataset endpoints (not `context`).
 
 ---
 
@@ -830,8 +846,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - `wiki/tools/dataset-context-profiles.md` — create: declaring `contexts` in the agent's
     `dataset_manager` config, the activation flow, session keys, the request/response contract, and the
     frontend contract (one `session_id` per dashboard so conversation history does not mix contexts).
-  - `wiki/server/API_ENDPOINTS.md` — update: the `context` / `query_slugs` keys of
-    `PATCH /api/v1/agents/chat/{agent_id}`, the `context` key of `POST`, and the `context` query
+  - `wiki/server/API_ENDPOINTS.md` — update: the `dataset_context` / `query_slugs` keys of
+    `PATCH /api/v1/agents/chat/{agent_id}`, the `dataset_context` key of `POST`, and the `dataset_context` query
     parameter of `/api/v1/agents/datasets/{agent_id}`.
 - **API modules**:
   - `parrot.tools.dataset_manager.config`
@@ -844,3 +860,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-03 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-03 | Jesus Lara | Request key renamed to `dataset_context`; dataset-context branch authorized with `agent:chat`; open questions resolved; approved |
