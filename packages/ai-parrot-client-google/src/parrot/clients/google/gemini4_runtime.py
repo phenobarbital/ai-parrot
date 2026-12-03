@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import copy
+import dataclasses
 import json
 import time
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Lis
 
 import pandas as pd
 from google.genai import errors as genai_errors
+from pydantic import BaseModel
 
 from parrot.clients.base import AbstractClient
 from parrot.core.exceptions import HumanInteractionInterrupt
@@ -22,6 +24,12 @@ from parrot.tools.abstract import ToolResult
 from . import gemini4_io
 from .gemini4_io import MediaInput
 
+_MAX_FRAME_ROWS = 500
+_MAX_REPORTED_INTERACTIONS = 1000
+#: Statuses whose usage is final, so collecting the interaction again must not report it twice.
+_COLLECTED_STATUSES = frozenset({"completed", "requires_action", "requires_continuation", "incomplete"})
+#: Provider step fields that are identifiers or opaque payloads; rewriting them would corrupt a replay.
+_OPAQUE_STEP_FIELDS = frozenset({"type", "id", "call_id", "name", "signature", "data", "mime_type"})
 _TRUNCATION_MARKER = "\n...[TRUNCATED]"
 #: Request keys that are rebuilt per round or may carry credentials, so they never enter a suspension state.
 _UNPERSISTED_FIELDS = frozenset(
@@ -371,18 +379,32 @@ class Gemini4RuntimeMixin:
         wire.pop("sources", None)
         return {**payload, "environment": wire}
 
-    @classmethod
-    def _frames_to_records(cls, value: Any) -> Any:
-        """Replace DataFrames at any depth with at most 500 rows, so they are never sent as a repr."""
+    def _frames_to_records(self, value: Any) -> Any:
+        """Replace DataFrames at any depth with at most ``_MAX_FRAME_ROWS`` records, never a repr.
+
+        Containers, models and dataclasses without a DataFrame inside are returned unchanged.
+        """
         if isinstance(value, pd.DataFrame):
-            return value.head(500).to_dict(orient="records")
-        if isinstance(value, ToolResult):
-            return value.model_copy(update={"result": cls._frames_to_records(value.result)})
-        if isinstance(value, dict):
-            return {key: cls._frames_to_records(item) for key, item in value.items()}
+            if len(value) > _MAX_FRAME_ROWS:
+                self.logger.warning("DataFrame has %d rows, truncating to %d.", len(value), _MAX_FRAME_ROWS)
+            return value.head(_MAX_FRAME_ROWS).to_dict(orient="records")
         if isinstance(value, (list, tuple)):
-            return [cls._frames_to_records(item) for item in value]
-        return value
+            items = [self._frames_to_records(item) for item in value]
+            return value if all(new is old for new, old in zip(items, value, strict=True)) else items
+        if isinstance(value, dict):
+            fields = value
+        elif isinstance(value, BaseModel):
+            fields = dict(value)
+        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+            fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
+        else:
+            return value
+        converted = {key: self._frames_to_records(item) for key, item in fields.items()}
+        if all(converted[key] is fields[key] for key in fields):
+            return value
+        if isinstance(value, ToolResult):
+            return value.model_copy(update=converted)
+        return converted
 
     def _wire_tool_result(self, value: Any) -> str:
         """Encode a value as the string form of ``FunctionResultStep.result``, within the size limit."""
@@ -411,18 +433,48 @@ class Gemini4RuntimeMixin:
         }
 
     @staticmethod
-    def _call_arguments(function_call: Dict[str, Any]) -> Dict[str, Any]:
+    def _decode_json(text: str, error: str) -> Any:
+        """Decode provider JSON. The error is not chained: ``JSONDecodeError.doc`` holds the raw text."""
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+        raise InvokeError(error)
+
+    @classmethod
+    def _call_arguments(cls, function_call: Dict[str, Any]) -> Dict[str, Any]:
         """Decode the arguments of a provider function call."""
         name = function_call.get("name", "")
         arguments = function_call.get("arguments", {})
         if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments)
-            except json.JSONDecodeError as exc:
-                raise InvokeError(f"Gemini function call {name!r} has invalid JSON arguments") from exc
+            arguments = cls._decode_json(arguments, f"Gemini function call {name!r} has invalid JSON arguments")
         if not isinstance(arguments, dict):
             raise InvokeError(f"Gemini function call {name!r} has non-object arguments")
         return arguments
+
+    def _scrub_state(self, value: Any) -> Any:
+        """Redact the text of a value to be persisted, keeping opaque provider fields intact."""
+        if isinstance(value, dict):
+            return {key: item if key in _OPAQUE_STEP_FIELDS else self._scrub_state(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._scrub_state(item) for item in value]
+        if isinstance(value, str):
+            return self._maybe_scrub(value, tool_name="gemini_client")
+        return value
+
+    def _persisted_call(self, function_call: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a pending call for the suspension state.
+
+        Under redaction a call whose arguments held a secret is marked, so ``resume()`` reports an
+        error to the model instead of running the tool with altered arguments.
+        """
+        if not self.enable_redaction:
+            return function_call
+        arguments = function_call.get("arguments", {})
+        safe = self._maybe_scrub(copy.deepcopy(arguments), tool_name=str(function_call.get("name", "")))
+        if safe == arguments:
+            return function_call
+        return {**function_call, "arguments": safe, "redacted": True}
 
     async def _execute_calls(
         self,
@@ -448,6 +500,11 @@ class Gemini4RuntimeMixin:
         for position, function_call in enumerate(function_calls):
             call_id = str(function_call.get("call_id", ""))
             name = str(function_call.get("name", ""))
+            if function_call.get("redacted"):
+                error = "The arguments were redacted while the run was suspended; request the call again."
+                results.append(self._function_result(call_id, name, error, is_error=True))
+                call.tool_calls.append(ToolCall(id=call_id, name=name, arguments={}, error=error))
+                continue
             arguments = self._call_arguments(function_call)
             # The tool receives the model's arguments; the returned record keeps a redacted copy.
             recorded = self._maybe_scrub(copy.deepcopy(arguments), tool_name=name)
@@ -458,8 +515,17 @@ class Gemini4RuntimeMixin:
                 request = {key: value for key, value in payload.items() if key not in _UNPERSISTED_FIELDS}
                 if not payload.get("store") and payload.get("previous_interaction_id"):
                     request["previous_interaction_id"] = payload["previous_interaction_id"]
+                earlier = getattr(exc, "state", None) or {}
+                remaining = [self._persisted_call(item) for item in function_calls[position + 1 :]]
+                kept = [] if payload.get("store") else replay
+                if self.enable_redaction:
+                    # The tool may have built its question and state from the model's arguments.
+                    exc.prompt = self._maybe_scrub(exc.prompt, tool_name=name)
+                    exc.message = exc.prompt  # ``ParrotError.__str__`` renders ``message``.
+                    earlier = self._scrub_state(earlier)
+                    kept = self._scrub_state(kept)
                 exc.state = {
-                    **(getattr(exc, "state", None) or {}),
+                    **earlier,
                     "model": call.model,
                     "interaction_id": interaction_id,
                     "provider_interaction_id": interaction_id,
@@ -469,8 +535,8 @@ class Gemini4RuntimeMixin:
                         {
                             "request": request,
                             "pending_results": results,
-                            "remaining_calls": list(function_calls[position + 1 :]),
-                            "replay": [] if payload.get("store") else replay,
+                            "remaining_calls": remaining,
+                            "replay": kept,
                             "stop_tools": sorted(stop_tools),
                             "stop_requested": stop_requested,
                             "tool_calls": self._saved_tool_calls(call.tool_calls),
@@ -568,7 +634,7 @@ class Gemini4RuntimeMixin:
             call.finish_reason = getattr(interaction, "status", None)
             if payload.get("background") or not function_calls or not payload.get("tools"):
                 return interaction, text, reasoning
-            if call.finish_reason == "incomplete":
+            if call.finish_reason in ("incomplete", "requires_continuation"):
                 return interaction, text, reasoning
             if round_index >= max_rounds:
                 break
@@ -730,11 +796,42 @@ class Gemini4RuntimeMixin:
         )
         if cost is not None:
             call.usage.estimated_cost = cost
+        if (
+            call.message is not None
+            and (call.usage.prompt_tokens or call.usage.completion_tokens)
+            and call.finish_reason in _COLLECTED_STATUSES
+        ):
+            self._remember_reported(call.message.metadata.get("interaction_id"))
         if call.message is not None:
             if cost is not None:
                 call.message.usage.estimated_cost = cost
             if call.message.response_time is None:
                 call.message.response_time = duration_ms / 1000
+
+    @staticmethod
+    def _apply_continuation(payload: Dict[str, Any], continuation_token: Optional[str]) -> None:
+        """Turn a request into the resumption of a ``requires_continuation`` result.
+
+        A stored interaction resumes from its id alone; an unstored one needs the original input again.
+
+        Raises:
+            ValueError: If a stored interaction is resumed without ``previous_interaction_id``.
+        """
+        if continuation_token is None:
+            return
+        if payload["store"]:
+            if not payload.get("previous_interaction_id"):
+                raise ValueError("continuation_token requires previous_interaction_id for a stored interaction")
+            payload.pop("input")
+        payload["continuation_token"] = continuation_token
+
+    def _remember_reported(self, interaction_id: Optional[str]) -> None:
+        """Note that an interaction's usage was reported, keeping a bounded history."""
+        if not interaction_id:
+            return
+        self._reported_interactions[interaction_id] = None
+        if len(self._reported_interactions) > _MAX_REPORTED_INTERACTIONS:
+            del self._reported_interactions[next(iter(self._reported_interactions))]
 
     # ------------------------------------------------------------------ streaming
 
@@ -808,8 +905,8 @@ class Gemini4RuntimeMixin:
         if parsed.interaction_id is not None:
             state.interaction_id = parsed.interaction_id
         if parsed.usage is not None and parsed.event_type == "interaction.completed":
-            # Unstored interactions can have an empty id, which must not merge separate rounds.
-            usage_key = state.interaction_id or parsed.event_id
+            # Only the event's own ids identify a repeat: ``state`` may hold the previous interaction's id.
+            usage_key = parsed.interaction_id or parsed.event_id
             if not usage_key or usage_key not in call.counted_usage:
                 call.usage += parsed.usage
                 if usage_key:
@@ -854,11 +951,10 @@ class Gemini4RuntimeMixin:
             function_call = state.calls[key]
             fragments = state.fragments.get(key)
             if fragments:
-                try:
-                    function_call["arguments"] = json.loads("".join(fragments))
-                except json.JSONDecodeError as exc:
-                    name = function_call.get("name", "")
-                    raise InvokeError(f"Gemini function call {name!r} has invalid streamed JSON arguments") from exc
+                name = function_call.get("name", "")
+                function_call["arguments"] = Gemini4RuntimeMixin._decode_json(
+                    "".join(fragments), f"Gemini function call {name!r} has invalid streamed JSON arguments"
+                )
             completed.append(function_call)
         return completed
 
@@ -922,7 +1018,7 @@ class Gemini4RuntimeMixin:
             continuation = payload.get("automatic_continuation")
             if state.status is None or (state.status == "requires_continuation" and continuation):
                 raise InvokeError(f"Gemini {label} ended without a final status")
-            if state.status in self._FAILED_STATUSES:
+            if state.status in self._FAILED_STATUSES or state.status == "in_progress":
                 raise self._status_error(f"Gemini {label} ended with status {state.status!r}", call.usage)
             call.finish_reason = state.status
             function_calls = self._completed_calls(state)

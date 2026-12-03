@@ -73,10 +73,11 @@ class Gemini4AgentsMixin:
     ) -> tuple[Optional[Union[str, Dict[str, Any]]], Optional[str]]:
         """Merge an optional persistent environment id into the managed-agent environment.
 
-        A string other than ``"remote"`` is itself the identifier of an existing environment.
+        A string other than ``"remote"`` is itself the identifier of an existing environment. An explicit
+        ``environment_id`` replaces the one embedded in an environment configuration.
 
         Raises:
-            ValueError: If two different environment identifiers are given.
+            ValueError: If ``environment`` and ``environment_id`` are two different identifier strings.
         """
         wire: Optional[Union[str, Dict[str, Any]]] = (
             environment.to_wire_dict() if isinstance(environment, EnvironmentConfig) else environment
@@ -107,6 +108,7 @@ class Gemini4AgentsMixin:
         tools: Optional[List[Dict[str, Any]]],
         background: bool,
         max_total_tokens: Optional[int],
+        continuation_token: Optional[str],
     ) -> tuple[Dict[str, Any], str, str, Optional[str]]:
         """Build a managed-agent request without adding a conflicting top-level model."""
         resolved_agent, wire_config, resolved_model = self._build_managed_agent_config(
@@ -130,6 +132,7 @@ class Gemini4AgentsMixin:
             "tools": active_tools or None,
         }
         payload.update({key: value for key, value in optional.items() if value is not None})
+        self._apply_continuation(payload, continuation_token)
         return payload, resolved_agent, resolved_model, resolved_environment_id
 
     def _managed_agent_message(
@@ -187,6 +190,7 @@ class Gemini4AgentsMixin:
         max_total_tokens: Optional[int] = None,
         timeout: Optional[float] = None,
         max_iterations: int = 15,
+        continuation_token: Optional[str] = None,
     ) -> AIMessage:
         """Invoke a Google Managed Agent (Antigravity / Deep Research) asynchronously.
 
@@ -210,6 +214,7 @@ class Gemini4AgentsMixin:
                 tools=tools,
                 background=background,
                 max_total_tokens=max_total_tokens,
+                continuation_token=continuation_token,
             )
             async with self._lifecycle(
                 resolved_model, system_prompt=system_instruction, has_tools="tools" in payload
@@ -257,6 +262,7 @@ class Gemini4AgentsMixin:
         max_total_tokens: Optional[int] = None,
         timeout: Optional[float] = None,
         max_iterations: int = 15,
+        continuation_token: Optional[str] = None,
     ) -> AsyncIterator[Union[str, AIMessage]]:
         """Stream text deltas and a terminal ``AIMessage`` from a Google Managed Agent."""
 
@@ -275,6 +281,7 @@ class Gemini4AgentsMixin:
                 tools=tools,
                 background=False,
                 max_total_tokens=max_total_tokens,
+                continuation_token=continuation_token,
             )
             async with self._lifecycle(
                 resolved_model, system_prompt=system_instruction, has_tools="tools" in payload

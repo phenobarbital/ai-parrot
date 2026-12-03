@@ -21,7 +21,10 @@ from .gemini4_io import EnvironmentConfig, InteractionHandle, MediaInput
 from .gemini4_runtime import Gemini4RuntimeMixin
 from .models import Gemini4Model
 
-_MAX_REPORTED_INTERACTIONS = 1000
+#: ``generation_config`` keys a caller may override on a Gemini 4 request.
+_GENERATION_OVERRIDES = frozenset(
+    {"max_output_tokens", "seed", "stop_sequences", "thinking_level", "thinking_summaries", "tool_choice", "top_p"}
+)
 #: Inherited ``generate_content`` / batch features that bypass the Gemini 4 rules, events and budget.
 _LEGACY_ASYNC_METHODS = (
     "ask_batch",
@@ -136,6 +139,24 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
             max_tokens=max_tokens,
         )
 
+    @staticmethod
+    def _validate_overrides(model: str, overrides: Any) -> Dict[str, Any]:
+        """Check caller ``generation_config`` overrides against the Gemini 4 rules.
+
+        Raises:
+            ValueError: For a non-mapping, an unsupported key or an unsupported thinking level.
+        """
+        if not isinstance(overrides, dict):
+            raise ValueError("generation_config must be a dict")
+        unsupported = sorted(set(overrides) - _GENERATION_OVERRIDES)
+        if unsupported:
+            raise ValueError(f"Unsupported Gemini 4 generation_config keys: {', '.join(unsupported)}")
+        checked = dict(overrides)
+        if checked.get("thinking_level") is not None:
+            level = gemini4_io.build_generation_config(model=model, thinking_level=checked["thinking_level"])
+            checked.update(level or {})
+        return checked
+
     async def _prepare_request(
         self,
         prompt: str,
@@ -191,16 +212,13 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         )
         extra = dict(extra)
         overrides = extra.pop("generation_config", None)
-        if overrides:
-            payload["generation_config"] = {**(payload.get("generation_config") or {}), **overrides}
+        if overrides is not None:
+            payload["generation_config"] = {
+                **(payload.get("generation_config") or {}),
+                **self._validate_overrides(resolved_model, overrides),
+            }
         payload.update(self._native_request_fields(extra))
-        if continuation_token is not None:
-            # A stored interaction resumes from its id alone; an unstored one needs the original input again.
-            if payload["store"]:
-                if previous_interaction_id is None:
-                    raise ValueError("continuation_token requires previous_interaction_id for a stored interaction")
-                payload.pop("input")
-            payload["continuation_token"] = continuation_token
+        self._apply_continuation(payload, continuation_token)
         return payload, output_config, resolved_max_tokens
 
     async def ask(
@@ -330,6 +348,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                         "continuation_token": getattr(exc, "continuation_token", None),
                         "continuation_ids": getattr(exc, "continuation_ids", None),
                         "truncated": True,
+                        "status": "requires_continuation",
                     }
                     call.finish_reason = "requires_continuation"
                 call.message = self._message_from_interaction(
@@ -344,6 +363,8 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                     media=call.media or None,
                 )
                 call.message.metadata.update(metadata)
+                if metadata:
+                    call.message.finish_reason = call.finish_reason
                 if turn_id is not None:
                     call.message.turn_id = turn_id
                 if not background and not metadata:
@@ -687,9 +708,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                 cached_input_tokens=usage.cache_read_tokens,
             )
         else:
-            self._reported_interactions[interaction_id] = None
-            if len(self._reported_interactions) > _MAX_REPORTED_INTERACTIONS:
-                del self._reported_interactions[next(iter(self._reported_interactions))]
+            self._remember_reported(interaction_id)
             trace = self._emit_before_call(
                 client_name=self.client_name,
                 model=model,
