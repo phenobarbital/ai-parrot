@@ -553,5 +553,8 @@ async def test_close_is_bounded_when_a_task_cleans_up_slowly(hitl_manager, monke
     await asyncio.wait_for(hitl_manager.close(), timeout=1)
 
     assert not task.done()
+    # Channel and Redis cleanup are still reached behind the stuck task.
+    assert hitl_manager.channels == {}
+    assert hitl_manager._redis is None
     release.set()
     await asyncio.gather(task, return_exceptions=True)
