@@ -234,3 +234,30 @@ async def test_direct_forget_includes_pending_pages_and_scope_is_preserved(
     ]
     assert await service.forget_derived("acme", [episode, episode]) == [result["page_id"]]
     assert await service.registry.get("acme").get_page(result["page_id"]) is None
+
+
+async def test_low_confidence_intent_uses_the_published_note_category(
+    backend: SQLiteEpisodeBackend,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Category coercion happens before predicting and persisting the publication ID."""
+    episode = _episode()
+    await backend.store(episode)
+    store = EpisodicMemoryStore(backend=backend)
+    service = _service(backend, tmp_path)
+    runner = _runner(service, store)
+
+    async def distill(group: list[EpisodicMemory]) -> DistilledKnowledge:
+        return DistilledKnowledge(
+            title="  Uncertain batch  ", body="Try a smaller batch", category="lesson", confidence=0.1
+        )
+
+    monkeypatch.setattr(runner, "_distill", distill)
+    report = await runner.run_cycle(DreamState(agent_id="agent-a"))
+    expected = BrainStore.page_id_for("Try a smaller batch", title="  Uncertain batch  ", category="note")
+    assert report.pages_written == [expected]
+    [reread] = await backend.get_by_ids([episode.episode_id], {"tenant_id": "acme"})
+    assert reread.metadata["consolidation_pending"] == [expected]
+    assert reread.metadata["consolidated_into"] == expected
+    assert (await service.registry.get("acme").get_page(expected))["category"] == "note"
