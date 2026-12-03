@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
 import pytest
@@ -25,6 +27,11 @@ class _OkTool(AbstractTool):
 class _FakeBot:
     name = "alpha"
 
+    @asynccontextmanager
+    async def session(self, **kwargs: Any) -> AsyncIterator["_FakeBot"]:
+        """Provide the request session contract used by StreamHandler."""
+        yield self
+
     async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
         yield "Hel"
         await _OkTool(name="MathTool").execute()
@@ -37,13 +44,24 @@ class _FakeBot:
 
 
 class _BotManager:
+    async def get_user_bot(self, request: web.Request, bot_id: str) -> None:
+        """Keep the tests on the system-bot resolution path."""
+        return None
+
     async def get_bot(self, bot_id: str) -> Any:
         return _FakeBot() if bot_id == "alpha" else None
 
 
+@web.middleware
+async def _identity_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    """Attach the authenticated caller expected by stream request preparation."""
+    request.user = SimpleNamespace(id="cli-test-user")
+    return await handler(request)
+
+
 @pytest.fixture
 async def server():
-    app = web.Application()
+    app = web.Application(middlewares=[_identity_middleware])
     app["bot_manager"] = _BotManager()
     StreamHandler().configure_routes(app)
     app.router.add_get(

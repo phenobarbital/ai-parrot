@@ -1,12 +1,19 @@
-from typing import Any, Dict, Set
 import asyncio
+import contextlib
 import logging
 import uuid
+from dataclasses import dataclass
+from typing import Any, Dict, Set
+
 from aiohttp import web
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611 # noqa
+from navigator_session import get_session
 from navigator.views import BaseHandler
+from parrot.auth.eval_context import build_eval_context
+from parrot.auth.session_identity import resolve_user_id
 from parrot.bots import AbstractBot
 from parrot.models.responses import AIMessage
+from parrot.outputs import OutputMode
 from parrot.core.events.lifecycle import (
     AfterToolCallEvent,
     BeforeToolCallEvent,
@@ -15,7 +22,64 @@ from parrot.core.events.lifecycle import (
 )
 from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope  # provided by TASK-3402
 
+from .scope import get_scope_resolver, resolve_request_tenant
+
+try:
+    from navigator_auth.abac.policies.resources import ResourceType
+
+    _PBAC_AVAILABLE = True
+except ImportError:
+    ResourceType = None
+    _PBAC_AVAILABLE = False
+
 logger = logging.getLogger(__name__)
+
+_STREAM_BODY_KEYS = frozenset(
+    {
+        "prompt",
+        "query",
+        "session_id",
+        "user_id",
+        "message_id",
+        "turn_id",
+        "search_type",
+        "search_kwargs",
+        "metric_type",
+        "limit",
+        "score_threshold",
+        "ensemble_config",
+        "return_sources",
+        "use_vector_context",
+        "use_conversation_history",
+        "use_tools",
+        "output_mode",
+        "llm",
+        "model",
+        "temperature",
+        "max_tokens",
+    }
+)
+
+
+@dataclass(frozen=True)
+class _StreamConnection:
+    """Trusted request values shared by one HTTP stream or WS connection."""
+
+    bot: AbstractBot
+    user_id: str
+    is_superuser: bool
+    tenant: str | None
+
+
+@dataclass(frozen=True)
+class _StreamRequest:
+    """Validated request values used to invoke one bot streaming turn."""
+
+    connection: _StreamConnection
+    prompt: str
+    ask_kwargs: Dict[str, Any]
+    session_id: str
+    turn_id: str
 
 
 def _tool_event_frame(event: Any, *, turn_id: str, seq: int) -> Dict[str, Any]:
@@ -96,29 +160,162 @@ class StreamHandler(BaseHandler):
             raise web.HTTPInternalServerError(reason="Bot manager not found in application.") from e
 
     async def _get_bot(self, request: web.Request) -> AbstractBot:
-        """Retrieve the bot instance based on bot_id from the request."""
+        """Resolve a user bot before the system bot for ``request``."""
         bot_manager = self._get_botmanager(request)
         bot_id = request.match_info.get("bot_id")
-        bot = await bot_manager.get_bot(bot_id)
+        try:
+            bot = await bot_manager.get_user_bot(request, bot_id)
+        except Exception as exc:  # noqa: BLE001 - system bot is the documented fallback
+            logger.warning("Unable to resolve user bot %s: %s", bot_id, exc)
+            bot = None
+        if bot is None:
+            bot = await bot_manager.get_bot(bot_id)
         if bot is None:
             raise web.HTTPNotFound(reason=f"Bot with ID '{bot_id}' not found.")
         return bot
 
-    def _extract_stream_params(self, payload: Dict[str, Any], *extra_ignored_keys: str):
-        """Split incoming payload into prompt and kwargs for ask_stream."""
-        ignored_keys = {"prompt", *extra_ignored_keys}
-        prompt = payload.get("prompt", "")
-        kwargs = {k: v for k, v in payload.items() if k not in ignored_keys}
-        return prompt, kwargs
+    async def _resolve_connection(self, request: web.Request) -> _StreamConnection:
+        """Resolve identity, authorization, tenant, and bot before streaming starts."""
+        request_session = getattr(request, "session", None)
+        if request_session is None:
+            with contextlib.suppress(Exception):
+                request_session = await get_session(request)
+        user_id = resolve_user_id(request, request_session)
+        if user_id is None:
+            raise web.HTTPUnauthorized(reason="Authentication is required.")
+
+        bot_id = request.match_info.get("bot_id")
+        await self._check_pbac_agent_access(request, bot_id)
+        scope = await get_scope_resolver(request.app).resolve(request)
+        tenant = await resolve_request_tenant(request.app, request)
+        return _StreamConnection(
+            bot=await self._get_bot(request),
+            user_id=user_id,
+            is_superuser=scope.is_superuser,
+            tenant=tenant,
+        )
+
+    async def _check_pbac_agent_access(self, request: web.Request, bot_id: str | None) -> None:
+        """Raise 403 when PBAC denies ``agent:chat``; remain fail-open when absent."""
+        if request.app.get("security") is None or not _PBAC_AVAILABLE:
+            return
+        try:
+            pdp = request.app.get("abac")
+            evaluator = getattr(pdp, "_evaluator", None)
+            if evaluator is None:
+                return
+            eval_ctx = await build_eval_context(request)
+            if eval_ctx is None:
+                return
+            from navigator_auth.abac.policies.environment import Environment
+
+            result = evaluator.check_access(
+                ctx=eval_ctx,
+                resource_type=ResourceType.AGENT,
+                resource_name=bot_id,
+                action="agent:chat",
+                env=Environment(),
+            )
+            if not result.allowed:
+                raise web.HTTPForbidden(reason="Access denied.")
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - AgentTalk-compatible PBAC fail-open
+            logger.warning("PBAC agent access check failed (fail-open): %s", exc)
+
+    async def _prepare_stream_request(
+        self,
+        request: web.Request,
+        payload: Dict[str, Any],
+        *,
+        default_session_id: str | None = None,
+        connection: _StreamConnection | None = None,
+    ) -> _StreamRequest:
+        """Build trusted ask_stream arguments from one client payload.
+
+        Body fields are explicitly allowlisted so client input cannot override
+        tenant, policy context, or other server-owned request state.
+        """
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest(reason="Invalid JSON object.")
+        connection = connection or await self._resolve_connection(request)
+        dropped = set(payload) - _STREAM_BODY_KEYS
+        if dropped:
+            logger.warning("Ignoring unsupported stream request fields: %s", sorted(dropped))
+
+        prompt = payload.get("prompt") or payload.get("query", "")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise web.HTTPBadRequest(reason="A non-empty prompt or query is required.")
+
+        body_user_id = payload.get("user_id")
+        user_id = connection.user_id
+        if body_user_id is not None:
+            if connection.is_superuser:
+                user_id = str(body_user_id)
+            elif str(body_user_id) != connection.user_id:
+                logger.warning("Ignoring client-supplied user_id for stream bot %s", request.match_info.get("bot_id"))
+
+        output_mode = payload.get("output_mode", OutputMode.DEFAULT)
+        try:
+            if not isinstance(output_mode, OutputMode):
+                output_mode = OutputMode(str(output_mode).lower())
+        except ValueError as exc:
+            raise web.HTTPBadRequest(reason="Invalid output_mode.") from exc
+
+        session_id = payload.get("session_id") or default_session_id or uuid.uuid4().hex
+        turn_id = payload.get("message_id") or payload.get("turn_id") or uuid.uuid4().hex
+        ask_kwargs = {
+            key: value
+            for key, value in payload.items()
+            if key
+            in {
+                "search_type",
+                "search_kwargs",
+                "metric_type",
+                "limit",
+                "score_threshold",
+                "ensemble_config",
+                "return_sources",
+                "use_vector_context",
+                "use_conversation_history",
+                "use_tools",
+                "llm",
+                "model",
+                "temperature",
+                "max_tokens",
+            }
+        }
+        ask_kwargs.update(
+            output_mode=output_mode,
+            user_id=user_id,
+            session_id=session_id,
+            tenant=connection.tenant,
+            turn_id=turn_id,
+        )
+        return _StreamRequest(
+            connection=connection,
+            prompt=prompt,
+            ask_kwargs=ask_kwargs,
+            session_id=str(session_id),
+            turn_id=str(turn_id),
+        )
+
+    async def _read_json(self, request: web.Request) -> Dict[str, Any]:
+        """Read an object-shaped JSON request body or raise HTTP 400."""
+        try:
+            payload = await request.json()
+        except Exception as exc:  # aiohttp's JSON decoder exception varies by content type
+            raise web.HTTPBadRequest(reason="Invalid JSON.") from exc
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest(reason="Invalid JSON object.")
+        return payload
 
     async def stream_sse(self, request: web.Request) -> web.StreamResponse:
         """
         Server-Sent Events (SSE) streaming endpoint
         Best for: Unidirectional streaming, HTTP/1.1 compatible
         """
-        data = await request.json()
-        prompt, ask_kwargs = self._extract_stream_params(data)
-        bot = await self._get_bot(request)
+        context = await self._prepare_stream_request(request, await self._read_json(request))
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -128,19 +325,19 @@ class StreamHandler(BaseHandler):
                 "Connection": "keep-alive",
                 "Access-Control-Allow-Origin": "*",
                 "X-Accel-Buffering": "no",  # Disable nginx buffering
+                "X-Session-Id": context.session_id,
             },
         )
         await response.prepare(request)
-        turn_id = str(uuid.uuid4())
         queue: "asyncio.Queue[Dict[str, Any]]" = asyncio.Queue()
         seq = {"n": 0}
         registry = get_global_registry()
 
         async def _enqueue(event: Any) -> None:
             seq["n"] += 1
-            queue.put_nowait(_tool_event_frame(event, turn_id=turn_id, seq=seq["n"]))
+            queue.put_nowait(_tool_event_frame(event, turn_id=context.turn_id, seq=seq["n"]))
 
-        predicate = in_turn_scope(turn_id)
+        predicate = in_turn_scope(context.turn_id)
         sub_ids = [
             registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate),
             registry.subscribe(AfterToolCallEvent, _enqueue, where=predicate),
@@ -148,15 +345,21 @@ class StreamHandler(BaseHandler):
         ]
         try:
             ai_message = None
-            with turn_scope(turn_id):
-                async for chunk in bot.ask_stream(prompt, **ask_kwargs):
-                    if isinstance(chunk, AIMessage):
-                        ai_message = chunk
-                        continue
-                    await _drain(queue, response)
-                    sse_data = f"data: {json_encoder({'content': chunk})}\n\n"
-                    await response.write(sse_data.encode("utf-8"))
-                    await response.drain()
+            async with context.connection.bot.session(
+                request=request,
+                app=request.app,
+                user_id=context.ask_kwargs["user_id"],
+                session_id=context.session_id,
+            ):
+                with turn_scope(context.turn_id):
+                    async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                        if isinstance(chunk, AIMessage):
+                            ai_message = chunk
+                            continue
+                        await _drain(queue, response)
+                        sse_data = f"data: {json_encoder({'content': chunk})}\n\n"
+                        await response.write(sse_data.encode("utf-8"))
+                        await response.drain()
                 # BeforeToolCallEvent reaches this subscription through TWO nested
                 # loop.create_task hops (EventRegistry.emit_nowait schedules the tool's
                 # own registry emit(), whose forward-to-global step schedules a second
@@ -170,20 +373,25 @@ class StreamHandler(BaseHandler):
                 await _drain(queue, response)
 
             if ai_message is not None:
-                meta_event = f"data: {json_encoder({'type': 'ai_message', 'data': ai_message.to_dict()})}\n\n"
+                message_data = ai_message.to_dict()
+                message_data["session_id"] = context.session_id
+                meta_event = f"data: {json_encoder({'type': 'ai_message', 'data': message_data})}\n\n"
                 await response.write(meta_event.encode("utf-8"))
                 await response.drain()
             await response.write(b"data: [DONE]\n\n")
             await response.drain()
-        except asyncio.CancelledError as e:
-            raise web.HTTPInternalServerError(reason="Client disconnected during streaming.") from e
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.error("SSE stream error: %s", e, exc_info=True)
-            await response.write(b"error: Internal streaming error\n\n")
+            error = {"type": "error", "data": {"message": "Internal streaming error", "session_id": context.session_id, "turn_id": context.turn_id}}
+            await response.write(f"data: {json_encoder(error)}\n\n".encode("utf-8"))
+            await response.write(b"data: [DONE]\n\n")
         finally:
             for sid in sub_ids:
                 registry.unsubscribe(sid)
-            await response.write_eof()
+            with contextlib.suppress(ConnectionResetError):
+                await response.write_eof()
         return response
 
     async def stream_ndjson(self, request: web.Request) -> web.StreamResponse:
@@ -191,9 +399,7 @@ class StreamHandler(BaseHandler):
         NDJSON (Newline Delimited JSON) streaming endpoint
         Best for: Clients that can parse JSON lines, more flexible than SSE
         """
-        data = await request.json()
-        prompt, ask_kwargs = self._extract_stream_params(data)
-        bot = await self._get_bot(request)
+        context = await self._prepare_stream_request(request, await self._read_json(request))
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -202,28 +408,35 @@ class StreamHandler(BaseHandler):
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "Access-Control-Allow-Origin": "*",
+                "X-Session-Id": context.session_id,
             },
         )
         await response.prepare(request)
         try:
             ai_message = None
-            async for chunk in bot.ask_stream(prompt, **ask_kwargs):
-                if isinstance(chunk, AIMessage):
-                    ai_message = chunk
-                    continue
-                line = (
-                    json_encoder({"type": "content", "data": chunk, "timestamp": asyncio.get_event_loop().time()})
-                    + "\n"
-                )
-                await response.write(line.encode("utf-8"))
-                await response.drain()
+            async with context.connection.bot.session(
+                request=request,
+                app=request.app,
+                user_id=context.ask_kwargs["user_id"],
+                session_id=context.session_id,
+            ):
+                async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                    if isinstance(chunk, AIMessage):
+                        ai_message = chunk
+                        continue
+                    line = (
+                        json_encoder({"type": "content", "data": chunk, "timestamp": asyncio.get_event_loop().time()})
+                        + "\n"
+                    )
+                    await response.write(line.encode("utf-8"))
+                    await response.drain()
 
             if ai_message is not None:
                 meta_line = (
                     json_encoder(
                         {
                             "type": "ai_message",
-                            "data": ai_message.to_dict(),
+                            "data": {**ai_message.to_dict(), "session_id": context.session_id},
                         }
                     )
                     + "\n"
@@ -232,14 +445,18 @@ class StreamHandler(BaseHandler):
                 await response.drain()
             await response.write(json_encoder({"done": True}).encode("utf-8") + b"\n")
             await response.drain()
-        except asyncio.CancelledError as e:
-            raise web.HTTPInternalServerError(reason="Client disconnected during streaming.") from e
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.error("NDJSON stream error: %s", e, exc_info=True)
-            error_line = json_encoder({"error": "Internal streaming error"}) + "\n"
+            error_line = json_encoder(
+                {"type": "error", "error": "Internal streaming error", "session_id": context.session_id, "turn_id": context.turn_id}
+            ) + "\n"
             await response.write(error_line.encode("utf-8"))
+            await response.write(json_encoder({"done": True}).encode("utf-8") + b"\n")
         finally:
-            await response.write_eof()
+            with contextlib.suppress(ConnectionResetError):
+                await response.write_eof()
         return response
 
     async def stream_chunked(self, request: web.Request) -> web.StreamResponse:
@@ -247,9 +464,7 @@ class StreamHandler(BaseHandler):
         Plain chunked transfer encoding
         Best for: Simple text streaming without special formatting
         """
-        data = await request.json()
-        prompt, ask_kwargs = self._extract_stream_params(data)
-        bot = await self._get_bot(request)
+        context = await self._prepare_stream_request(request, await self._read_json(request))
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -259,29 +474,43 @@ class StreamHandler(BaseHandler):
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "Access-Control-Allow-Origin": "*",
+                "X-Parrot-Stream": "chunked-aimessage",
+                "X-Session-Id": context.session_id,
             },
         )
         await response.prepare(request)
         try:
             ai_message = None
-            async for chunk in bot.ask_stream(prompt, **ask_kwargs):
-                if isinstance(chunk, AIMessage):
-                    ai_message = chunk
-                    continue
-                await response.write(chunk.encode("utf-8"))
-                await response.drain()
+            async with context.connection.bot.session(
+                request=request,
+                app=request.app,
+                user_id=context.ask_kwargs["user_id"],
+                session_id=context.session_id,
+            ):
+                async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                    if isinstance(chunk, AIMessage):
+                        ai_message = chunk
+                        continue
+                    await response.write(chunk.encode("utf-8"))
+                    await response.drain()
 
             if ai_message is not None:
                 separator = b"\n\x00"
                 await response.write(separator + json_encoder(ai_message.to_dict()).encode("utf-8"))
                 await response.drain()
-        except asyncio.CancelledError as e:
-            raise web.HTTPInternalServerError(reason="Client disconnected during streaming.") from e
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.error("Chunked stream error: %s", e, exc_info=True)
-            await response.write(b"\n[ERROR]: Internal streaming error\n")
+            error = {
+                "error": "Internal streaming error",
+                "session_id": context.session_id,
+                "turn_id": context.turn_id,
+            }
+            await response.write(b"\n\x00" + json_encoder(error).encode("utf-8"))
         finally:
-            await response.write_eof()
+            with contextlib.suppress(ConnectionResetError):
+                await response.write_eof()
         return response
 
     async def stream_websocket(self, request: web.Request) -> web.WebSocketResponse:
@@ -309,6 +538,9 @@ class StreamHandler(BaseHandler):
                 # echo it back to the client during the handshake.
                 ws_protocols = ("jwt",)
 
+        connection = await self._resolve_connection(request)
+        default_session_id = uuid.uuid4().hex
+
         ws = web.WebSocketResponse(
             heartbeat=30.0,  # Send ping every 30s
             max_msg_size=10 * 1024 * 1024,  # 10MB max message size
@@ -317,7 +549,6 @@ class StreamHandler(BaseHandler):
         await ws.prepare(request)
 
         self.active_connections.add(ws)
-        bot = await self._get_bot(request)
 
         try:
             await ws.send_json(
@@ -329,14 +560,27 @@ class StreamHandler(BaseHandler):
                     # Handle incoming messages
                     try:
                         data = json_decoder(msg.data)
-                        await self._handle_message(ws, data, bot, request)
+                        if not isinstance(data, dict):
+                            raise ValueError("WebSocket messages must be objects")
+                        await self._handle_message(ws, data, request, connection, default_session_id)
+                    except asyncio.CancelledError:
+                        raise
                     except Exception:
-                        await ws.send_json({"type": "error", "message": "Invalid JSON"})
+                        await ws.send_json(
+                            {
+                                "type": "error",
+                                "message": "Invalid JSON",
+                                "session_id": default_session_id,
+                                "turn_id": data.get("turn_id") if isinstance(locals().get("data"), dict) else None,
+                            }
+                        )
                 elif msg.type == web.WSMsgType.ERROR:
                     # Handle errors
                     self.logger.error("WebSocket error: %s", ws.exception())
-        except Exception as e:
-            raise web.HTTPInternalServerError(reason="Error occurred during WebSocket communication.") from e
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("WebSocket stream error: %s", exc, exc_info=True)
         finally:
             self.active_connections.discard(ws)
         return ws
@@ -361,10 +605,19 @@ class StreamHandler(BaseHandler):
             return False
         try:
             _, payload = idp.decode_token(code=token)
+            if not payload or await auth._token_is_revoked(payload):
+                return False
+            session = await get_session(request, payload, new=False)
+            user = await auth.get_session_user(session)
+            if user is None:
+                return False
+            request.user = user
+            request["user"] = user
+            request["authenticated"] = True
         except Exception as exc:
             self.logger.warning("WebSocket token validation failed: %s", exc)
             return False
-        return bool(payload)
+        return True
 
     @web.middleware
     async def _ws_subprotocol_preauth_middleware(self, request: web.Request, handler):
@@ -420,8 +673,9 @@ class StreamHandler(BaseHandler):
         self,
         ws: web.WebSocketResponse,
         data: dict,
-        bot: AbstractBot,
         request: web.Request,
+        connection: _StreamConnection,
+        default_session_id: str,
     ):
         """Handle incoming WebSocket messages dispatched by stream_websocket.
 
@@ -434,8 +688,9 @@ class StreamHandler(BaseHandler):
                 * ``"auth"``        — Authenticate the WebSocket; ``token`` required.
                 * ``"ping"``        — Keepalive; replied with ``{"type": "pong"}``.
 
-            bot: The AbstractBot instance bound to this agent session.
             request: The originating aiohttp request (carries app context).
+            connection: Trusted identity, tenant and bot fixed at the handshake.
+            default_session_id: Connection-local session id used unless overridden.
         """
         msg_type = data.get("type")
         if msg_type == "auth":
@@ -450,28 +705,66 @@ class StreamHandler(BaseHandler):
             return
 
         if msg_type == "stream_request":
-            prompt, ask_kwargs = self._extract_stream_params(data, "type")
-
-            # Send acknowledgment
-            await ws.send_json({"type": "stream_start", "prompt": prompt})
-
             try:
-                async for chunk in bot.ask_stream(prompt, **ask_kwargs):
-                    if isinstance(chunk, AIMessage):
-                        await ws.send_json({"type": "ai_message", "data": chunk.to_dict()})
-                        continue
-                    await ws.send_json({"type": "content", "data": chunk})
+                context = await self._prepare_stream_request(
+                    request,
+                    {key: value for key, value in data.items() if key != "type"},
+                    default_session_id=default_session_id,
+                    connection=connection,
+                )
+                await ws.send_json(
+                    {
+                        "type": "stream_start",
+                        "prompt": context.prompt,
+                        "session_id": context.session_id,
+                        "turn_id": context.turn_id,
+                    }
+                )
+                async with connection.bot.session(
+                    request=request,
+                    app=request.app,
+                    user_id=context.ask_kwargs["user_id"],
+                    session_id=context.session_id,
+                ):
+                    async for chunk in connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                        if isinstance(chunk, AIMessage):
+                            await ws.send_json(
+                                {
+                                    "type": "ai_message",
+                                    "data": {**chunk.to_dict(), "session_id": context.session_id},
+                                }
+                            )
+                            continue
+                        await ws.send_json({"type": "content", "data": chunk})
 
-                await ws.send_json({"type": "stream_complete"})
-
-            except Exception as e:
-                await ws.send_json({"type": "error", "message": str(e)})
+                await ws.send_json(
+                    {"type": "stream_complete", "session_id": context.session_id, "turn_id": context.turn_id}
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error("WebSocket stream error: %s", exc, exc_info=True)
+                await ws.send_json(
+                    {
+                        "type": "error",
+                        "message": "Internal streaming error",
+                        "session_id": str(data.get("session_id") or default_session_id),
+                        "turn_id": str(data.get("message_id") or data.get("turn_id") or ""),
+                    }
+                )
 
         elif msg_type == "ping":
             await ws.send_json({"type": "pong"})
 
         else:
-            await ws.send_json({"type": "error", "message": f"Unknown message type: {msg_type}"})
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "message": "Unknown message type",
+                    "session_id": default_session_id,
+                    "turn_id": None,
+                }
+            )
 
     async def broadcast(self, message: dict):
         """Broadcast message to all connected clients"""
