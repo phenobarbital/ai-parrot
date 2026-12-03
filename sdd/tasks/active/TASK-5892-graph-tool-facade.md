@@ -69,6 +69,14 @@ class AbstractToolkit(ServerManagedToolkit, ABC):  # noqa: B024 -- deliberately 
 
 New graph APIs are absent at the baseline. Imports supplied by preceding tasks must be reverified after those tasks land; never substitute a similarly named historical toolkit or assume graph support already exists.
 
+### Verified runtime behaviour after TASK-5891 review fixes (binding; verify in source)
+
+- Accepted SQL: one `SELECT` over schema-qualified scalar base tables; non-recursive CTEs, derived tables in FROM/JOIN, scalar subqueries only in the root projection. No predicate or ORDER BY subqueries, set operations, USING, NATURAL, comma/cross joins, LATERAL, UNNEST or set-returning functions. Only INNER/LEFT joins with ON backed by an eligible relation. Parameters are `:name` only and must match the declared list.
+- `allowed_functions` uses engine-rendered names (`current_timestamp`, not `now`, on PostgreSQL). Arrays, enum/user-defined, json/jsonb, interval and inet columns are denied.
+- `normalized_sql` is in the connection dialect and keeps `:name`; invalid reports echo the request revision and generation.
+- `build`/`refresh` require a subject, policy revision and the connection in `access.connection_ids` (`access_denied`). `context`/`describe` call `access_provider` twice and raise `stale_context` on change. Closed runtimes raise `adapter_closed`.
+- Error codes: access_denied, sampling_denied, stale_context, schema_changed, unsupported_sql, unsupported_source, unresolved_lineage, invalid_parameter, function_denied, usage_denied, projection_denied, join_unverified, capacity_exceeded, execution_timeout, cancel_unconfirmed, adapter_closed, plus adapter codes.
+
 ## Complexity Contract
 
 ```json
