@@ -21,7 +21,7 @@ Spec §2 Data Models (DataTable rows), D16, D21, R2. `DataTable` is derived from
 **Ladder**: R6 · reuses `DATATABLE_SCHEMA['properties']['style']` hand-add (`datatable.py:37`) · est. ~70 LOC
 
 - Extend the `style` enum with `ledger`; add `title`, `variant` (`grouped|pivot|formatted`), `groupBy` (array of column names; **SCHEMA keeps `maxItems: 4`**, the offered view is `max_group_levels()` via `offered_schema`), `measures` (`{field, aggregate: sum|count|avg|min|max, label?}`), `pivot` (`{rows, column, measure, aggregate?}`), `formats` (map column → `badge|bar|threshold(thresholds: ToneThresholds)|heat`; legacy threshold shape NOT offered), full-contract `interactions` (`rowClick`, `cellClick`).
-- Prose: backticked tokens for every new prop; state `rowClick` carries leaf rows only for grouped, nothing for pivot, and nothing for a server-paged/capped table (`truncated`/`totalRows`).
+- Prose: backticked tokens for every new prop; state `rowClick` is emitted only by the flat grid and `formatted`; `grouped` and `pivot` emit nothing in phase 1 (T5-1; leaf-row filtering of grouped tables moves to the nested-grouping follow-up), nor does a server-paged/capped table (`truncated`/`totalRows`).
 - `lower()` unchanged except it must ignore the new props (existing behaviour already reads `title`).
 - Tests appended to `test_system_a_props.py`: schema props, `groupBy` maxItems 4 in SCHEMA and `max_group_levels()` in the offered view, legacy threshold shape rejected by the schema, `style` has `ledger`.
 

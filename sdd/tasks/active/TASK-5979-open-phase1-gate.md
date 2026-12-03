@@ -26,7 +26,7 @@ R3-4 / R7 / Module 8: merging Modules 1–7 must never offer the agent a capabil
 - Set `ENABLED_FEATURES = frozenset({"cross-filter"})` in `_interactions.py`.
 - Flip `test_gate_starts_closed` (TASK-5962) to assert the open state in the same commit; run the phase-1 tests without the `phase1` fixture.
 - Bump `PARROT_CATALOG_VERSION` to `1.2.0` (opening the gate changes the schema hash, D25), regenerate `parrot_catalog.json` and `version.lock` (`export --write`), re-render the fixtures (`revendor.py --render-fixtures`), and run `check_catalog_version.py --base-commit "$(git rev-parse origin/dev)"`.
-- Run `measure_first_shot.py` against a real client with the candidate flags **before** flipping the gate and record the full report; missing evidence or attempt-1 validity of interaction surfaces < 70 % blocks the flip and the re-vendor: revise the guide (separate change) and measure again.
+- AC18 evidence — **pending-human**: `measure_first_shot.py` needs a real LLM client, which an unattended worker may not have. Run it against a real client with the candidate flags **before** flipping the gate and record the full report (command, model, date, counts); if no client is available mark the task `blocked: pending-human` and stop; missing evidence or attempt-1 validity of interaction surfaces < 70 % blocks the flip and the re-vendor: revise the guide (separate change) and measure again.
 - Run `revendor.py --target svelte` and `--target report-builder --subdir reportbuilder/schemas/a2ui_catalog/` into scratch checkouts to prove they work (committing in those repos is their own PR).
 
 **NOT in scope**:
@@ -46,6 +46,9 @@ R3-4 / R7 / Module 8: merging Modules 1–7 must never offer the agent a capabil
 | `packages/ai-parrot/tests/outputs/a2ui/fixtures/agent_output/expected.json` | MODIFY | per-phase `degrades` for the open gate |
 | `wiki/outputs/a2ui-system-a-and-interactions.md` | MODIFY | state that the gate is now open (it said 'starts closed') |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | version bump for the opened gate |
+| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` | MODIFY | only if an assertion pinned to the closed gate fails after the flip; otherwise untouched (drift suite in Validation Commands) |
+| `packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py` | MODIFY | only if an assertion pinned to the closed gate fails after the flip; otherwise untouched (drift suite in Validation Commands) |
+| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py` | MODIFY | only if an assertion pinned to the closed gate fails after the flip; otherwise untouched (drift suite in Validation Commands) |
 
 ---
 
@@ -82,7 +85,10 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/outputs/a2ui/fixtures/agent_output/expected.json", "action": "MODIFY"},
     {"path": "wiki/outputs/a2ui-system-a-and-interactions.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py", "action": "MODIFY"}
+    {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
 
@@ -95,7 +101,7 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
 ## Implementation Blueprint
 
 **Steps (in order)**
-0. After the flip also run the drift suites (`test_export_artifact.py`, `test_guide.py`, `conformance/test_agent_output_golden.py`) by hand: they are other tasks' files, so they are not listed as this task's Validation Commands.
+0. After the flip the drift suites (`test_export_artifact.py`, `test_guide.py`, `conformance/test_agent_output_golden.py`) are part of this task's Validation Commands: opening the gate regenerates the artifact, fixtures and `expected.json` they read.
 1. Check the external preconditions and take the first-shot measurement — because opening early teaches the agent dead widgets.
 2. Flip the constant and the closed-gate test together.
 3. Regenerate artifact, lock and fixtures.
@@ -127,7 +133,7 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
 
 ## Validation Commands
 
-- `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py -q`
+- `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py -q`
 
 ---
 

@@ -120,7 +120,7 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
 GUIDE_MAX_CHARS: Final[int] = 9_000
 def build_guide(enabled: frozenset[str] | None = None) -> str:
     """Compose the guide from the phase functions on every call (no constant, no cache)."""
-    # FILL IN: rule zero; variant guidance (KPICard incl. aggregate, DataTable ledger/grouped<=max_group_levels(), InfoCard hero + 'default preset has header: plain so the eyebrow is hidden', Text callout, Chart incl. centerText donut only);
+    # FILL IN: rule zero; variant guidance (KPICard incl. aggregate, DataTable ledger/grouped<=max_group_levels() (state that `rowClick` exists only on flat and `formatted` tables: `grouped` and `pivot` emit nothing in phase 1, T5-1), InfoCard hero + 'default preset has header: plain so the eyebrow is hidden', Text callout, Chart incl. centerText donut only);
     #   reaction section only when shipped_reactions() is non-empty (setFilter single-select, clear, /$event binding, KPI recompute rules, no overlays/drill/tabs);
     #   examples with requires subset of enabled, printed compact; the labelled unavailable-capability diagnostic (only when reactions are shipped) — bounded by spec Agent guidance.
 ```

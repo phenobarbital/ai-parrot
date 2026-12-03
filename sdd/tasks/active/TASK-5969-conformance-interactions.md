@@ -22,7 +22,7 @@ Spec §2 'The interactions prop', 'Events', 'Reaction functions', D5, D7, D22: e
 
 **Ladder**: R7 · reuses `component_refs` (TASK-5968), `Action`/`FunctionCall` (`models.py:250,174`) · est. ~170 LOC (other half of M3)
 
-- In `validate_components`: `UNKNOWN_REACTION` (message lists only shipped reactions and the nearest shipped match, never an unshipped name), `REACTION_NOT_YET_AVAILABLE`, `INVALID_REACTION_ARGS` (jsonschema against `reaction_args_schema`, literal-only `contentId`), `REACTION_NOT_ALLOWED_ON_EVENT`, `EVENT_NOT_EMITTED_BY_VARIANT` (chart type/variant, literal `type` required, grouped leaf-only, pivot emits nothing, `truncated`/`totalRows` tables emit no `rowClick`), `INTERACTION_NOT_ALLOWED_ON_COMPONENT`, `INTERACTION_EVENT_RESERVED` (`Action.event`, **LLM origin only**; a well-formed TOOL-origin event action is preserved as a server-lane payload, not dispatched as a reaction; a malformed action still fails), `INTERACTION_TARGET_DANGLING`/`_TYPE` (against the merged view), batch ≤3, `functionCall.catalogId == DEFAULT_CATALOG_ID`.
+- In `validate_components`: `UNKNOWN_REACTION` (message lists only shipped reactions and the nearest shipped match, never an unshipped name), `REACTION_NOT_YET_AVAILABLE`, `INVALID_REACTION_ARGS` (jsonschema against `reaction_args_schema`, literal-only `contentId`), `REACTION_NOT_ALLOWED_ON_EVENT`, `EVENT_NOT_EMITTED_BY_VARIANT` (chart type/variant, literal `type` required, `variant:"grouped"` and `variant:"pivot"` emit nothing so `rowClick` is rejected (T5-1), `truncated`/`totalRows` tables emit no `rowClick`), `INTERACTION_NOT_ALLOWED_ON_COMPONENT`, `INTERACTION_EVENT_RESERVED` (`Action.event`, **LLM origin only**; a well-formed TOOL-origin event action is preserved as a server-lane payload, not dispatched as a reaction; a malformed action still fails), `INTERACTION_TARGET_DANGLING`/`_TYPE` (against the merged view), batch ≤3, `functionCall.catalogId == DEFAULT_CATALOG_ID`.
 - `KPICard.aggregate`: `AGGREGATE_INVALID` (not object, missing key, bad `fn`, non-string `column`) and `AGGREGATE_SOURCE_DANGLING` (component id absent from the merged view or not DataTable/Chart; `/path` source checked against `dataModel` when present, otherwise reported not raised).
 - **Context (D23/D24)**: omitted reaction `args` are read as `{}`; without a snapshot on an update, skip target/source/overlay answers that depend on absent state (the `VALIDATION_CONTEXT_INCOMPLETE` diagnostic from TASK-5968 covers them) and still reject locally provable errors; `allow_interactions=False` → `INTERACTION_NOT_ALLOWED_INLINE`.
 - `overlay_chain_issues(components)`: longest `openOverlay.contentId` chain through `component_refs` (`OVERLAY_DEPTH_EXCEEDED` > 4, `OVERLAY_CYCLE`); dormant until `overlays` is enabled but tested with the flag on.
@@ -111,7 +111,7 @@ def _check_interactions(component: Component, by_id: dict[str, Component], *, or
 def _check_aggregate(component: Component, by_id, data_model) -> list[dict[str, Any]]: ...   # FILL IN per D22
 def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]]: ...        # FILL IN: DFS via component_refs and openOverlay.contentId, cap MAX_OVERLAY_DEPTH
 ```
-# FILL IN: per-event notes (EVENT_NOT_EMITTED_BY_VARIANT): POINT_CLICK_CHART_TYPES, literal type, variant half/split/ranked emit nothing, `layout:"half"` is NOT a variant; grouped rowClick ok (leaf rows), pivot rejected, `truncated`/`totalRows` rejected — bounded by spec Interaction vocabulary notes.
+# FILL IN: per-event notes (EVENT_NOT_EMITTED_BY_VARIANT): POINT_CLICK_CHART_TYPES, literal type, variant half/split/ranked emit nothing, `layout:"half"` is NOT a variant; grouped and pivot `rowClick` both rejected (T5-1: grouped emits nothing in phase 1), `truncated`/`totalRows` rejected — bounded by spec Interaction vocabulary notes.
 **Why**: hard errors teach the model through `_repair_prompt`; messages must name available (shipped) reactions only.
 
 **FILL IN checklist**
@@ -125,7 +125,7 @@ def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]
 
 - [ ] `setFiltr` -> `UNKNOWN_REACTION` listing `setFilter, clear` only; `openOverlay` -> `REACTION_NOT_YET_AVAILABLE`; both hard regardless of `origin`.
 - [ ] `interactions` on InfoCard/Text/Map -> `INTERACTION_NOT_ALLOWED_ON_COMPONENT`; `Action.event` -> `INTERACTION_EVENT_RESERVED`.
-- [ ] `pointClick` accepted on the seven chart types (also stacked/splitSeries/seriesTypes/`layout:half`), rejected on gauge/funnel/treemap/radar/variant half|split|ranked and on a bound `type`; `rowClick` rejected on pivot and on truncated tables.
+- [ ] `pointClick` accepted on the seven chart types (also stacked/splitSeries/seriesTypes/`layout:half`), rejected on gauge/funnel/treemap/radar/variant half|split|ranked and on a bound `type`; `rowClick` rejected on pivot, on grouped (fixture `rowclick_on_grouped`) and on truncated tables.
 - [ ] Aggregate: valid passes; dangling/Text source -> `AGGREGATE_SOURCE_DANGLING`; bad `fn`/column -> `AGGREGATE_INVALID`.
 - [ ] Overlay depth 5 -> `OVERLAY_DEPTH_EXCEEDED`, cycle -> `OVERLAY_CYCLE`, chain walked through `Tabs`/`Modal` (flags on).
 - [ ] A patch introducing an overlay cycle or depth 5 through unchanged components is rejected; without a snapshot no whole-chain claim is made (AC16).
