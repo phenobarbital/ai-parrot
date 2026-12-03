@@ -2,12 +2,14 @@
 
 import asyncio
 import contextlib
+import copy
 import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Union
 
+import pandas as pd
 from google.genai import errors as genai_errors
 
 from parrot.clients.base import AbstractClient
@@ -15,6 +17,7 @@ from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.exceptions import InvokeError
 from parrot.memory.render import HistoryMessage
 from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolCall
+from parrot.tools.abstract import ToolResult
 
 from . import gemini4_io
 from .gemini4_io import MediaInput
@@ -22,7 +25,7 @@ from .gemini4_io import MediaInput
 _TRUNCATION_MARKER = "\n...[TRUNCATED]"
 #: Request keys that are rebuilt per round or may carry credentials, so they never enter a suspension state.
 _UNPERSISTED_FIELDS = frozenset(
-    {"input", "previous_interaction_id", "stream", "extra_headers", "extra_query", "extra_body"}
+    {"input", "previous_interaction_id", "continuation_token", "stream", "extra_headers", "extra_query", "extra_body"}
 )
 _RAW_IDENTITY_FIELDS = ("id", "status", "model", "agent", "environment_id", "previous_interaction_id")
 
@@ -40,6 +43,7 @@ class Gemini4Call:
     pending_text: str = ""
     counted_usage: Set[str] = field(default_factory=set)
     finish_reason: Optional[str] = None
+    partial: Any = None
     message: Optional[AIMessage] = None
 
 
@@ -242,6 +246,8 @@ class Gemini4RuntimeMixin:
         budget = self.generation_budget
         if budget is None:
             return
+        if payload.get("extra_body"):
+            raise InvokeError("extra_body can override the capped request; it is not allowed with a generation budget")
         if "agent" in payload:
             config = dict(payload.get("agent_config") or {})
             if config.get("type") != "antigravity":
@@ -278,6 +284,7 @@ class Gemini4RuntimeMixin:
         *,
         max_tokens: Optional[int],
         timeout: Optional[float],
+        allow_fallback: bool,
         **options: Any,
     ) -> Any:
         """Reserve and send one request, retrying a first-turn capacity error once on the fallback model."""
@@ -288,7 +295,8 @@ class Gemini4RuntimeMixin:
             raise
         except Exception as exc:
             model = payload.get("model")
-            if model is None or payload.get("previous_interaction_id") or not self._should_use_fallback(model, exc):
+            continued = payload.get("previous_interaction_id") or payload.get("continuation_token")
+            if not allow_fallback or model is None or continued or not self._should_use_fallback(model, exc):
                 raise
             fallback = gemini4_io.validate_gemini4_model(self._fallback_model, default=model)
             self.logger.warning("Gemini model %r is unavailable (%s); retrying once with %r.", model, exc, fallback)
@@ -329,7 +337,7 @@ class Gemini4RuntimeMixin:
         Stored interactions are continued by id. Unstored ones cannot be referenced, so the whole
         exchange in ``replay`` is sent again.
         """
-        follow_up = {key: value for key, value in payload.items() if key != "input"}
+        follow_up = {key: value for key, value in payload.items() if key not in ("input", "continuation_token")}
         follow_up["background"] = False
         if stop_requested:
             follow_up.pop("tools", None)
@@ -343,18 +351,38 @@ class Gemini4RuntimeMixin:
             follow_up["input"] = list(replay)
         return follow_up
 
+    @staticmethod
+    def _remote_environment(environment: Any, environment_id: str) -> Dict[str, Any]:
+        """Return the wire form that attaches a request to an existing remote environment."""
+        wire = dict(environment) if isinstance(environment, dict) else {}
+        wire["type"] = "remote"
+        wire["environment_id"] = environment_id
+        return wire
+
     def _pin_agent_environment(self, payload: Dict[str, Any], interaction: Any) -> Dict[str, Any]:
         """Keep managed-agent tool rounds in the sandbox the provider just used."""
         if "agent" not in payload:
             return payload
         environment_id = gemini4_io.interaction_to_handle(interaction or {}).environment_id
-        if environment_id is None:
+        environment = payload.get("environment")
+        if environment_id is None or environment == environment_id:
             return payload
-        environment = payload.get("environment") or "remote"
-        wire = {"type": environment} if isinstance(environment, str) else dict(environment)
+        wire = self._remote_environment(environment, environment_id)
         wire.pop("sources", None)
-        wire["environment_id"] = environment_id
         return {**payload, "environment": wire}
+
+    @classmethod
+    def _frames_to_records(cls, value: Any) -> Any:
+        """Replace DataFrames at any depth with at most 500 rows, so they are never sent as a repr."""
+        if isinstance(value, pd.DataFrame):
+            return value.head(500).to_dict(orient="records")
+        if isinstance(value, ToolResult):
+            return value.model_copy(update={"result": cls._frames_to_records(value.result)})
+        if isinstance(value, dict):
+            return {key: cls._frames_to_records(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._frames_to_records(item) for item in value]
+        return value
 
     def _wire_tool_result(self, value: Any) -> str:
         """Encode a value as the string form of ``FunctionResultStep.result``, within the size limit."""
@@ -371,7 +399,7 @@ class Gemini4RuntimeMixin:
 
     def _function_result(self, call_id: str, name: str, value: Any, *, is_error: bool) -> Dict[str, Any]:
         """Serialize, redact and bound one tool outcome as a function-result step."""
-        processed = self._process_tool_result_for_api(value, tool_name=name)
+        processed = self._process_tool_result_for_api(self._frames_to_records(value), tool_name=name)
         if "result" in processed and set(processed) <= {"result", "error"}:
             processed = processed["result"]
         return {
@@ -421,11 +449,15 @@ class Gemini4RuntimeMixin:
             call_id = str(function_call.get("call_id", ""))
             name = str(function_call.get("name", ""))
             arguments = self._call_arguments(function_call)
-            tool_call = ToolCall(id=call_id, name=name, arguments=arguments)
+            # The tool receives the model's arguments; the returned record keeps a redacted copy.
+            recorded = self._maybe_scrub(copy.deepcopy(arguments), tool_name=name)
+            tool_call = ToolCall(id=call_id, name=name, arguments=recorded)
             try:
                 result = await self._execute_tool(name, arguments, tool_context=tool_context)
             except HumanInteractionInterrupt as exc:
                 request = {key: value for key, value in payload.items() if key not in _UNPERSISTED_FIELDS}
+                if not payload.get("store") and payload.get("previous_interaction_id"):
+                    request["previous_interaction_id"] = payload["previous_interaction_id"]
                 exc.state = {
                     **(getattr(exc, "state", None) or {}),
                     "model": call.model,
@@ -441,6 +473,7 @@ class Gemini4RuntimeMixin:
                             "replay": [] if payload.get("store") else replay,
                             "stop_tools": sorted(stop_tools),
                             "stop_requested": stop_requested,
+                            "tool_calls": self._saved_tool_calls(call.tool_calls),
                         }
                     ),
                 }
@@ -456,11 +489,39 @@ class Gemini4RuntimeMixin:
             call.tool_calls.append(tool_call)
         return stop_requested
 
-    def _raise_on_failed_status(self, interaction: Any) -> None:
-        """Raise ``InvokeError`` for an interaction that failed, was cancelled or exhausted its budget."""
+    def _saved_tool_calls(self, tool_calls: Sequence[ToolCall]) -> List[Dict[str, Any]]:
+        """Serialize finished tool calls for a suspension state."""
+        return [
+            {
+                "id": item.id,
+                "name": item.name,
+                "arguments": item.arguments,
+                "result": (
+                    None
+                    if item.error
+                    else self._function_result(item.id, item.name, item.result, is_error=False)["result"]
+                ),
+                "error": item.error,
+            }
+            for item in tool_calls
+        ]
+
+    @staticmethod
+    def _status_error(message: str, usage: CompletionUsage) -> InvokeError:
+        """Build the error for a failed interaction, keeping the tokens it consumed on ``error.usage``."""
+        error = InvokeError(message)
+        error.usage = usage
+        return error
+
+    def _raise_on_failed_status(self, interaction: Any, *, background: bool, usage: CompletionUsage) -> None:
+        """Raise ``InvokeError`` for a failed interaction, or an unfinished one in the foreground."""
         status = getattr(interaction, "status", None)
         if status in self._FAILED_STATUSES:
-            raise InvokeError(f"Gemini interaction ended with status {status!r}")
+            raise self._status_error(f"Gemini interaction ended with status {status!r}", usage)
+        if not background and status == "in_progress":
+            raise self._status_error(
+                f"Gemini interaction is still {status!r}; use background=True and wait_for_interaction()", usage
+            )
 
     async def _run_rounds(
         self,
@@ -475,18 +536,33 @@ class Gemini4RuntimeMixin:
         stop_tools: Optional[Set[str]] = None,
         tool_context: Optional[Dict[str, Any]] = None,
         replay: Optional[List[Dict[str, Any]]] = None,
+        allow_fallback: bool = True,
     ) -> tuple[Any, str, Optional[str]]:
         """Send a request and execute function-call rounds until the provider stops asking for tools.
 
         Returns:
             The last interaction with its text and reasoning.
         """
-        replay = self._replay_input(payload["input"]) if replay is None else replay
+        replay = self._replay_input(payload.get("input", [])) if replay is None else replay
         for round_index in range(max_rounds + 1):
-            interaction = await self._create_interaction(call, client, payload, max_tokens=max_tokens, timeout=timeout)
-            self._raise_on_failed_status(interaction)
+            try:
+                interaction = await self._create_interaction(
+                    call,
+                    client,
+                    payload,
+                    max_tokens=max_tokens,
+                    timeout=timeout,
+                    allow_fallback=allow_fallback and round_index == 0,
+                )
+            except genai_errors.ContinuationInterruptedError as exc:
+                call.partial = getattr(exc, "partial_interaction", None)
+                partial_text, _, _, _, partial_usage = gemini4_io.extract_interaction_outputs(call.partial)
+                call.usage += partial_usage
+                self._set_interrupt_state(exc, partial_text=partial_text, usage=call.usage)
+                raise
             text, reasoning, function_calls, media, usage = gemini4_io.extract_interaction_outputs(interaction)
             call.usage += usage
+            self._raise_on_failed_status(interaction, background=bool(payload.get("background")), usage=call.usage)
             call.usage.extra_usage["rounds"] = round_index + 1
             call.media.extend(media)
             call.finish_reason = getattr(interaction, "status", None)
@@ -543,9 +619,9 @@ class Gemini4RuntimeMixin:
         metadata: Dict[str, Any] = {"interaction_id": self._interaction_id(interaction), "status": status}
         if media:
             metadata["media_outputs"] = media
-        if status == "incomplete":
+        if status in ("incomplete", "budget_exceeded", "requires_continuation"):
             metadata["truncated"] = True
-            self.logger.warning("Gemini interaction %r is incomplete; the response is truncated.", model)
+            self.logger.warning("Gemini model %r returned status %r; the response is truncated.", model, status)
         if status == "requires_continuation":
             metadata["continuation_token"] = getattr(interaction, "continuation_token", None)
         if status == "requires_action" and function_calls:
@@ -732,10 +808,12 @@ class Gemini4RuntimeMixin:
         if parsed.interaction_id is not None:
             state.interaction_id = parsed.interaction_id
         if parsed.usage is not None and parsed.event_type == "interaction.completed":
+            # Unstored interactions can have an empty id, which must not merge separate rounds.
             usage_key = state.interaction_id or parsed.event_id
-            if usage_key not in call.counted_usage:
+            if not usage_key or usage_key not in call.counted_usage:
                 call.usage += parsed.usage
-                call.counted_usage.add(usage_key)
+                if usage_key:
+                    call.counted_usage.add(usage_key)
         if parsed.text_delta:
             call.text.append(parsed.text_delta)
             state.text.append(parsed.text_delta)
@@ -760,7 +838,8 @@ class Gemini4RuntimeMixin:
                 state.calls[key] = dict(function_call)
                 state.order.append(key)
         if parsed.event_type == "error":
-            raise InvokeError(parsed.error_message or "Gemini streaming interaction failed")
+            message = parsed.error_message or "Gemini streaming interaction failed"
+            raise InvokeError(str(self._maybe_scrub(message, tool_name="gemini_client")))
         if parsed.event_type != "interaction.completed":
             return False
         state.status = parsed.status
@@ -815,13 +894,19 @@ class Gemini4RuntimeMixin:
         label: str,
     ) -> StreamRound:
         """Stream a request and its function-call rounds, returning the final round."""
-        replay = self._replay_input(payload["input"])
+        replay = self._replay_input(payload.get("input", []))
         tool_round = 0
         while True:
             state = StreamRound(interaction_id=payload.get("previous_interaction_id"))
             try:
                 sdk_stream = await self._create_interaction(
-                    call, client, payload, max_tokens=max_tokens, timeout=timeout, stream=True
+                    call,
+                    client,
+                    payload,
+                    max_tokens=max_tokens,
+                    timeout=timeout,
+                    allow_fallback=tool_round == 0,
+                    stream=True,
                 )
                 async with self._closing_stream(sdk_stream):
                     async for event in sdk_stream:
@@ -838,7 +923,7 @@ class Gemini4RuntimeMixin:
             if state.status is None or (state.status == "requires_continuation" and continuation):
                 raise InvokeError(f"Gemini {label} ended without a final status")
             if state.status in self._FAILED_STATUSES:
-                raise InvokeError(f"Gemini {label} ended with status {state.status!r}")
+                raise self._status_error(f"Gemini {label} ended with status {state.status!r}", call.usage)
             call.finish_reason = state.status
             function_calls = self._completed_calls(state)
             if (

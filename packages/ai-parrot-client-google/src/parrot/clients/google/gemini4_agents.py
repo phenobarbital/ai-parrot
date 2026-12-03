@@ -6,7 +6,6 @@ import mimetypes
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Union
 
-from google.genai import errors as genai_errors
 
 from parrot.models import AIMessage, CompletionUsage, ToolCall
 
@@ -66,20 +65,28 @@ class Gemini4AgentsMixin:
         )
         return resolved_agent, wire_config, resolved_client_model
 
-    @staticmethod
+    @classmethod
     def _build_managed_environment(
+        cls,
         environment: Optional[Union[str, EnvironmentConfig]],
         environment_id: Optional[str],
     ) -> tuple[Optional[Union[str, Dict[str, Any]]], Optional[str]]:
-        """Merge an optional persistent environment id into the managed-agent environment."""
+        """Merge an optional persistent environment id into the managed-agent environment.
+
+        A string other than ``"remote"`` is itself the identifier of an existing environment.
+
+        Raises:
+            ValueError: If two different environment identifiers are given.
+        """
         wire: Optional[Union[str, Dict[str, Any]]] = (
             environment.to_wire_dict() if isinstance(environment, EnvironmentConfig) else environment
         )
+        named = wire if isinstance(wire, str) and wire != "remote" else None
         if environment_id is not None:
-            if wire is None or isinstance(wire, str):
-                wire = {"type": wire or "remote"}
-            wire["environment_id"] = environment_id
-        resolved_id = environment_id
+            if named is not None and named != environment_id:
+                raise ValueError("environment and environment_id name different environments")
+            wire = cls._remote_environment(wire, environment_id)
+        resolved_id = environment_id or named
         if resolved_id is None and isinstance(wire, dict) and wire.get("environment_id") is not None:
             resolved_id = str(wire["environment_id"])
         return wire, resolved_id
@@ -208,23 +215,15 @@ class Gemini4AgentsMixin:
                 resolved_model, system_prompt=system_instruction, has_tools="tools" in payload
             ) as call:
                 client = await self._ensure_client(model=resolved_model)
-                try:
-                    interaction, text, reasoning = await self._run_rounds(
-                        call,
-                        client,
-                        payload,
-                        max_tokens=max_total_tokens,
-                        timeout=timeout,
-                        max_rounds=max_iterations,
-                        label="managed-agent tool loop",
-                    )
-                except genai_errors.ContinuationInterruptedError as exc:
-                    partial_text, _, _, _, partial_usage = gemini4_io.extract_interaction_outputs(
-                        getattr(exc, "partial_interaction", None)
-                    )
-                    call.usage += partial_usage
-                    self._set_interrupt_state(exc, partial_text=partial_text, usage=call.usage)
-                    raise
+                interaction, text, reasoning = await self._run_rounds(
+                    call,
+                    client,
+                    payload,
+                    max_tokens=max_total_tokens,
+                    timeout=timeout,
+                    max_rounds=max_iterations,
+                    label="managed-agent tool loop",
+                )
                 call.message = self._managed_agent_message(
                     prompt=prompt,
                     model=call.model,
@@ -394,7 +393,7 @@ class Gemini4AgentsMixin:
         seen: set[str] = set()
         for _ in range(_MAX_FILE_PAGES):
             response = self._plain_response_value(
-                await client.aio.environments.files.list(environment=environment_id, path="", **page)
+                await client.aio.environments.files.list(environment=environment_id, path="", recursive=True, **page)
             )
             items = response.get("files") if isinstance(response, dict) else response
             if isinstance(items, list):

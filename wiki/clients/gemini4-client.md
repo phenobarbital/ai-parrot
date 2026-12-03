@@ -250,8 +250,15 @@ paths also reject parent-directory traversal.
 - Tool results are limited like in `GoogleGenAIClient`; DataFrames are sent as at most 500 rows.
 - Output media is returned in `metadata["media_outputs"]`. Inline input media is limited to 20 MiB per item,
   and a URI without a recognised file extension needs `mime_type`.
-- `ask_to_image()`, `ask_batch()`, `deep_research()`, `generate_image()`, `summarize_text()`,
-  `translate_text()` and Vertex AI are not supported; use `GoogleGenAIClient`.
+- The inherited `generate_content`, batch, media-generation and analysis methods (for example `ask_to_image()`,
+  `question()` or `summarize_text()`) and Vertex AI are not supported; use `GoogleGenAIClient`.
+- Resume a `requires_continuation` result with `ask(prompt, continuation_token=..., previous_interaction_id=...)`;
+  with `store=False` pass `continuation_token` and the original input instead. Such results, and
+  `budget_exceeded` ones collected by `wait_for_interaction()`, carry `metadata["truncated"]`.
+- Under a `GenerationBudget`, `extra_body` is rejected because it could override the capped request.
+- A managed-agent `environment` string other than `"remote"` is the id of an existing environment.
+- `wait_for_interaction()` reports the usage and cost of a background result once per client instance.
+- A foreground result that is still `in_progress` raises `InvokeError`.
 - `get_interaction()` is a snapshot. `wait_for_interaction()` raises for `failed` or `cancelled` states and on its
   timeout; non-success terminal states such as `requires_action`, `incomplete`, and `budget_exceeded` are returned
   with their status.

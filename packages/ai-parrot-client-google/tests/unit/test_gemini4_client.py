@@ -1017,7 +1017,7 @@ async def test_gemini_client_environment_file_helpers_and_validation(tmp_path) -
         path="workspace/result.txt", environment_id="environment-1"
     )
     assert await client.list_environment_files("environment-1") == [{"path": "workspace/result.txt", "type": "file"}]
-    sdk.aio.environments.files.list.assert_awaited_once_with(environment="environment-1", path="")
+    sdk.aio.environments.files.list.assert_awaited_once_with(environment="environment-1", path="", recursive=True)
 
     assert await client.delete_environment("environment-1") is None
     sdk.aio.environments.delete.assert_awaited_once_with("environment-1")

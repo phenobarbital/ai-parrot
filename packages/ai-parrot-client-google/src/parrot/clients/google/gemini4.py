@@ -4,14 +4,14 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Literal, NoReturn, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Literal, NoReturn, Optional, Sequence, Union
 
 from google.genai import errors as genai_errors
 
 from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.exceptions import InvokeError, TruncatedResponseError
 from parrot.memory.render import HistoryMessage
-from parrot.models import AIMessage, StructuredOutputConfig
+from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolCall
 from parrot.models.responses import InvokeResult
 
 from . import gemini4_io
@@ -20,6 +20,47 @@ from .gemini4_agents import Gemini4AgentsMixin
 from .gemini4_io import EnvironmentConfig, InteractionHandle, MediaInput
 from .gemini4_runtime import Gemini4RuntimeMixin
 from .models import Gemini4Model
+
+_MAX_REPORTED_INTERACTIONS = 1000
+#: Inherited ``generate_content`` / batch features that bypass the Gemini 4 rules, events and budget.
+_LEGACY_ASYNC_METHODS = (
+    "ask_batch",
+    "batch_ask",
+    "ask_to_image",
+    "cancel_batch_job",
+    "create_conversation_script",
+    "create_speech",
+    "deep_research",
+    "detect_objects",
+    "document_understanding",
+    "download_and_parse_batch_results",
+    "generate_image",
+    "generate_image_batch",
+    "generate_images",
+    "generate_music_batch",
+    "generate_speech",
+    "generate_video_batch",
+    "generate_video_clip",
+    "generate_video_reel",
+    "generate_videos",
+    "get_batch_job",
+    "image_identification",
+    "image_understanding",
+    "list_batch_jobs",
+    "persist_batch_results",
+    "question",
+    "transcribe_audio",
+    "video_generation",
+    "video_understanding",
+)
+_LEGACY_STREAM_METHODS = ("generate_music", "generate_music_stream")
+_LEGACY_SYNC_METHODS = (
+    "analyze_product_review",
+    "analyze_sentiment",
+    "extract_key_points",
+    "summarize_text",
+    "translate_text",
+)
 
 
 class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
@@ -75,6 +116,8 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         self.thinking_summaries = thinking_summaries
         self.automatic_continuation = automatic_continuation
         self.store = store
+        #: Background interactions whose usage has already been reported, oldest first.
+        self._reported_interactions: Dict[str, None] = {}
 
     def _resolve_invoke_model(self, model: Optional[str] = None) -> str:
         """Prefer the lightweight model unless a model was selected explicitly."""
@@ -112,6 +155,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         background: bool,
         store: Optional[bool],
         automatic_continuation: Optional[bool],
+        continuation_token: Optional[str],
         builtin_tools: Dict[str, Any],
         extra: Dict[str, Any],
     ) -> tuple[Dict[str, Any], Optional[StructuredOutputConfig], int]:
@@ -145,7 +189,18 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
             previous_interaction_id=previous_interaction_id,
             environment=environment.to_wire_dict() if isinstance(environment, EnvironmentConfig) else environment,
         )
+        extra = dict(extra)
+        overrides = extra.pop("generation_config", None)
+        if overrides:
+            payload["generation_config"] = {**(payload.get("generation_config") or {}), **overrides}
         payload.update(self._native_request_fields(extra))
+        if continuation_token is not None:
+            # A stored interaction resumes from its id alone; an unstored one needs the original input again.
+            if payload["store"]:
+                if previous_interaction_id is None:
+                    raise ValueError("continuation_token requires previous_interaction_id for a stored interaction")
+                payload.pop("input")
+            payload["continuation_token"] = continuation_token
         return payload, output_config, resolved_max_tokens
 
     async def ask(
@@ -177,6 +232,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         max_iterations: int = 15,
         stop_tools: Optional[set] = None,
         timeout: Optional[float] = None,
+        continuation_token: Optional[str] = None,
         **kwargs: Any,
     ) -> AIMessage:
         """Send a prompt through the native asynchronous Interactions API.
@@ -209,6 +265,8 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
             max_iterations: Maximum function-call rounds.
             stop_tools: Tool names after which declarations are disabled.
             timeout: SDK request timeout.
+            continuation_token: Token of a ``requires_continuation`` result to resume. A stored interaction
+                also needs ``previous_interaction_id``; an unstored one needs the original input again.
             **kwargs: Additional supported native request fields.
 
         Raises:
@@ -236,6 +294,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                 background=background,
                 store=store,
                 automatic_continuation=automatic_continuation,
+                continuation_token=continuation_token,
                 builtin_tools={
                     "google_search": google_search,
                     "code_execution": code_execution,
@@ -262,17 +321,15 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                     )
                     metadata: Dict[str, Any] = {}
                 except genai_errors.ContinuationInterruptedError as exc:
-                    partial = getattr(exc, "partial_interaction", None)
-                    text, reasoning, _, _, partial_usage = gemini4_io.extract_interaction_outputs(partial)
-                    call.usage += partial_usage
                     if not return_partial_on_interrupt:
-                        self._set_interrupt_state(exc, partial_text=text, usage=call.usage)
                         raise
-                    interaction = partial or {}
+                    interaction = call.partial or {}
+                    text, reasoning, _, _, _ = gemini4_io.extract_interaction_outputs(call.partial)
                     metadata = {
                         "interaction_id": getattr(exc, "interaction_id", None),
                         "continuation_token": getattr(exc, "continuation_token", None),
                         "continuation_ids": getattr(exc, "continuation_ids", None),
+                        "truncated": True,
                     }
                     call.finish_reason = "requires_continuation"
                 call.message = self._message_from_interaction(
@@ -323,6 +380,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         mcp_servers: Optional[Sequence[Dict[str, Any]]] = None,
         max_iterations: int = 15,
         timeout: Optional[float] = None,
+        continuation_token: Optional[str] = None,
         **kwargs: Any,
     ) -> AsyncIterator[Union[str, AIMessage]]:
         """Stream text deltas and a terminal ``AIMessage``; arguments follow :meth:`ask`."""
@@ -347,6 +405,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                 background=False,
                 store=store,
                 automatic_continuation=automatic_continuation,
+                continuation_token=continuation_token,
                 builtin_tools={
                     "google_search": google_search,
                     "code_execution": code_execution,
@@ -526,11 +585,13 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
             )
             stop_tools = set(saved.get("stop_tools") or ())
             tool_context = {"session_id": session_id}
+            restored = [ToolCall(**item) for item in saved.get("tool_calls") or ()]
             async with self._lifecycle(
                 resolved_model,
                 system_prompt=request.get("system_instruction"),
                 has_tools="tools" in request,
             ) as call:
+                call.tool_calls.extend(restored)
                 client = await self._ensure_client(model=resolved_model)
                 stop_requested = await self._execute_calls(
                     call,
@@ -562,6 +623,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                     stop_tools=stop_tools,
                     tool_context=tool_context,
                     replay=replay,
+                    allow_fallback=False,
                 )
                 call.message = self._message_from_interaction(
                     prompt=user_input,
@@ -574,6 +636,12 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                     output_config=None,
                     media=call.media or None,
                 )
+                if "agent" in request:
+                    _, environment_id = self._build_managed_environment(request.get("environment"), None)
+                    handle = gemini4_io.interaction_to_handle(interaction)
+                    call.message.metadata.update(
+                        {"agent": request["agent"], "environment_id": handle.environment_id or environment_id}
+                    )
                 if request.get("response_format") is not None:
                     self._apply_resumed_json(call.message, status=call.finish_reason, model=call.model)
             return call.message
@@ -595,11 +663,59 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         message.data = decoded
         message.structured_output = decoded
 
+    def _safe_handle(self, interaction: Any) -> InteractionHandle:
+        """Return the interaction snapshot with its model text and errors redacted."""
+        handle = gemini4_io.interaction_to_handle(interaction)
+        if not self.enable_redaction:
+            return handle
+        text = handle.output_text
+        return handle.model_copy(
+            update={
+                "output_text": self._maybe_scrub(text, tool_name="gemini_client") if text else None,
+                "errors": [self._maybe_scrub(error, tool_name="gemini_client") for error in handle.errors],
+            }
+        )
+
+    async def _report_collected(self, interaction_id: str, model: str, usage: CompletionUsage, status: str) -> None:
+        """Report the usage and cost of a collected background interaction, once per client."""
+        if interaction_id in self._reported_interactions:
+            cost = self._compute_call_cost(
+                self.client_name,
+                model,
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                cached_input_tokens=usage.cache_read_tokens,
+            )
+        else:
+            self._reported_interactions[interaction_id] = None
+            if len(self._reported_interactions) > _MAX_REPORTED_INTERACTIONS:
+                del self._reported_interactions[next(iter(self._reported_interactions))]
+            trace = self._emit_before_call(
+                client_name=self.client_name,
+                model=model,
+                temperature=None,
+                system_prompt=None,
+                has_tools=False,
+                parent_trace=None,
+            )
+            cost = await self._emit_after_call(
+                trace,
+                client_name=self.client_name,
+                model=model,
+                duration_ms=0.0,
+                input_tokens=usage.prompt_tokens,
+                output_tokens=usage.completion_tokens,
+                finish_reason=status,
+                usage=usage,
+            )
+        if cost is not None:
+            usage.estimated_cost = cost
+
     async def get_interaction(self, interaction_id: str, *, include_input: bool = False) -> InteractionHandle:
         """Fetch current status/output of an interaction via ``client.aio.interactions.get``."""
         client = await self._ensure_client()
         interaction = await client.aio.interactions.get(interaction_id, include_input=include_input)
-        return gemini4_io.interaction_to_handle(interaction)
+        return self._safe_handle(interaction)
 
     async def wait_for_interaction(
         self, interaction_id: str, *, poll_interval: float = 2.0, timeout: float = 600.0
@@ -618,16 +734,18 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                 raise TimeoutError(f"Gemini interaction {interaction_id!r} did not finish before the timeout") from exc
 
         client = await await_before_deadline(lambda: self._ensure_client())
-        terminal_statuses = {"completed", "requires_action", "incomplete", "budget_exceeded"}
+        terminal_statuses = {"completed", "requires_action", "requires_continuation", "incomplete", "budget_exceeded"}
         while True:
             interaction = await await_before_deadline(
                 lambda: client.aio.interactions.get(interaction_id, include_input=False)
             )
             handle = gemini4_io.interaction_to_handle(interaction)
+            if handle.status in terminal_statuses | {"failed", "cancelled"}:
+                text, reasoning, _, _, usage = gemini4_io.extract_interaction_outputs(interaction)
+                await self._report_collected(interaction_id, handle.model or self.model, usage, handle.status)
             if handle.status in {"failed", "cancelled"}:
                 raise RuntimeError(f"Gemini interaction {interaction_id!r} ended with status {handle.status!r}")
             if handle.status in terminal_statuses:
-                text, reasoning, _, _, usage = gemini4_io.extract_interaction_outputs(interaction)
                 message = self._message_from_interaction(
                     prompt="",
                     model=handle.model or self.model,
@@ -659,40 +777,42 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         """Cancel an in-progress interaction via ``client.aio.interactions.cancel``."""
         client = await self._ensure_client()
         interaction = await client.aio.interactions.cancel(interaction_id)
-        return gemini4_io.interaction_to_handle(interaction)
+        return self._safe_handle(interaction)
 
     async def delete_interaction(self, interaction_id: str) -> None:
         """Delete a stored interaction via ``client.aio.interactions.delete``."""
         client = await self._ensure_client()
         await client.aio.interactions.delete(interaction_id)
 
-    # ------------------------------------------------------------------ legacy-only surface
 
-    @staticmethod
-    def _legacy_only(method: str) -> NoReturn:
-        """Reject an inherited ``generate_content`` feature that this client does not implement."""
-        raise NotImplementedError(f"GeminiClient does not support {method}(); use GoogleGenAIClient")
+def _reject_legacy(method: str) -> NoReturn:
+    """Reject an inherited feature that ``GeminiClient`` does not implement."""
+    raise NotImplementedError(f"GeminiClient does not support {method}(); use GoogleGenAIClient")
 
-    async def ask_to_image(self, *args: Any, **kwargs: Any) -> NoReturn:
-        """Unsupported; pass ``media=`` to :meth:`ask` instead."""
-        self._legacy_only("ask_to_image")
 
-    async def ask_batch(self, *args: Any, **kwargs: Any) -> NoReturn:
-        """Unsupported legacy batch API."""
-        self._legacy_only("ask_batch")
+def _legacy_stub(method: str, kind: str) -> Callable[..., Any]:
+    """Build a replacement for an inherited method that keeps its calling convention."""
 
-    async def deep_research(self, *args: Any, **kwargs: Any) -> NoReturn:
-        """Unsupported; use :meth:`run_managed_agent` with a Deep Research agent."""
-        self._legacy_only("deep_research")
+    def sync_stub(self: GeminiClient, *args: Any, **kwargs: Any) -> NoReturn:
+        _reject_legacy(method)
 
-    async def generate_image(self, *args: Any, **kwargs: Any) -> NoReturn:
-        """Unsupported legacy image generation."""
-        self._legacy_only("generate_image")
+    async def async_stub(self: GeminiClient, *args: Any, **kwargs: Any) -> NoReturn:
+        _reject_legacy(method)
 
-    def summarize_text(self, *args: Any, **kwargs: Any) -> NoReturn:
-        """Unsupported legacy summarization helper."""
-        self._legacy_only("summarize_text")
+    async def stream_stub(self: GeminiClient, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        _reject_legacy(method)
+        yield
 
-    def translate_text(self, *args: Any, **kwargs: Any) -> NoReturn:
-        """Unsupported legacy translation helper."""
-        self._legacy_only("translate_text")
+    stub = {"sync": sync_stub, "async": async_stub, "stream": stream_stub}[kind]
+    stub.__name__ = method
+    stub.__doc__ = f"Unsupported: ``{method}`` is only available on ``GoogleGenAIClient``."
+    return stub
+
+
+for _kind, _methods in (
+    ("async", _LEGACY_ASYNC_METHODS),
+    ("stream", _LEGACY_STREAM_METHODS),
+    ("sync", _LEGACY_SYNC_METHODS),
+):
+    for _method in _methods:
+        setattr(GeminiClient, _method, _legacy_stub(_method, _kind))

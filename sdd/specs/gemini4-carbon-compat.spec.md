@@ -937,6 +937,10 @@ class CompletionUsage(BaseModel):  # line 48
 
 Verified against: `8e152a7dd5`
 
+Review follow-up (FEAT-937): lifecycle events, complete suspend/resume, stateless replay, redaction and
+legacy-surface rejection were not covered by the Necessity Ladder size estimate. The client was split into
+`gemini4.py`, `gemini4_runtime.py` and `gemini4_agents.py`, and is several times that estimate.
+
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
 | `packages/ai-parrot-client-google/src/parrot/clients/google/models.py` | MODIFY | `__all__ = ["GoogleModel", "VertexAIModel"]` | `models.py:98` | 1 |
