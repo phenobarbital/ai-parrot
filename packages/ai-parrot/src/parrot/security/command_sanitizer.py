@@ -809,6 +809,24 @@ _SANDBOX_PERMISSIVE_DENIED: FrozenSet[str] = (
         + "make gmake cmake ninja".split()
         # Programs with options that run a command.
         + "rg fd fdfind man ag ack ack-grep ed".split()
+        # Other interpreters and REPLs, and programs that evaluate code (TASK-5935).
+        + "tclsh wish julia R Rscript guile racket pwsh java jshell groovy scala kotlin".split()
+        + "erl escript elixir iex ghci runghc runhaskell ocaml swipl emacs m4".split()
+        + "lua5.1 lua5.2 lua5.3 lua5.4 luajit".split()
+        # Clients with a shell escape (ftp's "!", psql's backslash-!, sqlite3's ".shell").
+        + "sqlite3 psql mysql mariadb ftp lftp mail mailx pg".split()
+        # Toolchains and build or package runners: they run project code, build
+        # scripts or the programs their options name (gcc -B/-wrapper).
+        + "cargo rustc go gcc cc c++ g++ clang clang++ javac".split()
+        + "mvn gradle sbt ant rake just bundle gem composer dotnet swift meson scons bazel".split()
+        + [f"{compiler}-{major}" for compiler in ("gcc", "g++") for major in range(4, 20)]
+        + [f"{compiler}-{major}" for compiler in ("clang", "clang++") for major in range(3, 25)]
+        # Launchers that run their argument as a program.
+        + "setarch linux32 linux64 i386 x86_64 uname26 fakeroot fakeroot-sysv fakeroot-tcp".split()
+        + "dbus-run-session dbus-launch valgrind faketime xvfb-run catchsegv proot firejail bwrap".split()
+        + "nsenter runuser chroot capsh".split()
+        # Terminal multiplexers: their server runs commands and outlives the action.
+        + "tmux screen byobu dtach abduco".split()
     )
     | _VI_FAMILY
 )

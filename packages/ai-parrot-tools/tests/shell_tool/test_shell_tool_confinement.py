@@ -831,3 +831,20 @@ class TestSandboxActionLock:
         tool = ShellTool(security_policy=SecurityPolicy.permissive())
         await asyncio.gather(*(tool._execute(command="echo a") for _ in range(3)))
         assert state["max"] == 3
+
+
+class TestSandboxLaunchers:
+    """Rev 0.9 (TASK-5935, issue:96ae06853ba1): launchers that run their argument are denied under a sandbox_dir.
+
+    On 30fc6b19e8 each of these wrote outside the sandbox through ShellTool at PERMISSIVE.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("launcher", ["setarch x86_64", "fakeroot", "dbus-run-session"])
+    async def test_launcher_refused(self, layout, launcher):
+        if shutil.which(launcher.split()[0]) is None:
+            pytest.skip(f"{launcher.split()[0]} is not installed")
+        marker = layout.outside / "ran"
+        with pytest.raises(CommandSecurityError):
+            await _tool(SecurityPolicy.permissive, layout)._execute(command=f"{launcher} sh -c 'touch {marker}'")
+        assert not marker.exists()

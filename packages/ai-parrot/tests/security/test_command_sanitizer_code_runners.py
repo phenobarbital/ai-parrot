@@ -197,3 +197,59 @@ class TestCodeRunnerVariables:
     def test_unrelated_assignment_still_allowed(self):
         result = _verdict(CommandSanitizer(SecurityPolicy.permissive()), "LC_ALL=C rg foo")
         assert result.verdict is CommandVerdict.ALLOWED, result.reasons
+
+
+# Spec rev 0.9, Module 21 (TASK-5935): the code runners rev 0.8 missed. "setarch", "fakeroot" and
+# "dbus-run-session" wrote outside the sandbox through ShellTool on 30fc6b19e8.
+MORE_RUNNERS = (
+    "tclsh wish julia R Rscript guile racket pwsh java jshell groovy scala kotlin erl escript elixir iex ghci runghc"
+    " runhaskell ocaml swipl emacs m4 lua5.1 lua5.2 lua5.3 lua5.4 luajit sqlite3 psql mysql mariadb ftp lftp mail"
+    " mailx pg cargo rustc go gcc cc c++ g++ clang clang++ javac mvn gradle sbt ant rake just bundle gem composer"
+    " dotnet swift meson scons bazel setarch linux32 linux64 i386 x86_64 uname26 fakeroot fakeroot-sysv"
+    " fakeroot-tcp dbus-run-session dbus-launch valgrind faketime xvfb-run catchsegv proot firejail bwrap nsenter"
+    " runuser chroot capsh tmux screen byobu dtach abduco gcc-4 gcc-13 gcc-19 g++-13 clang-3 clang-18 clang-24"
+    " clang++-18"
+).split()
+# Denied without a sandbox_dir already (PERMISSIVE's base denylist).
+BASE_DENIED = {"nsenter", "runuser", "chroot"}
+
+
+class TestPermissiveSandboxMoreRunners:
+    """Rev 0.9: PERMISSIVE with a ``sandbox_dir`` also denies these code runners (issue:96ae06853ba1)."""
+
+    @pytest.mark.parametrize("name", MORE_RUNNERS)
+    def test_denied_under_sandbox(self, tmp_path, name):
+        sanitizer = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(tmp_path)))
+        result = _verdict(sanitizer, f"{name} x")
+        assert _refused(result, DENIED_MARKER), (name, result.reasons)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "setarch x86_64 sh -c 'touch /tmp/x'",
+            "fakeroot sh -c id",
+            "dbus-run-session sh -c id",
+            "env tmux new -d id",
+            "timeout 5 cargo run",
+            "ls | sqlite3 db",
+        ],
+    )
+    def test_denied_in_context(self, tmp_path, command):
+        sanitizer = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(tmp_path)))
+        result = _verdict(sanitizer, command)
+        assert _refused(result, DENIED_MARKER), (command, result.reasons)
+
+    @pytest.mark.parametrize("name", sorted(set(MORE_RUNNERS) - BASE_DENIED))
+    def test_allowed_without_sandbox(self, name):
+        result = _verdict(CommandSanitizer(SecurityPolicy.permissive()), f"{name} x")
+        assert result.verdict is CommandVerdict.ALLOWED, (name, result.reasons)
+
+    @pytest.mark.parametrize("command", ["cat go.mod", "grep cargo notes.txt", "ls tmux"])
+    def test_names_as_arguments_stay_allowed(self, tmp_path, command):
+        sanitizer = CommandSanitizer(SecurityPolicy.permissive(sandbox_dir=str(tmp_path)))
+        result = _verdict(sanitizer, command)
+        assert result.verdict is CommandVerdict.ALLOWED, (command, result.reasons)
+
+    def test_custom_denied_set_gets_them(self, tmp_path):
+        policy = SecurityPolicy.permissive(denied_commands={"foo"}, sandbox_dir=str(tmp_path))
+        assert {"foo", "setarch", "fakeroot", "chroot", "tmux", "gcc"} <= policy.denied_commands
