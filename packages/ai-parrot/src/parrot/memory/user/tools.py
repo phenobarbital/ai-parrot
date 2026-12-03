@@ -11,7 +11,7 @@ from typing import Any
 from parrot.memory.agent_memory.models import MemoryRequestScope
 from parrot.memory.agent_memory.runtime import current_memory_scope
 from parrot.memory.user.intentions import IntentionStore
-from parrot.memory.user.models import UserKnowledgeCommand
+from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand
 from parrot.memory.user.store import UserMemoryStore
 from parrot.tools.toolkit import AbstractToolkit
 
@@ -79,8 +79,19 @@ class UserMemoryToolkit(AbstractToolkit):
     async def list_pending_memories(self, limit: int = 20) -> list[dict[str, Any]]:
         """List facts inferred about the user that await their confirmation (id, revision, kind, value)."""
         scope = self._scope()
-        memories = await self._store.list(scope=scope, limit=100)
-        pending = [memory for memory in memories if memory.status == "pending"]
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        identity = UserMemoryStore._require_identity(scope)
+        async with self._store.transaction() as database:
+            cursor = await database.execute(
+                "SELECT payload FROM user_knowledge "
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'pending' "
+                "ORDER BY updated_at DESC, knowledge_id DESC LIMIT ?",
+                (*identity, limit),
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+        pending = [UserKnowledge.model_validate_json(row[0]) for row in rows]
         return [
             {
                 "knowledge_id": memory.knowledge_id,
@@ -88,7 +99,7 @@ class UserMemoryToolkit(AbstractToolkit):
                 "kind": memory.kind,
                 "value": memory.value,
             }
-            for memory in pending[:limit]
+            for memory in pending
         ]
 
     async def confirm_memory(self, knowledge_id: str, expected_revision: int) -> dict[str, Any]:

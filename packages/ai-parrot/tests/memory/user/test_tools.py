@@ -11,6 +11,7 @@ import pytest
 from parrot.memory.agent_memory.models import MemoryRequestScope
 from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
 from parrot.memory.user.intentions import IntentionStore
+from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeCommand
 from parrot.memory.user.store import UserMemoryStore
 from parrot.memory.user.tools import UserMemoryToolkit
 
@@ -107,3 +108,32 @@ def test_no_tool_accepts_identity_arguments(tmp_path: Path) -> None:
 
     for name in tool_methods:
         assert identity_arguments.isdisjoint(inspect.signature(getattr(UserMemoryToolkit, name)).parameters)
+
+
+@pytest.mark.asyncio
+async def test_old_pending_memory_stays_listable(tmp_path: Path) -> None:
+    """A pending record older than 100 newer active ones is still listed."""
+    async with UserMemoryStore(tmp_path / "memory.sqlite") as store:
+        for index in range(101):
+            await store.upsert(
+                UserKnowledgeCommand(
+                    event_id=f"event-{index}",
+                    candidate=UserKnowledgeCandidate(
+                        kind="fact",
+                        value=f"value-{index}",
+                        provenance="inferred" if index == 0 else "explicit",
+                        evidence_refs=(f"event:{index}",),
+                    ),
+                ),
+                scope=_scope(),
+            )
+        toolkit = UserMemoryToolkit(store)
+        token = bind_memory_scope(_scope())
+        try:
+            pending = await toolkit.list_pending_memories()
+            with pytest.raises(ValueError, match="limit"):
+                await toolkit.list_pending_memories(limit=-1)
+        finally:
+            reset_memory_scope(token)
+
+    assert [item["value"] for item in pending] == ["value-0"]
