@@ -122,7 +122,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -130,8 +130,9 @@
       "parallelism_notes": "No dependency: uses no symbol from other tasks (InfoCard has no interactions); only its own file and the existing kpicard/infocard test module, which no other task edits.",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5965-infocard-system-a-props.md"
+      "completed_at": "2026-12-03T22:21:57+00:00",
+      "file": "sdd/tasks/completed/TASK-5965-infocard-system-a-props.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5966",
