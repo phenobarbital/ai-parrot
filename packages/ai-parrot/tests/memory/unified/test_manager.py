@@ -8,12 +8,14 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope
+from parrot.memory.agent_memory.runtime import bind_memory_scope, reset_memory_scope
 from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, MemoryNamespace
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.memory.unified.manager import UnifiedMemoryManager
 from parrot.memory.unified.models import MemoryConfig
 from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeCommand
 from parrot.memory.user.store import _MAX_QUERY_CHARS, UserMemoryStore
+from parrot.memory.user.tools import UserMemoryToolkit
 
 @pytest.fixture
 def namespace() -> MemoryNamespace:
@@ -578,3 +580,39 @@ async def test_expired_intention_becomes_fact_in_profile(tmp_path: Path) -> None
         "past_intention": "Submit the expense report",
         "due_at": (current - timedelta(hours=2)).isoformat(),
     }
+
+
+@pytest.mark.asyncio
+async def test_intention_round_trip(tmp_path: Path) -> None:
+    """Tool create -> context -> complete -> absent over a real SQLite store."""
+    scope = TestUnifiedMemoryManager._scope()
+    async with UserMemoryStore(tmp_path / "user-memory.sqlite") as store:
+        manager = UnifiedMemoryManager(
+            MemoryNamespace(tenant_id="test", agent_id="test-agent"),
+            user_memory_store=store,
+            config=MemoryConfig(
+                enable_episodic=False,
+                enable_skills=False,
+                enable_conversation=False,
+                enable_user_memory=True,
+                enable_intentions=True,
+            ),
+        )
+        assert manager.intentions is not None
+        toolkit = UserMemoryToolkit(store, intentions=manager.intentions)
+        token = bind_memory_scope(scope)
+        try:
+            created = await toolkit.create_intention(
+                "Review the contract",
+                (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            )
+            context = await manager.prepare_context("an unrelated query", scope=scope)
+            completed = await toolkit.complete_intention(created["intention_id"], created["revision"])
+            after_completion = await manager.prepare_context("an unrelated query", scope=scope)
+        finally:
+            reset_memory_scope(token)
+
+    assert created["status"] == "applied"
+    assert "[upcoming] Review the contract" in context.pending_intentions
+    assert completed["status"] == "applied"
+    assert after_completion.pending_intentions == ""
