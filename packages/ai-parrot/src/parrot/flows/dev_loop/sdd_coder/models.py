@@ -204,12 +204,17 @@ class LintConfig(BaseModel):
             ``--line-ranges`` / ``ruff format --range``) so an unclean base file is not reformatted
             wholesale under the task's name; ``file`` restores whole-file formatting. Files the
             task added are always formatted whole (FEAT-702).
+        autofix_unfixable: Ruff rule codes the autofix passes as ``--unfixable``; ruff adds them to
+            the repository's own ``lint.unfixable`` and never fixes them, but they are still reported
+            as findings. ``F401`` by default: in an ordinary module ruff's safe fix deletes
+            intentional re-exports (issue:681bedd01be1). ``[]`` restores the old behaviour.
     """
 
     autofix: bool = True
     formatter: LintFormatter = "auto"
     error_select: List[str] = Field(default_factory=lambda: ["E9", "F63", "F7", "F82"])
     format_scope: Literal["changed-lines", "file"] = "changed-lines"
+    autofix_unfixable: List[str] = Field(default_factory=lambda: ["F401"])
 
 
 class LintReport(BaseModel):

@@ -3,6 +3,7 @@
 Formatting and auto-fixable lint are mechanical, so the engine runs them at the merge
 boundary instead of spending coder-LLM turns on them: ``ruff check --fix`` plus the repo's
 declared formatter over the task's changed ``.py`` files, committed on the attempt branch.
+Rules in ``LintConfig.autofix_unfixable`` (F401 by default) are never auto-fixed, only reported.
 What remains is reported, never blocking — correctness findings (``LintConfig.error_select``)
 go to the orchestrator to fix, style residue is left for the single full pass in ``/sdd-done``.
 
@@ -242,7 +243,9 @@ async def run_lint_pass(
     tool_errors: List[str] = []
 
     if config.autofix:
-        await _run([ruff, "check", "--fix", "--exit-zero", "--quiet", *py_files], cwd)
+        # Never-autofixed rules (F401 by default: its fix deletes intentional re-exports) stay reported below.
+        unfixable = [arg for code in config.autofix_unfixable for arg in ("--unfixable", code)]
+        await _run([ruff, "check", "--fix", "--exit-zero", "--quiet", *unfixable, *py_files], cwd)
         # Ranges are computed AFTER `ruff --fix` so ruff's own edits are inside what gets formatted.
         if formatter == "black":
             black = resolve_bin("black")
