@@ -48,7 +48,7 @@ enforcement across workers. This specification fixes the remaining implementatio
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:dc5afcc7d0b74073ed8d2402ea38104b0e969e3c990a014e5866f66e6f03ac3f evaluation_digest=sha256:1daf265a61b4d1ce6a965e74a6a8717271e52bc038349bda5ee22919ce935f80 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b11d5e0646bd3749fc5a8ad88fbf016ec43100e8b891b57c71ac2545afa5c783 evaluation_digest=sha256:845a0e8465524a6e0365c389bfbf751a59ca6646f0c282b8e9c13214a15d6cc0 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -572,7 +572,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:dc5afcc7d0b74073ed8d2402ea38104b0e969e3c990a014e5866f66e6f03ac3f evaluation_digest=sha256:1daf265a61b4d1ce6a965e74a6a8717271e52bc038349bda5ee22919ce935f80 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b11d5e0646bd3749fc5a8ad88fbf016ec43100e8b891b57c71ac2545afa5c783 evaluation_digest=sha256:845a0e8465524a6e0365c389bfbf751a59ca6646f0c282b8e9c13214a15d6cc0 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -580,12 +580,12 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/agent-talk-ratelimit.spec.md; message: no fenced yaml block under '## Decisions'
+- none
 
 Coverage:
 - Subsystems: auth, server
 - Unmapped tags: agenttalk, authentication, rate-limiting, redis, websocket
-- Targets resolved: 0/0
+- Targets resolved: 2/2
 - Impact complete: true
 - Inventory complete: true
 - Omitted ids: not recorded
@@ -600,8 +600,8 @@ Coverage:
       "auth",
       "server"
     ],
-    "targets_resolved": 0,
-    "targets_total": 0,
+    "targets_resolved": 2,
+    "targets_total": 2,
     "unmapped_tags": [
       "agenttalk",
       "authentication",
@@ -610,18 +610,11 @@ Coverage:
       "websocket"
     ]
   },
-  "diagnostics": [
-    {
-      "code": "SPEC_BLOCK_MISSING",
-      "decision_id": null,
-      "message": "no fenced yaml block under '## Decisions'",
-      "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/agent-talk-ratelimit.spec.md"
-    }
-  ],
-  "evaluation_digest": "sha256:1daf265a61b4d1ce6a965e74a6a8717271e52bc038349bda5ee22919ce935f80",
+  "diagnostics": [],
+  "evaluation_digest": "sha256:845a0e8465524a6e0365c389bfbf751a59ca6646f0c282b8e9c13214a15d6cc0",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:dc5afcc7d0b74073ed8d2402ea38104b0e969e3c990a014e5866f66e6f03ac3f",
+  "input_digest": "sha256:b11d5e0646bd3749fc5a8ad88fbf016ec43100e8b891b57c71ac2545afa5c783",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -637,7 +630,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:b11fe8e33d80455017c18de7c66615b790b28eae29c88d3cc6defc398db393fb",
+    "structural_revision": "sha256:eddb825f8de4f2671b599d6ebdbb38eb6aab51c5a4a6dbc5a808ab056a902e4f",
     "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
   },
   "status": "pass"
