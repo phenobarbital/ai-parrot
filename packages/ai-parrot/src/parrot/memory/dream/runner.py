@@ -17,6 +17,7 @@ from parrot.security.redaction import redact_text
 
 from ..episodic.models import EpisodicMemory, MemoryNamespace
 from ..episodic.store import EpisodicMemoryStore
+from ..gate import GateReceipt, connected_components
 from .brain import BrainStore
 from .eligibility import is_eligible
 from .models import DistilledKnowledge, DreamConfig, DreamCycleReport, DreamState
@@ -141,6 +142,12 @@ class DreamCycleRunner:
             report.episodes_collected = len(episodes)
 
             groups = await self._cluster(episodes)
+            if self._config.deterministic_clustering:
+                report.gate_receipts.append(
+                    GateReceipt(
+                        stage="cluster", reason="clustered", counts={"items": len(episodes), "clusters": len(groups)}
+                    )
+                )
             report.groups_formed = len(groups)
             lessonless: list[list[EpisodicMemory]] = []
             if self._llm_client is None:
@@ -379,6 +386,9 @@ class DreamCycleRunner:
         Returns:
             List of episode groups.
         """
+        if self._config.deterministic_clustering:
+            components = connected_components(vectors, self._config.similarity_threshold)
+            return [[episodes[index] for index in component] for component in components]
         groups: list[list[EpisodicMemory]] = []
         centroids: list[list[float]] = []
         for episode, vector in zip(episodes, vectors, strict=False):
