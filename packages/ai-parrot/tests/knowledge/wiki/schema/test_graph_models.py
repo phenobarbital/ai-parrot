@@ -159,6 +159,200 @@ def test_int64_range_and_canonical_node_id_are_enforced() -> None:
         )
 
 
+def _table_node(
+    table: str,
+    *,
+    connection_id: str = "warehouse",
+    category_ids: tuple[str, ...] = (),
+    facets: dict[str, dict[str, str]] | None = None,
+) -> models.TableNode:
+    """Build a minimal valid table node for snapshot-contract tests."""
+    ref = models.TableRef(
+        connection_id=connection_id,
+        driver="pg",
+        database="analytics",
+        schema_name="reporting",
+        table=table,
+    )
+    return models.TableNode(
+        ref=ref,
+        node_id=models.encode_table_id(ref),
+        object_kind="table",
+        columns=(),
+        primary_keys=(),
+        unique_keys=(),
+        facets=facets or {},
+        structural_hash=f"{table}-v1",
+        comment=None,
+        description=table.title(),
+        category_ids=category_ids,
+        enrichment_state="pending",
+    )
+
+
+def _relation(source: models.TableNode, target: models.TableNode) -> models.RelationRecord:
+    """Build a minimal relation between two table nodes in one partition."""
+    return models.RelationRecord(
+        relation_id="orders-customers",
+        source=source.ref,
+        target=target.ref,
+        kind="declared-key",
+        column_pairs=(),
+        confidence=1.0,
+        evidence=(models.Evidence(kind="catalog", source_refs=("pg_constraint:orders",), detail="foreign key"),),
+        state="eligible",
+        cardinality="many-to-one",
+        enforced=True,
+    )
+
+
+def _snapshot(
+    *,
+    tables: tuple[models.TableNode, ...],
+    relations: tuple[models.RelationRecord, ...] = (),
+    categories: tuple[models.CategoryRecord, ...] = (),
+    communities: tuple[models.CommunityRecord, ...] = (),
+    failed_objects: dict[str, str] | None = None,
+) -> models.GraphSnapshot:
+    """Build a graph snapshot with explicit deterministic partition metadata."""
+    return models.GraphSnapshot(
+        connection_id="warehouse",
+        generation=1,
+        revision=2,
+        tables=tables,
+        relations=relations,
+        categories=categories,
+        communities=communities,
+        taxonomy_version="v1",
+        enrichment_digest="digest-v1",
+        failed_objects=failed_objects or {},
+    )
+
+
+def test_snapshot_reference_integrity() -> None:
+    """Dangling/cross-partition references and invalid generations are rejected."""
+    category = models.CategoryRecord(
+        category_id="sales",
+        label="Sales",
+        aliases=("orders",),
+        description="Revenue and orders.",
+        evidence=(),
+    )
+    orders = _table_node("orders", category_ids=("sales",))
+    customers = _table_node("customers")
+    relation = _relation(orders, customers)
+    community = models.CommunityRecord(
+        community_id="sales-community",
+        member_ids=(orders.node_id, customers.node_id),
+        relation_ids=(relation.relation_id,),
+        description="Sales tables.",
+        algorithm="louvain",
+        seed=42,
+        algorithm_version="1",
+        evidence_refs=("catalog",),
+    )
+
+    snapshot = _snapshot(
+        tables=(orders, customers), relations=(relation,), categories=(category,), communities=(community,)
+    )
+
+    assert snapshot.communities == (community,)
+    with pytest.raises(ValueError, match="Snapshot tables"):
+        _snapshot(tables=(_table_node("other", connection_id="other-warehouse"),))
+    with pytest.raises(ValueError, match="reference snapshot tables"):
+        _snapshot(tables=(orders,), relations=(relation,), categories=(category,))
+    with pytest.raises(ValueError, match="declared categories"):
+        _snapshot(tables=(_table_node("uncategorized", category_ids=("missing",)),))
+    with pytest.raises(ValueError, match="Community members"):
+        _snapshot(
+            tables=(orders, customers),
+            relations=(relation,),
+            categories=(category,),
+            communities=(community.model_copy(update={"member_ids": ("table:v2:missing",)}),),
+        )
+    with pytest.raises(ValueError):
+        models.CatalogScan(
+            connection_id="warehouse",
+            generation=-1,
+            tables=(),
+            relations=(),
+            enumerated_schemas=(),
+            complete_schemas=(),
+            failures={},
+        )
+
+
+def test_snapshot_copy_is_independent() -> None:
+    """Mutation of caller nested dicts cannot change a published/copied snapshot."""
+    facets = {"foreign_keys": {"state": "failed", "reason": "catalog access denied"}}
+    failures = {"table": "not enumerated"}
+    table = _table_node("orders", facets=facets)
+    snapshot = _snapshot(tables=(table,), failed_objects=failures)
+
+    table.facets["foreign_keys"] = models.FacetStatus(state="verified")
+    failures["table"] = "mutated"
+
+    assert snapshot.tables[0].facets["foreign_keys"].state == "failed"
+    assert snapshot.failed_objects == {"table": "not enumerated"}
+
+
+def test_taxonomy_and_reports_roundtrip() -> None:
+    """Categories, provenance and sanitized reports preserve their complete contracts."""
+    evidence = models.Evidence(kind="human", source_refs=("review:42",), detail="Approved by steward.")
+    category = models.CategoryRecord(
+        category_id="sales",
+        label="Sales",
+        aliases=("orders",),
+        description="Revenue and orders.",
+        evidence=(evidence,),
+    )
+    taxonomy = models.Taxonomy(version="v1", categories=(category,))
+    table = _table_node("orders", category_ids=(category.category_id,))
+    community = models.CommunityRecord(
+        community_id="sales-community",
+        member_ids=(table.node_id,),
+        relation_ids=(),
+        description="Sales tables.",
+        algorithm="louvain",
+        seed=42,
+        algorithm_version="1",
+        evidence_refs=("review:42",),
+    )
+    scan = models.CatalogScan(
+        connection_id="warehouse",
+        generation=1,
+        tables=(table,),
+        relations=(),
+        enumerated_schemas=("reporting",),
+        complete_schemas=("reporting",),
+        failures={"views": "unsupported"},
+    )
+    snapshot = _snapshot(tables=(table,), categories=(category,), communities=(community,))
+    refresh = models.RefreshReport(
+        connection_id="warehouse",
+        old_revision=1,
+        new_revision=2,
+        created=(table.node_id,),
+        updated=(),
+        removed=(),
+        unchanged=(),
+        failures={"views": "unsupported"},
+        enrichment_pending=(table.node_id,),
+    )
+    migration = models.MigrationReport(
+        backup_path="/tmp/schema-backup.sqlite",
+        schema_version=1,
+        migrated_origins=("warehouse",),
+        rebuild_required=(),
+        failures={},
+    )
+
+    for model in (category, taxonomy, community, scan, snapshot, refresh, migration):
+        assert type(model).model_validate_json(model.model_dump_json()) == model
+    with pytest.raises(ValueError):
+        models.RefreshReport.model_validate({**refresh.model_dump(), "sql": "SELECT secret"})
+
+
 def test_identity_roundtrip() -> None:
     """Quoted dots/case and BigQuery project survive exact canonical round-trip."""
     table = models.TableRef(

@@ -6,6 +6,7 @@ import base64
 import json
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -211,6 +212,189 @@ class QueryParameter(BaseModel):
         if parameter_type == "int64" and not -(2**63) <= value < 2**63:
             raise ValueError("Parameter value is out of the int64 range.")
         return data
+
+
+class CategoryRecord(BaseModel):
+    """Configurable category with attributable support and normalized ID."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    category_id: str
+    label: str
+    aliases: tuple[str, ...]
+    description: str
+    evidence: tuple[Evidence, ...]
+
+
+class Taxonomy(BaseModel):
+    """Versioned design thresholds; confidence is not a probability."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: str
+    categories: tuple[CategoryRecord, ...]
+    fuzzy_threshold: float = 85.0
+    relation_threshold: float = 0.80
+    ambiguity_margin: float = 0.15
+
+    @model_validator(mode="after")
+    def _validate_category_ids(self) -> "Taxonomy":
+        """Require unambiguous category identities within one taxonomy version."""
+        category_ids = tuple(category.category_id for category in self.categories)
+        if len(category_ids) != len(set(category_ids)):
+            raise ValueError("Taxonomy category IDs must be unique.")
+        return self
+
+
+class CommunityRecord(BaseModel):
+    """Deterministic members and support; partial visibility suppresses shared prose."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    community_id: str
+    member_ids: tuple[str, ...]
+    relation_ids: tuple[str, ...]
+    description: str
+    algorithm: str
+    seed: int
+    algorithm_version: str
+    evidence_refs: tuple[str, ...]
+
+
+class CatalogScan(BaseModel):
+    """Only complete enumeration can prove deletion; failures preserve prior facts."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    connection_id: str
+    generation: int = Field(ge=0)
+    tables: tuple[TableNode, ...]
+    relations: tuple[RelationRecord, ...]
+    enumerated_schemas: tuple[str, ...]
+    complete_schemas: tuple[str, ...]
+    failures: dict[str, str]
+
+    @model_validator(mode="after")
+    def _validate_partition_and_copy_members(self) -> "CatalogScan":
+        """Keep scans in one connection partition and copy mutable inputs."""
+        if any(table.ref.connection_id != self.connection_id for table in self.tables):
+            raise ValueError("Catalog scan tables must belong to its connection.")
+        if any(
+            relation.source.connection_id != self.connection_id or relation.target.connection_id != self.connection_id
+            for relation in self.relations
+        ):
+            raise ValueError("Catalog scan relations must belong to its connection.")
+        if not set(self.complete_schemas).issubset(self.enumerated_schemas):
+            raise ValueError("Complete schemas must be included in enumerated schemas.")
+
+        object.__setattr__(self, "tables", tuple(table.model_copy(deep=True) for table in self.tables))
+        object.__setattr__(self, "relations", tuple(relation.model_copy(deep=True) for relation in self.relations))
+        object.__setattr__(self, "failures", dict(self.failures))
+        return self
+
+
+class GraphSnapshot(BaseModel):
+    """One coherent bounded partition; validate references and copy mutable members."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    connection_id: str
+    generation: int = Field(ge=0)
+    revision: int = Field(ge=0)
+    tables: tuple[TableNode, ...]
+    relations: tuple[RelationRecord, ...]
+    categories: tuple[CategoryRecord, ...]
+    communities: tuple[CommunityRecord, ...]
+    taxonomy_version: str
+    enrichment_digest: str
+    failed_objects: dict[str, str]
+
+    @model_validator(mode="after")
+    def _validate_references_and_copy_members(self) -> "GraphSnapshot":
+        """Require all nested references to resolve within this snapshot partition."""
+        table_ids = tuple(table.node_id for table in self.tables)
+        relation_ids = tuple(relation.relation_id for relation in self.relations)
+        category_ids = tuple(category.category_id for category in self.categories)
+        community_ids = tuple(community.community_id for community in self.communities)
+
+        _require_unique(table_ids, "Table node IDs")
+        _require_unique(relation_ids, "Relation IDs")
+        _require_unique(category_ids, "Category IDs")
+        _require_unique(community_ids, "Community IDs")
+
+        table_refs = {table.ref for table in self.tables}
+        if any(table.ref.connection_id != self.connection_id for table in self.tables):
+            raise ValueError("Snapshot tables must belong to its connection.")
+        if any(
+            relation.source.connection_id != self.connection_id or relation.target.connection_id != self.connection_id
+            for relation in self.relations
+        ):
+            raise ValueError("Snapshot relations must belong to its connection.")
+        if any(relation.source not in table_refs or relation.target not in table_refs for relation in self.relations):
+            raise ValueError("Snapshot relations must reference snapshot tables.")
+        if any(category_id not in category_ids for table in self.tables for category_id in table.category_ids):
+            raise ValueError("Snapshot table categories must reference declared categories.")
+        if any(member_id not in table_ids for community in self.communities for member_id in community.member_ids):
+            raise ValueError("Community members must reference snapshot tables.")
+        if any(
+            relation_id not in relation_ids for community in self.communities for relation_id in community.relation_ids
+        ):
+            raise ValueError("Community relations must reference snapshot relations.")
+
+        object.__setattr__(self, "tables", tuple(table.model_copy(deep=True) for table in self.tables))
+        object.__setattr__(self, "relations", tuple(relation.model_copy(deep=True) for relation in self.relations))
+        object.__setattr__(self, "categories", tuple(category.model_copy(deep=True) for category in self.categories))
+        object.__setattr__(
+            self, "communities", tuple(community.model_copy(deep=True) for community in self.communities)
+        )
+        object.__setattr__(self, "failed_objects", dict(self.failed_objects))
+        return self
+
+
+class RefreshReport(BaseModel):
+    """Sanitized publication outcome; no credentials or SQL values."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    connection_id: str
+    old_revision: int
+    new_revision: int
+    created: tuple[str, ...]
+    updated: tuple[str, ...]
+    removed: tuple[str, ...]
+    unchanged: tuple[str, ...]
+    failures: dict[str, str]
+    enrichment_pending: tuple[str, ...]
+
+    @model_validator(mode="after")
+    def _copy_failures(self) -> "RefreshReport":
+        """Prevent a caller from mutating a published report through its input mapping."""
+        object.__setattr__(self, "failures", dict(self.failures))
+        return self
+
+
+class MigrationReport(BaseModel):
+    """Report backup and mapping outcome without granting execution."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    backup_path: Path
+    schema_version: int
+    migrated_origins: tuple[str, ...]
+    rebuild_required: tuple[str, ...]
+    failures: dict[str, str]
+
+    @model_validator(mode="after")
+    def _copy_failures(self) -> "MigrationReport":
+        """Prevent a caller from mutating a migration report through its input mapping."""
+        object.__setattr__(self, "failures", dict(self.failures))
+        return self
+
+
+def _require_unique(values: tuple[str, ...], label: str) -> None:
+    """Raise a stable validation error when an identifier collection is ambiguous."""
+    if len(values) != len(set(values)):
+        raise ValueError(f"{label} must be unique.")
 
 
 _WIRE_PARSERS = {"date": date.fromisoformat, "timestamp": datetime.fromisoformat, "numeric": Decimal}
