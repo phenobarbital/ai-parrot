@@ -178,7 +178,7 @@ No commit adds, plans or reverts SSE for AgentTalk; `stream.py` is unchanged sin
 ### What Changes
 
 - **`packages/ai-parrot-server/src/parrot/handlers/agent.py`::`AgentTalk.post`** — read the
-  SSE selector (body field and `Accept: text/event-stream`; body wins) and pass it to the
+  SSE selector (`stream_format: "sse"` in the body or `Accept: text/event-stream`; body wins) and pass it to the
   stream path; update the docstring.  *Evidence*: F001
 - **`packages/ai-parrot-server/src/parrot/handlers/agent.py`::`AgentTalk._handle_stream_response`**
   — headers and writes go through the selected framing; loop, avatar feed, bifurcation and
@@ -216,14 +216,15 @@ No commit adds, plans or reverts SSE for AgentTalk; `stream.py` is unchanged sin
   byte-identical, header literal kept, the four guard tests run.  *Evidence*: F006, F008
 - **Multi-line text chunks in SSE**: JSON-encode every `data` payload so a chunk never
   contains a raw newline.  *Evidence*: F003
-- **Error frame leaks `str(e)`**: the spec decides whether the SSE `error` event carries
-  the raw message or a generic one, as `stream.py` does.  *Evidence*: F001, F003
+- **Error frame leaks `str(e)`**: the SSE `error` event carries a generic message (U9);
+  the chunked error frame is left as it is.  *Evidence*: F001, F003
 - **Tool-event subscription in a live area**: it adds a registry subscribe/unsubscribe and
   a late-event drain race to a loop whose cancellation handling changed days ago; copy the
   unsubscribe-in-`finally` and final-drain pattern of `stream_sse` and test it after
   `test_stream_tool_events.py`.  *Evidence*: F003, F008, F009
-- **Reusers of AgentTalk** (`agent_voice.py`, `infographic.py`, `a2ui.py`): whether they
-  override or inherit the stream path was not verified.  *Evidence*: F003
+- **Voice endpoint inherits the SSE mode**: `AgentVoiceTalk` reuses `AgentTalk.post`, so
+  `stream_format: "sse"` reaches it too; the spec covers it with a test. `A2UIHandler` and
+  `InfographicTalk` are unaffected (U6).  *Evidence*: F003
 - **Concurrent edits to `agent.py`**: small diff confined to the stream path; rebase
   before merge.  *Evidence*: F008
 
@@ -241,16 +242,15 @@ No commit adds, plans or reverts SSE for AgentTalk; `stream.py` is unchanged sin
 | C6 | An SSE endpoint with `tool_event` frames exists at `/bots/{bot_id}/stream/sse` but runs none of AgentTalk's PBAC, session tools, auth collection, suggestions or avatar logic | F003, F009 | high | direct read of `stream_sse` |
 | C7 | No server-side SSE library is in use; all producers hand-roll frames | F003 | high | grep with zero hits, re-checked inline |
 | C8 | SSE can be added as an opt-in framing inside the existing stream loop without changing the bot contract | F001, F004 | medium | follows from C1–C5; not prototyped |
-| C9 | Emitting `tool_event` frames from AgentTalk needs the lifecycle-registry subscription, which `agent.py` does not use today | F003 | medium | no `get_global_registry` / `tool_event` in `agent.py` (probe); whether AgentTalk's turn already runs inside a lifecycle `turn_scope` was not checked |
+| C9 | Emitting `tool_event` frames from AgentTalk needs the lifecycle-registry subscription, which `agent.py` does not use today | F003 | high | no `get_global_registry` / `tool_event` in `agent.py` (probe); code check confirmed only `stream.py` and `cli/session.py` open a lifecycle `turn_scope` (U5) |
 | C10 | A HITL interrupt raised mid-stream becomes an error frame instead of a `PausedEnvelope` | F002 | low | inferred from control flow; no test confirms it |
 | C11 | The in-repo UI is the only consumer of the chunked format | F005 | low | external frontends are not visible from this repository |
-| C12 | `agent_voice.py` and `infographic.py` reuse AgentTalk and may inherit the stream path | F003 | low | only the import lines were seen |
+| C12 | `AgentVoiceTalk` inherits the stream path through `AgentTalk.post`; `A2UIHandler` and `InfographicTalk` do not stream through it | F003 | high | code check: no override of `_handle_stream_response`, no caller outside `agent.py` (U6) |
 
-Distribution: **7** high, **2** medium, **3** low.
+Distribution: **9** high, **1** medium, **2** low.
 
-> None of the low claims supports the recommendation: C10 is a deferred non-goal, C11 is
-> neutralised by keeping the default format, and C12 is a check for the spec's codebase
-> contract.
+> Neither low claim supports the recommendation: C10 is a deferred non-goal and C11 is
+> neutralised by keeping the default format.
 
 ---
 
@@ -271,28 +271,39 @@ Distribution: **7** high, **2** medium, **3** low.
   the chunked default.
   *Resolves claims*: C11
 
+- [x] **U5 — Does AgentTalk's turn already run inside the lifecycle `turn_scope`, and which
+  `turn_id` scopes the tool-event subscription?** — *Resolved*: it does not — `turn_scope` /
+  `in_turn_scope` are used only by `handlers/stream.py` and `cli/session.py` (code check,
+  2026-12-04). The SSE branch opens its own `turn_scope` around the `ask_stream` loop, keyed
+  by the request's `client_message_id` (the `turn_id` already passed to `ask_stream`), with
+  a generated uuid when the request carries none.
+  *Resolves claims*: C9
+- [x] **U6 — Do `agent_voice.py` / `infographic.py` override or inherit
+  `_handle_stream_response`?** — *Resolved*: nobody overrides it and nothing outside
+  `handlers/agent.py` calls it (code check, 2026-12-04). `AgentVoiceTalk` and
+  `AgentTranscribeOnly` reuse `AgentTalk.post` unchanged, so they gain the SSE mode
+  automatically; `A2UIHandler` overrides `post`/`get` fully and is unaffected;
+  `InfographicTalk` has no stream handling and INFOGRAPHIC mode already forces
+  `stream=False`. The spec must cover the voice endpoint in its tests.
+  *Resolves claims*: C12
+- [x] **U7 — Name and values of the body selector** — *Resolved*: `stream_format`, with
+  `"chunked"` (default) and `"sse"`, used together with `stream: true`; `stream` stays boolean.
+- [x] **U8 — `X-Parrot-Stream` value for SSE responses** — *Resolved*: `X-Parrot-Stream: sse`;
+  the default literal `chunked-aimessage` is not touched.
+- [x] **U9 — Content of the SSE `error` event** — *Resolved*: a generic message plus the
+  `turn_id`; exception detail stays in the server log. The chunked error frame keeps its
+  current behaviour.
+
 ### Unresolved (defer to spec / implementation)
 
-- [ ] **Does AgentTalk's turn already run inside the lifecycle `turn_scope`, and which
-  `turn_id` should scope the tool-event subscription (`client_message_id` vs a minted one)?**
-  — *Owner*: spec author (answerable from code)
-  *Blocks claims*: C9
-- [ ] **Do `agent_voice.py` / `infographic.py` override or inherit `_handle_stream_response`?**
-  — *Owner*: spec author (answerable from code)
-  *Blocks claims*: C12
-- [ ] **Exact name and values of the body selector, and the `X-Parrot-Stream` value for SSE
-  responses** — *Owner*: spec author
-  *Plausible answers*: a) `stream_format: "sse"` · b) `stream: "sse"`
-- [ ] **Does the SSE `error` event carry the raw exception text (as the chunked error frame
-  does) or a generic message (as `stream.py` does)?** — *Owner*: spec author
+None.
 
 ---
 
 ## 6. Recommended Next Step
 
 **`/sdd-spec FEAT-952`** — *Rationale*: localization is high-confidence and confined to
-one handler; the product forks were answered in Q&A and what remains is answerable from
-code while writing the spec's codebase contract.
+one handler; every open question, product and code, is resolved in §5.
 
 ### Alternatives
 

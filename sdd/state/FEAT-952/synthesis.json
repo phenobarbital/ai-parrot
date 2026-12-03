@@ -485,8 +485,8 @@
       "evidence": [
         "F003"
       ],
-      "confidence": "medium",
-      "reasoning": "agent.py has no get_global_registry/tool_event reference (probe c13, c14); whether AgentTalk's turn already runs inside a lifecycle turn_scope was not checked."
+      "confidence": "high",
+      "reasoning": "agent.py has no get_global_registry/tool_event reference (probe c13, c14); whether AgentTalk's turn already runs inside a lifecycle turn_scope was not checked. Resolved by code check (U5)."
     },
     {
       "id": "C10",
@@ -508,12 +508,12 @@
     },
     {
       "id": "C12",
-      "statement": "agent_voice.py and infographic.py reuse AgentTalk and may inherit the stream path.",
+      "statement": "AgentVoiceTalk inherits the stream path through AgentTalk.post; A2UIHandler and InfographicTalk do not stream through it.",
       "evidence": [
         "F003"
       ],
-      "confidence": "low",
-      "reasoning": "Only the import lines were seen."
+      "confidence": "high",
+      "reasoning": "Code check: no override of _handle_stream_response, no caller outside agent.py (U6)."
     }
   ],
   "unknowns": [
@@ -600,5 +600,57 @@
       "F010"
     ],
     "notes": "Citation probe: 39 checks, all verified (9 class-qualified/TypeScript checks re-run inline). Follow-up queries for the spec: do agent_voice.py/infographic.py override the stream path; does AgentTalk's turn run inside lifecycle turn_scope; read consumeStream in stream.ts. Side observation: stream.py:182 writes `error: Internal streaming error`, which is not an SSE data field."
-  }
+  },
+  "resolved_followups": [
+    {
+      "id": "U5",
+      "question": "Does AgentTalk's turn already run inside the lifecycle turn_scope, and which turn_id scopes the tool-event subscription?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "user_answer": "No (code check): only handlers/stream.py and cli/session.py open it. The SSE branch opens its own turn_scope keyed by client_message_id, with a generated uuid when absent.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U6",
+      "question": "Do agent_voice.py / infographic.py override or inherit _handle_stream_response?",
+      "blocks_claims": [
+        "C12"
+      ],
+      "user_answer": "Code check: no override and no caller outside handlers/agent.py. AgentVoiceTalk/AgentTranscribeOnly reuse AgentTalk.post and gain SSE; A2UIHandler overrides post/get; InfographicTalk has no stream handling.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U7",
+      "question": "Name and values of the body selector",
+      "blocks_claims": [
+        "C8"
+      ],
+      "user_answer": "stream_format: \"chunked\" (default) | \"sse\", together with stream: true; stream stays boolean.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U8",
+      "question": "X-Parrot-Stream value for SSE responses",
+      "blocks_claims": [
+        "C8"
+      ],
+      "user_answer": "X-Parrot-Stream: sse; the default literal is untouched.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U9",
+      "question": "Content of the SSE error event",
+      "blocks_claims": [
+        "C8"
+      ],
+      "user_answer": "Generic message plus turn_id; exception detail stays in the server log. Chunked error frame unchanged.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    }
+  ]
 }

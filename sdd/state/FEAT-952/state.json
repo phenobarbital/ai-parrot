@@ -3,7 +3,7 @@
   "feat_id": "FEAT-952",
   "feature_slug": "agent-talk-streaming-sse",
   "started_at": "2026-12-04T00:01:00Z",
-  "updated_at": "2026-12-04T01:10:00Z",
+  "updated_at": "2026-12-04T02:00:00Z",
   "source": {
     "kind": "inline",
     "jira_key": null,
@@ -82,9 +82,9 @@
       "thinking_path": null,
       "overall_confidence": "medium",
       "claims_total": 12,
-      "claims_high_conf": 7,
-      "claims_medium_conf": 2,
-      "claims_low_conf": 3,
+      "claims_high_conf": 9,
+      "claims_medium_conf": 1,
+      "claims_low_conf": 2,
       "unknowns_count": 4,
       "lint_passed": true,
       "lint_iterations": 1,
@@ -98,8 +98,8 @@
     },
     "qa": {
       "status": "completed",
-      "questions_total": 4,
-      "questions_answered": 4,
+      "questions_total": 9,
+      "questions_answered": 9,
       "skipped_reason": null
     },
     "output": {
