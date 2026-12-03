@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -147,3 +148,73 @@ async def test_restart_provenance_and_rebuild(tmp_path: Path) -> None:
         await migrate_schema_graph(store, {"legacy": _connection()}, backup_path=unrelated)
     assert error.value.code == "backup_exists"
     assert unrelated.read_bytes() == b"not-the-migration-backup"
+
+
+async def test_exact_unowned_origins_and_incremental_migration(tmp_path: Path) -> None:
+    """Typos and missing stores are rejected; later origins migrate beside owned ones."""
+    missing = SchemaStore(tmp_path / "absent.db")
+    with pytest.raises(GraphError) as error:
+        await migrate_schema_graph(missing, {"legacy": _connection()}, backup_path=tmp_path / "a.sqlite")
+    assert error.value.code == "invalid_config"
+    assert not (tmp_path / "absent.db").exists()
+
+    store = SchemaStore(tmp_path / "schema.db")
+    await _seed_table(store, _table_body())
+    other = _connection().model_copy(update={"connection_id": "other"})
+    with pytest.raises(GraphError) as error:
+        await migrate_schema_graph(store, {"legacy": _connection(), "legasy": other}, backup_path=tmp_path / "b.sqlite")
+    assert error.value.code == "migration_mapping_required"
+
+    first_backup = tmp_path / "first.sqlite"
+    first = await migrate_schema_graph(store, {"legacy": _connection()}, backup_path=first_backup)
+    await store.upsert_pages(
+        [
+            WikiPageRecord(
+                concept_id="table:later/navigator.modules",
+                category="table",
+                body=_table_body(),
+                source_id="schema:later",
+            )
+        ]
+    )
+    second = await migrate_schema_graph(store, {"later": other}, backup_path=tmp_path / "second.sqlite")
+
+    assert second.migrated_origins == ("later",)
+    assert await migrate_schema_graph(store, {"legacy": _connection()}, backup_path=first_backup) == first
+    migrated = await store.get_page("table:legacy/navigator.modules")
+    assert migrated is not None and migrated["attrs"]["graph_node_id"].startswith("table:v2:")
+
+    first_backup.write_bytes(b"altered")
+    with pytest.raises(GraphError) as error:
+        await migrate_schema_graph(store, {"legacy": _connection()}, backup_path=first_backup)
+    assert error.value.code == "backup_failed"
+
+
+async def test_late_failure_and_cancellation_leave_the_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure after every mutation rolls back; cancellation mid-backup leaves no destination."""
+    store = SchemaStore(tmp_path / "schema.db")
+    await _seed_table(store, _table_body(with_sample=True))
+    before = await store.get_page("table:legacy/navigator.modules")
+
+    def fail(*_args: object) -> None:
+        raise RuntimeError("late failure")
+
+    monkeypatch.setattr("parrot.knowledge.wiki.schema.graph_migration._report", fail)
+    with pytest.raises(RuntimeError, match="late failure"):
+        await migrate_schema_graph(store, {"legacy": _connection()}, backup_path=tmp_path / "late.sqlite")
+    assert await store.get_page("table:legacy/navigator.modules") == before
+    monkeypatch.undo()
+
+    original = aiosqlite.Connection.backup
+
+    async def cancelled(self: aiosqlite.Connection, target: object) -> None:
+        await original(self, target)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(aiosqlite.Connection, "backup", cancelled)
+    destination = tmp_path / "cancelled.sqlite"
+    with pytest.raises(asyncio.CancelledError):
+        await migrate_schema_graph(store, {"legacy": _connection()}, backup_path=destination)
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".*.partial"))
+    assert await store.get_page("table:legacy/navigator.modules") == before
