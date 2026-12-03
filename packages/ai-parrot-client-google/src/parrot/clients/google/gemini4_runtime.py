@@ -31,6 +31,8 @@ _COLLECTED_STATUSES = frozenset({"completed", "requires_action", "requires_conti
 #: Provider step fields that are identifiers or opaque payloads; rewriting them would corrupt a replay.
 _OPAQUE_STEP_FIELDS = frozenset({"type", "id", "call_id", "name", "signature", "mime_type"})
 _CIRCULAR_MARKER = "<circular reference>"
+_MEDIA_BLOCK_TYPES = frozenset({"audio", "document", "image", "video"})
+_OPAQUE_MEDIA_FIELDS = frozenset({"type", "mime_type", "data", "signature"})
 #: Statuses that mean a foreground request has no result yet.
 _UNFINISHED_STATUSES = frozenset({"in_progress", "queued", "idle"})
 _TRUNCATION_MARKER = "\n...[TRUNCATED]"
@@ -487,6 +489,11 @@ class Gemini4RuntimeMixin:
             raise InvokeError(f"Gemini function call {name!r} has non-object arguments")
         return arguments
 
+    @staticmethod
+    def _is_media_block(block: Any) -> bool:
+        """Whether a dict is a content block carrying inline media."""
+        return isinstance(block, dict) and block.get("type") in _MEDIA_BLOCK_TYPES and "data" in block
+
     def _scrub_step(self, step: Any) -> Any:
         """Redact one replay step or content block, keeping only its opaque envelope fields.
 
@@ -494,15 +501,24 @@ class Gemini4RuntimeMixin:
         """
         if not isinstance(step, dict):
             return self._maybe_scrub(step, tool_name="gemini_client")
-        opaque = set(_OPAQUE_STEP_FIELDS)
-        if "mime_type" in step:
-            opaque.add("data")  # inline media of a content block
+        # A media block keeps its payload; any other text it carries is redacted.
+        opaque = _OPAQUE_MEDIA_FIELDS if self._is_media_block(step) else _OPAQUE_STEP_FIELDS
         kept = {key: item for key, item in step.items() if key in opaque and not isinstance(item, (dict, list))}
         blocks = {
             key: [self._scrub_step(block) for block in step[key]]
             for key in ("content", "summary")
             if isinstance(step.get(key), list)
         }
+        if isinstance(step.get("result"), list):
+            # Native tool results can carry media blocks; other entries are tool data, redacted whole.
+            blocks["result"] = [
+                (
+                    self._scrub_step(item)
+                    if self._is_media_block(item)
+                    else self._maybe_scrub(copy.deepcopy(item), tool_name="gemini_client")
+                )
+                for item in step["result"]
+            ]
         rest = {key: item for key, item in step.items() if key not in kept and key not in blocks}
         merged = {**(self._maybe_scrub(copy.deepcopy(rest), tool_name="gemini_client") if rest else {})}
         merged.update(kept)

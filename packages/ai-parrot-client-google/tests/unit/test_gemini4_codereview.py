@@ -147,3 +147,30 @@ async def test_none_overrides_keep_the_configured_settings() -> None:
     )
     assert create.await_args.kwargs["generation_config"] == configured
     assert configured["max_output_tokens"] == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result_type", ["code_execution_result", "function_result", "mcp_server_tool_result"])
+async def test_suspension_replay_keeps_media_inside_native_tool_results(result_type: str) -> None:
+    """Inline media of a tool-result block survives redaction; the text next to it is still redacted."""
+    media = "QUJD" * 600_000  # larger than the scrubber's per-string limit
+    blocks = [
+        {"type": "image", "mime_type": "image/png", "data": media},
+        {"type": "audio", "data": media},
+        {"type": "text", "text": SECRET, "name": SECRET},
+        {"password": "hunter2secret"},
+    ]
+    steps = [{"type": result_type, "call_id": "n1", "result": blocks}, _step("c1", "ask_owner", {})]
+    create = AsyncMock(side_effect=[_interaction("requires_action", steps=steps), _interaction()])
+    client = _client(create)
+    client.enable_redaction = True
+    client._execute_tool = AsyncMock(side_effect=HumanInteractionInterrupt("Approve?"))
+
+    with pytest.raises(HumanInteractionInterrupt) as caught:
+        await client.ask("Go", tools=[_tool("ask_owner")], store=False)
+    state = json.loads(json.dumps(caught.value.state))
+    await client.resume("s", "yes", state)
+
+    sent = next(step for step in create.await_args.kwargs["input"] if step["type"] == result_type)["result"]
+    assert [sent[0]["data"], sent[1]["data"]] == [media, media]
+    assert "hunter2secret" not in json.dumps(sent[2:])
