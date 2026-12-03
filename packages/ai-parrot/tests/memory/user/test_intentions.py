@@ -391,17 +391,23 @@ async def test_virtual_week_scenario(tmp_path: Path) -> None:
         fact_values = [item.value for item in facts]
         still_open = await intentions.open(scope=_scope(), now=NOW + timedelta(days=6))
 
-    assert fact_values.count(
-        {
-            "past_intention": "Renew the passport",
-            "due_at": (NOW + timedelta(days=1)).isoformat(),
-        }
-    ) == 1
-    assert fact_values.count(
-        {
-            "past_intention": "Call the bank",
-            "due_at": (NOW + timedelta(days=2)).isoformat(),
-        }
-    ) == 1
+    assert (
+        fact_values.count(
+            {
+                "past_intention": "Renew the passport",
+                "due_at": (NOW + timedelta(days=1)).isoformat(),
+            }
+        )
+        == 1
+    )
+    assert (
+        fact_values.count(
+            {
+                "past_intention": "Call the bank",
+                "due_at": (NOW + timedelta(days=2)).isoformat(),
+            }
+        )
+        == 1
+    )
     assert len(fact_values) == 2
     assert [item.intention_id for item in still_open] == [ids["reschedule"]]
