@@ -3,6 +3,7 @@ type: feature
 base_branch: dev
 projects: [ai-parrot-server, ai-parrot-integrations]
 tags: [voice, stt, tts, websocket, pbac]
+resolves: ["issue:58d2e1ff0530", "issue:1f5d81f3f617", "issue:beccceb6349f", "issue:558521d09037", "issue:4da4af39cc03", "issue:3e168b51c84c", "issue:4bd1426c050e"]
 docs:
   policy: required
   pages: [wiki/server/frontend/voice-stt-tts-endpoints.md]
