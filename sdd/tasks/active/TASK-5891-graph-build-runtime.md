@@ -78,6 +78,14 @@ class DataPlanePolicyGuard:
 
 New graph APIs are absent at the baseline. Imports supplied by preceding tasks must be reverified after those tasks land; never substitute a similarly named historical toolkit or assume graph support already exists.
 
+### Verified dependency behaviour after review fixes (binding; verify in source)
+
+- Adapters (`schema/graph_adapters.py`): `execute(request, expected)` accepts one `SELECT` with `:name` placeholders matching the declared parameters exactly and schema-qualified base tables present in `expected`. Function and column authorization MUST happen upstream. Request, snapshot and connection generations and the request revision must match. Unresolved remote jobs raise `GraphError("cancel_unconfirmed")` and return no data; `close()` raises the same while one is unresolved. Keep ONE adapter instance per connection so capacity holds. A targeted `scan` returns `complete_schemas=()`: it never proves deletion.
+- Retrieval (`schema/graph_retrieval.py`): returned `structural_hash` and community IDs are derived from the caller's visible view. Freshness checks MUST use the stored snapshot, never a retrieved view. `retrieve`/`describe` may raise `catalog_limit_exceeded`.
+- Storage (`schema/store.py`): `read_graph` raises `graph_not_built` when no snapshot exists, including a revision-0 migrated placeholder; the first live publish then uses `expected_revision=0`.
+- Enrichment (`schema/graph_enrichment.py`): `enrich(candidate, previous, samples=...)` returns the candidate's revision and generation; unfinished tables are `enrichment_pending`.
+- SQL analysis (`parrot/security/sql_analysis.py`): whole-row references and correlated subqueries are denied (`unresolved_lineage`); keep that fail-closed behaviour.
+
 ## Complexity Contract
 
 ```json
