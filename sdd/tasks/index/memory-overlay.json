@@ -180,7 +180,7 @@
       "feature_id": "FEAT-942",
       "feature": "memory-overlay",
       "spec": "sdd/specs/memory-overlay.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -193,8 +193,9 @@
       "parallelism_notes": "TASK-5954: confirm/reject tools call UserMemoryStore.resolve_pending; TASK-5955: intention tools call IntentionStore; TASK-5956: mixin gates on enable_user_memory_tools; TASK-5957: both modify tests/memory/unified/test_manager.py and the round-trip test needs the intention candidate source.",
       "assigned_to": null,
       "started_at": "2026-12-03T18:10:20+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5958-user-memory-toolkit.md"
+      "completed_at": "2026-12-03T18:52:26+00:00",
+      "file": "sdd/tasks/completed/TASK-5958-user-memory-toolkit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5959",
