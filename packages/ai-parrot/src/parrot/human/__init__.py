@@ -38,6 +38,13 @@ _LAZY_EXPORTS: dict[str, str] = {
     "CLIHumanChannel": ".channels.cli",
     "HumanInteractionManager": ".manager",
     "HumanTool": ".tool",
+    "HumanApprovalTool": ".approval",
+    "setup_hitl_policy": ".bootstrap",
+    "EscalationTier": ".models",
+    "EscalationPolicy": ".models",
+    "EscalationActionType": ".models",
+    "HitlTierEvent": ".events",
+    "TierCallback": ".events",
     "HumanDecisionNode": ".node",
     "TelegramHumanChannel": ".channels.telegram",
     "TeamsHumanChannel": ".channels.teams",  # FEAT-205: botbuilder — lazy to avoid aiogram clash
@@ -78,6 +85,10 @@ if TYPE_CHECKING:
     from .channels.cli import CLIDaemonHumanChannel, CLIHumanChannel
     from .manager import HumanInteractionManager
     from .tool import HumanTool
+    from .approval import HumanApprovalTool
+    from .bootstrap import setup_hitl_policy
+    from .models import EscalationActionType, EscalationPolicy, EscalationTier
+    from .events import HitlTierEvent, TierCallback
     from .node import HumanDecisionNode
     from .channels.telegram import TelegramHumanChannel
     from parrot.human.channels.teams import TeamsHumanChannel  # FEAT-205 — lazy export
@@ -127,4 +138,12 @@ __all__ = [
     # Consumers
     "HumanTool",
     "HumanDecisionNode",
+    "HumanApprovalTool",
+    "setup_hitl_policy",
+    # Escalation
+    "EscalationTier",
+    "EscalationPolicy",
+    "EscalationActionType",
+    "HitlTierEvent",
+    "TierCallback",
 ]
