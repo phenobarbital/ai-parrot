@@ -353,6 +353,194 @@ def test_taxonomy_and_reports_roundtrip() -> None:
         models.RefreshReport.model_validate({**refresh.model_dump(), "sql": "SELECT secret"})
 
 
+def test_grants_default_to_deny() -> None:
+    """Independent project/use/sample flags and unknown grants never authorize."""
+    table = _table_ref("orders")
+    column = models.ColumnRef(table=table, path=("customer_id",))
+    table_id = models.encode_table_id(table)
+    column_id = models.encode_column_id(column)
+    grants = {table_id: {column_id: {"project": True}}}
+
+    access = models.GraphAccess(
+        subject_id="user-42",
+        policy_revision="policy-v1",
+        connection_ids={"warehouse"},
+        table_grants=grants,
+        allowed_functions={"count"},
+    )
+
+    grants[table_id][column_id]["project"] = False
+
+    assert access.table_grants[table_id][column_id] == models.ColumnGrant(project=True)
+    assert models.ColumnGrant() == models.ColumnGrant(project=False, use=False, sample=False)
+    assert models.GraphAccess.model_validate_json(access.model_dump_json()) == access
+    with pytest.raises(ValueError, match="canonical table"):
+        models.GraphAccess(
+            subject_id="user-42",
+            policy_revision="policy-v1",
+            connection_ids=frozenset({"warehouse"}),
+            table_grants={"orders": {}},
+            allowed_functions=frozenset(),
+        )
+    with pytest.raises(ValueError, match="belong"):
+        models.GraphAccess(
+            subject_id="user-42",
+            policy_revision="policy-v1",
+            connection_ids=frozenset({"warehouse"}),
+            table_grants={table_id: {models.encode_column_id(models.ColumnRef(table=_table_ref("users"), path=("id",))): {}}},
+            allowed_functions=frozenset(),
+        )
+
+
+def test_request_cannot_set_policy() -> None:
+    """Extra identity, credentials, and limits fields in public requests are forbidden."""
+    table = _table_ref("orders")
+    table_id = models.encode_table_id(table)
+    parameter = models.QueryParameter(name="customer_id", type="int64", value=7)
+    sample_policy = models.SamplePolicy(
+        enabled=False,
+        columns=(models.ColumnRef(table=table, path=("customer_id",)),),
+        max_rows=10,
+        max_bytes=1_024,
+    )
+    retrieval = models.RetrievalRequest(question="Find order totals", connection_id="warehouse", table_ids=(table_id,))
+    query = models.QueryRequest(
+        connection_id="warehouse",
+        sql="SELECT total FROM reporting.orders WHERE customer_id = :customer_id",
+        parameters=(parameter,),
+        revision=2,
+        generation=1,
+    )
+
+    assert models.SamplePolicy.model_validate_json(sample_policy.model_dump_json()) == sample_policy
+    assert models.RetrievalRequest.model_validate_json(retrieval.model_dump_json()) == retrieval
+    assert models.QueryRequest.model_validate_json(query.model_dump_json()) == query
+    with pytest.raises(ValueError):
+        models.RetrievalRequest(question="Find orders", policy_revision="policy-v1")
+    with pytest.raises(ValueError):
+        models.QueryRequest(
+            connection_id="warehouse",
+            sql="SELECT 1",
+            revision=2,
+            generation=1,
+            limits=_limits(),
+        )
+    with pytest.raises(ValueError, match="canonical table"):
+        models.RetrievalRequest(question="Find orders", table_ids=("orders",))
+
+
+def test_context_state_and_result_shapes() -> None:
+    """Ready contexts are partitioned; ambiguous or empty contexts are not ready to execute."""
+    orders = _table_node("orders", facets={"foreign_keys": {"state": "failed", "reason": "denied"}})
+    customers = _table_node("customers")
+    relation = _relation(orders, customers)
+    community = models.CommunityRecord(
+        community_id="sales",
+        member_ids=(orders.node_id, customers.node_id),
+        relation_ids=(relation.relation_id,),
+        description="Sales tables.",
+        algorithm="louvain",
+        seed=42,
+        algorithm_version="1",
+        evidence_refs=(),
+    )
+    context = models.GraphContext(
+        connection_id="warehouse",
+        generation=1,
+        revision=2,
+        tables=(orders, customers),
+        relations=(relation,),
+        communities=(community,),
+        join_paths=((relation.relation_id,),),
+        status="ready",
+        clarification=None,
+        truncated=False,
+    )
+    report = models.ValidationReport(
+        valid=True,
+        code="valid",
+        message="Validated.",
+        normalized_sql="SELECT total FROM reporting.orders",
+        references=(),
+        output_columns=("total",),
+        revision=2,
+        generation=1,
+        limits=models.GraphLimits(**_limits()),
+    )
+    values = (({"totals": [100]},),)
+    result = models.ExecutionResult(
+        columns=("total",),
+        rows=values,
+        row_count=1,
+        truncated=False,
+        revision=2,
+        generation=1,
+        duration_ms=1.5,
+        remote_state="complete",
+    )
+
+    orders.facets["foreign_keys"] = models.FacetStatus(state="verified")
+    values[0][0]["totals"].append(200)
+
+    assert context.tables[0].facets["foreign_keys"].state == "failed"
+    assert result.rows == (({"totals": [100]},),)
+    for model in (context, report, result):
+        assert type(model).model_validate_json(model.model_dump_json()) == model
+    with pytest.raises(ValueError, match="Ready contexts require"):
+        models.GraphContext(
+            connection_id="warehouse",
+            generation=1,
+            revision=None,
+            tables=(orders,),
+            relations=(),
+            communities=(),
+            join_paths=(),
+            status="ready",
+            clarification=None,
+            truncated=False,
+        )
+    with pytest.raises(ValueError, match="join paths"):
+        models.GraphContext(
+            connection_id="warehouse",
+            generation=1,
+            revision=2,
+            tables=(orders,),
+            relations=(),
+            communities=(),
+            join_paths=((relation.relation_id,),),
+            status="ready",
+            clarification=None,
+            truncated=False,
+        )
+    clarification = models.GraphContext(
+        connection_id=None,
+        generation=None,
+        revision=None,
+        tables=(),
+        relations=(),
+        communities=(),
+        join_paths=(),
+        status="needs_clarification",
+        clarification="Specify one connection.",
+        truncated=False,
+    )
+    empty = models.GraphContext(
+        connection_id=None,
+        generation=None,
+        revision=None,
+        tables=(),
+        relations=(),
+        communities=(),
+        join_paths=(),
+        status="empty",
+        clarification=None,
+        truncated=False,
+    )
+
+    assert clarification.status != "ready"
+    assert empty.status != "ready"
+
+
 def test_identity_roundtrip() -> None:
     """Quoted dots/case and BigQuery project survive exact canonical round-trip."""
     table = models.TableRef(
