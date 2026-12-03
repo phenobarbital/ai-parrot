@@ -329,7 +329,7 @@ class _ServerBotProxy:
 
         Raises:
             AgentLoadError: On HTTP errors, connection failure, or an
-                ``error:`` SSE line from the server.
+                error frame (or legacy ``error:`` line) from the server.
         """
         url = f"{self._server_url}/bots/{quote(self.name, safe='')}/stream/sse"
         payload: Dict[str, Any] = {"prompt": question, "session_id": session_id or ""}

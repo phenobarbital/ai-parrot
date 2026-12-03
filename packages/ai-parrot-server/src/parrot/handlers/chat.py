@@ -30,6 +30,7 @@ try:
 except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
+from .client_input import sanitize_search_kwargs
 from .models import BotModel
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -454,6 +455,8 @@ class ChatHandler(SafeUploadMixin, BaseView):
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, 'name', chatbot)
             )
         tenant = await resolve_request_tenant(app, self.request)
+        if "search_kwargs" in data:
+            data["search_kwargs"] = sanitize_search_kwargs(data["search_kwargs"])
         try:
             async with chatbot.session(request=self.request, app=app, llm=llm,
                                        **await studio_scope_kwargs(app, self.request, chatbot)) as bot:

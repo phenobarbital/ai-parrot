@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, Set
@@ -8,6 +7,7 @@ from typing import Any, AsyncIterator, Dict, Set
 from aiohttp import web
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611 # noqa
 from navigator_session import get_session
+from navigator_session.conf import SESSION_OBJECT
 from navigator.views import BaseHandler
 from parrot.auth.eval_context import build_eval_context
 from parrot.auth.session_identity import resolve_user_id
@@ -22,7 +22,8 @@ from parrot.core.events.lifecycle import (
 )
 from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope  # provided by TASK-3402
 
-from .scope import get_scope_resolver, resolve_request_tenant
+from .client_input import sanitize_search_kwargs
+from .scope import get_scope_resolver, has_installed_resolver
 
 try:
     from navigator_auth.abac.policies.resources import ResourceType
@@ -31,8 +32,6 @@ try:
 except ImportError:
     ResourceType = None
     _PBAC_AVAILABLE = False
-
-logger = logging.getLogger(__name__)
 
 _STREAM_BODY_KEYS = frozenset(
     {
@@ -59,6 +58,19 @@ _STREAM_BODY_KEYS = frozenset(
         "max_tokens",
     }
 )
+_ASK_PASSTHROUGH_KEYS = _STREAM_BODY_KEYS - {
+    "prompt",
+    "query",
+    "session_id",
+    "user_id",
+    "message_id",
+    "turn_id",
+    "output_mode",
+}
+# Only a superuser may redirect a bot to another provider or model.
+_SUPERUSER_ASK_KEYS = ("llm", "model")
+_MAX_CLIENT_TOKENS = 32768
+_MAX_CLIENT_ID_LENGTH = 128
 
 
 @dataclass(frozen=True)
@@ -114,7 +126,7 @@ def _tool_event_frame(event: Any, *, turn_id: str, seq: int) -> Dict[str, Any]:
             event="failed",
             duration_ms=event.duration_ms,
             error_type=event.error_type,
-            error_message=event.error_message,
+            error_message="Tool execution failed",
         )
     return {"type": "tool_event", "data": data}
 
@@ -166,7 +178,7 @@ class StreamHandler(BaseHandler):
         try:
             bot = await bot_manager.get_user_bot(request, bot_id)
         except Exception as exc:  # noqa: BLE001 - system bot is the documented fallback
-            logger.warning("Unable to resolve user bot %s: %s", bot_id, exc)
+            self.logger.warning("Unable to resolve user bot %s: %s", bot_id, exc)
             bot = None
         if bot is None:
             bot = await bot_manager.get_bot(bot_id)
@@ -187,7 +199,7 @@ class StreamHandler(BaseHandler):
         bot_id = request.match_info.get("bot_id")
         await self._check_pbac_agent_access(request, bot_id)
         scope = await get_scope_resolver(request.app).resolve(request)
-        tenant = await resolve_request_tenant(request.app, request)
+        tenant = (scope.tenant or None) if has_installed_resolver(request.app) else None
         return _StreamConnection(
             bot=await self._get_bot(request),
             user_id=user_id,
@@ -221,15 +233,32 @@ class StreamHandler(BaseHandler):
         except web.HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001 - AgentTalk-compatible PBAC fail-open
-            logger.warning("PBAC agent access check failed (fail-open): %s", exc)
+            self.logger.warning("PBAC agent access check failed (fail-open): %s", exc)
 
     @staticmethod
     def _client_id(value: Any, name: str) -> str:
-        """Normalize a client-supplied id to a header-safe string or raise HTTP 400."""
-        text = str(value)
-        if not text.isprintable():
+        """Return a header-safe, bounded client-supplied id or raise HTTP 400."""
+        if not isinstance(value, str) or len(value) > _MAX_CLIENT_ID_LENGTH or not value.isprintable():
             raise web.HTTPBadRequest(reason=f"Invalid {name}.")
-        return text
+        return value
+
+    def _restrict_ask_kwargs(
+        self, ask_kwargs: Dict[str, Any], connection: _StreamConnection, bot_id: str | None
+    ) -> None:
+        """Constrain client-supplied ``ask_stream`` arguments in place."""
+        if "search_kwargs" in ask_kwargs:
+            ask_kwargs["search_kwargs"] = sanitize_search_kwargs(ask_kwargs["search_kwargs"])
+        if connection.is_superuser:
+            return
+        for key in _SUPERUSER_ASK_KEYS:
+            if ask_kwargs.pop(key, None) is not None:
+                self.logger.warning("Ignoring client-supplied %s for stream bot %s", key, bot_id)
+        max_tokens = ask_kwargs.pop("max_tokens", None)
+        if max_tokens is None:
+            return
+        if type(max_tokens) is not int or max_tokens <= 0:
+            raise web.HTTPBadRequest(reason="Invalid max_tokens.")
+        ask_kwargs["max_tokens"] = min(max_tokens, _MAX_CLIENT_TOKENS)
 
     async def _prepare_stream_request(
         self,
@@ -249,7 +278,7 @@ class StreamHandler(BaseHandler):
         connection = connection or await self._resolve_connection(request)
         dropped = set(payload) - _STREAM_BODY_KEYS
         if dropped:
-            logger.warning("Ignoring unsupported stream request fields: %s", sorted(dropped))
+            self.logger.warning("Ignoring unsupported stream request fields: %s", sorted(dropped))
 
         prompt = payload.get("prompt") or payload.get("query", "")
         if not isinstance(prompt, str) or not prompt.strip():
@@ -261,7 +290,9 @@ class StreamHandler(BaseHandler):
             if connection.is_superuser:
                 user_id = str(body_user_id)
             elif str(body_user_id) != connection.user_id:
-                logger.warning("Ignoring client-supplied user_id for stream bot %s", request.match_info.get("bot_id"))
+                self.logger.warning(
+                    "Ignoring client-supplied user_id for stream bot %s", request.match_info.get("bot_id")
+                )
 
         output_mode = payload.get("output_mode", OutputMode.DEFAULT)
         try:
@@ -272,27 +303,8 @@ class StreamHandler(BaseHandler):
 
         session_id = self._client_id(payload.get("session_id") or default_session_id or uuid.uuid4().hex, "session_id")
         turn_id = self._client_id(payload.get("message_id") or payload.get("turn_id") or uuid.uuid4().hex, "turn_id")
-        ask_kwargs = {
-            key: value
-            for key, value in payload.items()
-            if key
-            in {
-                "search_type",
-                "search_kwargs",
-                "metric_type",
-                "limit",
-                "score_threshold",
-                "ensemble_config",
-                "return_sources",
-                "use_vector_context",
-                "use_conversation_history",
-                "use_tools",
-                "llm",
-                "model",
-                "temperature",
-                "max_tokens",
-            }
-        }
+        ask_kwargs = {key: value for key, value in payload.items() if key in _ASK_PASSTHROUGH_KEYS}
+        self._restrict_ask_kwargs(ask_kwargs, connection, request.match_info.get("bot_id"))
         ask_kwargs.update(
             output_mode=output_mode,
             user_id=user_id,
@@ -413,7 +425,7 @@ class StreamHandler(BaseHandler):
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error("SSE stream error: %s", e, exc_info=True)
+            self.logger.error("SSE stream error: %s", e, exc_info=True)
             error = {
                 "type": "error",
                 "data": {
@@ -484,7 +496,7 @@ class StreamHandler(BaseHandler):
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error("NDJSON stream error: %s", e, exc_info=True)
+            self.logger.error("NDJSON stream error: %s", e, exc_info=True)
             error_line = (
                 json_encoder(
                     {
@@ -544,7 +556,7 @@ class StreamHandler(BaseHandler):
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error("Chunked stream error: %s", e, exc_info=True)
+            self.logger.error("Chunked stream error: %s", e, exc_info=True)
             error = {
                 "error": "Internal streaming error",
                 "session_id": context.session_id,
@@ -610,7 +622,7 @@ class StreamHandler(BaseHandler):
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
-                        logger.warning("WebSocket message rejected: %s", exc, exc_info=True)
+                        self.logger.warning("WebSocket message rejected: %s", exc, exc_info=True)
                         decoded = isinstance(data, dict)
                         await ws.send_json(
                             {
@@ -626,9 +638,12 @@ class StreamHandler(BaseHandler):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.error("WebSocket stream error: %s", exc, exc_info=True)
+            self.logger.error("WebSocket stream error: %s", exc, exc_info=True)
         finally:
             self.active_connections.discard(ws)
+            # The session middleware saves a loaded session when the socket closes,
+            # which could overwrite a logout made while it was open. Never persist it.
+            request.pop(SESSION_OBJECT, None)
         return ws
 
     async def _decode_token(self, request: web.Request, token: str) -> Dict[str, Any] | None:
@@ -780,9 +795,10 @@ class StreamHandler(BaseHandler):
             return
 
         if msg_type == "stream_request":
-            session_id = str(data.get("session_id") or default_session_id)
-            turn_id = str(data.get("message_id") or data.get("turn_id") or uuid.uuid4().hex)
+            session_id, turn_id = default_session_id, uuid.uuid4().hex
             try:
+                session_id = self._client_id(data.get("session_id") or session_id, "session_id")
+                turn_id = self._client_id(data.get("message_id") or data.get("turn_id") or turn_id, "turn_id")
                 context = await self._prepare_stream_request(
                     request,
                     {**{key: value for key, value in data.items() if key != "type"}, "turn_id": turn_id},
@@ -801,12 +817,12 @@ class StreamHandler(BaseHandler):
                     )
                     async for chunk in connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
                         if isinstance(chunk, AIMessage):
-                            await ws.send_json(
-                                {
-                                    "type": "ai_message",
-                                    "data": {**chunk.to_dict(), "session_id": context.session_id},
-                                }
-                            )
+                            frame = {
+                                "type": "ai_message",
+                                "data": {**chunk.to_dict(), "session_id": context.session_id},
+                            }
+                            # AIMessage carries datetimes the stdlib encoder rejects.
+                            await ws.send_json(frame, dumps=json_encoder)
                             continue
                         await ws.send_json({"type": "content", "data": chunk})
 
@@ -815,12 +831,16 @@ class StreamHandler(BaseHandler):
                 )
             except asyncio.CancelledError:
                 raise
+            except web.HTTPBadRequest as exc:
+                await ws.send_json(
+                    {"type": "error", "message": exc.reason, "session_id": session_id, "turn_id": turn_id}
+                )
             except web.HTTPForbidden:
                 await ws.send_json(
                     {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
                 )
             except Exception as exc:
-                logger.error("WebSocket stream error: %s", exc, exc_info=True)
+                self.logger.error("WebSocket stream error: %s", exc, exc_info=True)
                 await ws.send_json(
                     {
                         "type": "error",

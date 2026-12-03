@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
 import pytest
-from aiohttp import web
+from aiohttp import WSServerHandshakeError, web
+from aiohttp.test_utils import TestClient, TestServer
+from navigator_session.conf import SESSION_OBJECT
 
+from parrot.core.events.lifecycle import ToolCallFailedEvent, TraceContext
 from parrot.core.events.lifecycle.turn_scope import TURN_SCOPE
 from parrot.handlers.scope import RequestScope
-from parrot.handlers.stream import StreamHandler
+from parrot.handlers.stream import StreamHandler, _tool_event_frame
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
-
-pytestmark = pytest.mark.asyncio
 
 
 class _Response:
@@ -122,8 +124,9 @@ class _WebSocket:
     def __init__(self) -> None:
         self.frames: list[dict[str, Any]] = []
 
-    async def send_json(self, frame: dict[str, Any]) -> None:
-        """Record one outbound WebSocket frame."""
+    async def send_json(self, frame: dict[str, Any], *, dumps: Any = json.dumps) -> None:
+        """Record one outbound WebSocket frame, serializing it as aiohttp would."""
+        dumps(frame)
         self.frames.append(frame)
 
 
@@ -464,3 +467,157 @@ async def test_client_turn_id_never_becomes_the_event_isolation_key(monkeypatch)
 
     assert len(set(scopes)) == 2
     assert "1" not in scopes
+
+
+@pytest.mark.parametrize("superuser", [False, True])
+async def test_provider_override_and_token_budget_are_superuser_only(superuser: bool, monkeypatch) -> None:
+    """Regular callers cannot pick a provider or model, and max_tokens is capped."""
+    handler, request, bot, _ = _handler_request(
+        {
+            "prompt": "hello",
+            "llm": "other:provider",
+            "model": "expensive",
+            "max_tokens": 10**9,
+            "search_kwargs": {"table": "secrets", "k": 3},
+        },
+        superuser=superuser,
+    )
+    monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
+
+    await handler.stream_sse(request)
+
+    call = bot.calls[0]
+    assert call["search_kwargs"] == {"k": 3}
+    if superuser:
+        assert (call["llm"], call["model"], call["max_tokens"]) == ("other:provider", "expensive", 10**9)
+    else:
+        assert "llm" not in call and "model" not in call
+        assert call["max_tokens"] == 32768
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"prompt": "hello", "max_tokens": "many"},
+        {"prompt": "hello", "max_tokens": 0},
+        {"prompt": "hello", "session_id": 7},
+        {"prompt": "hello", "session_id": "s" * 129},
+        {"prompt": "hello", "turn_id": {"a": 1}},
+    ],
+)
+async def test_invalid_budget_or_ids_are_rejected(payload: dict[str, Any]) -> None:
+    """Wrongly typed or oversized client values are a client error."""
+    handler, request, bot, _ = _handler_request(payload)
+
+    with pytest.raises(web.HTTPBadRequest):
+        await handler.stream_sse(request)
+    assert bot.calls == []
+
+
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        ({"type": "stream_request"}, "A non-empty prompt or query is required."),
+        ({"type": "stream_request", "prompt": "hi", "output_mode": "nope"}, "Invalid output_mode."),
+        ({"type": "stream_request", "prompt": "hi", "session_id": "a\nb"}, "Invalid session_id."),
+    ],
+)
+async def test_websocket_validation_errors_report_a_safe_reason(message: dict[str, Any], reason: str) -> None:
+    """Client mistakes are not reported as internal failures, and bad ids are not echoed."""
+    handler, request, bot, _ = _handler_request({})
+    connection = await handler._resolve_connection(request)
+    ws = _WebSocket()
+
+    await handler._handle_message(ws, message, request, connection, "s")
+
+    assert ws.frames[-1]["message"] == reason
+    assert ws.frames[-1]["session_id"] == "s"
+    assert bot.calls == []
+
+
+def test_failed_tool_event_never_carries_exception_text() -> None:
+    """Tool failures expose the error type only."""
+    event = ToolCallFailedEvent(
+        trace_context=TraceContext.new_root(), tool_name="t", error_type="RuntimeError", error_message="dsn=secret"
+    )
+
+    frame = _tool_event_frame(event, turn_id="turn", seq=1)
+
+    assert frame["data"]["error_type"] == "RuntimeError"
+    assert "secret" not in json.dumps(frame)
+
+
+@asynccontextmanager
+async def _ws_server(monkeypatch, *, denied: bool = False) -> AsyncIterator[tuple[TestClient, _Bot, list[web.Request]]]:
+    """Serve the real stream routes behind the real preauth middleware."""
+    bot = _Bot()
+    seen: list[web.Request] = []
+
+    @web.middleware
+    async def capture(request: web.Request, handler: Any) -> web.StreamResponse:
+        """Stand in for the session and authentication middlewares."""
+        seen.append(request)
+        request[SESSION_OBJECT] = {}
+        return await handler(request)
+
+    async def session(request: web.Request, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Return the request-bound session."""
+        return {}
+
+    async def eval_context(_: web.Request) -> object:
+        """Return a PBAC context without a session backend."""
+        return object()
+
+    monkeypatch.setattr("parrot.handlers.stream.get_session", session)
+    monkeypatch.setattr("parrot.handlers.stream.build_eval_context", eval_context)
+    app = web.Application()
+    app["bot_manager"] = _BotManager(bot)
+    app["auth"] = _Auth(user=SimpleNamespace(id="token-user"))
+    if denied:
+        app["security"] = object()
+        app["abac"] = SimpleNamespace(
+            _evaluator=SimpleNamespace(check_access=lambda **kwargs: SimpleNamespace(allowed=False))
+        )
+    app.middlewares.append(capture)
+    StreamHandler().configure_routes(app)
+    async with TestClient(TestServer(app)) as client:
+        yield client, bot, seen
+
+
+@pytest.mark.parametrize(
+    ("path", "protocols", "denied", "status"),
+    [
+        ("/bots/bot/stream/ws", (), False, 401),
+        ("/bots/missing/stream/ws", ("jwt", "token"), False, 404),
+        ("/bots/bot/stream/ws", ("jwt", "token"), True, 403),
+    ],
+)
+async def test_websocket_route_rejects_before_the_handshake(
+    path: str, protocols: tuple[str, ...], denied: bool, status: int, monkeypatch
+) -> None:
+    """Authentication, bot lookup and PBAC failures are plain HTTP errors."""
+    async with _ws_server(monkeypatch, denied=denied) as (client, bot, _):
+        with pytest.raises(WSServerHandshakeError) as error:
+            await client.ws_connect(path, protocols=protocols)
+
+    assert error.value.status == status
+    assert bot.calls == []
+
+
+async def test_websocket_route_attaches_token_user_and_never_persists_the_session(monkeypatch) -> None:
+    """A subprotocol token drives the turn identity and leaves no session to save."""
+    async with _ws_server(monkeypatch) as (client, bot, seen):
+        async with client.ws_connect("/bots/bot/stream/ws", protocols=("jwt", "token")) as ws:
+            await ws.receive_json(timeout=5)
+            await ws.send_json({"type": "stream_request", "prompt": "hello"})
+            frames: list[str] = []
+            while not frames or frames[-1] not in ("stream_complete", "error"):
+                frames.append((await ws.receive_json(timeout=5))["type"])
+        for _ in range(50):
+            if SESSION_OBJECT not in seen[0]:
+                break
+            await asyncio.sleep(0.01)
+
+    assert frames == ["stream_start", "content", "ai_message", "stream_complete"]
+    assert bot.calls[0]["user_id"] == "token-user"
+    assert SESSION_OBJECT not in seen[0]

@@ -42,6 +42,7 @@ from ..models.responses import AIMessage, AgentResponse
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
+from .client_input import sanitize_search_kwargs
 from .user_objects import UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -1876,6 +1877,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if llm := data.pop("llm", None):
             # TODO: check if is a supported LLM and configure it for the agent
             pass
+
+        if "search_kwargs" in data:
+            data["search_kwargs"] = sanitize_search_kwargs(data["search_kwargs"])
 
         # Extract ws_channel_id for notification
         ws_channel_id = data.pop("ws_channel_id", None)
