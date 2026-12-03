@@ -259,8 +259,9 @@ paths also reject parent-directory traversal.
 - A managed-agent `environment` string other than `"remote"` is the id of an existing environment.
 - `wait_for_interaction()` reports the usage and cost of a background result once per client instance.
 - Resume a continuation with `model=message.model`: after a capacity fallback the token belongs to that model.
-  The managed-agent methods accept `continuation_token` too. An unstored continuation that then calls a
-  tool replays only the original input, the calls and their results.
+  The managed-agent methods accept `continuation_token` and `continuation_steps` too. When resuming an unstored
+  (`store=False`) continuation that may call tools, pass `continuation_steps=message.metadata.get("continuation_steps")`
+  so stateless tool-result replays retain the output generated before the token.
 - `generation_config` overrides are limited to `max_output_tokens`, `seed`, `stop_sequences`,
   `thinking_level`, `thinking_summaries`, `tool_choice` and `top_p`.
 - With redaction on, a suspended run stores redacted text. A pending call whose arguments held a secret is

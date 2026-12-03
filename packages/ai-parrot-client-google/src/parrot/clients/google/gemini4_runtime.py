@@ -57,6 +57,7 @@ class Gemini4Call:
     counted_usage: Set[str] = field(default_factory=set)
     finish_reason: Optional[str] = None
     partial: Any = None
+    continuation_steps: List[Dict[str, Any]] = field(default_factory=list)
     message: Optional[AIMessage] = None
 
 
@@ -325,6 +326,41 @@ class Gemini4RuntimeMixin:
         if isinstance(interaction_input, list):
             return list(interaction_input)
         return [{"type": "user_input", "content": [{"type": "text", "text": interaction_input}]}]
+
+    def _normalize_continuation_steps(
+        self,
+        steps: Optional[Sequence[Any]],
+        *,
+        continuation_token: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        """Validate and convert caller-supplied pre-token steps for stateless follow-up replay.
+
+        Raises:
+            ValueError: If ``steps`` is not a sequence of mappings/step objects, or if non-empty
+                steps are supplied without ``continuation_token``.
+        """
+        if steps is None:
+            return []
+        if isinstance(steps, (str, bytes, dict)) or not isinstance(steps, Sequence):
+            raise ValueError("continuation_steps must be a sequence of provider steps")
+        normalized: List[Dict[str, Any]] = []
+        for step in steps:
+            plain = self._plain_response_value(step)
+            if not isinstance(plain, dict):
+                raise ValueError("Each continuation step must be a mapping or provider step object")
+            normalized.append(plain)
+        if normalized and continuation_token is None:
+            raise ValueError("continuation_steps requires continuation_token")
+        return normalized
+
+    @classmethod
+    def _initial_replay(
+        cls,
+        interaction_input: Union[str, List[Dict[str, Any]]],
+        continuation_steps: Sequence[Dict[str, Any]] = (),
+    ) -> List[Dict[str, Any]]:
+        """Seed stateless replay with the original input and any steps generated before the token."""
+        return [*cls._replay_input(interaction_input), *continuation_steps]
 
     def _interaction_steps(self, interaction: Any) -> List[Dict[str, Any]]:
         """Return provider output steps suitable for a later stateless request."""
@@ -670,6 +706,7 @@ class Gemini4RuntimeMixin:
         stop_tools: Optional[Set[str]] = None,
         tool_context: Optional[Dict[str, Any]] = None,
         replay: Optional[List[Dict[str, Any]]] = None,
+        continuation_steps: Sequence[Dict[str, Any]] = (),
         allow_fallback: bool = True,
     ) -> tuple[Any, str, Optional[str]]:
         """Send a request and execute function-call rounds until the provider stops asking for tools.
@@ -677,7 +714,8 @@ class Gemini4RuntimeMixin:
         Returns:
             The last interaction with its text and reasoning.
         """
-        replay = self._replay_input(payload.get("input", [])) if replay is None else replay
+        replay = self._initial_replay(payload.get("input", []), continuation_steps) if replay is None else replay
+        accumulated_steps: List[Dict[str, Any]] = list(continuation_steps)
         for round_index in range(max_rounds + 1):
             try:
                 interaction = await self._create_interaction(
@@ -692,7 +730,13 @@ class Gemini4RuntimeMixin:
                 call.partial = getattr(exc, "partial_interaction", None)
                 partial_text, _, _, _, partial_usage = gemini4_io.extract_interaction_outputs(call.partial)
                 call.usage += partial_usage
-                self._set_interrupt_state(exc, partial_text=partial_text, usage=call.usage)
+                call.continuation_steps = [*accumulated_steps, *self._interaction_steps(call.partial)]
+                self._set_interrupt_state(
+                    exc,
+                    partial_text=partial_text,
+                    usage=call.usage,
+                    continuation_steps=call.continuation_steps,
+                )
                 raise
             text, reasoning, function_calls, media, usage = gemini4_io.extract_interaction_outputs(interaction)
             call.usage += usage
@@ -700,15 +744,19 @@ class Gemini4RuntimeMixin:
             call.usage.extra_usage["rounds"] = round_index + 1
             call.media.extend(media)
             call.finish_reason = getattr(interaction, "status", None)
+            if call.finish_reason == "requires_continuation":
+                call.continuation_steps = [*accumulated_steps, *self._interaction_steps(interaction)]
+                return interaction, text, reasoning
             if payload.get("background") or not function_calls or not payload.get("tools"):
                 return interaction, text, reasoning
-            if call.finish_reason in ("incomplete", "requires_continuation"):
+            if call.finish_reason == "incomplete":
                 return interaction, text, reasoning
             if round_index >= max_rounds:
                 break
             interaction_id = self._interaction_id(interaction)
+            round_steps = self._interaction_steps(interaction) if not payload.get("store") else []
             if not payload.get("store"):
-                replay.extend(self._interaction_steps(interaction))
+                replay.extend(round_steps)
             payload = self._pin_agent_environment(payload, interaction)
             results: List[Dict[str, Any]] = []
             stop_requested = await self._execute_calls(
@@ -721,6 +769,9 @@ class Gemini4RuntimeMixin:
                 stop_tools=stop_tools or set(),
                 tool_context=tool_context,
             )
+            if not payload.get("store"):
+                accumulated_steps.extend(round_steps)
+                accumulated_steps.extend(results)
             payload = self._follow_up_payload(
                 payload,
                 results=results,
@@ -744,6 +795,7 @@ class Gemini4RuntimeMixin:
         tool_calls: List[ToolCall],
         output_config: Optional[StructuredOutputConfig],
         media: Optional[List[Dict[str, Any]]] = None,
+        continuation_steps: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> AIMessage:
         """Normalize a completed, partial or background interaction into an AI message."""
         scrubbed_text = self._maybe_scrub(text, tool_name="gemini_client")
@@ -758,6 +810,11 @@ class Gemini4RuntimeMixin:
             self.logger.warning("Gemini model %r returned status %r; the response is truncated.", model, status)
         if status == "requires_continuation":
             metadata["continuation_token"] = getattr(interaction, "continuation_token", None)
+            steps = list(continuation_steps) if continuation_steps is not None else self._interaction_steps(interaction)
+            if steps:
+                metadata["continuation_steps"] = (
+                    [self._scrub_step(step) for step in steps] if self.enable_redaction else steps
+                )
         if status == "requires_action" and function_calls:
             metadata["pending_function_calls"] = self._maybe_scrub(
                 self._plain_response_value(function_calls), tool_name="gemini_client"
@@ -800,7 +857,12 @@ class Gemini4RuntimeMixin:
         message.structured_output = parsed
 
     def _set_interrupt_state(
-        self, exc: genai_errors.ContinuationInterruptedError, *, partial_text: str, usage: CompletionUsage
+        self,
+        exc: genai_errors.ContinuationInterruptedError,
+        *,
+        partial_text: str,
+        usage: CompletionUsage,
+        continuation_steps: Sequence[Dict[str, Any]] = (),
     ) -> Dict[str, Any]:
         """Attach JSON-safe recovery data to a continuation interruption and return its identifiers."""
         identifiers = {
@@ -808,12 +870,19 @@ class Gemini4RuntimeMixin:
             "continuation_token": getattr(exc, "continuation_token", None),
             "continuation_ids": getattr(exc, "continuation_ids", None),
         }
-        exc.state = {
+        state: Dict[str, Any] = {
             **(getattr(exc, "state", None) or {}),
             **identifiers,
             "partial_text": self._maybe_scrub(partial_text, tool_name="gemini_client"),
             "usage": usage.model_dump(mode="json"),
         }
+        if continuation_steps:
+            state["continuation_steps"] = (
+                [self._scrub_step(step) for step in continuation_steps]
+                if self.enable_redaction
+                else list(continuation_steps)
+            )
+        exc.state = state
         if self.enable_redaction:
             # The SDK object keeps the unredacted partial text.
             exc.partial_interaction = None
@@ -1056,9 +1125,11 @@ class Gemini4RuntimeMixin:
         timeout: Optional[float],
         max_rounds: int,
         label: str,
+        continuation_steps: Sequence[Dict[str, Any]] = (),
     ) -> StreamRound:
         """Stream a request and its function-call rounds, returning the final round."""
-        replay = self._replay_input(payload.get("input", []))
+        replay = self._initial_replay(payload.get("input", []), continuation_steps)
+        accumulated_steps: List[Dict[str, Any]] = list(continuation_steps)
         tool_round = 0
         while True:
             state = StreamRound(interaction_id=payload.get("previous_interaction_id"))
@@ -1080,7 +1151,14 @@ class Gemini4RuntimeMixin:
                 partial = getattr(exc, "partial_interaction", None)
                 if getattr(partial, "id", None) not in call.counted_usage:
                     call.usage += gemini4_io.extract_interaction_outputs(partial)[4]
-                self._set_interrupt_state(exc, partial_text="".join(call.text), usage=call.usage)
+                partial_steps = self._interaction_steps(partial) or self._stream_replay_steps(state, ())
+                call.continuation_steps = [*accumulated_steps, *partial_steps]
+                self._set_interrupt_state(
+                    exc,
+                    partial_text="".join(call.text),
+                    usage=call.usage,
+                    continuation_steps=call.continuation_steps,
+                )
                 raise
 
             # The SDK does not continue agent requests itself, whatever the request flag says.
@@ -1091,18 +1169,18 @@ class Gemini4RuntimeMixin:
                 raise self._status_error(f"Gemini {label} ended with status {state.status!r}", call.usage)
             call.finish_reason = state.status
             function_calls = self._completed_calls(state)
-            if (
-                not function_calls
-                or not payload.get("tools")
-                or state.status in ("requires_continuation", "incomplete")
-            ):
+            if state.status == "requires_continuation":
+                call.continuation_steps = [*accumulated_steps, *self._stream_replay_steps(state, function_calls)]
+                break
+            if not function_calls or not payload.get("tools") or state.status == "incomplete":
                 break
             if tool_round >= max_rounds:
                 raise InvokeError(f"Gemini tool loop exceeded {max_rounds} iterations")
             if state.interaction_id is None and payload.get("store"):
                 raise InvokeError("Gemini tool call did not provide an interaction id")
+            round_steps = self._stream_replay_steps(state, function_calls) if not payload.get("store") else []
             if not payload.get("store"):
-                replay.extend(self._stream_replay_steps(state, function_calls))
+                replay.extend(round_steps)
             payload = self._pin_agent_environment(payload, state.interaction)
             results: List[Dict[str, Any]] = []
             await self._execute_calls(
@@ -1114,6 +1192,9 @@ class Gemini4RuntimeMixin:
                 replay=replay,
                 stop_tools=set(),
             )
+            if not payload.get("store"):
+                accumulated_steps.extend(round_steps)
+                accumulated_steps.extend(results)
             payload = self._follow_up_payload(
                 payload, results=results, interaction_id=state.interaction_id, replay=replay, stop_requested=False
             )
