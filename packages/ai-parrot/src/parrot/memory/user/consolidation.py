@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -60,7 +61,8 @@ class UserConsolidator:
 
         vectors = await self._embed_missing(identity, atoms, now) if self._provider is not None else {}
         items = [self._to_item(atom, vectors.get(atom[0].knowledge_id)) for atom in atoms]
-        result = run_gate(items, self._config, run_id=run_id)
+        # The gate is O(n^2) pure Python; keep it off the event loop.
+        result = await asyncio.to_thread(run_gate, items, self._config, run_id=run_id)
         await self._persist(identity, result, now)
         return result
 

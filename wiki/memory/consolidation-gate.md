@@ -109,7 +109,8 @@ ORDER BY created_at, run_id, stage;
 - Enabling `user_embedding` does not rerun an unchanged input: the `run_id` does not include the embedding model, and a
   run that degraded to the path without vectors is not repeated until the records or thresholds change.
 - Deduplication is applied before partitioning, so equal claims held in two contexts count once.
-- Clustering compares every pair of vectors in pure Python. It suits hundreds of records per user.
+- Clustering compares every pair of vectors in pure Python and the number of records is not capped. It runs in a
+  worker thread, but a few hundred records with vectors already take seconds.
 
 ### Deployer privacy checklist
 
