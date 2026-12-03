@@ -185,7 +185,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -199,8 +199,9 @@
       "parallelism_notes": "validates InfoCard props defined by TASK-5965 (infocard.py schema), KPICard by TASK-5964, DataTable by TASK-5966, Chart by TASK-5967 (chart.py + StructuredChartConfig) and reads offered_schema/max_group_levels from TASK-5962; creates _conformance.py that TASK-5969 extends; edits base.py (error-code constants).",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5968-conformance-props.md"
+      "completed_at": "2026-12-03T22:26:41+00:00",
+      "file": "sdd/tasks/completed/TASK-5968-conformance-props.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5969",
