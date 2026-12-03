@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-5972, TASK-5973, TASK-5975, TASK-5976, TASK-5977
@@ -128,10 +128,8 @@ Spec §10 and `docs.policy: required`: the wiki page documents the vocabulary an
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: wiki/outputs/a2ui-system-a-and-interactions.md covers vocabulary and phase table, closed gate (TASK-5979 named), aggregate and linked-canvas exception, severities/call-site table, strip, D23-D25, inline lane, baking and the /$overlay limitation, artifact/lock/baseline guard and CI step, re-vendor, AC18 evidence. 'parrot sdd techwiki check' reports 'Docs: required - ok'. wiki/_index.yaml needed no entry (it registers sections only). Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none

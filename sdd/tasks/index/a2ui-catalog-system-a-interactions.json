@@ -405,7 +405,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -419,8 +419,9 @@
       "parallelism_notes": "also documents the fixtures/sweep of TASK-5976 and the measure script of TASK-5977; documents symbols created by TASK-5962 (_interactions), TASK-5968/5969 (_conformance), TASK-5971 (guide), TASK-5973 (baking), TASK-5975 (revendor); last in the graph before the gate task.",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5978-documentation-wiki-page.md"
+      "completed_at": "2026-12-03T22:50:27+00:00",
+      "file": "sdd/tasks/completed/TASK-5978-documentation-wiki-page.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5979",
