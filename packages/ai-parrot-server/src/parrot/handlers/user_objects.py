@@ -7,11 +7,13 @@ Extracted from AgentTalk to reduce complexity and centralize user object
 configuration logic.
 """
 from __future__ import annotations
-from typing import Dict, Any, List, Optional, Union, TYPE_CHECKING
-from pydantic import ValidationError
+from typing import Dict, Any, List, Optional, Sequence, Union, TYPE_CHECKING
+
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from navconfig.logging import logging
 from ..tools.manager import ToolManager
 from ..tools.dataset_manager import DatasetEntry, DatasetManager
+from ..tools.dataset_manager.config import DatasourceSpec
 from ..tools.dataset_manager.sources import request_scoped_copy
 from ..models import ToolConfig
 from ..mcp.integration import MCPServerConfig
@@ -21,6 +23,11 @@ from ..auth.credentials import OAuthCredentialResolver
 
 if TYPE_CHECKING:
     from ..bots.data import PandasAgent
+    from ..models.datasets import ExtraQuerySlug
+
+
+class UnknownDatasetContextError(LookupError):
+    """The agent declares no dataset context with the requested name (FEAT-949)."""
 
 
 class UserObjectsHandler:
@@ -64,6 +71,28 @@ class UserObjectsHandler:
         """
         prefix = f"{agent_name}_" if agent_name else ""
         return f"{prefix}{manager_type}"
+
+    def get_dataset_session_key(self, agent_name: str, context: Optional[str] = None) -> str:
+        """Return the default DatasetManager key, suffixed for a dataset context when given."""
+        key = self.get_session_key(agent_name, "dataset_manager")
+        return f"{key}:{context}" if context else key
+
+    def get_active_dataset_context(self, request_session: Any, agent_name: str) -> Optional[str]:
+        """Return the session's last activated dataset context for an agent, if present."""
+        if request_session is None:
+            return None
+        value = request_session.get(self.get_session_key(agent_name, "dataset_context"))
+        return value if isinstance(value, str) and value else None
+
+    def set_active_dataset_context(self, request_session: Any, agent_name: str, context: Optional[str]) -> None:
+        """Set an agent's active dataset context, removing the pointer when context is None."""
+        if request_session is None:
+            return
+        key = self.get_session_key(agent_name, "dataset_context")
+        if context is None:
+            request_session.pop(key, None)
+        else:
+            request_session[key] = context
 
     async def _add_mcp_servers_to_tool_manager(
         self,
@@ -284,7 +313,8 @@ class UserObjectsHandler:
         self,
         request_session: Any,
         agent: "PandasAgent",
-        agent_name: str = None
+        agent_name: str = None,
+        context: Optional[str] = None,
     ) -> DatasetManager:
         """
         Get or create a session-scoped DatasetManager for the user.
@@ -300,10 +330,18 @@ class UserObjectsHandler:
             agent: PandasAgent instance that may have a DatasetManager with datasets
             agent_name: Agent name used to namespace the session key.
                         If not provided, uses agent.name
+            context: Optional dataset context name. Builds or returns that context's
+                DatasetManager when supplied.
 
         Returns:
             DatasetManager instance (either existing from session or newly created)
+
+        Raises:
+            UnknownDatasetContextError: If the agent does not declare the requested context.
         """
+        if context is not None:
+            return await self._configure_context_dataset_manager(request_session, agent, agent_name, context)
+
         session_key = self.get_session_key(
             agent_name or getattr(agent, 'name', None),
             "dataset_manager"
@@ -375,3 +413,84 @@ class UserObjectsHandler:
             self.logger.debug("Saved DatasetManager to session: %s", session_key)
 
         return user_dm
+
+    async def _configure_context_dataset_manager(
+        self, request_session: Any, agent: "PandasAgent", agent_name: Optional[str], context: str
+    ) -> DatasetManager:
+        """Return a context's session DatasetManager, creating it from its profile once.
+
+        Raises:
+            UnknownDatasetContextError: If the agent does not declare the requested context.
+        """
+        name = agent_name or getattr(agent, "name", None)
+        agent_dm = getattr(agent, "_dataset_manager", None)
+        profiles = getattr(agent_dm, "contexts", None) or {}
+        if context not in profiles:
+            raise UnknownDatasetContextError(f"Agent '{name}' declares no dataset context '{context}'.")
+
+        session_key = self.get_dataset_session_key(name, context)
+        if request_session is not None:
+            existing = request_session.get(session_key)
+            if isinstance(existing, DatasetManager):
+                return existing
+
+        user_dm = DatasetManager(
+            df_prefix=getattr(agent_dm, "df_prefix", "df") if agent_dm else "df",
+            generate_guide=getattr(agent_dm, "generate_guide", False) if agent_dm else False,
+            auto_detect_types=getattr(agent_dm, "auto_detect_types", True) if agent_dm else True,
+        )
+        registered = await self._register_context_datasources(user_dm, profiles[context], context)
+        self.logger.debug(
+            "Built DatasetManager for context '%s' (%d datasets): %s", context, len(registered), session_key
+        )
+        if request_session is not None:
+            request_session[session_key] = user_dm
+        return user_dm
+
+    async def _register_context_datasources(
+        self, dataset_manager: DatasetManager, profile: Sequence[Any], context: str
+    ) -> List[str]:
+        """Register a context profile, retaining query slugs as lazy DatasetManager entries."""
+        adapter = TypeAdapter(DatasourceSpec)
+        registered: List[str] = []
+        for raw in profile:
+            descriptor_name = getattr(raw, "name", None)
+            try:
+                descriptor = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
+                descriptor_name = descriptor.name
+                if descriptor.kind == "query_slug":
+                    dataset_manager.add_query(
+                        descriptor.name,
+                        descriptor.slug,
+                        description=descriptor.description,
+                        metadata=descriptor.metadata,
+                        is_active=descriptor.is_active,
+                        permanent_filter=descriptor.permanent_filter,
+                    )
+                    registered.append(descriptor.name)
+                else:
+                    registered.extend(await dataset_manager.replay_datasources([descriptor]))
+            except Exception as exc:  # noqa: BLE001 - malformed individual descriptors are isolated by design.
+                self.logger.warning(
+                    "Dataset context '%s': skipped '%s' (%s)", context, descriptor_name, type(exc).__name__
+                )
+        return registered
+
+    def add_query_slugs(
+        self, dataset_manager: DatasetManager, query_slugs: Sequence["ExtraQuerySlug"]
+    ) -> tuple[List[str], List[str]]:
+        """Add query slugs without replacing existing dataset entries.
+
+        Returns:
+            A pair of the added and skipped dataset names, respectively.
+        """
+        added: List[str] = []
+        skipped: List[str] = []
+        for item in query_slugs:
+            name = item.dataset_name
+            if dataset_manager.get_dataset_entry(name) is not None:
+                skipped.append(name)
+                continue
+            dataset_manager.add_query(name, item.slug, description=item.description)
+            added.append(name)
+        return added, skipped
