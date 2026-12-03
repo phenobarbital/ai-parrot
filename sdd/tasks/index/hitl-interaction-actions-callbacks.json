@@ -277,7 +277,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -287,8 +287,9 @@
       "parallelism_notes": "Imports setup_hitl_policy and the lazy exports HumanApprovalTool/EscalationPolicy/EscalationTier/HitlTierEvent from TASK-5930 (bootstrap.py, human/__init__.py).",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5931-expense-approval-agent-rewrite.md"
+      "completed_at": "2026-12-03T00:19:34+00:00",
+      "file": "sdd/tasks/completed/TASK-5931-expense-approval-agent-rewrite.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5932",
