@@ -21,6 +21,7 @@ from navconfig.logging import logging
 from navigator.views import BaseView
 
 from ..registry import (
+    AgentKind,
     AgentRegistry,
     BotConfig,
     BotConfigStorage,
@@ -142,7 +143,7 @@ class BotConfigHandler(BaseView):
         agents = []
 
         # From registry (YAML + code-registered)
-        for name, meta in self.registry._registered_agents.items():
+        for _name, meta in self.registry._registered_agents.items():
             entry = self._metadata_to_config_dict(meta)
             entry["source"] = "registry"
             derived = self._derive_category(meta)
@@ -256,7 +257,9 @@ class BotConfigHandler(BaseView):
     async def put(self) -> web.Response:
         """Insert a new agent config into Redis and register in runtime.
 
-        Body: full BotConfig JSON.
+        Body: full BotConfig JSON. Remote kinds (a2a / squawk) are registered with
+        ``AgentRegistry.register_remote`` (no factory) and keep ``file_path`` ``redis``;
+        a failed remote registration answers 500, never a silent 201.
         """
         try:
             data = await self.request.json()
@@ -290,6 +293,34 @@ class BotConfigHandler(BaseView):
             return self.error(
                 response={"message": f"Failed to insert: {exc}"},
                 status=500,
+            )
+
+        if config.kind != AgentKind.LOCAL:
+            # Remote (a2a / squawk): no factory; register the protocol endpoint. file_path stays
+            # "redis" so DELETE (which refuses non-redis entries) still accepts it.
+            try:
+                self.registry.register_remote(config).file_path = Path("redis")
+            except Exception as exc:
+                self.logger.warning(
+                    f"Agent '{config.name}' saved to Redis but remote "
+                    f"registration failed: {exc}"
+                )
+                return self.error(
+                    response={
+                        "message": (
+                            f"Agent '{config.name}' saved to Redis but remote "
+                            f"registration failed: {exc}"
+                        )
+                    },
+                    status=500,
+                )
+            return self.json_response(
+                {
+                    "message": f"Remote agent '{config.name}' created",
+                    "name": config.name,
+                    "kind": config.kind.value,
+                },
+                status=201,
             )
 
         # Register in runtime registry so it's immediately usable
@@ -366,7 +397,9 @@ class BotConfigHandler(BaseView):
     async def patch(self) -> web.Response:
         """Partially update fields on an existing agent config.
 
-        Body: JSON with fields to merge (e.g. ``{"priority": 5}``).
+        Body: JSON with fields to merge (e.g. ``{"priority": 5}``). A registered remote
+        (a2a / squawk) entry is re-registered with ``AgentRegistry.register_remote``,
+        keeping its ``file_path``; a failed re-registration answers 500.
         """
         agent_name = self._agent_name_from_request()
         if not agent_name:
@@ -434,7 +467,21 @@ class BotConfigHandler(BaseView):
 
         # Update runtime registry if registered
         meta = self.registry._registered_agents.get(agent_name)
-        if meta:
+        if meta and updated_config.kind != AgentKind.LOCAL:
+            # Remote (a2a / squawk): no factory; re-register the protocol endpoint.
+            try:
+                self.registry.register_remote(updated_config).file_path = meta.file_path
+            except Exception as exc:
+                self.logger.warning(
+                    f"Redis updated but remote re-registration failed: {exc}"
+                )
+                return self.error(
+                    response={
+                        "message": f"Redis updated but remote re-registration failed: {exc}"
+                    },
+                    status=500,
+                )
+        elif meta:
             # Refresh the factory with updated config
             try:
                 factory = self.registry.create_agent_factory(updated_config)

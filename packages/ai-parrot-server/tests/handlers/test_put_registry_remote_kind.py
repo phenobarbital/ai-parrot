@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -55,3 +56,26 @@ async def test_put_registry_reports_failed_remote_registration(tmp_path) -> None
     await ChatbotHandler._put_registry(fake, payload)
 
     assert responses[-1][1] == 500
+
+
+@pytest.mark.asyncio
+async def test_put_registry_remote_records_yaml_path(tmp_path) -> None:
+    """The remote entry's file_path is the YAML the handler wrote, as a reload would set it."""
+    registry = AgentRegistry(agents_dir=tmp_path)
+    responses: list[tuple[dict, int]] = []
+    fake = SimpleNamespace(
+        _registry=registry,
+        _manager=None,
+        logger=logging.getLogger("test"),
+        json_response=lambda body, status=200: responses.append((body, status)) or body,
+        error=lambda response, status: responses.append((response, status)) or response,
+    )
+    payload = {"name": "hr", "kind": "squawk", "endpoint": "squawk://hr:7470"}
+
+    await ChatbotHandler._put_registry(fake, payload)
+
+    body, status = responses[-1]
+    assert status == 201
+    meta = registry.get_metadata("hr")
+    assert meta.file_path == Path(body["file_path"])
+    assert meta.file_path.is_file()

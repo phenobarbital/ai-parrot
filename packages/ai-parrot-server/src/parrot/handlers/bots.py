@@ -939,7 +939,7 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
             # Remote (a2a / squawk) entries have no factory and are never instantiated
             # locally: register the protocol endpoint only; BotManager cannot host them.
             try:
-                registry.register_remote(config)
+                registry.register_remote(config).file_path = file_path
             except Exception as exc:
                 self.logger.warning(f"YAML written but remote registration failed: {exc}")
                 return self.error(
@@ -1089,7 +1089,12 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
             return self.error(response={"message": f"Failed to update agent: {exc}"}, status=400)
 
     async def _post_registry(self, name: str, payload: dict):
-        """Update a registry-backed agent via YAML overwrite."""
+        """Update a registry-backed agent via YAML overwrite.
+
+        Remote kinds (a2a / squawk) are re-registered with ``AgentRegistry.register_remote``
+        (no factory, no BotManager instance) and keep the YAML path as ``file_path``; a failed
+        remote registration answers 500 with that path instead of a silent success.
+        """
         registry = self._registry
         meta = registry.get_metadata(name)
 
@@ -1114,6 +1119,39 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
             file_path = registry.create_agent_definition(config, category=category)
         except Exception as exc:
             return self.error(response={"message": f"Failed to update YAML: {exc}"}, status=500)
+
+        from ..registry.registry import AgentKind
+
+        if config.kind != AgentKind.LOCAL:
+            # Remote (a2a / squawk) entries have no factory and are never instantiated locally:
+            # re-register the protocol endpoint (replaces the old entry and its Roost mirror).
+            try:
+                registry.register_remote(config).file_path = file_path
+            except Exception as exc:
+                self.logger.warning(f"YAML updated but remote re-registration failed: {exc}")
+                return self.error(
+                    response={
+                        "message": f"Agent definition updated but remote registration failed: {exc}",
+                        "file_path": str(file_path),
+                    },
+                    status=500,
+                )
+            manager = self._manager
+            if manager:
+                # A local→remote switch must stop serving the previously hosted local bot.
+                try:
+                    manager.remove_bot(name)
+                except (KeyError, Exception):
+                    pass
+            return self.json_response(
+                {
+                    "message": f"Remote agent '{name}' updated in registry",
+                    "name": name,
+                    "kind": config.kind.value,
+                    "file_path": str(file_path),
+                    "source": "registry",
+                }
+            )
 
         # Update runtime registry
         try:
