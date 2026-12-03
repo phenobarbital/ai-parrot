@@ -77,7 +77,7 @@
       "feature_id": "FEAT-947",
       "feature": "agent-memory-test-lifecycle-tech-debt",
       "spec": "sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -85,9 +85,10 @@
       "parallelism_notes": "No edges: creates only tests/flows/dev_loop/sdd_coder/test_review_checks_merge.py; reads the shared conftest fixtures without changing them.",
       "assigned_to": "agent:sdd-fix:987ded11",
       "started_at": "2026-12-03T02:54:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5945-review-checks-real-merge-path.md",
-      "discovered_from": "issue:cfd8fc592cad"
+      "completed_at": "2026-12-03T02:58:56+00:00",
+      "file": "sdd/tasks/completed/TASK-5945-review-checks-real-merge-path.md",
+      "discovered_from": "issue:cfd8fc592cad",
+      "verification": "verified"
     }
   ]
 }
