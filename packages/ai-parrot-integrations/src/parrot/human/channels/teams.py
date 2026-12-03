@@ -142,10 +142,34 @@ class TeamsHumanChannel(HumanChannel):
         """
         if self._app is not None:
             route = getattr(self._config, "route", "/api/teams-hitl/messages")
-            self._app.router.add_post(route, self.messages_handler)
+            webhook = self._app.router.add_post(route, self.messages_handler)
             self.logger.info(
                 "TeamsHumanChannel: webhook registered at %s", route
             )
+            self._enable_cors(webhook, route)
+
+    def _enable_cors(self, webhook: Any, route: str) -> None:
+        """Enrol the webhook route in the application's CORS table, when one exists.
+
+        The route is registered after the host application has wired CORS for its own routes, so
+        without this a preflight ``OPTIONS`` on it is answered ``405 Method Not Allowed``.
+
+        Args:
+            webhook: The aiohttp route returned by ``router.add_post``.
+            route: The route path, for logging.
+        """
+        try:
+            from aiohttp_cors import APP_CONFIG_KEY
+        except ImportError:
+            return
+        cors = self._app.get(APP_CONFIG_KEY)
+        if cors is None:
+            return
+        try:
+            cors.add(webhook)
+            self.logger.info("TeamsHumanChannel: CORS enabled for %s", route)
+        except (TypeError, ValueError, RuntimeError) as exc:
+            self.logger.warning("TeamsHumanChannel: could not enable CORS for %s: %s", route, exc)
 
     async def stop(self) -> None:
         """Shut down the channel and release underlying resources.
