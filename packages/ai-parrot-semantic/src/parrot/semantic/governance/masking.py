@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from sqlglot import exp
-from sqlglot.optimizer.scope import Scope, build_scope
+
+from parrot.security.sql_analysis import SqlAnalysisError, resolve_output_dependencies
 
 from ..errors import SemanticAccessError
 from ..loader import PhysicalSchema
 from ..policy import MaskRule, ModelPolicy
-from .lineage import ColumnUse, _resolve_column
+from .lineage import ColumnUse
 
 _PARTIAL_VISIBLE_CHARS = 2
 _PARTIAL_SUFFIX = "****"
@@ -20,38 +21,6 @@ def _schema_from_uses(uses: list[ColumnUse]) -> PhysicalSchema:
     for use in uses:
         tables.setdefault(use.table, {})[use.column] = "TEXT"
     return PhysicalSchema(driver="lineage", tables=tables)
-
-
-def _scope_index(root: Scope) -> dict[int, Scope]:
-    """Map every query expression identity to its scope."""
-    return {id(scope.expression): scope for scope in root.traverse()}
-
-
-def _projection_lineage(
-    projection: exp.Expression,
-    root: Scope,
-    scopes: dict[int, Scope],
-    schema: PhysicalSchema,
-) -> set[str]:
-    """Resolve every physical column a root projection derives from.
-
-    Raises:
-        SemanticAccessError: When a projection cannot be traced safely.
-    """
-    if any(isinstance(node, exp.Star) and not isinstance(node.parent, exp.Count) for node in projection.walk()):
-        raise SemanticAccessError("unresolved_lineage", "A star projection must be expanded before masking")
-    resolved: set[str] = set()
-    for column in projection.find_all(exp.Column):
-        query = column.find_ancestor(exp.Select, exp.Union)
-        scope = scopes.get(id(query)) if query is not None else root
-        if scope is None:
-            raise SemanticAccessError("unresolved_lineage", "A projected column has no resolvable scope")
-        if not column.table and scope is root:
-            # Output-alias references inside the root projection list do not occur in valid SQL.
-            raise SemanticAccessError("unresolved_lineage", "A projected column is not qualified")
-        pairs = _resolve_column(column, scope, schema, set())
-        resolved.update(f"{table}.{name}" for table, name in pairs)
-    return resolved
 
 
 def _as_text(expression: exp.Expression, dialect: str) -> exp.Expression:
@@ -122,17 +91,17 @@ def apply_masks(
         return tree, (), set()
     if not isinstance(tree, exp.Select):
         raise SemanticAccessError("unresolved_lineage", "Masked columns require a single SELECT root")
-    root = build_scope(tree)
-    if root is None:
-        raise SemanticAccessError("unresolved_lineage", "The query has no resolvable scope")
-    scopes = _scope_index(root)
     schema = _schema_from_uses(uses)
+    try:
+        output_dependencies = tuple(resolve_output_dependencies(tree, schema=schema.sqlglot_schema()).values())
+    except SqlAnalysisError as exc:
+        raise SemanticAccessError(exc.code, str(exc)) from exc
 
     masked: set[str] = set()
     trusted: set[int] = set()
     projections = list(tree.expressions)
     for index, projection in enumerate(projections):
-        lineage = _projection_lineage(projection, root, scopes, schema)
+        lineage = {f"{'.'.join(use.table_parts)}.{'.'.join(use.column_path)}" for use in output_dependencies[index]}
         hits = sorted(lineage.intersection(candidates))
         if not hits:
             continue
