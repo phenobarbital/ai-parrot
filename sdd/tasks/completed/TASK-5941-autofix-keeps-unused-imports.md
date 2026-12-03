@@ -336,6 +336,20 @@ black (120) clean on the three files. Mutation check: dropping `*unfixable` from
 `test_merge_autofixes_formats_and_commits`, `test_autofix_keeps_unused_import_and_reports_it` and
 `test_autofix_unfixable_keeps_repo_unfixable` fail; restoring it makes them pass.
 
+**Review (independent Claude code-review subagent, neutral brief; no codex run)** — verdict "approved with notes":
+- CONFIRM: the autofix return code was discarded, so an unknown code in `autofix_unfixable` (ruff exit 2, no fix
+  applied at all) looked like a clean run. Fixed in `f609a97c86`: a non-0/1 exit is recorded in
+  `LintReport.tool_error` (never blocking); `test_autofix_unknown_unfixable_code_is_reported` covers it (mutation-checked).
+  The suggested "retry without `--unfixable`" was REJECTED: it would apply the F401 fix this feature exists to prevent.
+- REJECT (already tracked): `/sdd-done` Step 4.5 copies still run `ruff check --fix` without `--unfixable F401` — spec §1
+  Non-Goal, filed as `issue:e7e18355e74a`.
+- REJECT (out of scope): ruff's F811 fix still removes a *duplicate* import; it is a different rule and a rare re-export form.
+- REJECT (by design): `LintReport.residual` is capped at 50 entries; `residual_count` keeps the total.
+- Test gap answered by probe, not by a test: with a repo `fixable = ["ALL"]` and top-level `unsafe-fixes = true`,
+  `--unfixable F401` still keeps the import in both a module and a package `__init__.py` (ruff 0.17.4; the control run
+  without the flag removes it).
+Final validation: `test_lint.py` 16 passed; ruff and black clean.
+
 **Deviations from spec**: the expected file text in the two "import kept" tests is
 `'<import>\n\nx = {"a": 1}\n'`, not `'<import>\nx = {"a": 1}\n'` as the spec §4 / blueprint wrote:
 `ruff format` inserts the blank line after an import block, which only shows now that the import survives.
