@@ -11,6 +11,7 @@ Endpoints:
     DELETE /datasets/{agent_id} → DatasetDeleteResponse
     PATCH  /agents/chat/{agent_id} → DatasetContextRequest (FEAT-949)
 """
+
 import re
 from enum import Enum
 from typing import Any, Optional
@@ -18,7 +19,6 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from parrot.tools.dataset_manager.config import CONTEXT_NAME_PATTERN
-
 
 class DatasetAction(str, Enum):
     """Actions that can be performed on a dataset."""
