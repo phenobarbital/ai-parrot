@@ -23,6 +23,7 @@ BASE_TOOLS = {
     "usage_report",
     "wiki_decisions_for_symbol",
     "wiki_decision_why",
+    "wiki_spec_consequences",
 }
 
 
@@ -122,3 +123,85 @@ async def test_two_overlays_cross_kind_neighbors() -> None:
 
         assert any(row["concept_id"].endswith("table:x/a.b") for row in from_symbol)
         assert any(row["concept_id"].endswith("sym:m.py#Model") for row in from_table)
+
+
+async def _schema_federation(root: Path) -> FederatedWikiStore:
+    """Build a local plane plus a schema overlay holding source/schema/table pages."""
+    local = SQLiteWikiStore(root / "wiki.db", wiki_name="w")
+    await local.upsert_pages(
+        [
+            WikiPageRecord(concept_id="sym:m.py#Model", title="Model", category="symbol"),
+            WikiPageRecord(concept_id="widget:one", title="One", category="concept"),
+        ]
+    )
+    schema = SchemaStore(root / "schema.db")
+    await schema.upsert_pages(
+        [
+            WikiPageRecord(concept_id="source:x", title="x", category="source"),
+            WikiPageRecord(concept_id="schema:x/a", title="a", category="schema"),
+            WikiPageRecord(concept_id="table:x/a.b", title="a.b", category="table"),
+            WikiPageRecord(concept_id="table:x/a.c", title="a.c", category="table"),
+        ]
+    )
+    await schema.add_edges(
+        [
+            ("table:x/a.b", "table:x/a.c", "references"),
+            ("table:x/a.b", "sym:m.py#Model", "maps_to"),
+        ]
+    )
+    handle = NamespaceHandle(
+        name="schema",
+        store=schema,
+        config=WikiNamespaceConfig(store=str(root), overlay_prefixes=["source", "schema", "table"]),
+        origin="repo",
+        storage_dir=root,
+        read_only=True,
+    )
+    return FederatedWikiStore(local, "w", [handle], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_id", ["table:x/a.b", "schema:x/a", "source:x"])
+async def test_bare_overlay_ids_route_to_schema_overlay(tmp_path: Path, page_id: str) -> None:
+    """A bare id of an overlay-owned kind is answered by the schema overlay."""
+    federated = await _schema_federation(tmp_path)
+
+    page = await federated.get_page(page_id)
+
+    assert page is not None
+    assert page["concept_id"] == f"schema::{page_id}"
+    assert page["namespace"] == "schema"
+
+
+@pytest.mark.asyncio
+async def test_overlay_seed_neighbors_qualify_overlay_owned_kinds(tmp_path: Path) -> None:
+    """Neighbours of a bare overlay seed: overlay kinds are qualified, code-plane kinds are not."""
+    federated = await _schema_federation(tmp_path)
+
+    rows = await federated.neighbors("table:x/a.b")
+
+    namespaces = {row["concept_id"]: row["namespace"] for row in rows}
+    assert namespaces["schema::table:x/a.c"] == "schema"
+    assert namespaces["sym:m.py#Model"] is None
+
+
+@pytest.mark.asyncio
+async def test_bare_id_of_unowned_kind_stays_local(tmp_path: Path) -> None:
+    """A kind no overlay owns is still answered by the local plane."""
+    federated = await _schema_federation(tmp_path)
+
+    page = await federated.get_page("widget:one")
+
+    assert page is not None
+    assert page["concept_id"] == "widget:one"
+    assert page["namespace"] is None
+
+
+@pytest.mark.asyncio
+async def test_bare_id_kind_pattern_ignores_qualified_ids(tmp_path: Path) -> None:
+    """Only an unqualified ``<kind>:`` id is considered for overlay routing."""
+    federated = await _schema_federation(tmp_path)
+
+    assert federated._route_bare_overlay_id("schema::table:x/a.b") is None
+    assert federated._route_bare_overlay_id("class/Players") is None
+    assert federated._route_bare_overlay_id("table:x/a.b") == "schema"

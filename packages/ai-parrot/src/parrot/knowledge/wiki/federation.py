@@ -72,9 +72,10 @@ DEFAULT_ARANGO_TIMEOUT = 5.0
 SELECTOR_ALL = "all"
 SELECTOR_LOCAL = "local"
 
-#: Pattern to extract the kind prefix from a bare id (e.g., "issue" from "issue:xyz")
-#: (FEAT-566 M13 for overlay routing).
-_BARE_ID_KIND_RE = re.compile(r"^(issue|task|spec|insight|term|file|dir|mod|pkg|doc|func|class|concept|page|sym):")
+#: Leading ``<kind>`` of an unqualified id (``issue`` in ``issue:xyz``). Any kind matches: which kinds are
+#: overlay-owned is decided by each namespace's ``overlay_prefixes`` (FEAT-566 M13), never by a list here.
+#: A ``<ns>::`` prefix does not match.
+_BARE_ID_KIND_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?!:)")
 
 
 class NamespaceSkip(BaseModel):
@@ -563,7 +564,7 @@ def normalize_scores(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return rows
     low, high = min(scores), max(scores)
     span = high - low
-    for row, score in zip(rows, scores):
+    for row, score in zip(rows, scores, strict=False):
         row["score"] = 1.0 if span == 0 else (score - low) / span
     return rows
 
@@ -814,7 +815,7 @@ class FederatedWikiStore(BaseWikiStore):
         else:
             groups.append((self._local_prefix, 1.0, list(local_rows)))
 
-        for handle, outcome in zip(handles, outcomes[1:]):
+        for handle, outcome in zip(handles, outcomes[1:], strict=False):
             if isinstance(outcome, BaseException):
                 self.logger.warning("Namespace %s failed on %s: %s", handle.name, call, outcome)
                 skips.append(
@@ -1061,7 +1062,7 @@ class FederatedWikiStore(BaseWikiStore):
             return_exceptions=True,
         )
         merged: dict[str, dict[str, Any]] = {}
-        for (prefix, name, _store), outcome in zip(active, outcomes):
+        for (prefix, name, _store), outcome in zip(active, outcomes, strict=False):
             if isinstance(outcome, BaseException):
                 self.logger.warning("Namespace %s failed on list_by_attrs: %s", name, outcome)
                 skips.append(NamespaceSkip(name=name, reason="unreachable", detail=str(outcome)))
@@ -1153,6 +1154,10 @@ class FederatedWikiStore(BaseWikiStore):
         if namespace is not None and direction in ("in", "both"):
             qualified_seed = qualify_id(namespace, local_id)
             incoming = await self._local_incoming_references(qualified_seed, rel=rel)
+            if handle is not None and handle.config.overlay_prefixes:
+                # A local edge names an overlay page by its bare id (``sym:… -> table:…``), so the local
+                # plane is also asked for references to the unqualified seed.
+                incoming += await self._local_incoming_references(local_id, rel=rel)
             qualified = _dedup_by_concept_id(qualified + incoming)
 
         # FEAT-566 M13: for local seeds, also fold in each overlay's
@@ -1352,7 +1357,7 @@ class FederatedWikiStore(BaseWikiStore):
         outcomes = await asyncio.gather(*(handle.store.stats() for handle in handles), return_exceptions=True)
         blocks: dict[str, Any] = {}
         skipped = [skip.model_dump() for skip in self.skipped]
-        for handle, outcome in zip(handles, outcomes):
+        for handle, outcome in zip(handles, outcomes, strict=False):
             common = {
                 "kind": handle.kind,
                 "backend": handle.backend,
