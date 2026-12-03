@@ -7,6 +7,7 @@ reproduces ``LLMWikiToolkit.remember()`` semantics byte-for-byte so the
 brain ``wiki.db`` remains fully interoperable with ``LLMWikiToolkit`` and
 the ``wikitoolkit`` CLI.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -47,9 +48,22 @@ class BrainStore:
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.wiki_name = wiki_name
         self.asserted_by = asserted_by
-        self._store = create_wiki_store(
-            self.storage_dir, wiki_name=wiki_name, backend="sqlite"
-        )
+        self._store = create_wiki_store(self.storage_dir, wiki_name=wiki_name, backend="sqlite")
+
+    @staticmethod
+    def page_id_for(text: str, title: str | None = None, category: str = "note") -> str:
+        """Return the deterministic page ID used by ``remember`` without writing.
+
+        Args:
+            text: Knowledge body, used for the default title.
+            title: Optional title, normalized exactly as in ``remember``.
+            category: Knowledge category included in the ID.
+
+        Returns:
+            The page ID that publication will create or update.
+        """
+        title = (title or text.strip().splitlines()[0][:80]).strip()
+        return "mem-" + hashlib.sha1(f"{title}::{category}".encode()).hexdigest()[:12]
 
     async def remember(
         self,
@@ -78,10 +92,8 @@ class BrainStore:
             Dict with keys: ``page_id``, ``title``, ``category``, ``status``
             (``"created"`` or ``"updated"``).
         """
+        page_id = self.page_id_for(text, title=title, category=category)
         title = (title or text.strip().splitlines()[0][:80]).strip()
-        page_id = "mem-" + hashlib.sha1(
-            f"{title}::{category}".encode()
-        ).hexdigest()[:12]
 
         existing = await self._store.get_page(page_id, include_body=False)
         record = WikiPageRecord(
@@ -97,12 +109,7 @@ class BrainStore:
         )
         await self._store.upsert_pages([record])
         if related_pages:
-            await self._store.add_edges(
-                [
-                    (page_id, str(rp), "references", "asserted")
-                    for rp in related_pages
-                ]
-            )
+            await self._store.add_edges([(page_id, str(rp), "references", "asserted") for rp in related_pages])
 
         return {
             "page_id": page_id,
@@ -133,9 +140,7 @@ class BrainStore:
         try:
             results = await self._store.search_fts(query, limit=top_k)
         except Exception as exc:  # noqa: BLE001 - memory must never raise
-            self.logger.warning(
-                "BrainStore.search failed for query %r: %s", query, exc
-            )
+            self.logger.warning("BrainStore.search failed for query %r: %s", query, exc)
             return ""
 
         if not results:
@@ -228,9 +233,7 @@ class BrainStore:
         """
         page = await self._store.get_page(page_id, include_body=True)
         if page is None:
-            self.logger.warning(
-                "copy_page_to: page %s not found in %s", page_id, self.wiki_name
-            )
+            self.logger.warning("copy_page_to: page %s not found in %s", page_id, self.wiki_name)
             return page_id
 
         record = WikiPageRecord(
