@@ -11,7 +11,6 @@ from parrot.handlers.user_objects import UnknownDatasetContextError, UserObjects
 from parrot.models.datasets import ExtraQuerySlug
 from parrot.tools.dataset_manager import DatasetManager
 
-
 CONTEXTS = {
     "verizon": [{"kind": "query_slug", "name": "vz_sales", "slug": "vz_sales_daily"}],
     "pokemon": [{"kind": "query_slug", "name": "pk_sales", "slug": "pk_sales_daily"}],

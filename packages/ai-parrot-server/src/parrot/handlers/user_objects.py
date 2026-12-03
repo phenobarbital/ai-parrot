@@ -440,7 +440,9 @@ class UserObjectsHandler:
             auto_detect_types=getattr(agent_dm, "auto_detect_types", True) if agent_dm else True,
         )
         registered = await self._register_context_datasources(user_dm, profiles[context], context)
-        self.logger.debug("Built DatasetManager for context '%s' (%d datasets): %s", context, len(registered), session_key)
+        self.logger.debug(
+            "Built DatasetManager for context '%s' (%d datasets): %s", context, len(registered), session_key
+        )
         if request_session is not None:
             request_session[session_key] = user_dm
         return user_dm
