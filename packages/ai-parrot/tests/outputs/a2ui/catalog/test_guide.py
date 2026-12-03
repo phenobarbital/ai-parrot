@@ -126,3 +126,64 @@ def test_prose_names_each_prop_per_component():
         text = get_component(component, DEFAULT_CATALOG_ID).definition.instructions
         tokens = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", text))
         assert set(props) <= tokens, (component, set(props) - tokens)
+
+
+# --------------------------------------------------------------------------- measure_first_shot (TASK-5977)
+
+
+def _measure_first_shot():
+    import importlib.util
+    from pathlib import Path
+
+    root = next(p for p in Path(__file__).resolve().parents if (p / "scripts/a2ui/measure_first_shot.py").is_file())
+    spec = importlib.util.spec_from_file_location("measure_first_shot", root / "scripts/a2ui/measure_first_shot.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_measure_first_shot_dry_run(capsys, monkeypatch):
+    import json
+
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset())  # main() rebinds it; monkeypatch restores
+    module = _measure_first_shot()
+    try:
+        assert module.main(["--dry-run"]) == 0
+    finally:
+        clear_model_cache()
+    report = json.loads(capsys.readouterr().out)
+    for field in (
+        "provider_model", "candidate_commit", "enabled_flags", "prompt_set_hash", "prompts", "intents", "overall", "interaction"
+    ):
+        assert field in report
+    assert report["enabled_flags"] == ["cross-filter"] and report["dry_run"] is True
+    assert report["interaction"]["denominator"] > 0
+    assert 0 < report["overall"]["attempt1_rate"] <= report["overall"]["within3_rate"] == 1.0
+    assert set(report["intents"]) == {"cross_filter", "nested_grouped_table", "kpi_aggregate"}  # candidate phase only
+
+
+def test_measure_first_shot_rejects_a_set_without_interaction_prompts(capsys, monkeypatch):
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset())
+    module = _measure_first_shot()
+    try:
+        assert module.main(["--dry-run", "--features", ""]) != 0
+        assert module.main(["--dry-run", "--features", "nested-grouping"]) != 0
+    finally:
+        clear_model_cache()
+    assert "INVALID" in capsys.readouterr().err
+
+
+def test_measure_first_shot_filters_by_candidate_phase_and_hashes_the_prompt_set():
+    module = _measure_first_shot()
+    phase1 = module.prompt_set(frozenset({"cross-filter"}))
+    everything = module.prompt_set(frozenset({"cross-filter", "overlays", "drill"}))
+    assert {n for n, _ in phase1} == {"cross_filter", "nested_grouped_table", "kpi_aggregate"}
+    assert len(everything) > len(phase1)
+    assert module.prompt_set_hash(phase1) == module.prompt_set_hash(list(reversed(phase1)))
+    assert module.prompt_set_hash(phase1) != module.prompt_set_hash(everything)
