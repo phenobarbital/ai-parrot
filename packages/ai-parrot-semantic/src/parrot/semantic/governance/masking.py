@@ -101,9 +101,7 @@ def apply_masks(
     trusted: set[int] = set()
     projections = list(tree.expressions)
     for index, projection in enumerate(projections):
-        lineage = {
-            f"{'.'.join(use.table_parts)}.{'.'.join(use.column_path)}" for use in output_dependencies[index]
-        }
+        lineage = {f"{'.'.join(use.table_parts)}.{'.'.join(use.column_path)}" for use in output_dependencies[index]}
         hits = sorted(lineage.intersection(candidates))
         if not hits:
             continue

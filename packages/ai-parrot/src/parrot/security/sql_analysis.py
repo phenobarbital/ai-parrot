@@ -259,9 +259,7 @@ def resolve_qualified_uses(tree: exp.Expression, *, schema: dict[str, Any]) -> t
                 if key in seen:
                     continue
                 seen.add(key)
-                uses.append(
-                    PhysicalColumnUse(table_parts=table_parts, column_path=column_path, context=context)
-                )
+                uses.append(PhysicalColumnUse(table_parts=table_parts, column_path=column_path, context=context))
     return tuple(uses)
 
 

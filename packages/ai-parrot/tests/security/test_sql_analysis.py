@@ -58,7 +58,7 @@ def test_output_dependency_through_nested_scopes() -> None:
         (("sales", "orders"), ("created_at",)),
         (("sales", "orders"), ("region",)),
     }
-    assert _references(analysis, "max_score") == {(('sales', 'customers'), ('score',))}
+    assert _references(analysis, "max_score") == {(("sales", "customers"), ("score",))}
     assert {use.context for use in analysis.outputs["exposed_id"]} == {"projection"}
 
 
@@ -79,7 +79,7 @@ def test_internal_use_is_not_output() -> None:
         schema=_schema(),
     )
 
-    assert _references(analysis, "amount") == {(('sales', 'orders'), ('amount',))}
+    assert _references(analysis, "amount") == {(("sales", "orders"), ("amount",))}
     assert (("sales", "orders"), ("customer_id",)) not in _references(analysis, "amount")
     assert any(use.context == "join" and use.column_path == ("customer_id",) for use in analysis.uses)
     assert any(use.context == "where" and use.column_path == ("name",) for use in analysis.uses)
