@@ -72,9 +72,10 @@ DEFAULT_ARANGO_TIMEOUT = 5.0
 SELECTOR_ALL = "all"
 SELECTOR_LOCAL = "local"
 
-#: Pattern to extract the kind prefix from a bare id (e.g., "issue" from "issue:xyz")
-#: (FEAT-566 M13 for overlay routing).
-_BARE_ID_KIND_RE = re.compile(r"^(issue|task|spec|insight|term|file|dir|mod|pkg|doc|func|class|concept|page|sym):")
+#: Leading ``<kind>`` of an unqualified id (``issue`` in ``issue:xyz``). Any kind matches: which kinds are
+#: overlay-owned is decided by each namespace's ``overlay_prefixes`` (FEAT-566 M13), never by a list here.
+#: A ``<ns>::`` prefix does not match.
+_BARE_ID_KIND_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?!:)")
 
 
 class NamespaceSkip(BaseModel):
@@ -1153,6 +1154,10 @@ class FederatedWikiStore(BaseWikiStore):
         if namespace is not None and direction in ("in", "both"):
             qualified_seed = qualify_id(namespace, local_id)
             incoming = await self._local_incoming_references(qualified_seed, rel=rel)
+            if handle is not None and handle.config.overlay_prefixes:
+                # A local edge names an overlay page by its bare id (``sym:… -> table:…``), so the local
+                # plane is also asked for references to the unqualified seed.
+                incoming += await self._local_incoming_references(local_id, rel=rel)
             qualified = _dedup_by_concept_id(qualified + incoming)
 
         # FEAT-566 M13: for local seeds, also fold in each overlay's
