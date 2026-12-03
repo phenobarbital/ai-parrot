@@ -44,7 +44,7 @@ from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
 from .user_objects import UserObjectsHandler
 from .uploads import SafeUploadMixin
-from .scope import resolve_request_tenant
+from .scope import resolve_request_tenant, get_scope_resolver
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
 from .toolkit_persistence import ToolkitConfigService
@@ -976,6 +976,27 @@ class AgentTalk(SafeUploadMixin, BaseView):
         except Exception as e:
             self.logger.error("Error notifying WebSocket channel: %s", e)
 
+    async def _caller_is_superuser(self) -> bool:
+        """Tell whether the request scope marks the caller as a superuser.
+
+        Uses the host-installed ``ScopeResolver`` (or the session default). Fails
+        closed: any resolver error other than an HTTP denial means "not a superuser".
+
+        Returns:
+            ``True`` only when the resolved scope has ``is_superuser`` set to ``True``.
+
+        Raises:
+            web.HTTPException: Re-raised unchanged when the resolver denies the request.
+        """
+        try:
+            scope = await get_scope_resolver(self.request.app).resolve(self.request)
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed, never grant the override
+            self.logger.debug("Unable to resolve request scope: %s", exc)
+            return False
+        return getattr(scope, "is_superuser", False) is True
+
     async def _get_user_session(self, data: dict) -> tuple[Union[str, None], Union[str, None]]:
         """
         Extract user_id and session_id from data or request context.
@@ -985,8 +1006,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         2. Generate new UUID (for new conversations)
         Note: We intentionally do NOT use browser session as it causes history mixing
 
-        Priority for user_id:
-        1. Explicit 'user_id' in request body / query string
+        Priority for user_id (FEAT-954):
+        1. ``request["user_id"]``, a server-side hook for host middleware.
         2. The authenticated identity, resolved backend-independently by
            ``parrot.auth.session_identity.resolve_user_id`` — ``request.user``
            (``Identity.id``) first, then the session's configured
@@ -995,6 +1016,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
            guarantee: each backend has its own ``userid_attribute`` (``id``
            on Azure, ``upn`` on ADFS, ``login`` on GitHub, ...), and nothing
            in navigator-auth ever sets ``request["user_id"]``.
+
+        A ``user_id`` in the request body / query string is always removed from
+        ``data``. One that differs from the identity above is honoured only for
+        a superuser (see ``_caller_is_superuser``); otherwise it is ignored and
+        a warning is logged, so a caller cannot act as another user.
 
         The returned ``user_id`` is always a ``str`` (or ``None``):
         ``Identity.id`` is typed ``Any`` and is an ``int`` primary key for
@@ -1008,13 +1034,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """
         # ``request["user_id"]`` is not set by navigator-auth; it is kept as a
         # hook for host apps whose own middleware populates it.
-        user_id = data.pop("user_id", None) or self.request.get("user_id", None)
+        requested_user_id = data.pop("user_id", None)
         session_id = data.pop("session_id", None)
         request_session = None
         with contextlib.suppress(AttributeError):
             request_session = self.request.session or await get_session(self.request)
-        if not user_id:
-            user_id = resolve_user_id(self.request, request_session)
+        user_id = self.request.get("user_id", None) or resolve_user_id(self.request, request_session)
+        if requested_user_id not in (None, "") and str(requested_user_id) != str(user_id):
+            # A client-chosen identity is an impersonation request: superusers only.
+            if await self._caller_is_superuser():
+                user_id = requested_user_id
+            else:
+                self.logger.warning("Ignoring client-supplied user_id for agent request")
         # Generate new session_id if not provided by client (never use browser session)
         if not session_id:
             session_id = uuid.uuid4().hex
