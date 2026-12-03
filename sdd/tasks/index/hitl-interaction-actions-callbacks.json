@@ -255,7 +255,7 @@
       "feature_id": "FEAT-940",
       "feature": "hitl-interaction-actions-callbacks",
       "spec": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -266,8 +266,9 @@
       "parallelism_notes": "bind_policy target HumanApprovalTool comes from TASK-5929 (approval.py); register_policy(policy, notify=) and the full claim/notice path its integration test exercises end in TASK-5928 (manager.py).",
       "assigned_to": null,
       "started_at": "2026-12-02T22:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5930-hitl-bootstrap-and-exports.md"
+      "completed_at": "2026-12-03T00:12:25+00:00",
+      "file": "sdd/tasks/completed/TASK-5930-hitl-bootstrap-and-exports.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5931",
