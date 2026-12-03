@@ -11,6 +11,8 @@ from parrot.memory.agent_memory import (
     MemoryRequestScope,
     MemoryWriteReceipt,
 )
+from parrot.memory.agent_memory.factory import _manager_config
+from parrot.memory.gate import GateConfig
 
 
 def test_agent_recall_limits_validate() -> None:
@@ -179,3 +181,56 @@ def test_chat_storage_evidence_ref_carries_tenant() -> None:
             observed_at=datetime(2026, 11, 13, tzinfo=UTC),
             evidence_refs=("chatstorage/v1/agent-1/user-1/session-1/turn-1",),
         )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"enable_intentions": True},
+        {"enable_user_memory_tools": True},
+        {"enable_user_consolidation": True},
+        {"enable_user_memory": True, "enable_user_schemas": True},
+        {"enable_user_memory": True, "user_embedding": {"model_name": "x"}},
+    ],
+)
+def test_derived_flags_require_user_memory(overrides: dict) -> None:
+    """Each invalid flag combination raises ValueError."""
+    with pytest.raises(ValueError):
+        AgentMemoryConfig(**overrides)
+
+
+def test_manager_config_copies_every_overlay_key() -> None:
+    """_manager_config copies each key one-to-one; defaults keep every capability off (AC10)."""
+    config = AgentMemoryConfig(
+        enable_user_memory=True,
+        enable_user_memory_tools=True,
+        enable_intentions=True,
+        intention_context_tokens=321,
+        intention_horizon_hours=48,
+        intention_grace_hours=96,
+        enable_user_consolidation=True,
+        user_consolidation=GateConfig(min_new_items=4, max_clusters=6),
+        enable_user_schemas=True,
+        schema_context_tokens=654,
+        max_schema_llm_calls_per_day=37,
+    )
+
+    manager_config = _manager_config(config)
+
+    assert manager_config.enable_user_memory_tools is True
+    assert manager_config.enable_intentions is True
+    assert manager_config.intention_context_tokens == 321
+    assert manager_config.intention_horizon_hours == 48
+    assert manager_config.intention_grace_hours == 96
+    assert manager_config.enable_user_consolidation is True
+    assert manager_config.user_consolidation == config.user_consolidation
+    assert manager_config.enable_user_schemas is True
+    assert manager_config.schema_context_tokens == 654
+    assert manager_config.max_schema_llm_calls_per_day == 37
+
+    defaults = _manager_config(AgentMemoryConfig())
+    assert defaults.enable_user_memory_tools is False
+    assert defaults.enable_intentions is False
+    assert defaults.enable_user_consolidation is False
+    assert defaults.enable_user_schemas is False
+    assert defaults.user_consolidation == GateConfig()
