@@ -43,14 +43,14 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: creates CONTEXT_NAME_PATTERN, DatasetManagerConfig.contexts and DatasetManager.contexts (core config.py / tool.py) and test_dataset_contexts.py; no upstream dependency.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T18:09:57+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5946-dataset-context-registry.md"
     },
@@ -61,7 +61,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -70,7 +70,7 @@
       "parallel": true,
       "parallelism_notes": "Imports CONTEXT_NAME_PATTERN from TASK-5946 (tools/dataset_manager/config.py) and appends to test_dataset_contexts.py, which TASK-5946 creates.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T18:09:57+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5947-dataset-context-request-models.md"
     },
@@ -81,7 +81,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -91,7 +91,7 @@
       "parallel": true,
       "parallelism_notes": "Reads DatasetManager.contexts from TASK-5946 (tool.py ctor keyword); add_query_slugs takes ExtraQuerySlug from TASK-5947 (models/datasets.py). Creates test_dataset_context_profiles.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T18:09:57+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5948-per-context-session-dataset-manager.md"
     },
@@ -102,7 +102,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -112,7 +112,7 @@
       "parallel": true,
       "parallelism_notes": "Validates with DatasetContextRequest from TASK-5947 (models/datasets.py); calls UnknownDatasetContextError, configure_dataset_manager(context=), the pointer methods and add_query_slugs from TASK-5948 (handlers/user_objects.py); appends to test_dataset_context_profiles.py created by TASK-5948.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T18:09:57+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5949-agenttalk-dataset-context-patch-post.md"
     },
@@ -123,7 +123,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -133,7 +133,7 @@
       "parallel": true,
       "parallelism_notes": "Calls configure_dataset_manager(context=), get/set_active_dataset_context and UnknownDatasetContextError from TASK-5948 (handlers/user_objects.py); serialized after TASK-5949 because both modify test_dataset_context_profiles.py (spec Worktree Strategy).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T18:09:57+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5950-dataset-endpoints-honour-context.md"
     },
@@ -144,7 +144,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -154,7 +154,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the HTTP surface added by TASK-5949 (handlers/agent.py) and TASK-5950 (handlers/datasets.py); appends its docs test to test_dataset_context_profiles.py, last modified by TASK-5950.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-03T18:09:57+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-5951-dataset-context-profiles-docs.md"
     }
