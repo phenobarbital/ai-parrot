@@ -205,7 +205,11 @@ def secret_paths(schema: dict[str, Any], params: dict[str, Any]) -> list[str]:
         for key, item_value in value.items():
             prop_schema = properties.get(key)
             if prop_schema is None:
-                continue
+                # A dict-valued field (``dict[str, X]``) declares its value schema as additionalProperties.
+                extra = node.get("additionalProperties")
+                if not isinstance(extra, dict):
+                    continue
+                prop_schema = extra
             new_path = f"{path}.{key}" if path else key
             walk_value(prop_schema, item_value, new_path, results)
 

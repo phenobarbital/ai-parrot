@@ -329,9 +329,10 @@ class ToolInterface:
         return [tool.name for tool in tools]
 
     async def _register_dataset_manager(self, spec: ToolkitSpec, params: dict[str, Any]) -> list[str]:
-        """Build (or reuse) the bot's DatasetManager and replay its datasources."""
+        """Build (or reuse) the bot's DatasetManager, replay datasources and attach contexts."""
         registered: list[str] = []
         datasources = params.pop("datasources", [])
+        contexts = params.pop("contexts", None) or {}
         existing = getattr(self, "_dataset_manager", None)
         if isinstance(existing, DatasetManager):
             dataset_manager = existing
@@ -342,6 +343,7 @@ class ToolInterface:
             self._capture_knowledge_toolkit(dataset_manager)
             self._dataset_manager = dataset_manager
             registered.extend(tool.name for tool in tools)
+        dataset_manager.contexts = dict(contexts)  # FEAT-949: activated per user session, not replayed here
         await dataset_manager.replay_datasources(datasources)
         return registered
 

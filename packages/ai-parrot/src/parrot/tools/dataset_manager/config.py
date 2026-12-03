@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal, Union
 
@@ -9,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 _SECRET = {"x-secret": True}
 FILE_SUFFIXES = (".csv", ".xls", ".xlsx", ".xlsm", ".xlsb", ".parquet")
+# A dataset context name: lowercase, starts with a letter (vault dotted paths read digits as list indexes).
+CONTEXT_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 
 
 class _DatasourceBase(BaseModel):
@@ -138,6 +141,8 @@ class DatasetManagerConfig(BaseModel):
     auto_detect_types: bool = True
     usage_rules: str | None = None
     datasources: list[DatasourceSpec] = Field(default_factory=list)
+    # FEAT-949: named dataset contexts; each is activated per user session, never replayed at build time.
+    contexts: dict[str, list[DatasourceSpec]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_unique_names(self) -> "DatasetManagerConfig":
@@ -147,4 +152,24 @@ class DatasetManagerConfig(BaseModel):
         duplicates = sorted(name for name, count in seen.items() if count > 1)
         if duplicates:
             raise ValueError(f"Duplicate datasource name(s): {', '.join(duplicates)}")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_contexts(self) -> "DatasetManagerConfig":
+        """Reject invalid context names and duplicate datasource names within a context.
+
+        Names may repeat across contexts and may repeat a base ``datasources`` name.
+
+        Raises:
+            ValueError: If a context name is invalid or contains duplicate datasource names.
+        """
+        for name, sources in self.contexts.items():
+            if re.fullmatch(CONTEXT_NAME_PATTERN, name) is None:
+                raise ValueError(f"Invalid dataset context name: {name!r}")
+            seen: dict[str, int] = {}
+            for source in sources:
+                seen[source.name] = seen.get(source.name, 0) + 1
+            duplicates = sorted(source_name for source_name, count in seen.items() if count > 1)
+            if duplicates:
+                raise ValueError(f"Duplicate datasource name(s) in context '{name}': {', '.join(duplicates)}")
         return self
