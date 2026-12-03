@@ -57,7 +57,7 @@
       "feature_id": "FEAT-947",
       "feature": "agent-memory-test-lifecycle-tech-debt",
       "spec": "sdd/specs/agent-memory-test-lifecycle-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -65,9 +65,10 @@
       "parallelism_notes": "No edges: modifies only tests/memory/dynamics/test_storage.py; uses tmp_path SQLite files and spawned children it owns.",
       "assigned_to": "agent:sdd-fix:987ded11",
       "started_at": "2026-12-03T02:54:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5944-child-process-crash-and-citation.md",
-      "discovered_from": "issue:cfd8fc592cad"
+      "completed_at": "2026-12-03T02:56:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5944-child-process-crash-and-citation.md",
+      "discovered_from": "issue:cfd8fc592cad",
+      "verification": "verified"
     },
     {
       "id": "TASK-5945",
