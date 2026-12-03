@@ -148,6 +148,7 @@ class Gemini4AgentsMixin:
         usage: CompletionUsage,
         tool_calls: List[ToolCall],
         media: Optional[List[Dict[str, Any]]] = None,
+        continuation_steps: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> AIMessage:
         """Normalize a managed-agent response and preserve sandbox continuity metadata."""
         message = self._message_from_interaction(
@@ -160,6 +161,7 @@ class Gemini4AgentsMixin:
             tool_calls=tool_calls,
             output_config=None,
             media=media,
+            continuation_steps=continuation_steps,
         )
         handle = gemini4_io.interaction_to_handle(interaction)
         message.metadata.update(
@@ -191,6 +193,7 @@ class Gemini4AgentsMixin:
         timeout: Optional[float] = None,
         max_iterations: int = 15,
         continuation_token: Optional[str] = None,
+        continuation_steps: Optional[Sequence[Any]] = None,
     ) -> AIMessage:
         """Invoke a Google Managed Agent (Antigravity / Deep Research) asynchronously.
 
@@ -198,6 +201,7 @@ class Gemini4AgentsMixin:
         once, so their function calls are reported in ``metadata['pending_function_calls']`` by
         ``wait_for_interaction()`` and are not executed.
         """
+        prior_steps = self._normalize_continuation_steps(continuation_steps, continuation_token=continuation_token)
         token = self.bind_request_tools(tools)
         try:
             payload, resolved_agent, resolved_model, resolved_environment_id = await self._build_managed_agent_payload(
@@ -228,6 +232,7 @@ class Gemini4AgentsMixin:
                     timeout=timeout,
                     max_rounds=max_iterations,
                     label="managed-agent tool loop",
+                    continuation_steps=prior_steps,
                 )
                 call.message = self._managed_agent_message(
                     prompt=prompt,
@@ -240,6 +245,7 @@ class Gemini4AgentsMixin:
                     usage=call.usage,
                     tool_calls=call.tool_calls,
                     media=call.media,
+                    continuation_steps=call.continuation_steps or None,
                 )
             return call.message
         finally:
@@ -263,8 +269,10 @@ class Gemini4AgentsMixin:
         timeout: Optional[float] = None,
         max_iterations: int = 15,
         continuation_token: Optional[str] = None,
+        continuation_steps: Optional[Sequence[Any]] = None,
     ) -> AsyncIterator[Union[str, AIMessage]]:
         """Stream text deltas and a terminal ``AIMessage`` from a Google Managed Agent."""
+        prior_steps = self._normalize_continuation_steps(continuation_steps, continuation_token=continuation_token)
 
         async def _produce(queue: asyncio.Queue) -> None:
             payload, resolved_agent, resolved_model, resolved_environment_id = await self._build_managed_agent_payload(
@@ -296,6 +304,7 @@ class Gemini4AgentsMixin:
                     timeout=timeout,
                     max_rounds=max_iterations,
                     label="managed-agent stream",
+                    continuation_steps=prior_steps,
                 )
                 call.message = self._managed_agent_message(
                     prompt=prompt,
@@ -308,6 +317,7 @@ class Gemini4AgentsMixin:
                     usage=call.usage,
                     tool_calls=call.tool_calls,
                     media=self._stream_media(call, state),
+                    continuation_steps=call.continuation_steps or None,
                 )
             await queue.put(("item", call.message))
 

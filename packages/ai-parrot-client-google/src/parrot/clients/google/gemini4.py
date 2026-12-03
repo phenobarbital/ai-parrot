@@ -272,6 +272,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         stop_tools: Optional[set] = None,
         timeout: Optional[float] = None,
         continuation_token: Optional[str] = None,
+        continuation_steps: Optional[Sequence[Any]] = None,
         **kwargs: Any,
     ) -> AIMessage:
         """Send a prompt through the native asynchronous Interactions API.
@@ -306,6 +307,9 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
             timeout: SDK request timeout.
             continuation_token: Token of a ``requires_continuation`` result to resume. A stored interaction
                 also needs ``previous_interaction_id``; an unstored one needs the original input again.
+            continuation_steps: Earlier partial steps produced before ``continuation_token`` (for example,
+                ``metadata['continuation_steps']``), preserved in stateless follow-up replays if the resumed
+                turn triggers tool calls.
             **kwargs: Additional supported native request fields.
 
         Raises:
@@ -314,6 +318,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         """
         del temperature, use_thinking
         turn_id = kwargs.pop("turn_id", None)
+        prior_steps = self._normalize_continuation_steps(continuation_steps, continuation_token=continuation_token)
         token = self.bind_request_tools(tools)
         try:
             payload, output_config, resolved_max_tokens = await self._prepare_request(
@@ -357,6 +362,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                         max_rounds=max_iterations,
                         label="tool loop",
                         stop_tools=stop_tools,
+                        continuation_steps=prior_steps,
                     )
                     metadata: Dict[str, Any] = {}
                 except genai_errors.ContinuationInterruptedError as exc:
@@ -371,6 +377,12 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                         "truncated": True,
                         "status": "requires_continuation",
                     }
+                    if call.continuation_steps:
+                        metadata["continuation_steps"] = (
+                            [self._scrub_step(step) for step in call.continuation_steps]
+                            if self.enable_redaction
+                            else list(call.continuation_steps)
+                        )
                     call.finish_reason = "requires_continuation"
                 call.message = self._message_from_interaction(
                     prompt=prompt,
@@ -382,6 +394,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                     tool_calls=call.tool_calls,
                     output_config=output_config,
                     media=call.media or None,
+                    continuation_steps=call.continuation_steps or None,
                 )
                 call.message.metadata.update(metadata)
                 if metadata:
@@ -423,11 +436,13 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
         max_iterations: int = 15,
         timeout: Optional[float] = None,
         continuation_token: Optional[str] = None,
+        continuation_steps: Optional[Sequence[Any]] = None,
         **kwargs: Any,
     ) -> AsyncIterator[Union[str, AIMessage]]:
         """Stream text deltas and a terminal ``AIMessage``; arguments follow :meth:`ask`."""
         del temperature, use_thinking
         turn_id = kwargs.pop("turn_id", None)
+        prior_steps = self._normalize_continuation_steps(continuation_steps, continuation_token=continuation_token)
 
         async def _produce(queue: asyncio.Queue) -> None:
             payload, output_config, resolved_max_tokens = await self._prepare_request(
@@ -470,6 +485,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                     timeout=timeout,
                     max_rounds=max_iterations,
                     label="streaming interaction",
+                    continuation_steps=prior_steps,
                 )
                 call.message = self._message_from_interaction(
                     prompt=prompt,
@@ -481,6 +497,7 @@ class GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient):
                     tool_calls=call.tool_calls,
                     output_config=output_config,
                     media=self._stream_media(call, state),
+                    continuation_steps=call.continuation_steps or None,
                 )
                 if turn_id is not None:
                     call.message.turn_id = turn_id
