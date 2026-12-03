@@ -117,6 +117,49 @@ def test_one_hop_expansion_cap_and_token_budget() -> None:
     assert estimate_tokens(constrained) <= 60
 
 
+def test_one_hop_expansion_keeps_the_deprecated_qualifier() -> None:
+    """A deprecated related term added by expansion is not shown as current (issue:50e511f1239e)."""
+    replacement = _entry("term:new", "New Thing", ["new thing"])
+    old = _entry("term:old", "Old Thing", ["old thing", "legacy"], status="deprecated", replaced_by="term:new")
+    retired = _entry("term:gone", "Gone Thing", ["gone thing"], status="deprecated")
+    root = _entry("term:root", "Root", ["root"], related=["term:old", "term:gone"])
+    bank = {"schema_version": 1, "version": "1", "entries": [root, replacement, old, retired]}
+
+    block = render_glossary_block([_match(root)], bank)
+
+    assert "- Old Thing (deprecated, use New Thing): Old Thing means x." in block
+    assert "- Gone Thing (deprecated): Gone Thing means x." in block
+    assert "legacy" not in block
+
+
+def test_multi_sense_lines_keep_fuzzy_and_deprecated_markers() -> None:
+    """Several senses keep the 'possible match' marker and each sense its deprecation (issue:50e511f1239e)."""
+    replacement = _entry("term:new", "New Lane", ["new lane"])
+    current = _entry("term:lane.a", "Lane", ["lane"])
+    replaced = _entry("term:lane.b", "Lane", ["lane"], status="deprecated", replaced_by="term:new")
+    retired = _entry("term:lane.c", "Lane", ["lane"], status="deprecated")
+    bank = {"schema_version": 1, "version": "1", "entries": [replacement, current, replaced, retired]}
+    match = {**_match(current, lane="fuzzy"), "surface": "lanes", "senses": [current, replaced, retired]}
+
+    lines = render_glossary_block([match], bank, max_expansion=0).splitlines()
+
+    assert '- Lane (possible match for "lanes") — 3 senses, pick the one that fits:' in lines
+    assert "  1. Lane means x." in lines
+    assert "  2. (deprecated, use New Lane) Lane means x." in lines
+    assert "  3. (deprecated) Lane means x." in lines
+
+
+def test_deprecated_term_without_replacement_is_marked() -> None:
+    """A deprecated term with no replacement says so instead of listing its aliases."""
+    retired = _entry("term:gone", "Gone Thing", ["gone thing", "old name"], status="deprecated")
+    bank = {"schema_version": 1, "version": "1", "entries": [retired]}
+
+    block = render_glossary_block([_match(retired)], bank)
+
+    assert "- Gone Thing (deprecated): Gone Thing means x." in block
+    assert "old name" not in block
+
+
 def test_render_empty_and_tail_disabled() -> None:
     """Return no block for no matches and omit the tail when no tool is available."""
     entries = [_entry(f"term:t{index}", f"Term {index}", [f"term {index}"]) for index in range(2)]
