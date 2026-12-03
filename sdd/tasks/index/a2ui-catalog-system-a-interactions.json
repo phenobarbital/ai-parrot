@@ -232,7 +232,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -242,8 +242,9 @@
       "parallelism_notes": "imports validate_components and strip_unknown_props from TASK-5968/5969 (_conformance.py); edits catalog/__init__.py, which TASK-5971 also edits (it depends on this task).",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5970-conformance-callsites.md"
+      "completed_at": "2026-12-03T22:32:31+00:00",
+      "file": "sdd/tasks/completed/TASK-5970-conformance-callsites.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5971",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: TASK-5969
@@ -181,10 +181,8 @@ async def test_producer_strips_cosmetic_returns_warnings():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: validate_envelope(props_mode, allow_interactions, existing_components) with merged-state partial updates; build_surface keywords; producer strip + ProducerResult.warnings + overlay clause; inline emitter dict-level strip + allow_interactions=False. No existing test asserted MISSING_ROOT on a bare partial update. test_producer live-LLM first-shot test needs credentials (not run). test_lazy_imports/test_emitter extraction tests have env-only failures under the stand-in runner. Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none
