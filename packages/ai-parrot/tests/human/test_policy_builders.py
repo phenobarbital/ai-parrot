@@ -136,3 +136,10 @@ def test_models_module_stays_import_light() -> None:
     assert ".events" not in imported_modules
     assert "parrot.human.events" not in imported_modules
     assert not any("channels" in module for module in imported_modules)
+
+
+def test_models_with_callbacks_still_generate_json_schema() -> None:
+    """Runtime-only callbacks are left out of the JSON schema instead of breaking it."""
+    assert "on_event" not in EscalationTier.model_json_schema()["properties"]
+    assert "on_event" not in EscalationPolicy.model_json_schema()["properties"]
+    assert HumanInteraction.model_json_schema()["properties"]

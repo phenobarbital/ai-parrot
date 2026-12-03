@@ -440,3 +440,58 @@ async def test_manual_escalation_then_approval(hitl_manager) -> None:
         ),
         ("requester@example.test", "tier two approved"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_exhausted_effects_survive_waiter_cancellation(hitl_manager) -> None:
+    """A suspending manager-wide subscriber cannot lose exhaustion or the final notice."""
+    events: list[HitlTierEvent] = []
+
+    async def record_event(event: HitlTierEvent) -> None:
+        events.append(event)
+
+    async def slow_subscriber(_name: str, _payload: object) -> None:
+        await asyncio.sleep(0.01)
+
+    hitl_manager._on_event = slow_subscriber
+    policy = EscalationPolicy.build(
+        "Single tier",
+        [EscalationTier.interact("only", ["first"], channel="fake", timeout=0.05)],
+        on_event=record_event,
+    )
+    hitl_manager.register_policy(policy)
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        policy_id=policy.policy_id,
+        timeout_action=TimeoutAction.ESCALATE,
+        originator="requester@example.test",
+        notify_channel="fake",
+        notify_recipient="requester@example.test",
+    )
+
+    await hitl_manager.request_human_input(interaction, channel="fake")
+    await asyncio.sleep(0.1)
+
+    assert "exhausted" in [event.kind for event in events]
+    assert hitl_manager.channels["fake"].notifications
+
+
+@pytest.mark.asyncio
+async def test_advance_chain_reconciles_existing_result(hitl_manager) -> None:
+    """A manual advance after another worker won releases the local waiter."""
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        target_humans=["first"],
+        interaction_type=InteractionType.APPROVAL,
+        timeout=30,
+    )
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await _drain()
+    winner = InteractionResult(interaction_id=interaction.interaction_id, status=InteractionStatus.COMPLETED)
+    assert await hitl_manager._persist_result(winner)
+
+    await hitl_manager.advance_chain(interaction.interaction_id, cause="reject")
+
+    result = await asyncio.wait_for(waiter, timeout=1)
+    assert result.status == InteractionStatus.COMPLETED

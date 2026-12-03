@@ -58,9 +58,12 @@ class _FakeRedis:
         """Store value with an ignored TTL."""
         self._store[key] = value
 
-    async def set(self, key: str, value: str) -> None:
-        """Store value."""
+    async def set(self, key: str, value: str, nx: bool = False, ex: Optional[int] = None) -> Optional[bool]:
+        """Store value, preserving redis-py ``nx`` return semantics."""
+        if nx and key in self._store:
+            return None
         self._store[key] = value
+        return True
 
     async def get(self, key: str) -> Optional[str]:
         """Retrieve value or None."""

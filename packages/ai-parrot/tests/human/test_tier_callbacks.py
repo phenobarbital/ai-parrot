@@ -773,3 +773,30 @@ def test_hitl_tier_callbacks_docs_page() -> None:
         "setup_hitl_policy",
     ):
         assert symbol in text
+
+
+@pytest.mark.asyncio
+async def test_timeout_into_off_hours_tier_reports_one_timeout(hitl_manager, tier_events) -> None:
+    """Skipping a closed tier after a timer expiry serves the source tier one callback."""
+    closed = BusinessHours(tz="UTC", days="mon-sun", hours="00:00-00:00")
+    policy = EscalationPolicy.build(
+        "Off hours skip",
+        [
+            EscalationTier.interact("open", ["first"], channel="fake", timeout=0.05),
+            EscalationTier(level=2, name="closed", target_humans=["second"], business_hours=closed),
+            EscalationTier.interact("last", ["third"], channel="fake", timeout=0.05),
+        ],
+        on_event=tier_events,
+    )
+    hitl_manager.register_policy(policy)
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        policy_id=policy.policy_id,
+        timeout_action=TimeoutAction.ESCALATE,
+    )
+
+    await hitl_manager.request_human_input(interaction, channel="fake")
+    await asyncio.sleep(0.2)
+
+    assert [event.kind for event in tier_events.events if event.tier_level == 1].count("timeout") == 1

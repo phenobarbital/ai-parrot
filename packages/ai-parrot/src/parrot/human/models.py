@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytz
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 __all__ = [
@@ -321,7 +322,7 @@ class EscalationTier(BaseModel):
             "When set, the tier is only entered if 'now' falls within the window."
         ),
     )
-    on_event: Optional[Callable[[Any], Awaitable[None]]] = Field(
+    on_event: SkipJsonSchema[Optional[Callable[[Any], Awaitable[None]]]] = Field(
         default=None,
         exclude=True,
         repr=False,
@@ -414,7 +415,7 @@ class EscalationPolicy(BaseModel):
     policy_id: str = Field(default_factory=lambda: str(uuid4()))
     name: str
     tiers: List[EscalationTier] = Field(default_factory=list)
-    on_event: Optional[Callable[[Any], Awaitable[None]]] = Field(
+    on_event: SkipJsonSchema[Optional[Callable[[Any], Awaitable[None]]]] = Field(
         default=None,
         exclude=True,
         repr=False,

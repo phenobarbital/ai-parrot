@@ -768,11 +768,14 @@ class HumanInteractionManager:
             )
             return
 
-        # Already resolved — nothing to advance.
+        # Already resolved — nothing to advance, but a local waiter may still be
+        # blocked on a result another worker persisted.
         if await self.get_result(interaction_id) is not None:
             self.logger.debug(
                 "advance_chain: interaction %s already resolved", interaction_id
             )
+            if interaction_id in self._pending_futures or interaction_id in self._timeout_tasks:
+                await self._reconcile_local_waiter(interaction_id)
             return
 
         # Derive the channel from the originating channel stored on the interaction
@@ -1164,7 +1167,7 @@ class HumanInteractionManager:
                     ),
                     interaction=interaction,
                 )
-                await self._escalate_to_next_tier(interaction, channel)
+                await self._escalate_to_next_tier(interaction, channel, source_advance_emitted=True)
             else:
                 await self._escalate(interaction, channel)
             return
@@ -1191,6 +1194,7 @@ class HumanInteractionManager:
         channel: str,
         cause: str = "timeout",
         _depth: int = 0,
+        source_advance_emitted: bool = False,
     ) -> None:
         """Move the interaction to the next applicable tier in its policy.
 
@@ -1207,6 +1211,9 @@ class HumanInteractionManager:
             cause: Why we are advancing — one of ``"timeout"``,
                 ``"reject"``, ``"business_hours_off"``, ``"action_failed"``.
             _depth: Internal recursion depth counter (DO NOT pass externally).
+            source_advance_emitted: The caller already reported this departure
+                from the source tier, so an off-hours skip must not deliver a
+                second tier callback for it.
         """
         if not interaction.policy or not interaction.policy.tiers:
             self.logger.warning(
@@ -1278,7 +1285,9 @@ class HumanInteractionManager:
                         to_level=next_level,
                         cause=cause,
                     ),
-                    interaction=interaction,
+                    # The manager-wide subscriber still gets the skip; the source
+                    # tier callback was already served by the caller's event.
+                    interaction=None if source_advance_emitted else interaction,
                 )
             await self._escalate_to_next_tier(
                 interaction, channel,
@@ -1402,6 +1411,7 @@ class HumanInteractionManager:
                 interaction, channel,
                 cause="action_failed",
                 _depth=_depth + 1,
+                source_advance_emitted=True,
             )
             return
 
@@ -1630,6 +1640,15 @@ class HumanInteractionManager:
         else:
             await self._trigger_rehydration(interaction, result)
 
+        # The resolved waiter may cancel the very timer task running this method,
+        # so the winner's remaining effects run in their own task.
+        effects = asyncio.create_task(self._run_timeout_effects(interaction, emit_exhausted))
+        self._callback_tasks.add(effects)
+        effects.add_done_callback(self._callback_tasks.discard)
+        await asyncio.shield(effects)
+
+    async def _run_timeout_effects(self, interaction: HumanInteraction, emit_exhausted: bool) -> None:
+        """Emit chain exhaustion (when asked) and schedule the final requester notice."""
         if emit_exhausted:
             await self._emit(
                 "hitl.chain.exhausted",

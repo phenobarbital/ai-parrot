@@ -24,6 +24,7 @@ from parrot.human.models import (
     WaitStrategy,
 )
 from parrot.tools.abstract import AbstractToolArgsSchema
+from parrot.tools.manager import ToolManager
 from parrot.utils import helpers
 from parrot.utils.helpers import RequestContext
 
@@ -332,3 +333,25 @@ async def test_bound_manager_is_stable(
     assert rebound_interaction.policy_id == replacement.policy_id
     assert rebound_interaction.target_humans == ["new@x.com"]
     assert rebound_interaction.timeout == 90
+
+
+@pytest.mark.asyncio
+async def test_suspend_interrupt_survives_the_tool_manager(
+    make_tool: Callable[..., HumanApprovalTool],
+    policy: EscalationPolicy,
+    fake_manager: MagicMock,
+    requester_context: str,
+) -> None:
+    """The SUSPEND interrupt reaches the caller through the real execution path."""
+    suspend = make_tool(wait_strategy=WaitStrategy.SUSPEND)
+    suspend.bind_policy(policy, manager=fake_manager)
+    tools = ToolManager()
+    tools.register_tool(suspend)
+
+    with pytest.raises(HumanInteractionInterrupt) as exc_info:
+        await tools.execute_tool(
+            suspend.name,
+            {"amount": 30, "reason": "Flight", "requestor": "Prompt Person", "currency": "USD"},
+        )
+
+    assert exc_info.value.interaction_id == "iid"
