@@ -60,7 +60,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T22:51:26+00:00",
       "file": "sdd/tasks/completed/TASK-5920-hitl-tier-event-model.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5921",
@@ -79,7 +79,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T22:51:27+00:00",
       "file": "sdd/tasks/completed/TASK-5921-hitl-tier-policy-builders.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5922",
@@ -98,7 +98,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T22:51:29+00:00",
       "file": "sdd/tasks/completed/TASK-5922-hitl-notify-config.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5923",
@@ -117,7 +117,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T22:51:30+00:00",
       "file": "sdd/tasks/completed/TASK-5923-session-email-resolver.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5924",
@@ -140,7 +140,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T23:03:45+00:00",
       "file": "sdd/tasks/completed/TASK-5924-hitl-manager-callback-registry.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5925",
@@ -161,7 +161,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T23:15:34+00:00",
       "file": "sdd/tasks/completed/TASK-5925-hitl-terminal-claim-response-cancel.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5926",
@@ -182,7 +182,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T23:31:23+00:00",
       "file": "sdd/tasks/completed/TASK-5926-hitl-terminal-claim-timeout-escalation.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5927",
@@ -203,7 +203,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T23:49:59+00:00",
       "file": "sdd/tasks/completed/TASK-5927-hitl-decision-events-final-notice.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5928",
@@ -224,7 +224,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T23:59:09+00:00",
       "file": "sdd/tasks/completed/TASK-5928-hitl-manual-source-tier-advance.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5929",
@@ -246,7 +246,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-02T23:31:24+00:00",
       "file": "sdd/tasks/completed/TASK-5929-hitl-human-approval-tool.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5930",
@@ -268,7 +268,7 @@
       "started_at": "2026-12-02T22:41:58+00:00",
       "completed_at": "2026-12-03T00:12:25+00:00",
       "file": "sdd/tasks/completed/TASK-5930-hitl-bootstrap-and-exports.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5931",
