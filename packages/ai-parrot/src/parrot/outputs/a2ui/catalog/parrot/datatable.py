@@ -130,9 +130,10 @@ DATATABLE_INSTRUCTIONS = (
     "Report variants: `variant` grouped (with `groupBy` column names outermost first and `measures` "
     "[{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) "
     "or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes "
-    "{goodAt, warnAt, direction}). `interactions` takes `rowClick` only; it is emitted by the flat grid "
+    "{goodAt, warnAt, direction})."
+    "⟦cross-filter| `interactions` takes `rowClick` only; it is emitted by the flat grid "
     "and by `variant` formatted; grouped and pivot emit nothing, nor does a server-paged or capped table "
-    "(`truncated` or `totalRows` present). Display-only."
+    "(`truncated` or `totalRows` present).⟧ Display-only."
 )
 
 

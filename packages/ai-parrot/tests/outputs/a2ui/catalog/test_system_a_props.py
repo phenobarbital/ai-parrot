@@ -23,8 +23,14 @@ def test_kpicard_schema_new_props():
 
 
 def test_kpicard_prose_names_props():
-    for tok in ("`sub`", "`tone`", "`thresholds`", "`tag`", "`target`", "`aggregate`", "`interactions`"):
-        assert tok in KPICARD_INSTRUCTIONS
+    for tok in ("`sub`", "`tone`", "`thresholds`", "`tag`", "`target`"):
+        assert tok in ix.render_instructions(KPICARD_INSTRUCTIONS)  # display tokens, gate closed
+
+
+def test_kpicard_interaction_prose_follows_the_gate(phase1):
+    text = ix.render_instructions(KPICARD_INSTRUCTIONS)
+    for tok in ("`aggregate`", "`interactions`", "`kpiClick`"):
+        assert tok in text
 
 
 def test_kpicard_lower_backward_compatible():
@@ -78,8 +84,13 @@ def test_datatable_formats_reject_legacy_threshold_shape():
 
 
 def test_datatable_prose_names_props():
-    for tok in ("`ledger`", "`variant`", "`groupBy`", "`measures`", "`pivot`", "`formats`", "`title`", "`interactions`"):
-        assert tok in DATATABLE_INSTRUCTIONS
+    for tok in ("`ledger`", "`variant`", "`groupBy`", "`measures`", "`pivot`", "`formats`", "`title`"):
+        assert tok in ix.render_instructions(DATATABLE_INSTRUCTIONS)
+
+
+def test_datatable_interaction_prose_follows_the_gate(phase1):
+    assert "`interactions`" in ix.render_instructions(DATATABLE_INSTRUCTIONS)
+    assert "`rowClick`" in ix.render_instructions(DATATABLE_INSTRUCTIONS)
 
 
 # --- Chart / Map (TASK-5967) ----------------------------------------------------------------
@@ -134,8 +145,43 @@ def test_tone_thresholds_single_definition():
 
 
 def test_chart_and_map_prose():
-    for tok in ("`centerText`", "`endLabels`", "`rank`", "`thresholds`", "`variant`", "`limit`", "`interactions`",
-                "`pointClick`", "`blankClick`"):
-        assert tok in CHART_INSTRUCTIONS
-    assert "donut only" in CHART_INSTRUCTIONS
-    assert "Map takes no `interactions`" in MAP_INSTRUCTIONS
+    for tok in ("`centerText`", "`endLabels`", "`rank`", "`thresholds`", "`variant`", "`limit`"):
+        assert tok in ix.render_instructions(CHART_INSTRUCTIONS)
+    assert "donut only" in ix.render_instructions(CHART_INSTRUCTIONS)
+
+
+def test_chart_and_map_interaction_prose_follows_the_gate(phase1):
+    for tok in ("`interactions`", "`pointClick`", "`blankClick`"):
+        assert tok in ix.render_instructions(CHART_INSTRUCTIONS)
+    assert "Map takes no `interactions`" in ix.render_instructions(MAP_INSTRUCTIONS)
+
+
+_GATED_NAMES = ("interactions", "pointClick", "blankClick", "rowClick", "kpiClick", "aggregate", "setFilter", "clear")
+
+
+def test_closed_gate_instructions_and_artifact_name_no_interaction_vocabulary():
+    """AC15: with the gate closed nothing in INSTRUCTIONS or the exported artifact names the vocabulary."""
+    import re
+
+    from parrot.outputs.a2ui.catalog import catalog_instructions
+    from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
+    from parrot.outputs.a2ui.catalog.export import export_catalog_definition
+
+    assert ix.ENABLED_FEATURES == frozenset()
+    texts = {
+        "catalog_instructions": catalog_instructions(catalog_ids=[DEFAULT_CATALOG_ID]),
+        "instructions": export_catalog_definition()["instructions"],
+    }
+    for where, text in texts.items():
+        # DataTable `measures[].aggregate` is a display prop (subtotal function), not the KPI aggregate.
+        text = text.replace("{field, aggregate, label?}", "").replace("aggregate?}", "}").replace('"aggregate"', "")
+        for name in _GATED_NAMES:
+            assert not re.search(rf"`?\b{name}\b`?", text), (where, name)
+    assert "\u27e6" not in texts["catalog_instructions"]
+
+
+def test_gated_prose_markers_never_leak(phase1):
+    from parrot.outputs.a2ui.catalog import catalog_instructions
+    from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
+
+    assert "\u27e6" not in catalog_instructions(catalog_ids=[DEFAULT_CATALOG_ID])

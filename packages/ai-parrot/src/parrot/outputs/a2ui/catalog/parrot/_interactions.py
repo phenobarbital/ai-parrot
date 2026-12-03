@@ -9,6 +9,7 @@ call time, never snapshotted (spec D16).
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Final
 
 from parrot.outputs.a2ui.catalog import register_function
@@ -326,3 +327,21 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     if component == "DataTable" and isinstance(props.get("groupBy"), dict):
         props["groupBy"]["maxItems"] = max_group_levels()
     return out
+
+
+_GATED_PROSE = re.compile(r"\u27e6(!?)([a-z*-]+)\|(.*?)\u27e7", re.DOTALL)
+
+
+def render_instructions(text: str) -> str:
+    """Resolve the phase-gated segments of a component's ``INSTRUCTIONS`` against the current gate.
+
+    A segment is written ``\u27e6feature|text\u27e7`` (kept when ``feature`` is enabled; ``*`` means any feature),
+    or ``\u27e6!feature|text\u27e7`` (kept when it is not). Read at call time, never snapshotted (D16).
+    """
+
+    def _pick(match: re.Match[str]) -> str:
+        negate, feature, body = match.groups()
+        on = bool(ENABLED_FEATURES) if feature == "*" else feature in ENABLED_FEATURES
+        return body if on != bool(negate) else ""
+
+    return _GATED_PROSE.sub(_pick, text)

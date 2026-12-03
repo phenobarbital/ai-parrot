@@ -39,7 +39,7 @@ MAP_INSTRUCTIONS = (
     "unit), `baseLayer`, `title`, `description`. Bind features with "
     '`data: {"path": "/pointer"}` (per-layer geo features); `datasets` is '
     "input-only and never appears on the wire. On static surfaces the map "
-    "degrades to a titled layer summary. Map takes no `interactions` in this version. Display-only."
+    "degrades to a titled layer summary. ⟦*|Map takes no `interactions` in this version. ⟧Display-only."
 )
 
 

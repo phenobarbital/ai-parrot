@@ -163,10 +163,12 @@ KPICARD_INSTRUCTIONS = (
     "renderer only selects one. "
     "Optional System A props: `sub` (secondary line, <= 80 chars), `tone` (good/warn/bad/hl/neutral; wins "
     "over `thresholds`), `thresholds` ({goodAt, warnAt, direction}: 'higher' for rates, 'lower' for "
-    "cost/defects; `value` must be numeric), `tag` (pill, <= 24 chars), `target` (number) and `aggregate` "
+    "cost/defects; `value` must be numeric), `tag` (pill, <= 24 chars)"
+    "⟦!cross-filter| and `target` (number).⟧"
+    "⟦cross-filter|, `target` (number) and `aggregate` "
     "({source, column, fn}: recompute the figure from rows of a DataTable/Chart so the KPI follows a "
     "cross-filter on report pages; `value` stays the fallback). `interactions` takes `kpiClick` only; "
-    "`/$event` carries {metric, value, period} (period is null without a period selector). "
+    "`/$event` carries {metric, value, period} (period is null without a period selector).⟧ "
     "Display-only."
 )
 

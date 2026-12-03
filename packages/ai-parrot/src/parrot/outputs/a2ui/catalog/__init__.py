@@ -71,6 +71,7 @@ from parrot.outputs.a2ui.models import (
 
 __all__ = [
     "DEFAULT_CATALOG_ID",
+    "instructions_text",
     "BasicNode",
     "BasicTree",
     "CatalogError",
@@ -318,6 +319,15 @@ def catalog_header_instructions(catalog_id: str) -> str | None:
     return None
 
 
+def instructions_text(definition: ComponentDefinition) -> str:
+    """A component's instructions with the Parrot phase-gated prose resolved against the current gate."""
+    if definition.catalog_id != DEFAULT_CATALOG_ID:
+        return definition.instructions
+    from parrot.outputs.a2ui.catalog.parrot._interactions import render_instructions
+
+    return render_instructions(definition.instructions)
+
+
 def catalog_instructions(catalog_ids: Sequence[str] | None = None) -> str:
     """Aggregate registered components' embedded ``instructions`` for the LLM producer.
 
@@ -345,7 +355,7 @@ def catalog_instructions(catalog_ids: Sequence[str] | None = None) -> str:
         header_ids = list(catalog_ids)
 
     headers = [h for h in (catalog_header_instructions(cid) for cid in header_ids) if h]
-    lines = [f"{d.name}: {d.instructions}" for d in defs if d.instructions]
+    lines = [f"{d.name}: {instructions_text(d)}" for d in defs if d.instructions]
     return "\n".join([*headers, *lines])
 
 

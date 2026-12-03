@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Final
 
-from parrot.outputs.a2ui.catalog import get_component
+from parrot.outputs.a2ui.catalog import get_component, instructions_text
 
 # Component registration happens on import of the catalog subpackages (side effect only).
 from parrot.outputs.a2ui.catalog import parrot as _parrot_catalog  # noqa: F401
@@ -67,7 +67,7 @@ def build_component_prompt(component: str) -> str:
         KeyError: If ``component`` is not registered in any catalog.
     """
     definition = get_component(component).definition
-    sections = [f"INLINE A2UI {component} OUTPUT MODE", definition.instructions]
+    sections = [f"INLINE A2UI {component} OUTPUT MODE", instructions_text(definition)]
     notes = INLINE_AUTHORING_NOTES.get(component)
     if notes:
         sections.append(notes)

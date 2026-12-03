@@ -113,17 +113,32 @@ def test_deferred_examples_fail_while_gate_closed():
 
 
 def test_prose_names_each_prop_per_component():
-    """Every new System A prop is a backticked token of its component's INSTRUCTIONS (D18 gate)."""
-    from parrot.outputs.a2ui.catalog import get_component
+    _prose_names_each_prop_per_component(
+        {
+            "KPICard": ["sub", "tone", "thresholds", "tag", "target"],
+            "InfoCard": ["variant", "eyebrow", "asOf", "asOfLabel"],
+            "DataTable": ["variant", "groupBy", "measures", "pivot", "formats", "title"],
+            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit"],
+        }
+    )
 
-    expected = {
-        "KPICard": ["sub", "tone", "thresholds", "tag", "target", "aggregate", "interactions"],
-        "InfoCard": ["variant", "eyebrow", "asOf", "asOfLabel"],
-        "DataTable": ["variant", "groupBy", "measures", "pivot", "formats", "title", "interactions"],
-        "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit", "interactions"],
-    }
+
+def test_interaction_prose_per_component_under_phase1(phase1):
+    _prose_names_each_prop_per_component(
+        {
+            "KPICard": ["aggregate", "interactions", "kpiClick"],
+            "DataTable": ["interactions", "rowClick"],
+            "Chart": ["interactions", "pointClick", "blankClick"],
+        }
+    )
+
+
+def _prose_names_each_prop_per_component(expected):
+    """Every System A prop is a backticked token of its component's rendered INSTRUCTIONS (per phase)."""
+    from parrot.outputs.a2ui.catalog import get_component, instructions_text
+
     for component, props in expected.items():
-        text = get_component(component, DEFAULT_CATALOG_ID).definition.instructions
+        text = instructions_text(get_component(component, DEFAULT_CATALOG_ID).definition)
         tokens = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", text))
         assert set(props) <= tokens, (component, set(props) - tokens)
 

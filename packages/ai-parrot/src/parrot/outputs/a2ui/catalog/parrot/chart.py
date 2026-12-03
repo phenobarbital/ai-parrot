@@ -57,11 +57,11 @@ CHART_INSTRUCTIONS = (
     "every other type and variant), `endLabels` (horizontalBar: true|'value'|'value-pct'), `rank` "
     "(first bar in the accent colour), `thresholds` ({goodAt, warnAt, direction}), `variant` "
     "('half' gauge only | 'split' segmented bar | 'ranked' top-N list) and `limit` (>= 1, with ranked). "
-    "`interactions` takes `pointClick` and `blankClick`; they are emitted only by bar, horizontalBar, "
+    "⟦cross-filter|`interactions` takes `pointClick` and `blankClick`; they are emitted only by bar, horizontalBar, "
     "line, area, pie, donut and scatter with no `variant` (never gauge, funnel, waterfall, heatmap, "
     "treemap, radar, map) and `type` must be a literal. With `stacked` pointClick fires for the clicked "
     "segment; with `splitSeries` each small chart emits its own; with `seriesTypes` every mark emits; "
-    "`layout` 'half' is a width hint only. Display-only."
+    "`layout` 'half' is a width hint only.⟧ Display-only."
 )
 
 
