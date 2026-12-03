@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-942 — Evolving user memory — confirmation, prospective intentions, deterministic gate and Schema Ledger
 **Spec**: `sdd/specs/memory-overlay.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5955, TASK-5956
@@ -352,10 +352,15 @@ async def test_expired_intention_becomes_fact_in_profile(tmp_path: Path) -> None
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-5957
+- Feature: memory-overlay
+- Implementation SHA: a86add5bad9b43f5040d477d24cb2f4b90740832
+- Closed at (UTC): 2026-12-03T18:41:35+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 421.9s · Tokens: n/a |
