@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-949 — Dataset context profiles for AgentTalk
 **Spec**: `sdd/specs/agenttalk-dataset-context-profiles.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5946, TASK-5947
@@ -409,10 +409,16 @@ non-query-slug branch. Bodies in the blueprint above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-5948
+- Feature: agenttalk-dataset-context-profiles
+- Implementation SHA: 28af74364611a413613ae13a62f3dcaf63b53cbc
+- Closed at (UTC): 2026-12-03T18:30:36+00:00
+- Fix commits: 28af74364611a413613ae13a62f3dcaf63b53cbc
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_feedback | coder-feedback:443774ba5d48e4374e020bb2 — dict descriptor name was lost in the skip warning; fixed in 28af74364611, verified by test_invalid_dict_descriptor_is_skipped_and_logged_by_name (merge tier 8 passed) |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 296.7s · Tokens: n/a |

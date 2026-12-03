@@ -83,7 +83,7 @@
       "feature_id": "FEAT-949",
       "feature": "agenttalk-dataset-context-profiles",
       "spec": "sdd/specs/agenttalk-dataset-context-profiles.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -94,8 +94,9 @@
       "parallelism_notes": "Reads DatasetManager.contexts from TASK-5946 (tool.py ctor keyword); add_query_slugs takes ExtraQuerySlug from TASK-5947 (models/datasets.py). Creates test_dataset_context_profiles.py.",
       "assigned_to": null,
       "started_at": "2026-12-03T18:09:57+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5948-per-context-session-dataset-manager.md"
+      "completed_at": "2026-12-03T18:30:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5948-per-context-session-dataset-manager.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5949",
