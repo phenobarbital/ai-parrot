@@ -564,7 +564,7 @@ def normalize_scores(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return rows
     low, high = min(scores), max(scores)
     span = high - low
-    for row, score in zip(rows, scores):
+    for row, score in zip(rows, scores, strict=False):
         row["score"] = 1.0 if span == 0 else (score - low) / span
     return rows
 
@@ -815,7 +815,7 @@ class FederatedWikiStore(BaseWikiStore):
         else:
             groups.append((self._local_prefix, 1.0, list(local_rows)))
 
-        for handle, outcome in zip(handles, outcomes[1:]):
+        for handle, outcome in zip(handles, outcomes[1:], strict=False):
             if isinstance(outcome, BaseException):
                 self.logger.warning("Namespace %s failed on %s: %s", handle.name, call, outcome)
                 skips.append(
@@ -1062,7 +1062,7 @@ class FederatedWikiStore(BaseWikiStore):
             return_exceptions=True,
         )
         merged: dict[str, dict[str, Any]] = {}
-        for (prefix, name, _store), outcome in zip(active, outcomes):
+        for (prefix, name, _store), outcome in zip(active, outcomes, strict=False):
             if isinstance(outcome, BaseException):
                 self.logger.warning("Namespace %s failed on list_by_attrs: %s", name, outcome)
                 skips.append(NamespaceSkip(name=name, reason="unreachable", detail=str(outcome)))
@@ -1357,7 +1357,7 @@ class FederatedWikiStore(BaseWikiStore):
         outcomes = await asyncio.gather(*(handle.store.stats() for handle in handles), return_exceptions=True)
         blocks: dict[str, Any] = {}
         skipped = [skip.model_dump() for skip in self.skipped]
-        for handle, outcome in zip(handles, outcomes):
+        for handle, outcome in zip(handles, outcomes, strict=False):
             common = {
                 "kind": handle.kind,
                 "backend": handle.backend,
