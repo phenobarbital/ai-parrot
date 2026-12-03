@@ -106,6 +106,7 @@ class HumanApprovalTool(AbstractTool):
     def clone(self) -> "HumanApprovalTool":
         """Return a new instance with the same configuration and policy binding."""
         clone = self.__class__(**self._get_clone_kwargs())
+        clone.routing_meta = dict(self.routing_meta)
         clone._manager, clone._policy_id = self._manager, self._policy_id
         clone._targets, clone._timeout, clone._channel = list(self._targets), self._timeout, self._channel
         return clone

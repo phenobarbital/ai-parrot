@@ -256,7 +256,8 @@ class ExpenseApprovalAgent(Agent):
   `action_executed` and the requester gets the "responsibles were notified" notice (override with `user_message`).
 - **SUSPEND timers** live in the worker that created the interaction.
 - **First tier needs a channel.** `HumanApprovalTool` sends through the first tier's `channel_type`;
-  `EscalationTier.interact` sets `teams` by default.
+  `EscalationTier.interact` sets `teams` by default. A first tier that names no channel works only when the
+  bound manager has exactly one channel.
 - **Sensitive data.** Callbacks see the approver identity and the question text. Log identifiers, not free text.
 
 ## Related

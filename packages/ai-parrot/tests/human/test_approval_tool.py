@@ -361,10 +361,11 @@ def test_clone_keeps_configuration_and_binding(
     make_tool: Callable[..., HumanApprovalTool], policy: EscalationPolicy, fake_manager: MagicMock
 ) -> None:
     """A clone carries the same wiring and the same policy/manager binding."""
-    original = make_tool()
+    original = make_tool(routing_meta={"requires_grant": True})
     original.bind_policy(policy, manager=fake_manager)
 
     clone = original.clone()
+    assert clone.routing_meta == original.routing_meta
 
     assert clone is not original
     assert clone.args_schema is original.args_schema

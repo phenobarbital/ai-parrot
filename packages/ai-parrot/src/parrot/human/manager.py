@@ -40,6 +40,8 @@ from .models import (
 _MAX_REDIS_TTL = 86400
 # Seconds close() waits for detached tier callbacks and requester notices.
 _CLOSE_DRAIN_TIMEOUT = 5.0
+# Seconds close() then waits for the cancelled ones to unwind.
+_CLOSE_CANCEL_TIMEOUT = 1.0
 
 
 def _stable_key(value: Any) -> str:
@@ -197,7 +199,10 @@ class HumanInteractionManager:
                 self.logger.warning("HITL close: cancelling %d unfinished callback/notice task(s)", len(pending))
                 for task in pending:
                     task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+                # A task may suppress cancellation or clean up slowly; never let it hang shutdown.
+                _, stuck = await asyncio.wait(pending, timeout=_CLOSE_CANCEL_TIMEOUT)
+                if stuck:
+                    self.logger.error("HITL close: %d task(s) did not stop after cancellation", len(stuck))
                 return
             await asyncio.wait(pending, timeout=remaining)
 
@@ -379,10 +384,25 @@ class HumanInteractionManager:
             ``True`` only when this caller created the result key. ``False``
             means another terminal path already owns the outcome.
         """
+        self._detach_current_timer(result.interaction_id)
         redis = await self._get_redis()
         key = f"hitl:result:{result.interaction_id}"
         written = await redis.set(key, result.model_dump_json(), nx=True, ex=86400)
         return bool(written)
+
+    def _detach_current_timer(self, interaction_id: str) -> None:
+        """Stop other terminal paths from cancelling this task when it is the timer making a claim.
+
+        A losing contender cancels the registered timer once it sees a stored result. When the timer
+        itself is the winner, that would kill the publish, events and notices that only it owes.
+        The task stays referenced so ``close()`` can drain it.
+        """
+        current = asyncio.current_task()
+        if current is None or self._timeout_tasks.get(interaction_id) is not current:
+            return
+        del self._timeout_tasks[interaction_id]
+        self._callback_tasks.add(current)
+        current.add_done_callback(self._callback_tasks.discard)
 
     async def _reconcile_local_waiter(self, interaction_id: str) -> Optional[InteractionResult]:
         """Resolve a local waiter with the stored terminal winner.

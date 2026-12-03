@@ -495,3 +495,63 @@ async def test_advance_chain_reconciles_existing_result(hitl_manager) -> None:
 
     result = await asyncio.wait_for(waiter, timeout=1)
     assert result.status == InteractionStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_suspend_timeout_effects_survive_losing_contender(hitl_manager) -> None:
+    """A contender arriving while the timer publishes cannot cancel the winner's effects."""
+    events: list[HitlTierEvent] = []
+
+    async def record_event(event: HitlTierEvent) -> None:
+        events.append(event)
+
+    async def slow_publish(_channel: str, _message: str) -> None:
+        await asyncio.sleep(0.1)
+
+    hitl_manager._redis.publish = slow_publish
+    policy = EscalationPolicy.build(
+        "Single suspended tier",
+        [EscalationTier.interact("only", ["first"], channel="fake", timeout=0.05)],
+        on_event=record_event,
+    )
+    hitl_manager.register_policy(policy)
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        policy_id=policy.policy_id,
+        timeout_action=TimeoutAction.ESCALATE,
+        originator="requester@example.test",
+        notify_channel="fake",
+        notify_recipient="requester@example.test",
+    )
+
+    await hitl_manager.request_human_input_async(interaction, channel="fake", schedule_timeout=True)
+    await asyncio.sleep(0.09)
+    await hitl_manager.advance_chain(interaction.interaction_id, cause="reject")
+    await asyncio.sleep(0.2)
+
+    assert "exhausted" in [event.kind for event in events]
+    assert hitl_manager.channels["fake"].notifications
+
+
+@pytest.mark.asyncio
+async def test_close_is_bounded_when_a_task_cleans_up_slowly(hitl_manager, monkeypatch) -> None:
+    """close() gives up on a task that keeps running after cancellation."""
+    monkeypatch.setattr("parrot.human.manager._CLOSE_DRAIN_TIMEOUT", 0.05)
+    monkeypatch.setattr("parrot.human.manager._CLOSE_CANCEL_TIMEOUT", 0.05)
+    release = asyncio.Event()
+
+    async def stubborn() -> None:
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await release.wait()
+
+    task = hitl_manager._spawn(stubborn())
+    await asyncio.sleep(0)
+
+    await asyncio.wait_for(hitl_manager.close(), timeout=1)
+
+    assert not task.done()
+    release.set()
+    await asyncio.gather(task, return_exceptions=True)
