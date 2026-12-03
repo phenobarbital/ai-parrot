@@ -223,6 +223,14 @@ class StreamHandler(BaseHandler):
         except Exception as exc:  # noqa: BLE001 - AgentTalk-compatible PBAC fail-open
             logger.warning("PBAC agent access check failed (fail-open): %s", exc)
 
+    @staticmethod
+    def _client_id(value: Any, name: str) -> str:
+        """Normalize a client-supplied id to a header-safe string or raise HTTP 400."""
+        text = str(value)
+        if not text.isprintable():
+            raise web.HTTPBadRequest(reason=f"Invalid {name}.")
+        return text
+
     async def _prepare_stream_request(
         self,
         request: web.Request,
@@ -249,7 +257,7 @@ class StreamHandler(BaseHandler):
 
         body_user_id = payload.get("user_id")
         user_id = connection.user_id
-        if body_user_id is not None:
+        if body_user_id not in (None, ""):
             if connection.is_superuser:
                 user_id = str(body_user_id)
             elif str(body_user_id) != connection.user_id:
@@ -262,8 +270,8 @@ class StreamHandler(BaseHandler):
         except ValueError as exc:
             raise web.HTTPBadRequest(reason="Invalid output_mode.") from exc
 
-        session_id = payload.get("session_id") or default_session_id or uuid.uuid4().hex
-        turn_id = payload.get("message_id") or payload.get("turn_id") or uuid.uuid4().hex
+        session_id = self._client_id(payload.get("session_id") or default_session_id or uuid.uuid4().hex, "session_id")
+        turn_id = self._client_id(payload.get("message_id") or payload.get("turn_id") or uuid.uuid4().hex, "turn_id")
         ask_kwargs = {
             key: value
             for key, value in payload.items()
@@ -296,8 +304,8 @@ class StreamHandler(BaseHandler):
             connection=connection,
             prompt=prompt,
             ask_kwargs=ask_kwargs,
-            session_id=str(session_id),
-            turn_id=str(turn_id),
+            session_id=session_id,
+            turn_id=turn_id,
         )
 
     async def _read_json(self, request: web.Request) -> Dict[str, Any]:
@@ -510,8 +518,8 @@ class StreamHandler(BaseHandler):
                     await response.drain()
 
             if ai_message is not None:
-                separator = b"\n\x00"
-                await response.write(separator + json_encoder(ai_message.to_dict()).encode("utf-8"))
+                trailer = {**ai_message.to_dict(), "session_id": context.session_id}
+                await response.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
                 await response.drain()
         except asyncio.CancelledError:
             raise
@@ -547,7 +555,7 @@ class StreamHandler(BaseHandler):
                 if not parts:
                     raise web.HTTPUnauthorized(reason="Missing Token")
                 token = parts[0]
-                if not await self._validate_token(request, token):
+                if not await self._authenticate_token(request, token):
                     raise web.HTTPUnauthorized(reason="Invalid or expired Token")
                 # Advertise 'jwt' as the supported subprotocol; aiohttp will
                 # echo it back to the client during the handshake.
@@ -573,6 +581,7 @@ class StreamHandler(BaseHandler):
             async for msg in ws:
                 if msg.type == web.WSMsgType.TEXT:
                     # Handle incoming messages
+                    data = None
                     try:
                         data = json_decoder(msg.data)
                         if not isinstance(data, dict):
@@ -580,13 +589,15 @@ class StreamHandler(BaseHandler):
                         await self._handle_message(ws, data, request, connection, default_session_id)
                     except asyncio.CancelledError:
                         raise
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning("WebSocket message rejected: %s", exc, exc_info=True)
+                        decoded = isinstance(data, dict)
                         await ws.send_json(
                             {
                                 "type": "error",
-                                "message": "Invalid JSON",
+                                "message": "Internal streaming error" if decoded else "Invalid JSON",
                                 "session_id": default_session_id,
-                                "turn_id": data.get("turn_id") if isinstance(locals().get("data"), dict) else None,
+                                "turn_id": data.get("turn_id") if decoded else None,
                             }
                         )
                 elif msg.type == web.WSMsgType.ERROR:
@@ -600,38 +611,67 @@ class StreamHandler(BaseHandler):
             self.active_connections.discard(ws)
         return ws
 
-    async def _validate_token(self, request: web.Request, token: str) -> bool:
-        """Validate a JWT against the navigator-auth handler bound to the app.
+    async def _decode_token(self, request: web.Request, token: str) -> Dict[str, Any] | None:
+        """Decode a JWT with the navigator-auth handler bound to the app.
 
         navigator_auth.AuthHandler registers itself on the aiohttp application
         as ``app[<app_name>]`` (default ``"auth"``). We resolve that handler
         and call its IdP's ``decode_token`` — which raises on invalid/expired
         tokens and returns ``(tenant, payload)`` on success.
+
+        Args:
+            request: The incoming aiohttp request.
+            token: The raw JWT.
+
+        Returns:
+            The token payload, or ``None`` when the token is invalid or revoked.
         """
         if not token:
-            return False
+            return None
         auth = request.app.get("auth")
         if auth is None:
             self.logger.warning("navigator-auth is not registered on this app — " "cannot validate WebSocket token.")
-            return False
+            return None
         idp = getattr(auth, "_idp", None)
         if idp is None or not hasattr(idp, "decode_token"):
             self.logger.warning("navigator-auth IdP missing decode_token — " "cannot validate WebSocket token.")
-            return False
+            return None
         try:
             _, payload = idp.decode_token(code=token)
             if not payload or await auth._token_is_revoked(payload):
-                return False
-            session = await get_session(request, payload, new=False)
-            user = await auth.get_session_user(session)
-            if user is None:
-                return False
-            request.user = user
-            request["user"] = user
-            request["authenticated"] = True
+                return None
         except Exception as exc:
             self.logger.warning("WebSocket token validation failed: %s", exc)
+            return None
+        return payload
+
+    async def _validate_token(self, request: web.Request, token: str) -> bool:
+        """Return True for a valid, unrevoked JWT without touching the request identity.
+
+        Safe to call before the session middleware has run.
+        """
+        return await self._decode_token(request, token) is not None
+
+    async def _authenticate_token(self, request: web.Request, token: str) -> bool:
+        """Validate a JWT and attach its session user to the request.
+
+        Requires session storage on the request, so it can only run inside the
+        session middleware (i.e. from the route handler). Fails closed.
+        """
+        payload = await self._decode_token(request, token)
+        if payload is None:
             return False
+        try:
+            session = await get_session(request, payload, new=False)
+            user = await request.app["auth"].get_session_user(session)
+        except Exception as exc:
+            self.logger.warning("Unable to resolve the WebSocket token user: %s", exc)
+            return False
+        if user is None:
+            return False
+        request.user = user
+        request["user"] = user
+        request["authenticated"] = True
         return True
 
     @web.middleware
@@ -720,13 +760,16 @@ class StreamHandler(BaseHandler):
             return
 
         if msg_type == "stream_request":
+            session_id = str(data.get("session_id") or default_session_id)
+            turn_id = str(data.get("message_id") or data.get("turn_id") or uuid.uuid4().hex)
             try:
                 context = await self._prepare_stream_request(
                     request,
-                    {key: value for key, value in data.items() if key != "type"},
+                    {**{key: value for key, value in data.items() if key != "type"}, "turn_id": turn_id},
                     default_session_id=default_session_id,
                     connection=connection,
                 )
+                session_id = context.session_id
                 await ws.send_json(
                     {
                         "type": "stream_start",
@@ -763,8 +806,8 @@ class StreamHandler(BaseHandler):
                     {
                         "type": "error",
                         "message": "Internal streaming error",
-                        "session_id": str(data.get("session_id") or default_session_id),
-                        "turn_id": str(data.get("message_id") or data.get("turn_id") or ""),
+                        "session_id": session_id,
+                        "turn_id": turn_id,
                     }
                 )
 

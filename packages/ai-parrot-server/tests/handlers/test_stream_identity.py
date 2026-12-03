@@ -304,3 +304,98 @@ async def test_websocket_turn_uses_connection_session_and_generic_error() -> Non
         "session_id": "ws-error",
         "turn_id": "ws-turn",
     }
+
+
+class _Auth:
+    """navigator-auth double exposing only what the WebSocket JWT path uses."""
+
+    def __init__(self, *, revoked: bool = False, user: Any = None) -> None:
+        self.revoked = revoked
+        self.user = user
+        self._idp = SimpleNamespace(decode_token=lambda code: (None, {"user_id": "token-user"}))
+
+    async def _token_is_revoked(self, payload: dict[str, Any]) -> bool:
+        """Report the configured revocation state."""
+        return self.revoked
+
+    async def get_session_user(self, session: Any) -> Any:
+        """Return the configured session user."""
+        return self.user
+
+
+async def test_ws_preauth_validation_does_not_require_session_storage(monkeypatch) -> None:
+    """The preauth middleware runs before the session middleware, so it must not load a session."""
+
+    async def no_storage(*args: Any, **kwargs: Any) -> Any:
+        """Reproduce navigator-session without installed storage."""
+        raise RuntimeError("Missing Configuration of Session Storage")
+
+    monkeypatch.setattr("parrot.handlers.stream.get_session", no_storage)
+    handler, request, _, _ = _handler_request({}, user_id=None)
+    request.app["auth"] = _Auth()
+
+    assert await handler._validate_token(request, "token") is True
+    assert not hasattr(request, "user")
+
+
+@pytest.mark.parametrize(
+    ("revoked", "has_user", "expected"), [(False, True, True), (True, True, False), (False, False, False)]
+)
+async def test_ws_token_authentication_fails_closed(revoked: bool, has_user: bool, expected: bool, monkeypatch) -> None:
+    """Only an unrevoked token with a resolvable session user attaches an identity."""
+
+    async def session(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Return a loaded session."""
+        return {}
+
+    monkeypatch.setattr("parrot.handlers.stream.get_session", session)
+    handler, request, _, _ = _handler_request({}, user_id=None)
+    request.app["auth"] = _Auth(revoked=revoked, user=SimpleNamespace(id="token-user") if has_user else None)
+
+    assert await handler._authenticate_token(request, "token") is expected
+    assert hasattr(request, "user") is expected
+
+
+async def test_ws_auth_message_cannot_rebind_the_handshake_identity() -> None:
+    """A mid-connection auth message validates the token but never replaces the user."""
+    handler, request, _, _ = _handler_request({})
+    request.app["auth"] = _Auth(user=SimpleNamespace(id="other-user"))
+    connection = await handler._resolve_connection(request)
+    ws = _WebSocket()
+
+    await handler._handle_message(ws, {"type": "auth", "authorization": "Bearer token"}, request, connection, "s")
+
+    assert ws.frames == [{"type": "auth_success", "message": "Authentication successful"}]
+    assert request.user.id == "authenticated-user"
+
+
+async def test_ws_error_frame_repeats_the_generated_turn_id() -> None:
+    """Without a client turn id, the error frame carries the one announced in stream_start."""
+    handler, request, bot, _ = _handler_request({}, raises=True)
+    connection = await handler._resolve_connection(request)
+    ws = _WebSocket()
+
+    await handler._handle_message(ws, {"type": "stream_request", "prompt": "hello"}, request, connection, "s")
+
+    assert ws.frames[-1]["turn_id"] == ws.frames[0]["turn_id"] == bot.calls[0]["turn_id"]
+    assert ws.frames[-1]["turn_id"]
+
+
+async def test_chunked_trailer_carries_the_session_id(monkeypatch) -> None:
+    """The final chunked ai_message reports the session used for the turn."""
+    handler, request, _, _ = _handler_request({"prompt": "hello", "session_id": "chunked-session"})
+    monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
+
+    response = await handler.stream_chunked(request)
+
+    trailer = json.loads(bytes(response.body).split(b"\n\x00", 1)[1])
+    assert trailer["session_id"] == "chunked-session"
+
+
+async def test_control_characters_in_session_id_are_rejected() -> None:
+    """A session id that cannot be echoed in a header is a client error."""
+    handler, request, bot, _ = _handler_request({"prompt": "hello", "session_id": "a\r\nb"})
+
+    with pytest.raises(web.HTTPBadRequest):
+        await handler.stream_sse(request)
+    assert bot.calls == []
