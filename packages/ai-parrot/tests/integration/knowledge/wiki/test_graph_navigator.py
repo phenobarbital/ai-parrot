@@ -88,7 +88,9 @@ def _schema() -> dict[str, TableNode]:
     """Return the actual Navigator access-chain table shapes."""
     return {
         "modules": _table(
-            "navigator", "modules", (("module_id", "BIGINT"), ("module_slug", "TEXT"), ("program_id", "BIGINT"), ("active", "BOOLEAN"))
+            "navigator",
+            "modules",
+            (("module_id", "BIGINT"), ("module_slug", "TEXT"), ("program_id", "BIGINT"), ("active", "BOOLEAN")),
         ),
         "client_modules": _table(
             "navigator",
@@ -98,10 +100,18 @@ def _schema() -> dict[str, TableNode]:
         "modules_groups": _table(
             "navigator",
             "modules_groups",
-            (("group_id", "INTEGER"), ("module_id", "BIGINT"), ("program_id", "BIGINT"), ("client_id", "BIGINT"), ("active", "BOOLEAN")),
+            (
+                ("group_id", "INTEGER"),
+                ("module_id", "BIGINT"),
+                ("program_id", "BIGINT"),
+                ("client_id", "BIGINT"),
+                ("active", "BOOLEAN"),
+            ),
         ),
         "groups": _table(
-            "auth", "groups", (("group_id", "BIGINT"), ("group_name", "TEXT"), ("client_id", "BIGINT"), ("is_active", "BOOLEAN"))
+            "auth",
+            "groups",
+            (("group_id", "BIGINT"), ("group_name", "TEXT"), ("client_id", "BIGINT"), ("is_active", "BOOLEAN")),
         ),
         "user_groups": _table("auth", "user_groups", (("user_id", "BIGINT"), ("group_id", "BIGINT"))),
         "users": _table(
@@ -153,11 +163,33 @@ def _snapshot(*, declared: bool, ambiguous: bool = False) -> GraphSnapshot:
     """Build the Navigator access graph with optional inferred-key ambiguity."""
     tables = _schema()
     relations = [
-        _relation("module-client-module", tables["modules"], tables["client_modules"], (("module_id", "module_id"), ("program_id", "program_id")), declared=declared),
-        _relation("client-module-group", tables["client_modules"], tables["modules_groups"], (("client_id", "client_id"), ("program_id", "program_id"), ("module_id", "module_id")), declared=declared),
-        _relation("module-group-group", tables["modules_groups"], tables["groups"], (("group_id", "group_id"),), declared=declared),
-        _relation("group-membership", tables["groups"], tables["user_groups"], (("group_id", "group_id"),), declared=declared),
-        _relation("membership-user", tables["user_groups"], tables["users"], (("user_id", "user_id"),), declared=declared),
+        _relation(
+            "module-client-module",
+            tables["modules"],
+            tables["client_modules"],
+            (("module_id", "module_id"), ("program_id", "program_id")),
+            declared=declared,
+        ),
+        _relation(
+            "client-module-group",
+            tables["client_modules"],
+            tables["modules_groups"],
+            (("client_id", "client_id"), ("program_id", "program_id"), ("module_id", "module_id")),
+            declared=declared,
+        ),
+        _relation(
+            "module-group-group",
+            tables["modules_groups"],
+            tables["groups"],
+            (("group_id", "group_id"),),
+            declared=declared,
+        ),
+        _relation(
+            "group-membership", tables["groups"], tables["user_groups"], (("group_id", "group_id"),), declared=declared
+        ),
+        _relation(
+            "membership-user", tables["user_groups"], tables["users"], (("user_id", "user_id"),), declared=declared
+        ),
     ]
     if ambiguous:
         relations.append(
@@ -208,7 +240,9 @@ class _SyntheticNavigatorAdapter:
         """Provide the production adapter cleanup surface."""
 
 
-async def _runtime(tmp_path: Path, *, declared: bool = True, ambiguous: bool = False) -> tuple[GraphQueryRuntime, _SyntheticNavigatorAdapter]:
+async def _runtime(
+    tmp_path: Path, *, declared: bool = True, ambiguous: bool = False
+) -> tuple[GraphQueryRuntime, _SyntheticNavigatorAdapter]:
     """Publish an isolated Navigator graph and host-resolved grants."""
     snapshot = _snapshot(declared=declared, ambiguous=ambiguous)
     store = SchemaStore(tmp_path / "navigator.db")
@@ -238,14 +272,16 @@ async def _runtime(tmp_path: Path, *, declared: bool = True, ambiguous: bool = F
 
     runtime = GraphQueryRuntime(
         store,
-        (ConnectionSpec(
-            connection_id="navigator",
-            driver="pg",
-            database="navigator",
-            schemas=("auth", "navigator"),
-            credentials_env="NAVIGATOR_TEST_DSN",
-            generation=1,
-        ),),
+        (
+            ConnectionSpec(
+                connection_id="navigator",
+                driver="pg",
+                database="navigator",
+                schemas=("auth", "navigator"),
+                credentials_env="NAVIGATOR_TEST_DSN",
+                generation=1,
+            ),
+        ),
         _limits(),
         access_provider,
     )

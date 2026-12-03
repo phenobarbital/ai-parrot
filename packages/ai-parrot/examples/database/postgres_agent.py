@@ -87,8 +87,7 @@ async def _migrate_if_requested(store: SchemaStore, payload: dict[str, Any]) -> 
         raise RuntimeError("PostgreSQL migration policy must be an object.")
     try:
         mapping = {
-            str(origin): ConnectionSpec.model_validate(spec)
-            for origin, spec in dict(migration["mapping"]).items()
+            str(origin): ConnectionSpec.model_validate(spec) for origin, spec in dict(migration["mapping"]).items()
         }
         backup_path = Path(str(migration["backup_path"]))
     except (KeyError, TypeError, ValueError) as exc:
