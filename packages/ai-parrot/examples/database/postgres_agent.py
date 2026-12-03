@@ -3,7 +3,8 @@
 Set ``POSTGRES_GRAPH_CONFIG`` to a host-owned JSON policy file. The file holds
 the SQLite catalog path, connection metadata, limits, taxonomy, canonical
 grants, and optional one-shot migration mapping; database credentials remain
-only in the environment variable named by the configured connection.
+only in the environment variable named by the configured connection. Pass a
+question as the first argument or in ``POSTGRES_GRAPH_QUESTION``.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,8 @@ from parrot.knowledge.wiki.schema.store import SchemaStore
 logger = logging.getLogger(__name__)
 
 _CONFIG_ENV = "POSTGRES_GRAPH_CONFIG"
+_QUESTION_ENV = "POSTGRES_GRAPH_QUESTION"
+_DEFAULT_QUESTION = "Which tables am I authorized to query, and which supported joins connect them?"
 _DOMAIN_PROMPT = (
     "Use the governed graph tools to discover authorized metadata before answering. "
     "Do not infer access, limits, or data permissions from this question."
@@ -93,17 +97,37 @@ async def _migrate_if_requested(store: SchemaStore, payload: dict[str, Any]) -> 
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("PostgreSQL migration mapping is incomplete or invalid.") from exc
     report = await migrate_schema_graph(store, mapping, backup_path=backup_path)
-    logger.info("Migrated %d legacy schema origins into graph metadata.", len(report.markers))
+    logger.info(
+        "Migrated %d legacy schema origins into graph metadata; %d tables require a rebuild.",
+        len(report.migrated_origins),
+        len(report.rebuild_required),
+    )
+    if report.failures:
+        logger.warning("Migration reported failures: %s", ", ".join(sorted(set(report.failures.values()))))
+
+
+def _question() -> str:
+    """Return the host operator's question, or the metadata-only default."""
+    question = sys.argv[1] if len(sys.argv) > 1 else os.environ.get(_QUESTION_ENV, "")
+    return question.strip() or _DEFAULT_QUESTION
 
 
 async def main() -> None:
-    """Migrate when requested, build governed metadata, and clean up resources."""
+    """Migrate when requested, build governed metadata, and clean up resources.
+
+    Raises:
+        SystemExit: With status 1 when a configured run fails. An unconfigured
+            run returns normally.
+    """
+    if not os.environ.get(_CONFIG_ENV):
+        logger.error("PostgreSQL graph demo is not configured: set %s to a host-owned policy file.", _CONFIG_ENV)
+        return
     try:
         payload = _load_host_config()
         store, connection, limits, taxonomy, access = _configuration(payload)
     except RuntimeError as exc:
-        logger.error("PostgreSQL graph demo is not configured: %s", exc)
-        return
+        logger.error("PostgreSQL graph demo configuration is invalid: %s", exc)
+        raise SystemExit(1) from None
 
     async def access_provider() -> GraphAccess:
         """Return the host-resolved authorization snapshot for this run."""
@@ -118,17 +142,25 @@ async def main() -> None:
     )
     runtime = GraphQueryRuntime(store, (connection,), limits, access_provider)
     agent = DatabaseAgent(name="postgres-graph-demo", graph_runtime=runtime)
+    failed = False
     try:
         await _migrate_if_requested(store, payload)
-        await service.build(connection.connection_id, sample_policy=sample_policy, access=access)
+        report = await service.build(connection.connection_id, sample_policy=sample_policy, access=access)
+        blocking = {k: v for k, v in report.failures.items() if (k, v) != ("enrichment", "llm_unavailable")}
+        if blocking:
+            logger.warning("Schema build is incomplete: %s", ", ".join(sorted(set(blocking.values()))))
         await agent.configure()
-        response = await agent.ask(_DOMAIN_PROMPT)
-        logger.info("PostgreSQL graph demo completed: %s", response.output)
-    except Exception:
-        logger.exception("PostgreSQL graph demo did not complete.")
+        response = await agent.ask(f"{_DOMAIN_PROMPT}\n\nQuestion: {_question()}")
+        sys.stdout.write(f"{response.output}\n")
+        logger.info("PostgreSQL graph demo returned an answer; it is not verified against live data.")
+    except Exception as exc:  # noqa: BLE001 - report a code only; messages may carry values
+        failed = True
+        logger.error("PostgreSQL graph demo did not complete: %s", getattr(exc, "code", type(exc).__name__))
     finally:
         await agent.cleanup()
         await service.close()
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

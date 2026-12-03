@@ -1,9 +1,15 @@
 """Opt-in Navigator graph demo; credentials and authorization come from the host.
 
-Set ``NAVIGATOR_GRAPH_CONFIG`` to a host-owned JSON policy file before running
-this module. The file supplies graph-store path, connection metadata, limits,
-taxonomy, and canonical authorization grants. Credentials remain in the
-environment variable named by ``connection.credentials_env``.
+Usage: ``python -m examples.database.navigator_graph_agent <module-slug>`` (or
+set ``NAVIGATOR_GRAPH_MODULE_SLUG``). ``NAVIGATOR_GRAPH_CONFIG`` names a
+host-owned JSON policy file with these keys: ``store_path``, ``connection``,
+``limits``, ``taxonomy``, ``access`` (canonical table and column grants),
+``superuser_group_id`` (confirmed by the operator against the live data) and
+optionally ``expected_people`` (display names the operator expects). Credentials
+remain in the environment variable named by ``connection.credentials_env``.
+
+The answer is reported as verified only when the schema was rescanned without
+failures and every expected person appears in it.
 """
 
 from __future__ import annotations
@@ -12,6 +18,9 @@ import asyncio
 import json
 import logging
 import os
+import re
+import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -31,15 +40,65 @@ from parrot.knowledge.wiki.schema.store import SchemaStore
 logger = logging.getLogger(__name__)
 
 _CONFIG_ENV = "NAVIGATOR_GRAPH_CONFIG"
-_DOMAIN_PROMPT = """Find people with access to the requested Navigator module.
+_SLUG_ENV = "NAVIGATOR_GRAPH_MODULE_SLUG"
+_SLUG_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_DOMAIN_PROMPT = """Find the people with access to the Navigator module with slug "{slug}".
 
-Use the governed graph tools to discover the schema and supported relationship
-paths. For explicit access, require every relevant active status. Return each
-person once using only permitted names; use internal identities only to
-deduplicate, never as a displayed value. Report active superusers separately
-as implicit access. If a module slug belongs to multiple client or program
-contexts, ask for the missing context before continuing.
+Use the governed graph tools to discover the schema and the supported
+relationship paths. Explicit access requires every link of the access chain to
+be active. Return each person once using only permitted names: group by the
+internal user identity without ever displaying it, and never merge two people
+because their names match.
+
+In a separate query and a separate list, labelled as implicit access, report
+the active superusers: people flagged as superuser, or members of the superuser
+group with identifier {superuser_group_id}. They need no explicit module grant.
+
+If the module slug belongs to more than one program or client context, ask for
+the missing context before continuing and do not combine their people.
 """
+
+
+def _domain_prompt(slug: str, superuser_group_id: int) -> str:
+    """Render the business-only question for one module slug."""
+    return _DOMAIN_PROMPT.format(slug=slug, superuser_group_id=superuser_group_id)
+
+
+def _module_slug() -> str:
+    """Read the requested module slug from the command line or the environment.
+
+    Raises:
+        RuntimeError: If no well-formed slug was supplied.
+    """
+    slug = sys.argv[1] if len(sys.argv) > 1 else os.environ.get(_SLUG_ENV, "")
+    if not _SLUG_PATTERN.fullmatch(slug):
+        raise RuntimeError(f"Pass a module slug as the first argument or set {_SLUG_ENV}.")
+    return slug
+
+
+def _host_expectations(payload: dict[str, Any]) -> tuple[int, tuple[str, ...]]:
+    """Read the superuser group and the optional expected people from the host policy.
+
+    Raises:
+        RuntimeError: If either entry is missing or malformed.
+    """
+    group_id = payload.get("superuser_group_id")
+    if type(group_id) is not int:
+        raise RuntimeError("Navigator graph policy requires an integer superuser_group_id.")
+    expected = payload.get("expected_people", [])
+    if not isinstance(expected, list) or not all(isinstance(name, str) and name.strip() for name in expected):
+        raise RuntimeError("Navigator expected_people must be a list of names.")
+    return group_id, tuple(expected)
+
+
+def _blocking_failures(failures: dict[str, str]) -> dict[str, str]:
+    """Drop the one expected condition of a demo without an enrichment client."""
+    return {key: value for key, value in failures.items() if (key, value) != ("enrichment", "llm_unavailable")}
+
+
+def _contains_expected(answer: str, expected: tuple[str, ...]) -> bool:
+    """Require every expected person, as many times as the operator listed the name."""
+    return bool(expected) and all(answer.count(name) >= count for name, count in Counter(expected).items())
 
 
 def _load_host_config() -> dict[str, Any]:
@@ -85,12 +144,23 @@ def _configuration(payload: dict[str, Any]) -> tuple[SchemaStore, ConnectionSpec
 
 
 async def main() -> None:
-    """Build explicitly, ask through five tools, then clean up owned resources."""
-    try:
-        store, connection, limits, taxonomy, access = _configuration(_load_host_config())
-    except RuntimeError as exc:
-        logger.error("Navigator graph demo is not configured: %s", exc)
+    """Build explicitly, ask through five tools, then clean up owned resources.
+
+    Raises:
+        SystemExit: With status 1 when a configured run fails or does not match
+            the operator's expected people. An unconfigured run returns normally.
+    """
+    if not os.environ.get(_CONFIG_ENV):
+        logger.error("Navigator graph demo is not configured: set %s to a host-owned policy file.", _CONFIG_ENV)
         return
+    try:
+        payload = _load_host_config()
+        store, connection, limits, taxonomy, access = _configuration(payload)
+        superuser_group_id, expected = _host_expectations(payload)
+        prompt = _domain_prompt(_module_slug(), superuser_group_id)
+    except RuntimeError as exc:
+        logger.error("Navigator graph demo configuration is invalid: %s", exc)
+        raise SystemExit(1) from None
 
     async def access_provider() -> GraphAccess:
         """Return the fixed host-resolved authorization snapshot for this run."""
@@ -105,16 +175,31 @@ async def main() -> None:
     )
     runtime = GraphQueryRuntime(store, (connection,), limits, access_provider)
     agent = DatabaseAgent(name="navigator-graph-demo", graph_runtime=runtime)
+    failed = False
     try:
-        await service.build(connection.connection_id, sample_policy=sample_policy, access=access)
+        report = await service.build(connection.connection_id, sample_policy=sample_policy, access=access)
+        blocking = _blocking_failures(report.failures)
+        if blocking:
+            logger.warning("Schema revalidation is incomplete: %s", ", ".join(sorted(set(blocking.values()))))
         await agent.configure()
-        response = await agent.ask(_DOMAIN_PROMPT)
-        logger.info("Navigator graph demo completed: %s", response.output)
-    except Exception:
-        logger.exception("Navigator graph demo did not complete.")
+        response = await agent.ask(prompt)
+        answer = str(response.output)
+        sys.stdout.write(f"{answer}\n")
+        if not expected:
+            logger.warning("Answer is NOT verified: the host policy lists no expected_people.")
+        elif blocking or not _contains_expected(answer, expected):
+            failed = True
+            logger.error("Answer is NOT verified against the revalidated schema and expected people.")
+        else:
+            logger.info("Navigator graph demo verified the expected people.")
+    except Exception as exc:  # noqa: BLE001 - report a code only; messages may carry values
+        failed = True
+        logger.error("Navigator graph demo did not complete: %s", getattr(exc, "code", type(exc).__name__))
     finally:
         await agent.cleanup()
         await service.close()
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

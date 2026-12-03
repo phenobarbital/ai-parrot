@@ -402,7 +402,8 @@ jobs:
       - name: Run graph database PostgreSQL connector contracts
         env:
           GRAPH_DATABASE_TEST_PG_DSN: "postgresql://test:test@localhost:5432/ontology_test"
-        run: uv run pytest packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_connector_contracts.py -q --tb=short
+          GRAPH_DATABASE_REQUIRE_PG: "1"
+        run: uv run pytest packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_connector_contracts.py packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py -q --tb=short
 
   test-wiki-extras:
     needs: select-checks
