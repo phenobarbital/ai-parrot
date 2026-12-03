@@ -148,6 +148,9 @@ class DreamCycleRunner:
                 lessonless = [g for g in groups if not any(ep.lesson_learned for ep in g)]
                 groups = [g for g in groups if any(ep.lesson_learned for ep in g)]
                 report.groups_skipped += len(lessonless)
+            # Fresh work precedes retries; then least-recently attempted groups get the next slots.
+            # Stable sorting preserves creation order for ties without excluding pending episodes.
+            groups.sort(key=self._attempt_order)
             groups_to_process = groups[: self._config.max_groups_per_cycle]
             deferred_groups = groups[self._config.max_groups_per_cycle :]
 
@@ -172,6 +175,13 @@ class DreamCycleRunner:
                 _note_pending(deferred_group)
 
             for group in groups_to_process:
+                # Persist before the LLM/archive can fail or the process can exit. A failing group
+                # yields its slot next cycle while remaining collectable under the held watermark.
+                updated = await self._episodic_store._backend.update_metadata(
+                    [ep.episode_id for ep in group], {"dream_attempted_at": datetime.now(UTC).isoformat()}
+                )
+                if updated != len(group):
+                    raise RuntimeError("Could not persist every source episode's dream attempt")
                 try:
                     distilled = await self._distill(group)
                 except Exception as e:  # noqa: BLE001 - memory must never raise
@@ -281,13 +291,34 @@ class DreamCycleRunner:
             self.logger.warning("Dream cycle aborted: %s", e)
             return report
 
+    @staticmethod
+    def _attempt_order(group: list[EpisodicMemory]) -> datetime:
+        """Rank fresh groups first, then the least recent persisted attempt.
+
+        A fresh member makes a mixed group fresh. Invalid metadata is treated as unattempted,
+        so a malformed or timezone-naive timestamp cannot make an episode permanently ineligible.
+        """
+        unattempted = datetime.min.replace(tzinfo=UTC)
+        attempts: list[datetime] = []
+        for episode in group:
+            value = episode.metadata.get("dream_attempted_at")
+            if not isinstance(value, str):
+                return unattempted
+            try:
+                attempted_at = datetime.fromisoformat(value)
+            except ValueError:
+                return unattempted
+            if attempted_at.tzinfo is None:
+                return unattempted
+            attempts.append(attempted_at)
+        return min(attempts)
+
     async def _collect(self, state: DreamState) -> list[EpisodicMemory]:
         """Collect eligible, not-yet-consolidated episodes since the watermark.
 
-        Sorted ascending by ``created_at`` so that group-cap deferral and
-        the watermark-advance rule interact correctly: episodes deferred
-        past the cap are always newer than the advanced watermark, so
-        they are picked up again next cycle.
+        Sorted ascending by ``created_at`` for deterministic clustering and attempt-order ties.
+        The cycle holds its watermark before every deferred or failed episode, including older
+        retries deferred in favor of fresh groups, so they remain collectable next cycle.
 
         Args:
             state: Current dream state (``last_run`` is the watermark).
@@ -388,7 +419,7 @@ class DreamCycleRunner:
         Uses the configured LLM client when available (one call per
         group); falls back to a deterministic heuristic when no client
         is configured. LLM errors/malformed JSON propagate to the caller,
-        which counts the group as skipped and retries it next cycle.
+        which counts the group as skipped and retries it after less-recently attempted groups.
 
         Args:
             group: Episodes belonging to the same cluster.
