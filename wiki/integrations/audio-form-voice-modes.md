@@ -780,7 +780,7 @@ NAV-10726 (v2): a `NO_MATCH` rejection is spoken. `audio_keys` lists the segment
 ```json
 {"type": "answer_rejected", "field_id": "field_10854", "code": "NO_MATCH",
  "error": "Sorry, I could not match that answer. Please try again. Please answer yes or no.",
- "audio_keys": ["sys:no_match", "q:303d9ed1-afa1-5c84-950a-2c01ca07b9a7:reject"]}
+ "audio_keys": ["sys:no_match", "q:303d9ed1-afa1-5c84-950a-2c01ca07b9a7:options"]}
 ```
 
 ---
@@ -990,6 +990,8 @@ The closing question of the review ("Say yes to send, or change and a number").
 ```
 
 NAV-10726: `audio_keys` is the review in reading order: `review:intro`, one `review:<position>` per item, then one `review:flag:<position>` per flagged answer, then `review:close`. All of them arrive as `audio_segment` frames before `review_prompt`. A client reads them aloud, then listens for the reply.
+
+A short re-prompt during the review (after an unrecognised reply, after a command such as "help", or after a declined stop) carries `audio_keys: ["sys:review_all_correct"]`, the closing question alone (synthesised at `start_session`). The client plays it and listens again; it does not re-read the items.
 
 #### `plausibility_result`
 

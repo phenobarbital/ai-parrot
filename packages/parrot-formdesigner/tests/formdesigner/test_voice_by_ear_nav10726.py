@@ -1,8 +1,9 @@
 """NAV-10726 — a voice form must work by ear: rejection, options and review are spoken.
 
-Fixture: ``tests/fixtures/generic_kiosk_visit_staging.json`` is a real form (FieldSync staging,
-programme ``flexroc``, read-only GET of ``/formtypes/program/forms/<uid>``). It is an adopted legacy
-form: its yes/no follow-ups are ``depends_on`` rules that compare a boolean answer with ``"0"``.
+Fixture: ``tests/fixtures/legacy_yes_no_follow_ups.json`` keeps the exact structure of a real adopted
+legacy form (field types, ids, ``required`` flags and rules); every title, label and the tenant are
+neutral placeholders. Its yes/no follow-ups are ``depends_on`` rules that compare a boolean answer
+with ``"0"``.
 """
 
 from __future__ import annotations
@@ -17,10 +18,14 @@ from parrot_formdesigner.audio.engine import AudioFormSession
 from parrot_formdesigner.audio.events import (
     AnswerAccepted,
     AnswerRejected,
+    ConfirmAnswer,
+    FormComplete,
     PlanReady,
     Question,
     ReviewPrompt,
+    ReviewStart,
     StartSession,
+    SubmitDone,
     Synthesize,
     TranscriptReady,
 )
@@ -34,8 +39,19 @@ from parrot_formdesigner.core.types import FieldType
 from parrot_formdesigner.core.voice import VoiceFormConfig
 from parrot_formdesigner.renderers.audio import AudioFormRenderer
 from parrot_formdesigner.services.rule_evaluator import _eval_condition
+from tests.formdesigner.audio_ws_harness import (
+    _Env,
+    _fill,
+    _voice_form,
+    connect,
+    FakeLLM,
+    jsons,
+    say,
+    start,
+    until,
+)
 
-FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "generic_kiosk_visit_staging.json"
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "legacy_yes_no_follow_ups.json"
 
 
 def _real_form() -> FormSchema:
@@ -301,19 +317,6 @@ def test_boolean_answer_matches_yes_no_condition_values(answer, value, op, expec
 
 
 # ---- 4. over the real WS adapter (aiohttp, in-order outbound loop) -----------------------------
-from tests.formdesigner.test_audio_ws_v2_integration import (  # noqa: E402
-    FakeLLM,
-    _Env,
-    _fill,
-    _voice_form,
-    connect,
-    jsons,
-    say,
-    start,
-    until,
-)
-
-
 class TestRejectionAndReviewOverTheSocket:
     async def test_v2_choice_rejection_audio_arrives_before_the_frame(self, aiohttp_client) -> None:
         env = _Env(_voice_form(), FakeLLM())
@@ -356,7 +359,6 @@ class TestRejectionAndReviewOverTheSocket:
 
 
 # ---- 5. "change 4" in the review, and the spoken success line ----------------------------------
-from parrot_formdesigner.audio.events import FormComplete, ReviewStart, SubmitDone  # noqa: E402
 
 
 def _to_review(form: FormSchema) -> tuple[AudioFormSession, list]:
@@ -428,3 +430,24 @@ class TestSuccessLineOverTheSocket:
             fr = await until(ws, "question", "form_complete", "error", "validation_errors")
         assert fr[-1]["type"] == "form_complete" and "audio_keys" not in fr[-1]
         await ws.close()
+
+
+# ---- 6. every re-prompt in the review is spoken, not only the first one ------------------------
+def _review_reprompt(s: AudioFormSession, log: list, how: str) -> list:
+    if how == "unrecognised reply":  # not a confirm phrase, not an item, not a command
+        return _say(s, "_review", "purple elephant", log)
+    if how == "command":  # a command that is not send / yes / stop (here: help)
+        return _say(s, "_review", "help", log)
+    _say(s, "_review", "stop", log)  # a declined stop goes back to the review
+    return list(s.handle(ConfirmAnswer(type="confirm_answer", field_id="", confirmed=False)))
+
+
+@pytest.mark.parametrize("how", ["unrecognised reply", "command", "declined stop"])
+def test_review_re_prompt_names_the_spoken_closing_line(how: str) -> None:
+    s, log = _to_review(_real_form())
+    assert _synth_texts(log)["sys:review_all_correct"]  # synthesised at start_session
+    out = _review_reprompt(s, log, how)
+    prompt = next(o for o in out if isinstance(o, ReviewPrompt))
+    assert prompt.audio_keys == ["sys:review_all_correct"]
+    assert prompt.to_wire()["audio_keys"] == ["sys:review_all_correct"]
+    assert prompt.text == Narrator("en").render("review_all_correct")

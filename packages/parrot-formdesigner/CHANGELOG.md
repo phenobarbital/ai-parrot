@@ -19,6 +19,16 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
 
 ### Changed
 
+- **Rules — yes/no answers match legacy `"0"`/`"1"` values (NAV-10726)**: `RuleEvaluator`
+  now reads a boolean answer as yes/no when it compares it with a rule value (`eq`, `neq`, `in`,
+  `not_in`, `contains`, `not_contains`), the same way navigator-svelte's `condition-engine.ts`
+  does (`"true"`/`"yes"`/`"y"`/`"1"` and `"false"`/`"no"`/`"n"`/`"0"`). Submission validation uses
+  the same evaluator, so a `false` answer now shows a follow-up that an adopted legacy form
+  guards with `eq "0"`, for every submission (web and voice). When that follow-up is required,
+  an API client that omitted it now gets a required-field error.
+- **Voice forms — spoken rejection, review and success line (NAV-10726, protocol v2)**:
+  `answer_rejected` (code `NO_MATCH`), `review_prompt` (the full review and every short
+  re-prompt) and `form_complete` carry `audio_keys`, the segments a client plays. v1 is unchanged.
 - **Voice forms — active-session resume hint (FEAT-655)**: `SESSION_ACTIVE` now carries the
   `session_id` and `form_uid` of the session holding the user's slot (same tenant only), so clients
   can offer "Continue where you left off". The active marker (`active_ttl_seconds`, 600 s, refreshed

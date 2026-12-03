@@ -751,7 +751,7 @@ class AudioFormSession:
                 return self.on_end(EndSession(type="end_session"))
             self.state.phase = prev
             if prev is Phase.REVIEW:
-                return [ReviewPrompt(text=self.narrator.render("review_all_correct"))]
+                return [self._review_reprompt()]
             cursor = self.state.cursor
             return [self._question(cursor)] if cursor is not None else []
         pending = self.state.pending
@@ -1064,6 +1064,10 @@ class AudioFormSession:
         out.append(ReviewPrompt(text=" ".join(text_parts), audio_keys=list(segments)))
         return out + [self._save()]
 
+    def _review_reprompt(self) -> ReviewPrompt:
+        """Short re-prompt during REVIEW; names ``sys:review_all_correct`` (synthesised at start) so it is spoken."""
+        return ReviewPrompt(text=self.narrator.render("review_all_correct"), audio_keys=["sys:review_all_correct"])
+
     def _review_item(self, position: int, field_id: str) -> ReviewItemData:
         """One review row; sensitive answers read "[hidden]" (S8)."""
         ans = self.state.answers.get(field_id)
@@ -1169,8 +1173,8 @@ class AudioFormSession:
         if cmd is VoiceCommand.STOP:
             return [CommandAck(command=cmd.value)] + self._request_stop_confirm()
         if cmd is not None:
-            return [CommandAck(command=cmd.value), ReviewPrompt(text=self.narrator.render("review_all_correct"))]
-        return [ReviewPrompt(text=self.narrator.render("review_all_correct"))]
+            return [CommandAck(command=cmd.value), self._review_reprompt()]
+        return [self._review_reprompt()]
 
     # ---- snapshot / resume ---------------------------------------------
     def _save(self) -> SaveSnapshot:
