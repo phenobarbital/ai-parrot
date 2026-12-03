@@ -61,7 +61,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -69,8 +69,9 @@
       "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py, which every later test module of this feature loads (shared `phase1` / `enable_all_features` fixtures). Creates _interactions.py; every other module imports its phase functions, ToneThresholds schema and interactions_schema. No dependency of its own; touches catalog/parrot/__init__.py only to import the new module.",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5962-interactions-module.md"
+      "completed_at": "2026-12-03T22:19:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5962-interactions-module.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5963",
