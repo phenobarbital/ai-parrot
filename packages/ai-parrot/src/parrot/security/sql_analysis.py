@@ -91,6 +91,31 @@ def _expression_columns(expression: exp.Expression) -> list[exp.Column]:
     return list(dict.fromkeys(columns))
 
 
+def _deny_whole_row(tree: exp.Expression) -> None:
+    """Fail closed on whole-row references, which expose columns without naming them."""
+    if tree.find(exp.TableColumn) is not None:
+        raise _fail("A whole-row reference has no safe column lineage")
+
+
+def _resolve_references(
+    expression: exp.Expression,
+    scope: Scope,
+    schema: dict[str, Any],
+    active: set[tuple[int, int]],
+) -> set[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """Resolve each column of a projection in the scope that owns it.
+
+    A nested subquery may reuse an alias of the enclosing scope, so its columns
+    must never be looked up in that enclosing scope.
+    """
+    scopes = _scope_index(scope)
+    resolved: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+    for reference in _expression_columns(expression):
+        owner = _scope_for_column(reference, scope, scopes)
+        resolved.update(_resolve_column(reference, owner, schema, active))
+    return resolved
+
+
 def _resolve_column(
     column: exp.Column,
     scope: Scope,
@@ -105,13 +130,9 @@ def _resolve_column(
     try:
         if not column.table:
             expression = _projection(scope, column.name)
-            references = _expression_columns(expression)
-            if not references:
+            if not _expression_columns(expression):
                 raise _fail("An output alias has no physical lineage")
-            resolved: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
-            for reference in references:
-                resolved.update(_resolve_column(reference, scope, schema, active))
-            return resolved
+            return _resolve_references(expression, scope, schema, active)
 
         selected = scope.selected_sources.get(column.table)
         if selected is None:
@@ -125,13 +146,9 @@ def _resolve_column(
             return {(table_parts, (column.name,))}
         if isinstance(source, Scope):
             expression = _projection(source, column.name)
-            references = _expression_columns(expression)
-            if not references:
+            if not _expression_columns(expression):
                 raise _fail("A derived column has no physical lineage")
-            resolved = set()
-            for reference in references:
-                resolved.update(_resolve_column(reference, source, schema, active))
-            return resolved
+            return _resolve_references(expression, source, schema, active)
         raise _fail("An unsupported source has no safe column lineage")
     finally:
         active.remove(marker)
@@ -245,6 +262,7 @@ def resolve_qualified_uses(tree: exp.Expression, *, schema: dict[str, Any]) -> t
     Raises:
         SqlAnalysisError: If any source or column cannot be resolved safely.
     """
+    _deny_whole_row(tree)
     root = build_scope(tree)
     if root is None:
         raise _fail("The query has no resolvable scope")
@@ -282,6 +300,7 @@ def resolve_output_dependencies(
     """
     if not isinstance(tree, exp.Select):
         raise _fail("Output lineage requires a single SELECT root")
+    _deny_whole_row(tree)
     root = build_scope(tree)
     if root is None:
         raise _fail("The query has no resolvable scope")

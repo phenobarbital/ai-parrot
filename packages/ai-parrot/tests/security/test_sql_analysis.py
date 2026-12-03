@@ -99,6 +99,39 @@ def test_unresolved_and_ambiguous_lineage_denies() -> None:
         assert error.value.code in {"unresolved_lineage", "unsupported_sql"}
 
 
+@pytest.mark.parametrize("dialect", ["postgres", "bigquery"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT o FROM sales.orders AS o",
+        "SELECT TO_JSON(o) AS j FROM sales.orders AS o",
+        "WITH c AS (SELECT o.amount FROM sales.orders AS o) SELECT TO_JSON(c) AS j FROM c",
+    ],
+)
+def test_whole_row_references_deny(sql: str, dialect: str) -> None:
+    """A whole-row reference never passes with empty physical lineage."""
+    with pytest.raises(SqlAnalysisError) as error:
+        analyze_sql(sql, dialect=dialect, schema=_schema())
+    assert error.value.code == "unresolved_lineage"
+
+
+def test_derived_scalar_subquery_resolves_in_its_own_scope() -> None:
+    """A shadowed alias inside a CTE subquery cannot borrow the enclosing table."""
+    analysis = analyze_sql(
+        """
+        WITH c AS (
+            SELECT (SELECT o.id FROM sales.customers AS o LIMIT 1) AS x
+            FROM sales.orders AS o
+        )
+        SELECT c.x FROM c
+        """,
+        dialect="postgres",
+        schema=_schema(),
+    )
+
+    assert _references(analysis, "x") == {(("sales", "customers"), ("id",))}
+
+
 def test_quoted_identifier_components() -> None:
     """Quoted dots and case remain structured physical components."""
     schema = {"Schema.With.Dot": {"Table.With.Dot": {"Column.With.Dot": "TEXT"}}}
