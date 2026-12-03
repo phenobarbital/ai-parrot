@@ -394,6 +394,12 @@ _AGGREGATE_FNS: Final[tuple[str, ...]] = ("sum", "count", "avg", "min", "max", "
 _AGGREGATE_SOURCES: Final[frozenset[str]] = frozenset({"DataTable", "Chart"})
 
 
+#: Findings about relations between components: re-checked for unchanged components on a partial update.
+_CROSS_COMPONENT_CODES: Final[frozenset[str]] = frozenset(
+    {INTERACTION_TARGET_DANGLING, INTERACTION_TARGET_TYPE, AGGREGATE_SOURCE_DANGLING}
+)
+
+
 def _hard(code: str, message: str, path: str | None) -> dict[str, Any]:
     return {"code": code, "message": message, "path": path, "severity": "hard"}
 
@@ -851,13 +857,14 @@ def validate_components(
     complete = not (is_update and existing_components is None)
     dicts = {c.id: _to_dict(c) for c in merged}
     for comp in merged:
+        is_incoming = comp.id in incoming_ids
         _, findings = _analyze(
             comp,
             origin=origin,
             surface_catalog_id=surface_catalog_id,
-            check_origin_rules=comp.id in incoming_ids,
+            check_origin_rules=is_incoming,
         )
-        for f in findings:
+        for f in findings if is_incoming else ():  # trusted existing state is never retroactively rejected
             issues.append(
                 {
                     "code": f["code"],
@@ -873,18 +880,19 @@ def validate_components(
             continue  # unresolved catalog: its structural error stays
         if resolved not in (DEFAULT_CATALOG_ID, BASIC_CATALOG_ID):
             continue
-        issues.extend(
-            _check_interactions(
-                data,
-                dicts,
-                origin=origin,
-                incoming=comp.id in incoming_ids,
-                complete=complete,
-                allow_interactions=allow_interactions,
-            )
+        found = _check_interactions(
+            data,
+            dicts,
+            origin=origin,
+            incoming=is_incoming,
+            complete=complete,
+            allow_interactions=allow_interactions,
         )
         if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
-            issues.extend(_check_aggregate(data, dicts, data_model, complete=complete))
+            found = found + _check_aggregate(data, dicts, data_model, complete=complete)
+        if not is_incoming:  # unchanged components: only cross-component facts a patch can break
+            found = [i for i in found if i["code"] in _CROSS_COMPONENT_CODES]
+        issues.extend(found)
     if "openOverlay" in shipped_reactions():
         issues.extend(overlay_chain_issues(merged))
     return issues

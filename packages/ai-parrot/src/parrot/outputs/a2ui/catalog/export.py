@@ -330,7 +330,7 @@ def export_catalog_definition(
 
     if executor is not None:
         for name, spec in export_functions(executor, catalog_id=catalog_id).items():
-            if name in functions:
+            if name in functions or (catalog_id == DEFAULT_CATALOG_ID and name in DEFINED_REACTIONS):
                 raise ValueError(
                     f"A2UI function name collision: tool function {name!r} collides with an "
                     "existing Basic Catalog or parrot-catalog function."

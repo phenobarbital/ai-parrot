@@ -112,7 +112,9 @@ def _layout(target: str, root: Path, subdir: str | None) -> tuple[Path, Path]:
         return root / layout["schema"], root / layout["fixtures"]
     if not subdir:
         raise SystemExit("--target report-builder requires --subdir")
-    base = root / subdir
+    base = (root / subdir).resolve()
+    if not base.is_relative_to(root.resolve()):
+        raise SystemExit("--subdir must stay inside --path")
     return base, base / "__fixtures__" / "agent-output"
 
 

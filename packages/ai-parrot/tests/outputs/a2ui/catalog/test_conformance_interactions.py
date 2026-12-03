@@ -338,3 +338,25 @@ def test_target_existence_and_type(phase1):
     with pytest.raises(CatalogValidationError) as exc:
         validate_envelope(env(["x"]), origin=LLM)
     assert "INTERACTION_TARGET_TYPE" in _codes(exc)
+
+
+def test_unchanged_existing_state_is_not_retroactively_rejected(phase1):
+    """Review finding: cosmetic/interaction findings on UNCHANGED components must not reject an unrelated patch."""
+    from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID as D
+
+    existing = {
+        "kpi": _c(id="kpi", component="KPICard", label="x", value=1, bogus=1),
+        "ch": _chart(SET_FILTER),
+        "t": _c(id="t", component="Text", text="a"),
+    }
+    patch = [_c(id="t", component="Text", text="b")]
+    issues = validate_components(
+        patch, origin=LLM, surface_catalog_id=D, props_mode="raise", is_update=True, existing_components=existing
+    )
+    assert _hard(issues) == []
+    # ...but a patch that breaks a target type of an unchanged component is still caught
+    existing["ch"] = _chart({"functionCall": {"call": "setFilter", "args": {"column": "s", "values": ["a"], "targets": ["t"]}}})
+    issues = validate_components(
+        patch, origin=LLM, surface_catalog_id=D, props_mode="raise", is_update=True, existing_components=existing
+    )
+    assert [i["code"] for i in _hard(issues)] == ["INTERACTION_TARGET_TYPE"]

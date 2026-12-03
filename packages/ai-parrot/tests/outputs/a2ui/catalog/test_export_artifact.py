@@ -268,3 +268,9 @@ def test_render_fixtures_flag_writes_into_the_repo_fixture_dir(tmp_path: Path, m
     assert mod.main(["--target", "svelte", "--path", str(target), "--render-fixtures"]) == 0
     assert (tmp_path / "agent_output/valid/cross_filter.json").is_file()
     assert (tmp_path / "agent_output/expected.json").is_file()
+
+
+def test_revendor_rejects_a_subdir_outside_the_target(tmp_path: Path):
+    mod = _revendor()
+    with pytest.raises(SystemExit):
+        mod.main(["--target", "report-builder", "--path", str(tmp_path), "--subdir", "../escape"])
