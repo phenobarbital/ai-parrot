@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-944 — Dream runner fixes
 **Spec**: `sdd/specs/dream-runner-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-5938
@@ -114,3 +114,18 @@ Assert persisted metadata, readable/deleted pages, unchanged watermark on abort,
 
 Implement only in the feature worktree. Validate, commit scoped implementation, record semantic review,
 and use parrot sdd task finalize with exact HEAD and green evidence. Never hand-move this task file.
+
+## Completion Note
+
+- Task: TASK-5939
+- Feature: dream-runner-fixes
+- Implementation SHA: 525e6e9559872dadf032f68b2ec5f063093261cd
+- Closed at (UTC): 2026-12-03T02:31:28+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviations | none |
+| summary | Durable fresh-first attempt ordering and fair retry rotation; 59 selected tests pass; Ruff and Black pass. |
