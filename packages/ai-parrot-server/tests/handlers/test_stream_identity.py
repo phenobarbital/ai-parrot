@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator
 import pytest
 from aiohttp import web
 
+from parrot.core.events.lifecycle.turn_scope import TURN_SCOPE
 from parrot.handlers.scope import RequestScope
 from parrot.handlers.stream import StreamHandler
 from parrot.models.basic import CompletionUsage
@@ -399,3 +400,67 @@ async def test_control_characters_in_session_id_are_rejected() -> None:
     with pytest.raises(web.HTTPBadRequest):
         await handler.stream_sse(request)
     assert bot.calls == []
+
+
+class _DenyingBot(_Bot):
+    """Reproduce ``AbstractBot.session`` denying access on entry."""
+
+    @asynccontextmanager
+    async def session(self, **kwargs: Any) -> AsyncIterator["_Bot"]:
+        """Raise the PBAC denial before yielding."""
+        raise web.HTTPUnauthorized(reason="policy detail")
+        yield self
+
+
+@pytest.mark.parametrize("method_name", ["stream_sse", "stream_ndjson", "stream_chunked"])
+async def test_session_pbac_denial_is_403_before_any_response(method_name: str, monkeypatch) -> None:
+    """A deny raised by bot.session() never follows a prepared stream."""
+    handler, request, _, manager = _handler_request({"prompt": "hello"})
+    manager.bot = _DenyingBot()
+    prepared: list[bool] = []
+
+    class _Tracking(_Response):
+        async def prepare(self, request: web.Request) -> None:
+            """Record that the stream was started."""
+            prepared.append(True)
+
+    monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Tracking)
+
+    with pytest.raises(web.HTTPForbidden):
+        await getattr(handler, method_name)(request)
+    assert prepared == []
+    assert manager.bot.calls == []
+
+
+async def test_websocket_session_pbac_denial_sends_access_denied() -> None:
+    """A denied WebSocket turn is never started and reports no policy detail."""
+    handler, request, _, manager = _handler_request({})
+    manager.bot = _DenyingBot()
+    connection = await handler._resolve_connection(request)
+    ws = _WebSocket()
+
+    await handler._handle_message(
+        ws, {"type": "stream_request", "prompt": "hello", "turn_id": "t"}, request, connection, "s"
+    )
+
+    assert ws.frames == [{"type": "error", "message": "Access denied", "session_id": "s", "turn_id": "t"}]
+
+
+async def test_client_turn_id_never_becomes_the_event_isolation_key(monkeypatch) -> None:
+    """Two requests reusing one client turn_id run under distinct server-side scopes."""
+    scopes: list[str | None] = []
+
+    class _ScopeBot(_Bot):
+        async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
+            """Record the correlation scope active during the turn."""
+            scopes.append(TURN_SCOPE.get())
+            yield "ok"
+
+    monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
+    for _ in range(2):
+        handler, request, _, manager = _handler_request({"prompt": "hello", "turn_id": "1"})
+        manager.bot = _ScopeBot()
+        await handler.stream_sse(request)
+
+    assert len(set(scopes)) == 2
+    assert "1" not in scopes

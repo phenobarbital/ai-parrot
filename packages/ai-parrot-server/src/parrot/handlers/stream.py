@@ -3,7 +3,7 @@ import contextlib
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, Set
+from typing import Any, AsyncIterator, Dict, Set
 
 from aiohttp import web
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611 # noqa
@@ -308,6 +308,27 @@ class StreamHandler(BaseHandler):
             turn_id=turn_id,
         )
 
+    @contextlib.asynccontextmanager
+    async def _bot_session(self, request: web.Request, context: _StreamRequest) -> AsyncIterator[None]:
+        """Hold ``bot.session()`` for one turn; a PBAC deny on entry becomes HTTP 403.
+
+        Entered before the response is prepared, so a deny never follows stream bytes.
+        """
+        entered = False
+        try:
+            async with context.connection.bot.session(
+                request=request,
+                app=request.app,
+                user_id=context.ask_kwargs["user_id"],
+                session_id=context.session_id,
+            ):
+                entered = True
+                yield
+        except web.HTTPUnauthorized as exc:
+            if entered:
+                raise
+            raise web.HTTPForbidden(reason="Access denied.") from exc
+
     async def _read_json(self, request: web.Request) -> Dict[str, Any]:
         """Read an object-shaped JSON request body or raise HTTP 400."""
         try:
@@ -324,6 +345,11 @@ class StreamHandler(BaseHandler):
         Best for: Unidirectional streaming, HTTP/1.1 compatible
         """
         context = await self._prepare_stream_request(request, await self._read_json(request))
+        async with self._bot_session(request, context):
+            return await self._send_sse(request, context)
+
+    async def _send_sse(self, request: web.Request, context: _StreamRequest) -> web.StreamResponse:
+        """Prepare and write the SSE response for an already authorized turn."""
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -345,7 +371,9 @@ class StreamHandler(BaseHandler):
             seq["n"] += 1
             queue.put_nowait(_tool_event_frame(event, turn_id=context.turn_id, seq=seq["n"]))
 
-        predicate = in_turn_scope(context.turn_id)
+        # The client chooses turn_id, so it must never isolate events between requests.
+        scope_key = uuid.uuid4().hex
+        predicate = in_turn_scope(scope_key)
         sub_ids = [
             registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate),
             registry.subscribe(AfterToolCallEvent, _enqueue, where=predicate),
@@ -353,32 +381,26 @@ class StreamHandler(BaseHandler):
         ]
         try:
             ai_message = None
-            async with context.connection.bot.session(
-                request=request,
-                app=request.app,
-                user_id=context.ask_kwargs["user_id"],
-                session_id=context.session_id,
-            ):
-                with turn_scope(context.turn_id):
-                    async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
-                        if isinstance(chunk, AIMessage):
-                            ai_message = chunk
-                            continue
-                        await _drain(queue, response)
-                        sse_data = f"data: {json_encoder({'content': chunk})}\n\n"
-                        await response.write(sse_data.encode("utf-8"))
-                        await response.drain()
-                # BeforeToolCallEvent reaches this subscription through TWO nested
-                # loop.create_task hops (EventRegistry.emit_nowait schedules the tool's
-                # own registry emit(), whose forward-to-global step schedules a second
-                # task), while AfterToolCallEvent/ToolCallFailedEvent need only one. A
-                # tool whose _execute() has no real await of its own never gives the
-                # loop a natural turn between Before/After, so a single sleep(0) can
-                # still miss a ToolStarted right before the terminal [DONE] frame --
-                # matching session.py's TurnRunner._flush_pending (same race, same fix).
-                for _ in range(3):
-                    await asyncio.sleep(0)
-                await _drain(queue, response)
+            with turn_scope(scope_key):
+                async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                    if isinstance(chunk, AIMessage):
+                        ai_message = chunk
+                        continue
+                    await _drain(queue, response)
+                    sse_data = f"data: {json_encoder({'content': chunk})}\n\n"
+                    await response.write(sse_data.encode("utf-8"))
+                    await response.drain()
+            # BeforeToolCallEvent reaches this subscription through TWO nested
+            # loop.create_task hops (EventRegistry.emit_nowait schedules the tool's
+            # own registry emit(), whose forward-to-global step schedules a second
+            # task), while AfterToolCallEvent/ToolCallFailedEvent need only one. A
+            # tool whose _execute() has no real await of its own never gives the
+            # loop a natural turn between Before/After, so a single sleep(0) can
+            # still miss a ToolStarted right before the terminal [DONE] frame --
+            # matching session.py's TurnRunner._flush_pending (same race, same fix).
+            for _ in range(3):
+                await asyncio.sleep(0)
+            await _drain(queue, response)
 
             if ai_message is not None:
                 message_data = ai_message.to_dict()
@@ -415,6 +437,11 @@ class StreamHandler(BaseHandler):
         Best for: Clients that can parse JSON lines, more flexible than SSE
         """
         context = await self._prepare_stream_request(request, await self._read_json(request))
+        async with self._bot_session(request, context):
+            return await self._send_ndjson(request, context)
+
+    async def _send_ndjson(self, request: web.Request, context: _StreamRequest) -> web.StreamResponse:
+        """Prepare and write the NDJSON response for an already authorized turn."""
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -429,22 +456,16 @@ class StreamHandler(BaseHandler):
         await response.prepare(request)
         try:
             ai_message = None
-            async with context.connection.bot.session(
-                request=request,
-                app=request.app,
-                user_id=context.ask_kwargs["user_id"],
-                session_id=context.session_id,
-            ):
-                async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
-                    if isinstance(chunk, AIMessage):
-                        ai_message = chunk
-                        continue
-                    line = (
-                        json_encoder({"type": "content", "data": chunk, "timestamp": asyncio.get_event_loop().time()})
-                        + "\n"
-                    )
-                    await response.write(line.encode("utf-8"))
-                    await response.drain()
+            async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                if isinstance(chunk, AIMessage):
+                    ai_message = chunk
+                    continue
+                line = (
+                    json_encoder({"type": "content", "data": chunk, "timestamp": asyncio.get_event_loop().time()})
+                    + "\n"
+                )
+                await response.write(line.encode("utf-8"))
+                await response.drain()
 
             if ai_message is not None:
                 meta_line = (
@@ -488,6 +509,11 @@ class StreamHandler(BaseHandler):
         Best for: Simple text streaming without special formatting
         """
         context = await self._prepare_stream_request(request, await self._read_json(request))
+        async with self._bot_session(request, context):
+            return await self._send_chunked(request, context)
+
+    async def _send_chunked(self, request: web.Request, context: _StreamRequest) -> web.StreamResponse:
+        """Prepare and write the chunked response for an already authorized turn."""
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -504,18 +530,12 @@ class StreamHandler(BaseHandler):
         await response.prepare(request)
         try:
             ai_message = None
-            async with context.connection.bot.session(
-                request=request,
-                app=request.app,
-                user_id=context.ask_kwargs["user_id"],
-                session_id=context.session_id,
-            ):
-                async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
-                    if isinstance(chunk, AIMessage):
-                        ai_message = chunk
-                        continue
-                    await response.write(chunk.encode("utf-8"))
-                    await response.drain()
+            async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                if isinstance(chunk, AIMessage):
+                    ai_message = chunk
+                    continue
+                await response.write(chunk.encode("utf-8"))
+                await response.drain()
 
             if ai_message is not None:
                 trailer = {**ai_message.to_dict(), "session_id": context.session_id}
@@ -770,20 +790,15 @@ class StreamHandler(BaseHandler):
                     connection=connection,
                 )
                 session_id = context.session_id
-                await ws.send_json(
-                    {
-                        "type": "stream_start",
-                        "prompt": context.prompt,
-                        "session_id": context.session_id,
-                        "turn_id": context.turn_id,
-                    }
-                )
-                async with connection.bot.session(
-                    request=request,
-                    app=request.app,
-                    user_id=context.ask_kwargs["user_id"],
-                    session_id=context.session_id,
-                ):
+                async with self._bot_session(request, context):
+                    await ws.send_json(
+                        {
+                            "type": "stream_start",
+                            "prompt": context.prompt,
+                            "session_id": context.session_id,
+                            "turn_id": context.turn_id,
+                        }
+                    )
                     async for chunk in connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
                         if isinstance(chunk, AIMessage):
                             await ws.send_json(
@@ -800,6 +815,10 @@ class StreamHandler(BaseHandler):
                 )
             except asyncio.CancelledError:
                 raise
+            except web.HTTPForbidden:
+                await ws.send_json(
+                    {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
+                )
             except Exception as exc:
                 logger.error("WebSocket stream error: %s", exc, exc_info=True)
                 await ws.send_json(
