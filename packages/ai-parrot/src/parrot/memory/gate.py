@@ -261,11 +261,7 @@ def run_gate(
         sessions = len({item.session_key for item in cluster})
         observed = [item.observed_at for item in cluster]
         span_days = (max(observed) - min(observed)).days
-        if (
-            len(cluster) >= config.min_support
-            and sessions >= config.min_sessions
-            and span_days >= config.min_span_days
-        ):
+        if len(cluster) >= config.min_support and sessions >= config.min_sessions and span_days >= config.min_span_days:
             admitted.append(
                 GateCluster(
                     item_ids=tuple(item.item_id for item in cluster),
