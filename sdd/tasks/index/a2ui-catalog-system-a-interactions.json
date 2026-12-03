@@ -210,7 +210,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -221,8 +221,9 @@
       "parallelism_notes": "extends _conformance.py created by TASK-5968 (same file) and uses the 17 constants it adds to base.py. Spec v0.6: also depends on TASK-5963 (call-instance parity against the exported wrapper, appended to test_interactions.py).",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5969-conformance-interactions.md"
+      "completed_at": "2026-12-03T22:29:22+00:00",
+      "file": "sdd/tasks/completed/TASK-5969-conformance-interactions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5970",

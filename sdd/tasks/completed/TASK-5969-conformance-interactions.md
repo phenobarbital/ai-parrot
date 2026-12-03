@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: TASK-5963, TASK-5968
@@ -164,10 +164,8 @@ def test_unknown_and_unavailable_reaction(phase1):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: validate_components now also runs interaction/aggregate/overlay checks. Added keyword-only data_model param (aggregate path sources; None -> diagnostic). Aggregate hard checks run only when cross-filter is enabled (otherwise aggregate is an unknown prop, D22). Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none
