@@ -76,7 +76,7 @@ give the agent a dashboard's data is for the client to send dataset definitions 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:57cf6081f008d3e1f9b489a323ec82e9da60f1dc6d62bcf43cd548d75e35acba evaluation_digest=sha256:b07aac46c0f30dc8267231431fd512bf6b07c1873f9e7785744612ba969c15f4 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d745190ea4b0ab8837659d385c35a017e5e4a973c55932bb23b9524b057939bf evaluation_digest=sha256:fbcd239d0346d63bf24d98d8ddaa0631817578149cda48ec71e29f77e001eef1 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -99,8 +99,13 @@ body carries `dataset_context` and/or `query_slugs`:
 | `{"dataset_context": null}` | Clear the active context; the default catalog applies again |
 
 A context `DatasetManager` is built once per session: a fresh `DatasetManager` that inherits the agent
-`DatasetManager`'s constructor flags and replays the profile through the existing
-`DatasetManager.replay_datasources()`. The agent's base entries are **not** copied into it (G3). It is
+`DatasetManager`'s constructor flags and registers the profile **lazily**: `query_slug` descriptors
+through `DatasetManager.add_query()` (no fetch — the agent loads a dataset on demand during a turn, as it
+does for slugs added by `POST /api/v1/agents/datasets/{agent_id}`), every other kind through the existing
+`DatasetManager.replay_datasources()`. `replay_datasources()` is not used for query slugs because it goes
+through `add_dataset(query_slug=...)`, which executes the query immediately (verified 2026-12-03); per
+user session that would run every dashboard query inside the activation request. The agent's base
+entries are **not** copied into it (G3). It is
 stored in the user session under its own key, so every context has its own instance (G5).
 
 **Session keys** (all built by `UserObjectsHandler`):
@@ -147,7 +152,7 @@ agent DatasetManager.contexts ───────────────┐
 PATCH /agents/chat/{id} {dataset_context, query_slugs}
         │                                    ▼
         └─→ AgentTalk._setup_dataset_context ─→ UserObjectsHandler.configure_dataset_manager(context)
-                                                   │  build once: DatasetManager.replay_datasources(profile)
+                                                   │  build once: add_query (query_slug) / replay_datasources (rest)
                                                    ▼
                                     session["{agent}_dataset_manager:{context}"]
                                     session["{agent}_dataset_context"] = context
@@ -163,7 +168,7 @@ GET|PATCH|PUT|POST|DELETE /agents/datasets/{id}?dataset_context= ─┘
 | `DatasetManagerConfig` | extends | new `contexts` field + validator |
 | `DatasetManager.__init__` | extends | new `contexts` keyword, stored as attribute |
 | `ToolsInterface._register_dataset_manager` | modifies | pops `contexts` from the spec params, assigns it to the bot's `DatasetManager` |
-| `DatasetManager.replay_datasources` | uses | builds a context catalog from the profile |
+| `DatasetManager.add_query` / `DatasetManager.replay_datasources` | uses | build a context catalog from the profile: query slugs lazily, other kinds as FEAT-593 replays them |
 | `DatasetManager.add_query` | uses | registers client-supplied extra slugs |
 | `UserObjectsHandler.configure_dataset_manager` | extends | new `context` keyword |
 | `AgentTalk.patch` / `AgentTalk.post` | modifies | new branch / context resolution |
@@ -206,11 +211,11 @@ optional `dataset_context` query parameter on `/api/v1/agents/datasets/{agent_id
 |---|---|---|---|---|---|
 | M1: profile registry in the agent config | R6 | `DatasetManagerConfig.datasources` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/config.py:140`; `_register_dataset_manager` — verified: `packages/ai-parrot/src/parrot/interfaces/tools.py:334`; `DatasetManager.__init__` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:741`; `secret_paths` — verified: `packages/ai-parrot/src/parrot/tools/config_schema.py:169` | G1, AC 11 | one field + one validator, one ctor keyword, two lines at the registration site, one branch in `secret_paths` | ~40 |
 | M2: request models | R7 | `pydantic.BaseModel`, sibling `DatasetPatchRequest` — verified: `packages/ai-parrot/src/parrot/models/datasets.py:26`. Nothing models a context activation: Does NOT Exist `DatasetContextRequest` (query: `grep -rn "DatasetContextRequest\|dataset_context" packages/*/src`) | G2, G4, AC 4 | 2 models, 2 validators | ~45 |
-| M3: per-context session DatasetManager | R7 | `UserObjectsHandler.configure_dataset_manager` — verified: `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:283`; `DatasetManager.replay_datasources` — verified: `tool.py:2373`; `DatasetManager.add_query` — verified: `tool.py:1686`. No per-context key or pointer exists: Does NOT Exist `UserObjectsHandler.get_dataset_session_key` (query: `grep -rn "dataset_context\|get_dataset_session_key" packages/*/src`) | G3, G4, G5, G6 | 1 exception, 4 small methods, one branch in `configure_dataset_manager` | ~90 |
+| M3: per-context session DatasetManager | R7 | `UserObjectsHandler.configure_dataset_manager` — verified: `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:283`; `DatasetManager.replay_datasources` — verified: `tool.py:2373`; `DatasetManager.add_query` — verified: `tool.py:1686`. No per-context key or pointer exists: Does NOT Exist `UserObjectsHandler.get_dataset_session_key` (query: `grep -rn "dataset_context\|get_dataset_session_key" packages/*/src`) | G3, G4, G5, G6 | 1 exception, 4 small methods, one branch in `configure_dataset_manager`, one private registration helper | ~110 |
 | M4: AgentTalk PATCH branch and POST resolution | R7 | `AgentTalk.patch` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:2266`; session DM binding — verified: `agent.py:1936`. PATCH has no dataset branch: Does NOT Exist `AgentTalk._setup_dataset_context` (query: `grep -n "dataset_context" packages/ai-parrot-server/src/parrot/handlers/agent.py`) | G2, G4, G6 | 2 private methods, 2 call sites | ~110 |
 | M5: dataset endpoints honour the context | R6 | `DatasetManagerHandler._get_dataset_manager` — verified: `packages/ai-parrot-server/src/parrot/handlers/datasets.py:164` | G7 | one branch in one method | ~25 |
 
-Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 3 · deferred 3 · est. new LOC ~310
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 3 · deferred 3 · est. new LOC ~330
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -337,8 +342,12 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       ) -> DatasetManager:  # verified: user_objects.py:283
           """With `context=None`: unchanged behaviour.
           With a context: return the session DatasetManager stored under that context's key, or build
-          one — same constructor flags as today, NO copy of the agent's entries, then
-          `await user_dm.replay_datasources(profile)` — store it and return it.
+          one — same constructor flags as today, NO copy of the agent's entries, then register the
+          profile: each descriptor validated with TypeAdapter(DatasourceSpec) (a model passes as is);
+          `query_slug` → `user_dm.add_query(name, slug, description=, metadata=, is_active=,
+          permanent_filter=)`; any other kind → `await user_dm.replay_datasources([descriptor])`.
+          A descriptor that fails is logged by name and type (never its values) and skipped —
+          the same tolerance as replay_datasources. Store the DatasetManager and return it.
           Raises UnknownDatasetContextError when the agent's own DatasetManager declares no such
           context. The profile is read from the agent's own DatasetManager, never from a bound
           session one."""
@@ -482,7 +491,9 @@ def contexts() -> dict[str, list[dict]]:
     }
 ```
 
-Query-slug descriptors only: they register lazily, so no test touches a database.
+Query-slug descriptors register through `add_query`, which does not fetch, so no test touches a
+database. A test that uses another kind patches `DatasetManager.replay_datasources` with an
+`AsyncMock`, as `test_replay_datasources.py` does.
 
 ---
 
@@ -612,7 +623,8 @@ class DatasetManagerHandler(BaseView):                         # :143
 | `DatasetManagerConfig.contexts` | Agent Studio schema | `DatasetManager.config_model` | core `tool.py:690` |
 | `DatasetManagerConfig.contexts` | Studio secret split | `secret_paths` → `tooling_store.py:157` | core `config_schema.py:169` |
 | `DatasetManager.contexts` | `_register_dataset_manager` | attribute assignment | core `interfaces/tools.py:331` |
-| `configure_dataset_manager(context=)` | `DatasetManager.replay_datasources` | awaited call | core `tool.py:2373` |
+| `configure_dataset_manager(context=)` | `DatasetManager.add_query` (query_slug) | method call | core `tool.py:1686` |
+| `configure_dataset_manager(context=)` | `DatasetManager.replay_datasources` (other kinds) | awaited call | core `tool.py:2373` |
 | `add_query_slugs` | `DatasetManager.add_query` | method call | core `tool.py:1686` |
 | `AgentTalk._setup_dataset_context` | `AgentTalk.patch` | new branch before `has_tool_config` | server `agent.py:2327` |
 | `AgentTalk._resolve_dataset_context` | `AgentTalk.post` | call after the `tenant` drop | server `agent.py:1768` |
@@ -672,7 +684,11 @@ Verified against: `8cd44daa4a`
 - **`dataset_context` reaching the agent method.** `post()` forwards the remaining body as `**data`
   (`agent.py:2033`). `_resolve_dataset_context` must pop `dataset_context` for every agent type, before any
   early return.
-- **`replay_datasources` is tolerant.** A failing descriptor is logged and skipped, so activation can
+- **Eager vs lazy.** `replay_datasources` fetches `query_slug` and `sql` descriptors immediately
+  (`add_dataset`); contexts therefore register query slugs with `add_query` instead. A `sql`
+  descriptor in a context still runs its query on activation; prefer `query_slug` or `table` in
+  dashboard profiles.
+- **Registration is tolerant.** A failing descriptor is logged and skipped, so activation can
   succeed with a partial catalog. The `PATCH` response lists the registered dataset names so the
   frontend can detect a missing one; activation with zero registered datasets still returns 200.
 - **`table` descriptors open a connection** during `replay_datasources` (schema prefetch). The cost is
@@ -747,7 +763,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:57cf6081f008d3e1f9b489a323ec82e9da60f1dc6d62bcf43cd548d75e35acba evaluation_digest=sha256:b07aac46c0f30dc8267231431fd512bf6b07c1873f9e7785744612ba969c15f4 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d745190ea4b0ab8837659d385c35a017e5e4a973c55932bb23b9524b057939bf evaluation_digest=sha256:fbcd239d0346d63bf24d98d8ddaa0631817578149cda48ec71e29f77e001eef1 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -795,10 +811,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:b07aac46c0f30dc8267231431fd512bf6b07c1873f9e7785744612ba969c15f4",
+  "evaluation_digest": "sha256:fbcd239d0346d63bf24d98d8ddaa0631817578149cda48ec71e29f77e001eef1",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:57cf6081f008d3e1f9b489a323ec82e9da60f1dc6d62bcf43cd548d75e35acba",
+  "input_digest": "sha256:d745190ea4b0ab8837659d385c35a017e5e4a973c55932bb23b9524b057939bf",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -880,3 +896,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-03 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-03 | Jesus Lara | Request key renamed to `dataset_context`; dataset-context branch authorized with `agent:chat`; open questions resolved; approved |
 | 0.3 | 2026-12-03 | Jesus Lara | /sdd-task gap: M1 also extends `secret_paths` to dict-valued fields (AC 11); context names start with a letter |
+| 0.4 | 2026-12-03 | Jesus Lara | /sdd-task gap: `replay_datasources` fetches query slugs eagerly; context query slugs register lazily via `add_query` |
