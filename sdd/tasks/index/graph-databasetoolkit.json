@@ -284,7 +284,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -294,8 +294,9 @@
       "parallelism_notes": "TASK-5891: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py",
       "assigned_to": null,
       "started_at": "2026-12-03T14:54:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5892-graph-tool-facade.md"
+      "completed_at": "2026-12-03T16:54:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5892-graph-tool-facade.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5893",
