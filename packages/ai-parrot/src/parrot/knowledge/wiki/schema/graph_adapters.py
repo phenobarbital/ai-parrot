@@ -33,7 +33,6 @@ from parrot.knowledge.wiki.schema.graph_models import (
     encode_table_id,
 )
 
-
 _CATALOG_PAGE_SIZE = 100
 
 
@@ -96,7 +95,11 @@ def _pg_sql_and_parameters(request: QueryRequest) -> tuple[str, tuple[Any, ...]]
             output.append(char)
             index += 1
             continue
-        if char == ":" and index + 1 < len(request.sql) and (request.sql[index + 1].isalpha() or request.sql[index + 1] == "_"):
+        if (
+            char == ":"
+            and index + 1 < len(request.sql)
+            and (request.sql[index + 1].isalpha() or request.sql[index + 1] == "_")
+        ):
             end = index + 2
             while end < len(request.sql) and (request.sql[end].isalnum() or request.sql[end] == "_"):
                 end += 1
@@ -151,8 +154,12 @@ class PgGraphAdapter:
                     table=_value(row, "table_name"),
                 )
                 try:
-                    tables.append(await self._read_pg_table(raw, reference, _value(row, "object_kind", "BASE TABLE"), _value(row, "comment")))
-                except Exception as exc:  # catalog permissions must stay observable
+                    tables.append(
+                        await self._read_pg_table(
+                            raw, reference, _value(row, "object_kind", "BASE TABLE"), _value(row, "comment")
+                        )
+                    )
+                except Exception:  # catalog permissions must stay observable
                     failures[encode_table_id(reference)] = "catalog_read_failed"
                     complete_schemas.discard(reference.schema_name)
             table_by_ref = {table.ref: table for table in tables}
@@ -179,7 +186,9 @@ class PgGraphAdapter:
                             (ColumnRef(table=table.ref, path=(source,)), ColumnRef(table=target, path=(target_column,)))
                             for source, target_column in zip(source_columns, target_columns)
                         )
-                        relation_id = _stable_hash((encode_table_id(table.ref), encode_table_id(target), source_columns, target_columns))
+                        relation_id = _stable_hash(
+                            (encode_table_id(table.ref), encode_table_id(target), source_columns, target_columns)
+                        )
                         relations.append(
                             RelationRecord(
                                 relation_id=f"relation:v1:{relation_id}",
@@ -318,7 +327,12 @@ class PgGraphAdapter:
     async def _enumerate_tables(self, raw: Any, targets: set[TableRef] | None) -> list[Any]:
         if targets is not None:
             return [
-                {"schema_name": target.schema_name, "table_name": target.table, "object_kind": "BASE TABLE", "comment": None}
+                {
+                    "schema_name": target.schema_name,
+                    "table_name": target.table,
+                    "object_kind": "BASE TABLE",
+                    "comment": None,
+                }
                 for target in sorted(targets, key=lambda item: (item.schema_name, item.table))
             ]
         rows: list[Any] = []
@@ -378,7 +392,9 @@ class PgGraphAdapter:
                         for record in records
                     )
                 elif name == "primary_keys":
-                    primary_keys = tuple(ColumnRef(table=reference, path=(_value(record, "column_name"),)) for record in records)
+                    primary_keys = tuple(
+                        ColumnRef(table=reference, path=(_value(record, "column_name"),)) for record in records
+                    )
                 else:
                     grouped: dict[str, list[ColumnRef]] = {}
                     for record in records:
@@ -438,10 +454,20 @@ class PgGraphAdapter:
                 table.ref.schema_name,
                 table.ref.table,
             )
-            signature.append((table.ref.schema_name, table.ref.table, _value(record, "oid"), _value(record, "relfilenode"), _value(record, "relnatts")))
+            signature.append(
+                (
+                    table.ref.schema_name,
+                    table.ref.table,
+                    _value(record, "oid"),
+                    _value(record, "relfilenode"),
+                    _value(record, "relnatts"),
+                )
+            )
         return _stable_hash(signature)
 
-    async def _read_pg_rows(self, raw: Any, sql: str, values: tuple[Any, ...]) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], bool]:
+    async def _read_pg_rows(
+        self, raw: Any, sql: str, values: tuple[Any, ...]
+    ) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], bool]:
         rows: list[tuple[Any, ...]] = []
         columns: tuple[str, ...] = ()
         released_bytes = 0
@@ -460,7 +486,10 @@ class PgGraphAdapter:
         return columns, tuple(rows), truncated
 
     def _assert_request(self, request: QueryRequest, expected: GraphSnapshot) -> None:
-        if request.connection_id != self.connection.connection_id or expected.connection_id != self.connection.connection_id:
+        if (
+            request.connection_id != self.connection.connection_id
+            or expected.connection_id != self.connection.connection_id
+        ):
             raise GraphError("connection_mismatch", "The request and snapshot must use this connection.")
         if request.generation != expected.generation or request.revision != expected.revision:
             raise GraphError("stale_snapshot", "The request does not match the current graph snapshot.")
@@ -490,7 +519,9 @@ class BigQueryGraphAdapter:
                 raise GraphError("credentials_missing", "The configured Google credentials are unavailable.")
             from parrot.interfaces.google import GoogleClient
 
-            self._client_instance = GoogleClient(credentials=credentials, scopes=["https://www.googleapis.com/auth/bigquery"])
+            self._client_instance = GoogleClient(
+                credentials=credentials, scopes=["https://www.googleapis.com/auth/bigquery"]
+            )
         return self._client_instance
 
     async def scan(self, targets: tuple[TableRef, ...] | None = None) -> CatalogScan:
@@ -500,8 +531,14 @@ class BigQueryGraphAdapter:
         failures: dict[str, str] = {}
         tables: list[TableNode] = []
         complete = set(self.connection.schemas)
-        datasets = self.connection.schemas if target_refs is None else tuple(sorted({target.schema_name for target in target_refs}))
-        discovered = await self._paginate("datasets", "list", projectId=self.connection.database, maxResults=_CATALOG_PAGE_SIZE)
+        datasets = (
+            self.connection.schemas
+            if target_refs is None
+            else tuple(sorted({target.schema_name for target in target_refs}))
+        )
+        discovered = await self._paginate(
+            "datasets", "list", projectId=self.connection.database, maxResults=_CATALOG_PAGE_SIZE
+        )
         visible = {item.get("datasetReference", {}).get("datasetId") for item in discovered if isinstance(item, dict)}
         for dataset in datasets:
             if target_refs is None and dataset not in visible:
@@ -509,9 +546,19 @@ class BigQueryGraphAdapter:
                 complete.discard(dataset)
                 continue
             entries = (
-                [{"tableReference": {"datasetId": target.schema_name, "tableId": target.table}} for target in target_refs if target.schema_name == dataset]
+                [
+                    {"tableReference": {"datasetId": target.schema_name, "tableId": target.table}}
+                    for target in target_refs
+                    if target.schema_name == dataset
+                ]
                 if target_refs is not None
-                else await self._paginate("tables", "list", projectId=self.connection.database, datasetId=dataset, maxResults=_CATALOG_PAGE_SIZE)
+                else await self._paginate(
+                    "tables",
+                    "list",
+                    projectId=self.connection.database,
+                    datasetId=dataset,
+                    maxResults=_CATALOG_PAGE_SIZE,
+                )
             )
             for entry in entries:
                 reference_data = entry.get("tableReference", {})
@@ -528,7 +575,9 @@ class BigQueryGraphAdapter:
                     table=table_name,
                 )
                 try:
-                    raw = await self._call("tables", "get", projectId=self.connection.database, datasetId=dataset, tableId=table_name)
+                    raw = await self._call(
+                        "tables", "get", projectId=self.connection.database, datasetId=dataset, tableId=table_name
+                    )
                     tables.append(self._bq_table(reference, raw))
                 except Exception:
                     failures[encode_table_id(reference)] = "catalog_read_failed"
@@ -560,7 +609,13 @@ class BigQueryGraphAdapter:
         except Exception:
             # A transport failure after submission is reconciled using this exact job id.
             try:
-                await self._call("jobs", "get", projectId=self.connection.billing_project, jobId=job_id, location=self.connection.location)
+                await self._call(
+                    "jobs",
+                    "get",
+                    projectId=self.connection.billing_project,
+                    jobId=job_id,
+                    location=self.connection.location,
+                )
             except Exception as exc:
                 self._pending_jobs.add(job_id)
                 raise GraphError("submit_unconfirmed", "The submitted BigQuery job could not be reconciled.") from exc
@@ -569,16 +624,27 @@ class BigQueryGraphAdapter:
         if status is None:
             await self._cancel(job_id)
             return ExecutionResult(
-                columns=(), rows=(), row_count=0, truncated=False, revision=expected.revision, generation=expected.generation,
-                duration_ms=(time.perf_counter() - started) * 1000, job_id=job_id, remote_state="unknown",
+                columns=(),
+                rows=(),
+                row_count=0,
+                truncated=False,
+                revision=expected.revision,
+                generation=expected.generation,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                job_id=job_id,
+                remote_state="unknown",
             )
         errors = status.get("status", {}).get("errorResult")
         if errors:
             self._pending_jobs.discard(job_id)
             raise GraphError("query_failed", "The BigQuery job failed.")
         response = await self._call(
-            "jobs", "getQueryResults", projectId=self.connection.billing_project, jobId=job_id,
-            location=self.connection.location, maxResults=min(self.limits.max_rows + 1, _CATALOG_PAGE_SIZE),
+            "jobs",
+            "getQueryResults",
+            projectId=self.connection.billing_project,
+            jobId=job_id,
+            location=self.connection.location,
+            maxResults=min(self.limits.max_rows + 1, _CATALOG_PAGE_SIZE),
         )
         columns = tuple(field.get("name", "") for field in response.get("schema", {}).get("fields", ()))
         rows: list[tuple[Any, ...]] = []
@@ -594,9 +660,15 @@ class BigQueryGraphAdapter:
             released += size
         self._pending_jobs.discard(job_id)
         return ExecutionResult(
-            columns=columns, rows=tuple(rows), row_count=len(rows), truncated=truncated,
-            revision=expected.revision, generation=expected.generation,
-            duration_ms=(time.perf_counter() - started) * 1000, job_id=job_id, remote_state="complete",
+            columns=columns,
+            rows=tuple(rows),
+            row_count=len(rows),
+            truncated=truncated,
+            revision=expected.revision,
+            generation=expected.generation,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            job_id=job_id,
+            remote_state="complete",
         )
 
     async def sample(
@@ -618,7 +690,12 @@ class BigQueryGraphAdapter:
         for table, columns in groups.items():
             sql = f"SELECT {', '.join(f'`{column}`' for column in columns)} FROM `{table.database}.{table.schema_name}.{table.table}` LIMIT {min(policy.max_rows, self.limits.max_rows)}"
             execution = await self.execute(
-                QueryRequest(connection_id=self.connection.connection_id, sql=sql, revision=snapshot.revision, generation=snapshot.generation),
+                QueryRequest(
+                    connection_id=self.connection.connection_id,
+                    sql=sql,
+                    revision=snapshot.revision,
+                    generation=snapshot.generation,
+                ),
                 snapshot,
             )
             rows: list[dict[str, Any]] = []
@@ -668,9 +745,12 @@ class BigQueryGraphAdapter:
             raise GraphError("catalog_limit_exceeded", "The configured column limit was exceeded.")
         columns = tuple(
             ColumnFact(
-                ref=ColumnRef(table=reference, path=(field["name"],)), data_type=str(field.get("type", "UNKNOWN")),
-                nullable=field.get("mode", "NULLABLE") != "REQUIRED", ordinal=index + 1,
-                comment=field.get("description"), default=None,
+                ref=ColumnRef(table=reference, path=(field["name"],)),
+                data_type=str(field.get("type", "UNKNOWN")),
+                nullable=field.get("mode", "NULLABLE") != "REQUIRED",
+                ordinal=index + 1,
+                comment=field.get("description"),
+                default=None,
             )
             for index, field in enumerate(fields)
             if isinstance(field, dict) and isinstance(field.get("name"), str)
@@ -679,8 +759,12 @@ class BigQueryGraphAdapter:
         primary_names = constraints.get("primaryKey", {}).get("columns", ()) if isinstance(constraints, dict) else ()
         primary = tuple(ColumnRef(table=reference, path=(name,)) for name in primary_names if isinstance(name, str))
         return TableNode(
-            ref=reference, node_id=encode_table_id(reference), object_kind=str(raw.get("type", "TABLE")), columns=columns,
-            primary_keys=primary, unique_keys=(),
+            ref=reference,
+            node_id=encode_table_id(reference),
+            object_kind=str(raw.get("type", "TABLE")),
+            columns=columns,
+            primary_keys=primary,
+            unique_keys=(),
             facets={
                 "columns": FacetStatus(state="verified"),
                 "primary_keys": FacetStatus(state="verified"),
@@ -688,23 +772,45 @@ class BigQueryGraphAdapter:
                 "foreign_keys": FacetStatus(state="verified"),
             },
             structural_hash=_stable_hash([(column.ref.path, column.data_type, column.nullable) for column in columns]),
-            comment=raw.get("description"), description="", category_ids=(), enrichment_state="pending",
+            comment=raw.get("description"),
+            description="",
+            category_ids=(),
+            enrichment_state="pending",
         )
 
     def _job_body(self, request: QueryRequest, job_id: str, *, dry_run: bool) -> dict[str, Any]:
         parameters = []
         for parameter in request.parameters:
-            type_name = {"string": "STRING", "int64": "INT64", "float64": "FLOAT64", "bool": "BOOL", "date": "DATE", "timestamp": "TIMESTAMP", "numeric": "NUMERIC"}[parameter.type]
+            type_name = {
+                "string": "STRING",
+                "int64": "INT64",
+                "float64": "FLOAT64",
+                "bool": "BOOL",
+                "date": "DATE",
+                "timestamp": "TIMESTAMP",
+                "numeric": "NUMERIC",
+            }[parameter.type]
             parameters.append(
-                {"name": parameter.name, "parameterType": {"type": type_name}, "parameterValue": {"value": None if parameter.value is None else str(parameter.value)}}
+                {
+                    "name": parameter.name,
+                    "parameterType": {"type": type_name},
+                    "parameterValue": {"value": None if parameter.value is None else str(parameter.value)},
+                }
             )
         return {
-            "jobReference": {"projectId": self.connection.billing_project, "jobId": job_id, "location": self.connection.location},
+            "jobReference": {
+                "projectId": self.connection.billing_project,
+                "jobId": job_id,
+                "location": self.connection.location,
+            },
             "configuration": {
                 "jobTimeoutMs": str(self.limits.timeout_seconds * 1000),
                 "dryRun": dry_run,
                 "query": {
-                    "query": request.sql, "useLegacySql": False, "parameterMode": "NAMED", "queryParameters": parameters,
+                    "query": request.sql,
+                    "useLegacySql": False,
+                    "parameterMode": "NAMED",
+                    "queryParameters": parameters,
                     "maximumBytesBilled": str(self.limits.max_bytes_billed),
                 },
             },
@@ -712,7 +818,13 @@ class BigQueryGraphAdapter:
 
     async def _poll(self, job_id: str) -> dict[str, Any] | None:
         for _ in range(self.limits.timeout_seconds):
-            status = await self._call("jobs", "get", projectId=self.connection.billing_project, jobId=job_id, location=self.connection.location)
+            status = await self._call(
+                "jobs",
+                "get",
+                projectId=self.connection.billing_project,
+                jobId=job_id,
+                location=self.connection.location,
+            )
             if status.get("status", {}).get("state") == "DONE":
                 return status
             await asyncio.sleep(0)
@@ -720,7 +832,13 @@ class BigQueryGraphAdapter:
 
     async def _cancel(self, job_id: str) -> None:
         try:
-            response = await self._call("jobs", "cancel", projectId=self.connection.billing_project, jobId=job_id, location=self.connection.location)
+            response = await self._call(
+                "jobs",
+                "cancel",
+                projectId=self.connection.billing_project,
+                jobId=job_id,
+                location=self.connection.location,
+            )
             if response.get("jobReference", {}).get("jobId") == job_id:
                 self._pending_jobs.discard(job_id)
         except Exception:
@@ -733,8 +851,10 @@ class BigQueryGraphAdapter:
         checked = set(targets)
         for target in checked:
             if (
-                target.connection_id != self.connection.connection_id or target.driver != "bigquery"
-                or target.database != self.connection.database or target.schema_name not in self.connection.schemas
+                target.connection_id != self.connection.connection_id
+                or target.driver != "bigquery"
+                or target.database != self.connection.database
+                or target.schema_name not in self.connection.schemas
             ):
                 raise GraphError("invalid_target", "A target is outside this connection configuration.")
         return checked
@@ -744,7 +864,10 @@ class BigQueryGraphAdapter:
             raise GraphError("adapter_closed", "The adapter is closed.")
 
     def _assert_request(self, request: QueryRequest, expected: GraphSnapshot) -> None:
-        if request.connection_id != self.connection.connection_id or expected.connection_id != self.connection.connection_id:
+        if (
+            request.connection_id != self.connection.connection_id
+            or expected.connection_id != self.connection.connection_id
+        ):
             raise GraphError("connection_mismatch", "The request and snapshot must use this connection.")
         if request.generation != expected.generation or request.revision != expected.revision:
             raise GraphError("stale_snapshot", "The request does not match the current graph snapshot.")

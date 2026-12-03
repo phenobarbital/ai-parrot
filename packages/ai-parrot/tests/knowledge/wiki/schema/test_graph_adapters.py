@@ -8,7 +8,13 @@ from typing import Any, AsyncIterator
 import pytest
 
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
-from parrot.knowledge.wiki.schema.graph_models import ConnectionSpec, GraphLimits, GraphSnapshot, QueryRequest, SamplePolicy
+from parrot.knowledge.wiki.schema.graph_models import (
+    ConnectionSpec,
+    GraphLimits,
+    GraphSnapshot,
+    QueryRequest,
+    SamplePolicy,
+)
 
 
 def _limits() -> GraphLimits:
@@ -110,7 +116,9 @@ class _BigQueryClient:
         self.inserts = 0
         self.closed = 0
 
-    async def execute_api_call(self, service: str, resource: str, method: str, version: str | None = None, **kwargs: Any) -> Any:
+    async def execute_api_call(
+        self, service: str, resource: str, method: str, version: str | None = None, **kwargs: Any
+    ) -> Any:
         assert service == "bigquery"
         assert version == "v2"
         self.calls.append((resource, method, kwargs))
@@ -145,11 +153,22 @@ class _BigQueryClient:
 async def test_pg_same_session_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     """One readonly session binds parameters and stops at the configured row cap."""
     monkeypatch.setenv("TEST_PG_DSN", "postgresql://test")
-    connection = ConnectionSpec(connection_id="pg", driver="pg", database="db", schemas=("public",), credentials_env="TEST_PG_DSN", generation=1)
+    connection = ConnectionSpec(
+        connection_id="pg", driver="pg", database="db", schemas=("public",), credentials_env="TEST_PG_DSN", generation=1
+    )
     adapter = PgGraphAdapter(connection, _limits())
     raw = _PgConnection()
     adapter._toolkit = _PgToolkit(raw)
-    result = await adapter.execute(QueryRequest(connection_id="pg", sql="SELECT :value", parameters=({"name": "value", "type": "int64", "value": 9},), revision=1, generation=1), _snapshot(connection))
+    result = await adapter.execute(
+        QueryRequest(
+            connection_id="pg",
+            sql="SELECT :value",
+            parameters=({"name": "value", "type": "int64", "value": 9},),
+            revision=1,
+            generation=1,
+        ),
+        _snapshot(connection),
+    )
     assert result.rows == ((1,), (2,))
     assert result.truncated is True
     assert raw.calls[0] == ("transaction", ({"isolation": "read_committed", "readonly": True},))
@@ -159,7 +178,16 @@ async def test_pg_same_session_and_bounds(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.asyncio
 async def test_complete_catalog_and_facets(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pagination reaches every dataset/table and retains BigQuery facet availability."""
-    connection = ConnectionSpec(connection_id="bq", driver="bigquery", database="project", schemas=("d1",), credentials_env="TEST_BQ_CREDS", generation=1, billing_project="billing", location="EU")
+    connection = ConnectionSpec(
+        connection_id="bq",
+        driver="bigquery",
+        database="project",
+        schemas=("d1",),
+        credentials_env="TEST_BQ_CREDS",
+        generation=1,
+        billing_project="billing",
+        location="EU",
+    )
     adapter = BigQueryGraphAdapter(connection, _limits())
     client = _BigQueryClient()
     adapter._client_instance = client
@@ -172,24 +200,46 @@ async def test_complete_catalog_and_facets(monkeypatch: pytest.MonkeyPatch) -> N
 @pytest.mark.asyncio
 async def test_bigquery_job_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     """The production boundary sends named parameters, location, and hard budgets."""
-    connection = ConnectionSpec(connection_id="bq", driver="bigquery", database="project", schemas=("d1",), credentials_env="TEST_BQ_CREDS", generation=1, billing_project="billing", location="EU")
+    connection = ConnectionSpec(
+        connection_id="bq",
+        driver="bigquery",
+        database="project",
+        schemas=("d1",),
+        credentials_env="TEST_BQ_CREDS",
+        generation=1,
+        billing_project="billing",
+        location="EU",
+    )
     adapter = BigQueryGraphAdapter(connection, _limits())
     client = _BigQueryClient()
     adapter._client_instance = client
-    result = await adapter.execute(QueryRequest(connection_id="bq", sql="SELECT @answer", parameters=({"name": "answer", "type": "int64", "value": 42},), revision=1, generation=1), _snapshot(connection))
+    result = await adapter.execute(
+        QueryRequest(
+            connection_id="bq",
+            sql="SELECT @answer",
+            parameters=({"name": "answer", "type": "int64", "value": 42},),
+            revision=1,
+            generation=1,
+        ),
+        _snapshot(connection),
+    )
     inserts = [kwargs["body"] for resource, method, kwargs in client.calls if resource == "jobs" and method == "insert"]
     assert result.rows == (("42",),)
     assert len(inserts) == 2
     assert inserts[1]["jobReference"]["location"] == "EU"
     assert inserts[1]["configuration"]["query"]["maximumBytesBilled"] == "50"
-    assert inserts[1]["configuration"]["query"]["queryParameters"] == [{"name": "answer", "parameterType": {"type": "INT64"}, "parameterValue": {"value": "42"}}]
+    assert inserts[1]["configuration"]["query"]["queryParameters"] == [
+        {"name": "answer", "parameterType": {"type": "INT64"}, "parameterValue": {"value": "42"}}
+    ]
 
 
 @pytest.mark.asyncio
 async def test_disabled_sampling_and_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Disabled sampling reaches neither transport and close is idempotent."""
     monkeypatch.setenv("TEST_PG_DSN", "postgresql://test")
-    pg_connection = ConnectionSpec(connection_id="pg", driver="pg", database="db", schemas=("public",), credentials_env="TEST_PG_DSN", generation=1)
+    pg_connection = ConnectionSpec(
+        connection_id="pg", driver="pg", database="db", schemas=("public",), credentials_env="TEST_PG_DSN", generation=1
+    )
     pg = PgGraphAdapter(pg_connection, _limits())
     raw = _PgConnection()
     toolkit = _PgToolkit(raw)

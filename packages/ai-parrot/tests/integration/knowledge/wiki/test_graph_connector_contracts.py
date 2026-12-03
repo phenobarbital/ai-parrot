@@ -105,7 +105,9 @@ class _UncertainBigQueryClient:
         self.insert_calls = 0
         self.job_id = ""
 
-    async def execute_api_call(self, service: str, resource: str, method: str, version: str | None = None, **kwargs: object) -> object:
+    async def execute_api_call(
+        self, service: str, resource: str, method: str, version: str | None = None, **kwargs: object
+    ) -> object:
         assert (service, version) == ("bigquery", "v2")
         if resource == "jobs" and method == "insert":
             body = kwargs["body"]
@@ -142,7 +144,9 @@ async def test_bigquery_paginated_transport_and_cancel() -> None:
     adapter = BigQueryGraphAdapter(connection, _limits())
     client = _UncertainBigQueryClient()
     adapter._client_instance = client
-    result = await adapter.execute(QueryRequest(connection_id="bq", sql="SELECT 1", revision=1, generation=1), _empty_snapshot(connection))
+    result = await adapter.execute(
+        QueryRequest(connection_id="bq", sql="SELECT 1", revision=1, generation=1), _empty_snapshot(connection)
+    )
     assert result.remote_state == "complete"
     assert result.job_id == client.job_id
     assert client.insert_calls == 2
