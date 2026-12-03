@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from parrot.interfaces.tools import ToolInterface
+from parrot.models.datasets import DatasetContextRequest, ExtraQuerySlug
 from parrot.tools.config_schema import secret_paths
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.config import DatasetManagerConfig
@@ -125,3 +126,39 @@ async def test_register_dataset_manager_assigns_contexts(monkeypatch: pytest.Mon
 
     assert new_bot._dataset_manager.contexts == CONTEXTS
     new_replay.assert_awaited_once_with([])
+
+
+def test_context_request_coerces_bare_slug() -> None:
+    """Bare query-slug strings are accepted as slug objects."""
+    request = DatasetContextRequest(query_slugs=["vz_extra"])
+
+    assert request.query_slugs[0].slug == "vz_extra"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"dataset_context": "Verizon"},
+        {"query_slugs": ["bad slug!"]},
+        {"query_slugs": [f"s{i}" for i in range(21)]},
+        {"dataset_context": "verizon", "tools": []},
+    ],
+)
+def test_context_request_rejects_invalid(payload: dict) -> None:
+    """Invalid context payloads fail validation at the request boundary."""
+    with pytest.raises(ValidationError):
+        DatasetContextRequest(**payload)
+
+
+def test_context_request_clears_context() -> None:
+    """Only an explicitly supplied null context requests clearing it."""
+    assert DatasetContextRequest(dataset_context=None).clears_context is True
+    assert DatasetContextRequest().clears_context is False
+    assert DatasetContextRequest(query_slugs=[]).clears_context is False
+
+
+def test_extra_slug_dataset_name() -> None:
+    """Slug fallback names are valid identifiers and explicit names take precedence."""
+    assert ExtraQuerySlug(slug="sales.daily-v2:eu").dataset_name == "sales_daily_v2_eu"
+    assert ExtraQuerySlug(slug="2024_kpis").dataset_name == "_2024_kpis"
+    assert ExtraQuerySlug(slug="sales.daily", name="daily_sales").dataset_name == "daily_sales"
