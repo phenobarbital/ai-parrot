@@ -518,7 +518,7 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "critical",
       "parallel": false,
       "assigned_to": "agent:sdd-fix:821158fb",
@@ -528,7 +528,8 @@
       ],
       "parallelism_notes": "After TASK-5935: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
       "file": "sdd/tasks/active/TASK-5936-less-secure-mode.md",
-      "discovered_from": "issue:6bfbae368128"
+      "discovered_from": "issue:6bfbae368128",
+      "started_at": "2026-12-03T00:19:23+00:00"
     }
   ]
 }
