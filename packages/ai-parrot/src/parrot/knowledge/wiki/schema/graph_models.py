@@ -10,7 +10,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-
 class TableRef(BaseModel):
     """Exact physical identity; never a DSN or SQL string."""
 
