@@ -219,6 +219,24 @@ async def test_voice_ws_first_message_auth_and_timeout(aiohttp_client: Any) -> N
     await _assert_closed(timed_out, voice_ws.WS_CLOSE_UNAUTHORIZED)
 
 
+@pytest.mark.parametrize("first_frame", ["{not json", "[1]", '{"type": "ping"}'], ids=["syntax", "array", "type"])
+async def test_voice_ws_malformed_handshake_closes_4400(aiohttp_client: Any, first_frame: str) -> None:
+    """A first frame that is not an ``auth`` object is a malformed handshake, not a failed login."""
+    client = await aiohttp_client(_make_app())
+    ws = await client.ws_connect("/ws/test/guide")
+    await ws.send_str(first_frame)
+
+    await _assert_closed(ws, voice_ws.WS_CLOSE_BAD_REQUEST, "malformed_handshake")
+
+
+async def test_voice_ws_broken_agent_closes_explicitly(aiohttp_client: Any) -> None:
+    """An agent that fails to load never ends the socket with a normal close code."""
+    client = await aiohttp_client(_make_app(manager=_FakeManager(RuntimeError("configure failed"))))
+    ws = await client.ws_connect("/ws/test/guide", protocols=("jwt", "good"))
+
+    await _assert_closed(ws, voice_ws.WS_CLOSE_UNAVAILABLE, "agent_unavailable")
+
+
 @pytest.mark.parametrize(
     ("case", "expected_code", "manager_called"),
     [

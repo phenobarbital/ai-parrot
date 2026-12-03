@@ -69,11 +69,11 @@ The server validates the JWT, loads the **navigator session** from the token pay
 
 | Code | Meaning | Client action |
 |------|---------|---------------|
-| `4400` | Reserved for a malformed handshake; not emitted today (a malformed first frame closes with `4401`) | Fix client bug |
+| `4400` | Malformed handshake: the first frame is not a JSON `auth` object | Fix client bug |
 | `4401` | Invalid token, no session, auth timeout, or session ended (`session_expired`) | Re-authenticate / re-login |
 | `4403` | PBAC denied (user cannot access this agent) | Hide voice feature |
 | `4404` | Agent not found | Check `{agent_id}` |
-| `4503` | Bot manager unavailable (a missing voice backend is an `error` frame: `STT_UNAVAILABLE` / `TTS_UNAVAILABLE`) | Degrade to text |
+| `4503` | Bot manager unavailable or the agent failed to load (a missing voice backend is an `error` frame: `STT_UNAVAILABLE` / `TTS_UNAVAILABLE`) | Degrade to text |
 
 ### Host Auth-Middleware Exclusions
 
@@ -147,12 +147,14 @@ ws.onclose = (ev) => { if (ev.code === 4401) reauthenticate(); };
 | ← server | `recording_ignored` | `utterance_id`, `reason: "too_short"` |
 | ← server | `error` | `code`, `message`, `utterance_id?`, `field?`, `valid?` |
 
-**Error codes:** `BAD_REQUEST`, `SESSION_NOT_STARTED`, `AUDIO_TOO_LONG`, `STT_UNAVAILABLE`, `STT_FAILED`.
+**Error codes:** `BAD_REQUEST`, `SESSION_NOT_STARTED`, `AUDIO_TOO_LONG`, `QUEUE_FULL`, `STT_UNAVAILABLE`, `STT_FAILED`.
 
 **Guards:**
 
 - Utterances under 500 ms are ignored (`recording_ignored`).
 - Utterances over `max_audio_duration_seconds` are rejected (`AUDIO_TOO_LONG`).
+- At most 8 utterances wait for transcription; the next one is dropped (`QUEUE_FULL`). Resend it once a `transcription` arrives.
+- After `end_session`, keep the socket open until `session_ended`: closing earlier discards the pending utterances.
 - Transcripts are never logged.
 
 ### TTS over HTTP: `POST /api/v1/agents/speak/{agent_id}`
@@ -252,6 +254,8 @@ tour step text → TTS (POST /api/v1/agents/speak/{agent} | WS /ws/speak/{agent}
 - **`stt_model` only works with `gemini`.** Sending it with another backend returns `400`.
 - **Moonshine is English-only.** Use `gemini` or `faster_whisper` for other languages.
 - **Google TTS always returns WAV.** Trust `segment.audio_format` from the response, not the request's `audio_format` preference.
+- **Agent voice.** The agent's `speech_voice` applies when narrating with the agent's own backend (`google` for a `gemini` agent). Another `tts_backend` uses its default voice unless you send `voice`.
+- **Segments are not always single sentences.** Punctuation-only pieces are skipped, and very choppy texts (over 60 pieces) are packed into longer segments.
 - **FULL mode with avatar:** When using ai-parrot STT, **ignore `user.transcription` events** from the avatar to avoid duplicate agent turns. Do not call `/speak` when the avatar is active — use `avatar.speak_text` instead.
 - **Session expiry closes the socket.** A navigator logout or session expiry triggers `4401` with reason `session_expired`. Handle this in `onclose` to re-authenticate.
 - **Host must exclude WS routes.** Without `/ws/transcribe/*` and `/ws/speak/*` in the auth middleware exclusion list, the handshake fails with `401`.

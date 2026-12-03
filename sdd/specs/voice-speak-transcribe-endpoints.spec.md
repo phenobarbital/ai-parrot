@@ -215,7 +215,7 @@ class SpeakResponse(BaseModel):
 | client → server | `cancel_recording` | discards the open utterance |
 | server → client | `transcription` | `utterance_id`, `text`, `is_final: true`, `duration_ms`, `processing_ms` |
 | server → client | `recording_ignored` | `utterance_id`, `reason: "too_short"` |
-| server → client | `error` | `code` (`BAD_REQUEST`, `SESSION_NOT_STARTED`, `AUDIO_TOO_LONG`, `STT_UNAVAILABLE`, `STT_FAILED`), `message`, `utterance_id?`, `field?`, `valid?` |
+| server → client | `error` | `code` (`BAD_REQUEST`, `SESSION_NOT_STARTED`, `AUDIO_TOO_LONG`, `QUEUE_FULL`, `STT_UNAVAILABLE`, `STT_FAILED`), `message`, `utterance_id?`, `field?`, `valid?` |
 | both | `ping` / `pong`, `end_session` / `session_ended` | |
 
 **`GET /ws/speak/{agent_id}`** — same auth.
@@ -231,7 +231,13 @@ class SpeakResponse(BaseModel):
 
 **Close codes** (both sockets): `4400` malformed handshake, `4401` unauthenticated / no
 session / auth timeout / session ended mid-connection (close reason `session_expired`), `4403` PBAC denied, `4404` agent not found, `4503` voice stack or
-`bot_manager` unavailable.
+`bot_manager` unavailable, or the agent failed to load.
+
+**Review amendments (post-implementation):** at most 8 utterances wait for transcription per socket (the next one is
+dropped with `QUEUE_FULL`); the socket is still read while `end_session` drains, and a departed client discards the
+backlog. A `gemini` agent's `speech_voice` applies to `google` narration. `split_speech_segments` drops pieces with
+no letter or digit and, above 60 pieces, packs neighbours up to `MAX_SEGMENT_CHARS`. `POST /speak` answers 502 for
+any other backend exception.
 
 ### New Public Interfaces
 

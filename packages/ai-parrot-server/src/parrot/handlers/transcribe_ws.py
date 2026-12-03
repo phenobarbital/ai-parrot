@@ -30,6 +30,7 @@ from .voice_ws import AuthenticatedVoiceWS, VoiceWSContext
 
 INPUT_SAMPLE_RATE: int = 16000
 MIN_UTTERANCE_MS: int = 500
+_MAX_PENDING_UTTERANCES: int = 8  # bounds buffered audio and unpaid-for STT work per socket
 
 
 @dataclass
@@ -43,7 +44,9 @@ class _TranscribeState:
     utterance_id: int = 0
     recording: bool = False
     overflowed: bool = False
-    queue: "asyncio.Queue[Tuple[int, bytes]]" = field(default_factory=asyncio.Queue)
+    queue: "asyncio.Queue[Tuple[int, bytes]]" = field(
+        default_factory=lambda: asyncio.Queue(maxsize=_MAX_PENDING_UTTERANCES)
+    )
     worker: Optional[asyncio.Task] = None
 
 
@@ -94,8 +97,8 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
                         else:
                             self._reset_utterance(state)
                     elif frame_type == "end_session":
-                        await state.queue.join()
-                        await self._send_frame(ctx.ws, {"type": "session_ended"})
+                        if await self._drain(ctx, state):
+                            await self._send_frame(ctx.ws, {"type": "session_ended"})
                         return
                     else:
                         await self.send_error(ctx.ws, "BAD_REQUEST", "Unknown frame type.")
@@ -109,6 +112,56 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
             if state.transcriber is not None:
                 with contextlib.suppress(Exception):
                     await state.transcriber.close()
+
+    async def _drain(self, ctx: VoiceWSContext, state: _TranscribeState) -> bool:
+        """Wait for queued utterances while still reading the socket, so a departed client stops the STT work.
+
+        Args:
+            ctx: Authenticated connection context.
+            state: Mutable state for this connection.
+
+        Returns:
+            ``True`` once the queue is empty, ``False`` if the socket closed first.
+        """
+        drained = asyncio.create_task(state.queue.join())
+        receive: Optional[asyncio.Task] = None
+        try:
+            while not drained.done():
+                receive = receive or asyncio.create_task(ctx.ws.receive())
+                await asyncio.wait({drained, receive}, return_when=asyncio.FIRST_COMPLETED)
+                if not receive.done():
+                    continue
+                msg = receive.result()
+                receive = None
+                if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
+                    return False
+                if msg.type == WSMsgType.TEXT and self._is_ping(msg.data):
+                    await self._send_frame(ctx.ws, {"type": "pong"})
+                else:
+                    await self.send_error(ctx.ws, "BAD_REQUEST", "The session is ending.")
+            return True
+        finally:
+            pending = [task for task in (drained, receive) if task is not None and not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending)
+
+    @staticmethod
+    def _is_ping(raw: str) -> bool:
+        """Tell whether a text frame is a ``ping``.
+
+        Args:
+            raw: Text payload of the frame.
+
+        Returns:
+            ``True`` for a JSON object of type ``ping``.
+        """
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return False
+        return isinstance(data, dict) and data.get("type") == "ping"
 
     @staticmethod
     def pcm_to_wav(pcm: bytes, sample_rate: int = INPUT_SAMPLE_RATE) -> bytes:
@@ -234,7 +287,15 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
                 },
             )
             return
-        state.queue.put_nowait((utterance_id, pcm))
+        try:
+            state.queue.put_nowait((utterance_id, pcm))
+        except asyncio.QueueFull:
+            await self.send_error(
+                ctx.ws,
+                "QUEUE_FULL",
+                "Too many utterances are waiting for transcription; this one was dropped.",
+                utterance_id=utterance_id,
+            )
 
     @staticmethod
     def _open_utterance(state: _TranscribeState) -> None:
@@ -288,12 +349,15 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
             utterance_id: Identifier assigned when the utterance began.
             pcm: Complete PCM16LE mono utterance.
         """
-        handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-        handle.close()
-        path = Path(handle.name)
+        path: Optional[Path] = None
+        write: Optional[asyncio.Future] = None
         duration_ms = int(len(pcm) * 1000 / (2 * INPUT_SAMPLE_RATE))
         try:
-            await asyncio.to_thread(path.write_bytes, self.pcm_to_wav(pcm))
+            handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+            handle.close()
+            path = Path(handle.name)
+            write = asyncio.ensure_future(asyncio.to_thread(path.write_bytes, self.pcm_to_wav(pcm)))
+            await asyncio.shield(write)
             started = time.monotonic()
             kwargs = {"language": state.options.language} if state.options and state.options.language else {}
             result = await state.transcriber.transcribe_file(path, **kwargs)
@@ -316,13 +380,36 @@ class TranscribeWSHandler(AuthenticatedVoiceWS):
                 processing_ms,
             )
         except ImportError as exc:
+            self.logger.warning("Transcription of utterance %s unavailable (%s)", utterance_id, type(exc).__name__)
             await self.send_error(ctx.ws, "STT_UNAVAILABLE", str(exc), utterance_id=utterance_id)
         except (RuntimeError, ValueError) as exc:
+            self.logger.warning("Transcription of utterance %s failed (%s)", utterance_id, type(exc).__name__)
             await self.send_error(ctx.ws, "STT_FAILED", str(exc), utterance_id=utterance_id)
         except Exception as exc:  # noqa: BLE001 - a dead worker would stall the queue and hang end_session
             # Provider SDK errors may echo request data: report and log the type only.
             self.logger.warning("Transcription of utterance %s failed (%s)", utterance_id, type(exc).__name__)
             await self.send_error(ctx.ws, "STT_FAILED", "Transcription failed.", utterance_id=utterance_id)
         finally:
-            # Synchronous on purpose: an await here could be cancelled and leave user audio on disk.
-            path.unlink(missing_ok=True)  # noqa: ASYNC240
+            if path is not None:
+                self._discard(path, write)
+
+    @staticmethod
+    def _discard(path: Path, write: Optional[asyncio.Future]) -> None:
+        """Delete a temporary WAV, deferring until its writer thread has finished (it would recreate the file).
+
+        Synchronous on purpose: an ``await`` here could be cancelled and leave user audio on disk.
+
+        Args:
+            path: Temporary WAV file.
+            write: Future of the thread writing it, if one was started.
+        """
+
+        def _unlink(done: Optional[asyncio.Future] = None) -> None:
+            if done is not None and not done.cancelled():
+                done.exception()  # retrieved here when the awaiting task was cancelled
+            path.unlink(missing_ok=True)
+
+        if write is not None and not write.done():
+            write.add_done_callback(_unlink)
+        else:
+            _unlink()

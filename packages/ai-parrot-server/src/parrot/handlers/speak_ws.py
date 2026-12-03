@@ -102,8 +102,8 @@ class SpeakWSHandler(AuthenticatedVoiceWS):
         if running is None or running[1].done():
             return
         running[1].cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await running[1]
+        # ``wait``, not ``await task``: suppressing CancelledError would also swallow our own cancellation.
+        await asyncio.wait([running[1]])
 
     async def _narrate(self, ctx: VoiceWSContext, request_id: str, speak: SpeakRequest) -> None:
         """Synthesize ``speak`` sentence by sentence, streaming each segment; errors stay per request.

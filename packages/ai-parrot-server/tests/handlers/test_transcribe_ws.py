@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
 import types
 from enum import Enum
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 from aiohttp import WSMsgType
 
+from parrot.handlers import transcribe_ws
 from parrot.handlers.transcribe_ws import MIN_UTTERANCE_MS, TranscribeWSHandler
 from parrot.handlers.voice_ws import VoiceWSContext
 
@@ -136,6 +138,10 @@ class _FakeWS:
 
     async def __anext__(self) -> Any:
         """Wait for the next client frame."""
+        return await self._inbound.get()
+
+    async def receive(self) -> Any:
+        """Wait for the next client frame (used while a session drains)."""
         return await self._inbound.get()
 
     async def send_json(self, payload: dict[str, Any]) -> None:
@@ -298,6 +304,123 @@ async def test_transcribe_ws_survives_unexpected_backend_error(voice_stack: Any,
     assert await ws.receive_json() == {"type": "session_ended"}
     await serve_task
     assert not any(path.exists() for path in attempts)
+
+
+def _block_transcriber() -> tuple[asyncio.Event, list[Path]]:
+    """Make the fake transcriber wait on an event; return the event and the paths it was given."""
+    transcriber_cls = sys.modules["parrot.voice.transcriber.transcriber"].VoiceTranscriber
+    original = transcriber_cls.transcribe_file
+    release = asyncio.Event()
+    paths: list[Path] = []
+
+    async def _blocked(self: Any, path: Path, language: str | None = None) -> _FakeResult:
+        paths.append(path)
+        await release.wait()
+        return await original(self, path, language)
+
+    transcriber_cls.transcribe_file = _blocked
+    return release, paths
+
+
+async def test_transcribe_ws_bounds_pending_utterances(voice_stack: Any, pcm_one_second: bytes) -> None:
+    """With the backend stalled, only a bounded backlog is kept and the overflow is reported."""
+    voice_stack()
+    release, paths = _block_transcriber()
+    ws, serve_task = await _connect()
+    assert (await _start_session(ws))["type"] == "session_started"
+    accepted = transcribe_ws._MAX_PENDING_UTTERANCES + 1  # the backlog plus the one in flight
+
+    for _ in range(accepted + 1):
+        await ws.send_client_bytes(pcm_one_second)
+        await ws.send_client_json({"type": "stop_recording"})
+        await asyncio.sleep(0.01)
+
+    rejected = await ws.receive_json()
+    assert (rejected["code"], rejected["utterance_id"]) == ("QUEUE_FULL", accepted + 1)
+    await ws.send_client_json({"type": "end_session"})
+    await ws.send_client_json({"type": "ping"})
+    assert await ws.receive_json() == {"type": "pong"}
+    await ws.send_client_json({"type": "start_recording"})
+    assert (await ws.receive_json())["code"] == "BAD_REQUEST"
+    release.set()
+    answered = [(await ws.receive_json())["utterance_id"] for _ in range(accepted)]
+    assert answered == list(range(1, accepted + 1))
+    assert await ws.receive_json() == {"type": "session_ended"}
+    await serve_task
+    assert not any(path.exists() for path in paths)
+
+
+async def test_transcribe_ws_departed_client_stops_the_drain(voice_stack: Any, pcm_one_second: bytes) -> None:
+    """A client leaving after ``end_session`` cancels the work in flight and discards the backlog."""
+    voice_stack()
+    _release, paths = _block_transcriber()
+    ws, serve_task = await _connect()
+    assert (await _start_session(ws))["type"] == "session_started"
+    for _ in range(3):
+        await ws.send_client_bytes(pcm_one_second)
+        await ws.send_client_json({"type": "stop_recording"})
+    await ws.send_client_json({"type": "end_session"})
+    await asyncio.sleep(0.05)
+
+    await ws.close_client()
+    await asyncio.wait_for(serve_task, timeout=1.0)
+
+    assert len(paths) == 1
+    assert not paths[0].exists()
+
+
+async def test_transcribe_ws_survives_tempfile_failure(
+    voice_stack: Any, pcm_one_second: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A temp-file error fails the utterance without killing the worker."""
+    voice_stack()
+
+    def _no_space(**kwargs: Any) -> Any:
+        raise OSError("no space left")
+
+    monkeypatch.setattr(transcribe_ws.tempfile, "NamedTemporaryFile", _no_space)
+    ws, serve_task = await _connect()
+    assert (await _start_session(ws))["type"] == "session_started"
+    await ws.send_client_bytes(pcm_one_second)
+    await ws.send_client_json({"type": "stop_recording"})
+    await ws.send_client_json({"type": "end_session"})
+
+    assert (await ws.receive_json())["code"] == "STT_FAILED"
+    assert await ws.receive_json() == {"type": "session_ended"}
+    await serve_task
+
+
+async def test_transcribe_ws_cancel_during_write_leaves_no_audio(
+    voice_stack: Any, pcm_one_second: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer thread that finishes after the socket is gone must not leave the WAV behind."""
+    voice_stack()
+    started, finish, written = threading.Event(), threading.Event(), []
+    original = Path.write_bytes
+
+    def _slow_write(self: Path, data: bytes) -> int:
+        started.set()
+        finish.wait(timeout=2.0)
+        size = original(self, data)
+        written.append(self)
+        return size
+
+    monkeypatch.setattr(Path, "write_bytes", _slow_write)
+    ws, serve_task = await _connect()
+    assert (await _start_session(ws))["type"] == "session_started"
+    await ws.send_client_bytes(pcm_one_second)
+    await ws.send_client_json({"type": "stop_recording"})
+    assert await asyncio.to_thread(started.wait, 1.0)
+
+    await ws.close_client()
+    await asyncio.wait_for(serve_task, timeout=1.0)
+    finish.set()
+    for _ in range(100):
+        if written and not written[0].exists():
+            break
+        await asyncio.sleep(0.01)
+
+    assert written and not written[0].exists()
 
 
 async def test_ws_end_to_end(voice_stack: Any, pcm_one_second: bytes) -> None:

@@ -165,15 +165,46 @@ def test_split_speech_segments() -> None:
     assert " ".join(segments).endswith("word")
 
 
+def test_split_speech_segments_bounds_the_number_of_tts_calls() -> None:
+    """Unspeakable pieces are dropped and a flood of tiny sentences is packed in order."""
+    assert split_speech_segments("Hello. ... :) !!! Bye.") == ["Hello.", "Bye."]
+    assert split_speech_segments("... !!!") == []
+
+    flood = "a. " * 1666
+    segments = split_speech_segments(flood)
+
+    assert len(segments) <= 26
+    assert all(len(segment) <= MAX_SEGMENT_CHARS for segment in segments)
+    assert " ".join(segments) == flood.strip()
+    assert split_speech_segments("a. " * 60) == ["a."] * 60
+
+
+async def test_agent_speak_provider_error_is_502_and_not_echoed(
+    voice_stack: Any, aiohttp_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An SDK error deriving only from ``Exception`` maps to 502 without repeating its message."""
+
+    class _ProviderError(Exception):
+        pass
+
+    voice_stack(_ProviderError("secret narrated text"))
+    client = await aiohttp_client(_app(_FakeManager(_FakeAgent())))
+    response = await client.post("/speak/demo", json={"text": "Hello"})
+
+    assert response.status == 502
+    assert await response.json() == {"error": "Narration failed."}
+    assert "secret narrated text" not in caplog.text
+
+
 def test_resolve_tts_config_precedence(voice_stack: Any) -> None:
-    """Request options take precedence and incompatible Gemini voice names are ignored."""
+    """Request options take precedence and an agent voice applies only to the agent's own backend."""
     voice_stack()
     agent = _FakeAgent("gemini", voice="Kore", language="es-ES", audio_format="audio/wav")
     config, shared = resolve_tts_config(SpeakRequest(text="Hello"), agent)
 
     assert (config.backend, config.voice, config.language, config.mime_format, shared) == (
         "google",
-        None,
+        "Kore",
         "es-ES",
         "audio/wav",
         True,
@@ -196,6 +227,11 @@ def test_resolve_tts_config_precedence(voice_stack: Any) -> None:
         "audio/ogg",
         False,
     )
+
+    config, _ = resolve_tts_config(SpeakRequest(text="Hello", tts_backend="supertonic"), agent)
+    assert config.voice is None
+    config, _ = resolve_tts_config(SpeakRequest(text="Hello"), _FakeAgent("unknown", voice="Kore"))
+    assert config.voice is None
 
     polly_agent = _FakeAgent("aws_polly", voice="Joanna")
     config, shared = resolve_tts_config(SpeakRequest(text="Hello"), polly_agent)

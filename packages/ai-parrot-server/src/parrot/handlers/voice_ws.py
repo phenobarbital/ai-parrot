@@ -32,6 +32,10 @@ WS_CLOSE_BAD_REQUEST, WS_CLOSE_UNAUTHORIZED, WS_CLOSE_FORBIDDEN, WS_CLOSE_NOT_FO
 )
 
 
+class _MalformedHandshake(Exception):
+    """The first frame was not a well-formed ``auth`` frame (close 4400)."""
+
+
 class VoiceWSContext(BaseModel):
     """What a voice socket knows after the handshake."""
 
@@ -89,7 +93,11 @@ class AuthenticatedVoiceWS:
         await ws.prepare(request)
         watcher: Optional[asyncio.Task] = None
         try:
-            user = await self._authenticate(ws, token)
+            try:
+                user = await self._authenticate(ws, token)
+            except _MalformedHandshake:
+                await ws.close(code=WS_CLOSE_BAD_REQUEST, message=b"malformed_handshake")
+                return ws
             if user is None:
                 await ws.close(code=WS_CLOSE_UNAUTHORIZED, message=b"unauthorized")
                 return ws
@@ -118,6 +126,10 @@ class AuthenticatedVoiceWS:
             except AgentAccessDenied:
                 self.logger.info("Voice WebSocket access denied for user %s and agent %s", user.user_id, agent_id)
                 await ws.close(code=WS_CLOSE_FORBIDDEN, message=b"forbidden")
+                return ws
+            except Exception as exc:  # noqa: BLE001 - a broken agent must close explicitly, never normally
+                self.logger.warning("Voice WebSocket could not load agent %s (%s)", agent_id, type(exc).__name__)
+                await ws.close(code=WS_CLOSE_UNAVAILABLE, message=b"agent_unavailable")
                 return ws
             if agent is None:
                 await ws.close(code=WS_CLOSE_NOT_FOUND, message=b"agent_not_found")
@@ -232,7 +244,10 @@ class AuthenticatedVoiceWS:
             token: Token extracted from the WebSocket subprotocols, if any.
 
         Returns:
-            The authenticated user, or ``None`` on malformed input, closure, or timeout.
+            The authenticated user, or ``None`` on an invalid token, closure, or timeout.
+
+        Raises:
+            _MalformedHandshake: The first text frame is not a JSON ``auth`` object.
         """
         if token:
             return await self.token_validator.validate(token)
@@ -255,9 +270,9 @@ class AuthenticatedVoiceWS:
             try:
                 data = json.loads(msg.data)
             except (json.JSONDecodeError, TypeError):
-                return None
+                raise _MalformedHandshake from None
             if not isinstance(data, dict) or data.get("type") != "auth":
-                return None
+                raise _MalformedHandshake
             return await self.token_validator.validate(str(data.get("token", "")))
 
     async def _watch_session(

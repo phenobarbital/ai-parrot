@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # annotation only: the voice stack stays a lazy import at run
 MAX_SPEAK_CHARS: int = 5000
 MAX_SEGMENT_CHARS: int = 400
 TTS_BACKENDS: frozenset = frozenset({"google", "supertonic", "polly"})
+_MAX_SEGMENTS: int = 60  # each segment is one TTS call; above this, short neighbours are packed together
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?…])\s+")
 _BLANK_LINE_RE = re.compile(r"\n\s*\n")
 logger = logging.getLogger("Parrot.AgentSpeak")
@@ -79,7 +80,8 @@ def split_speech_segments(text: str) -> List[str]:
     """Flatten markdown and split text into bounded, non-empty speech segments.
 
     Sentence endings and blank lines start a new segment. Long segments split at their last whitespace before
-    ``MAX_SEGMENT_CHARS``; a word longer than that limit is split at the limit itself.
+    ``MAX_SEGMENT_CHARS``; a word longer than that limit is split at the limit itself. Pieces with no letter or digit
+    are dropped, and a text yielding more than ``_MAX_SEGMENTS`` pieces has neighbours packed up to the length limit.
     """
     pieces: List[str] = []
     for block in _BLANK_LINE_RE.split(markdown_to_plain(text)):
@@ -95,14 +97,27 @@ def split_speech_segments(text: str) -> List[str]:
                 current = current[cut:].strip()
             if current:
                 pieces.append(current)
-    return pieces
+    pieces = [piece for piece in pieces if any(char.isalnum() for char in piece)]
+    return _pack_segments(pieces) if len(pieces) > _MAX_SEGMENTS else pieces
+
+
+def _pack_segments(pieces: Sequence[str]) -> List[str]:
+    """Join neighbouring pieces, in order, while the result stays within ``MAX_SEGMENT_CHARS``."""
+    packed: List[str] = []
+    for piece in pieces:
+        if packed and len(packed[-1]) + 1 + len(piece) <= MAX_SEGMENT_CHARS:
+            packed[-1] = f"{packed[-1]} {piece}"
+        else:
+            packed.append(piece)
+    return packed
 
 
 def resolve_tts_config(request: SpeakRequest, agent: Any) -> Tuple["TTSConfig", bool]:
     """Resolve request and agent voice options into a TTS configuration.
 
     Request options take priority over compatible agent defaults, then ``TTSConfig`` defaults. ``gemini`` and unknown
-    agent backends map to Google TTS. The accompanying flag indicates whether no request option overrode the agent.
+    agent backends map to Google TTS. The agent's voice applies only to its own backend (a ``gemini`` voice is a
+    Google TTS voice). The accompanying flag indicates whether no request option overrode the agent.
     """
     from parrot.voice.tts.models import TTSConfig
 
@@ -114,7 +129,8 @@ def resolve_tts_config(request: SpeakRequest, agent: Any) -> Tuple["TTSConfig", 
 
     kwargs: dict = {"backend": backend}
     voice = request.voice
-    if voice is None and agent_speech in _SPEECH_TO_TTS_BACKEND and backend == agent_backend:
+    known_agent_backend = agent_speech == "gemini" or agent_speech in _SPEECH_TO_TTS_BACKEND
+    if voice is None and known_agent_backend and backend == agent_backend:
         voice = getattr(agent, "speech_voice", None)
     language = request.language or getattr(agent, "speech_language", None)
     mime_format = request.audio_format or getattr(agent, "speech_format", None)
@@ -212,9 +228,15 @@ async def _speak(request: web.Request) -> web.Response:
     except ValueError as exc:
         raise _json_error(web.HTTPBadRequest, str(exc)) from None
     except (ImportError, VoiceBackendUnavailable) as exc:
+        logger.warning("Narration unavailable (%s)", type(exc).__name__)
         raise _json_error(web.HTTPServiceUnavailable, str(exc)) from None
     except RuntimeError as exc:
+        logger.warning("Narration failed (%s)", type(exc).__name__)
         raise _json_error(web.HTTPBadGateway, str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - provider SDK errors are a backend failure (502), not a server bug
+        # Such errors may echo the narrated text: report and log the type only.
+        logger.warning("Narration failed (%s)", type(exc).__name__)
+        raise _json_error(web.HTTPBadGateway, "Narration failed.") from None
 
     response = SpeakResponse(
         text=" ".join(segment.text for segment in segments),

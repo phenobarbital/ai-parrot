@@ -184,16 +184,23 @@ def build_transcriber_config(options: STTOptions) -> "VoiceTranscriberConfig":
         backend = TranscriberBackend(options.backend)
         kwargs["backend"] = backend
         if backend == TranscriberBackend.OPENAI_WHISPER:
-            from parrot.conf import OPENAI_API_KEY
-
-            if not OPENAI_API_KEY:
-                raise VoiceBackendUnavailable(
-                    "The openai_whisper backend is not configured on this server (OPENAI_API_KEY)."
-                )
-            kwargs["openai_api_key"] = OPENAI_API_KEY
+            kwargs["openai_api_key"] = _require_openai_api_key()
     if options.model is not None:
         kwargs["model"] = options.model
     return VoiceTranscriberConfig(**kwargs)
+
+
+def _require_openai_api_key() -> str:
+    """Return the server's OpenAI API key for the ``openai_whisper`` backend.
+
+    Raises:
+        VoiceBackendUnavailable: If ``OPENAI_API_KEY`` is not configured.
+    """
+    from parrot.conf import OPENAI_API_KEY
+
+    if not OPENAI_API_KEY:
+        raise VoiceBackendUnavailable("The openai_whisper backend is not configured on this server (OPENAI_API_KEY).")
+    return OPENAI_API_KEY
 
 
 def _json_error(exc_class: type, message: str, **extra: Any) -> web.HTTPException:
@@ -462,20 +469,12 @@ class AgentVoiceTalk(AgentTalk):
             web.HTTPBadRequest: If the requested backend is unknown. It is never
                 silently replaced by the default.
         """
-        if not self._stt_backend:
-            return None
-        name = self._stt_backend.lower()
-        name = _STT_BACKEND_ALIASES.get(name, name)
         try:
-            return backend_enum(name)
-        except ValueError:
-            valid = sorted({member.value for member in backend_enum} | set(_STT_BACKEND_ALIASES))
-            self.logger.warning("AgentVoiceTalk: unknown STT backend %r", self._stt_backend[:64])
-            raise _json_error(
-                web.HTTPBadRequest,
-                f"Unknown stt_backend '{self._stt_backend[:64]}'.",
-                valid_backends=valid,
-            ) from None
+            backend = resolve_stt_options(self._stt_backend, None, None).backend
+        except VoiceOptionError as exc:
+            self.logger.warning("AgentVoiceTalk: unknown STT backend %r", str(self._stt_backend)[:64])
+            raise _json_error(web.HTTPBadRequest, str(exc), valid_backends=list(exc.valid)) from None
+        return None if backend is None else backend_enum(backend)
 
     def _openai_api_key(self) -> str:
         """Return the server's OpenAI API key for the ``openai_whisper`` backend.
@@ -486,14 +485,10 @@ class AgentVoiceTalk(AgentTalk):
         Raises:
             web.HTTPServiceUnavailable: If no key is configured.
         """
-        from parrot.conf import OPENAI_API_KEY
-
-        if not OPENAI_API_KEY:
-            raise _json_error(
-                web.HTTPServiceUnavailable,
-                "The openai_whisper backend is not configured on this server (OPENAI_API_KEY).",
-            )
-        return OPENAI_API_KEY
+        try:
+            return _require_openai_api_key()
+        except VoiceBackendUnavailable as exc:
+            raise _json_error(web.HTTPServiceUnavailable, str(exc)) from None
 
     def _ensure_audio_suffix(self, file_info: dict) -> None:
         """Give an audio tempfile the extension its MIME type implies.

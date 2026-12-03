@@ -126,6 +126,30 @@ async def test_speak_ws_supersede_and_cancel(tts: SimpleNamespace, ws: Any) -> N
     await _assert_idle(ws)
 
 
+async def test_speak_ws_stop_does_not_swallow_its_own_cancellation() -> None:
+    """Cancelling the serving task while it waits for a narration to stop still cancels it."""
+    release = asyncio.Event()
+
+    async def _slow_to_stop() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    narration = asyncio.create_task(_slow_to_stop())
+    await asyncio.sleep(0)
+    stopping = asyncio.create_task(SpeakWSHandler(session_recheck_interval=0)._stop(("a", narration)))
+    await asyncio.sleep(0.01)
+    stopping.cancel()
+    await asyncio.sleep(0.01)
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    await asyncio.wait([narration])
+
+
 async def test_ws_end_to_end(tts: SimpleNamespace, ws: Any) -> None:
     """Errors are per request and the socket stays usable."""
     await ws.send_json({"type": "speak", "request_id": "bad", "text": "Hola.", "voice": "not allowed!"})
