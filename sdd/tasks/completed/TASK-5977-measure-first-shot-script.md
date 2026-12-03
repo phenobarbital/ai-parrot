@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S
 **Depends-on**: TASK-5970, TASK-5971, TASK-5972
@@ -136,10 +136,8 @@ def test_dry_run_exits_zero(capsys):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-03
+**Notes**: scripts/a2ui/measure_first_shot.py: five intents x 5 phrasings filtered to the candidate phase, --features rebinds ENABLED_FEATURES in-process, real client from PARROT_MEASURE_LLM via LLMFactory (lazy import), report with provider/commit/flags/prompt-set hash/attempt1+within3/degraded/stripped and the interaction denominator; exits 2 with no interaction prompts (closed gate included); --dry-run uses an offline stub. test_guide.py holds three dry-run/filter tests (24/24 pass). No live measurement was run. Tests run with a pytest stand-in (PyPI blocked); ruff not run.
 
 **Deviations from spec**: none

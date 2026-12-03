@@ -382,7 +382,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -394,8 +394,9 @@
       "parallelism_notes": "runs the real producer (TASK-5970) over the guide's intents (TASK-5971); its dry-run test lives in test_guide.py, last edited by TASK-5972 (same file, so it follows it).",
       "assigned_to": null,
       "started_at": "2026-12-03T22:17:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5977-measure-first-shot-script.md"
+      "completed_at": "2026-12-03T22:49:38+00:00",
+      "file": "sdd/tasks/completed/TASK-5977-measure-first-shot-script.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5978",
