@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+
 class TableRef(BaseModel):
     """Exact physical identity; never a DSN or SQL string."""
 
@@ -164,6 +165,8 @@ class TableNode(BaseModel):
         )
         if any(reference.table != self.ref for reference in references):
             raise ValueError("Table metadata references must belong to the node table.")
+        if self.node_id != encode_table_id(self.ref):
+            raise ValueError("Table node_id must be the canonical identity of its table.")
         return self
 
 
@@ -198,9 +201,27 @@ class QueryParameter(BaseModel):
             "numeric": Decimal,
         }
         expected_type = expected_types.get(parameter_type)
-        if expected_type is not None and type(value) is not expected_type:
+        if expected_type is None:
+            return data
+        if type(value) is str and parameter_type in _WIRE_PARSERS:
+            value = _parse_wire_value(value, parameter_type)
+            data = {**data, "value": value}
+        if type(value) is not expected_type:
             raise ValueError(f"Parameter value does not match declared type {parameter_type!r}.")
+        if parameter_type == "int64" and not -(2**63) <= value < 2**63:
+            raise ValueError("Parameter value is out of the int64 range.")
         return data
+
+
+_WIRE_PARSERS = {"date": date.fromisoformat, "timestamp": datetime.fromisoformat, "numeric": Decimal}
+
+
+def _parse_wire_value(value: str, parameter_type: str) -> object:
+    """Read the JSON string form of a type that JSON cannot represent natively."""
+    try:
+        return _WIRE_PARSERS[parameter_type](value)
+    except (ValueError, ArithmeticError) as exc:
+        raise ValueError(f"Parameter value does not match declared type {parameter_type!r}.") from exc
 
 
 def encode_table_id(ref: TableRef) -> str:

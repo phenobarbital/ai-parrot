@@ -44,7 +44,7 @@ def test_facet_failure_is_not_empty() -> None:
     facets = {"foreign_keys": {"state": "failed", "reason": "catalog access denied"}}
     node = models.TableNode(
         ref=_table_ref("orders"),
-        node_id="table:v2:orders",
+        node_id=models.encode_table_id(_table_ref("orders")),
         object_kind="table",
         columns=(),
         primary_keys=(),
@@ -123,6 +123,40 @@ def test_parameter_types_are_exact() -> None:
         models.QueryParameter(name="ratio", type="float64", value=2)
     with pytest.raises(ValueError, match="date"):
         models.QueryParameter(name="day", type="date", value=datetime(2026, 12, 3, 10, 30))
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [("date", date(2026, 12, 3)), ("timestamp", datetime(2026, 12, 3, 10, 30)), ("numeric", Decimal("12.50"))],
+)
+def test_parameter_json_roundtrip(kind: str, value: object) -> None:
+    """The external JSON form of a parameter validates back to the exact type."""
+    parameter = models.QueryParameter(name="p", type=kind, value=value)
+
+    assert models.QueryParameter.model_validate_json(parameter.model_dump_json()) == parameter
+    with pytest.raises(ValueError, match=kind):
+        models.QueryParameter(name="p", type=kind, value="not-a-value")
+
+
+def test_int64_range_and_canonical_node_id_are_enforced() -> None:
+    """Out-of-range integers and non-canonical node identities are rejected."""
+    with pytest.raises(ValueError, match="int64"):
+        models.QueryParameter(name="count", type="int64", value=2**63)
+    with pytest.raises(ValueError, match="canonical identity"):
+        models.TableNode(
+            ref=_table_ref("orders"),
+            node_id=models.encode_table_id(_table_ref("other")),
+            object_kind="table",
+            columns=(),
+            primary_keys=(),
+            unique_keys=(),
+            facets={},
+            structural_hash="orders-v1",
+            comment=None,
+            description="Orders",
+            category_ids=(),
+            enrichment_state="pending",
+        )
 
 
 def test_identity_roundtrip() -> None:
