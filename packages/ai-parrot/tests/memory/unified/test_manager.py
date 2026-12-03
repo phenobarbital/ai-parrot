@@ -1,7 +1,7 @@
 """Unit tests for UnifiedMemoryManager — mocked and isolated subsystems."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -538,3 +538,43 @@ async def test_user_extraction_enters_the_client_context(tmp_path, namespace: Me
 
     assert client.asked_while_entered == [True]
     assert client.entered is False
+
+
+@pytest.mark.asyncio
+async def test_expired_intention_becomes_fact_in_profile(tmp_path: Path) -> None:
+    """An expired intention is demoted to a fact and removed from the context section."""
+    scope = TestUnifiedMemoryManager._scope()
+    current = datetime.now(timezone.utc)
+    async with UserMemoryStore(tmp_path / "user-memory.sqlite") as store:
+        manager = UnifiedMemoryManager(
+            MemoryNamespace(tenant_id="test", agent_id="test-agent"),
+            user_memory_store=store,
+            config=MemoryConfig(
+                enable_episodic=False,
+                enable_skills=False,
+                enable_conversation=False,
+                enable_user_memory=True,
+                enable_intentions=True,
+                intention_grace_hours=1,
+            ),
+        )
+        assert manager.intentions is not None
+        receipt = await manager.intentions.create(
+            scope=scope,
+            event_id="expired-intention",
+            statement="Submit the expense report",
+            due_at=current - timedelta(hours=2),
+            now=current - timedelta(hours=3),
+        )
+        assert receipt.status == "applied"
+
+        context = await manager.prepare_context("an unrelated query", scope=scope)
+        facts = await store.list(scope=scope)
+
+    assert context.pending_intentions == ""
+    assert len(facts) == 1
+    assert facts[0].kind == "fact"
+    assert facts[0].value == {
+        "past_intention": "Submit the expense report",
+        "due_at": (current - timedelta(hours=2)).isoformat(),
+    }
