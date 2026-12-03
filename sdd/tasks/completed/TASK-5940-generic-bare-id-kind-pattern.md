@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-945 — Wiki Federation Bare-Id Overlay Routing Fix
 **Spec**: `sdd/specs/wiki-federation-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -233,10 +233,18 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude (`/sdd-fix issue:608c334fe494`, actor `agent:sdd-fix:ae3d48eb`)
+**Date**: 2026-12-03
+**Notes**: `_BARE_ID_KIND_RE` now captures the kind of any unqualified id (commit `17924a91f4`). Four
+regression tests added to `test_mcp_mount.py`; they fail on the old pattern (5 failures: 3 parametrized
+`get_page` cases, the neighbours test and the pattern test) and pass on the new one. Validation Contract:
+21 passed. Wider federation set (schema tools/service, wiki tools, store meta, decisions, standup): 94 passed.
+`ruff check` reports the same 5 findings on `federation.py` as on the base commit (ASYNC240, 4x B905), none
+on changed lines; they were left alone.
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**:
+**Deviations from spec**: two, both recorded in spec rev 0.2.
+1. With correct routing, `test_two_overlays_cross_kind_neighbors` failed: local pages reference an overlay
+   page by its bare id, and `neighbors` only looked up references to the qualified seed. `neighbors` now also
+   asks the local plane for references to the bare seed when the seed's namespace is an overlay (AC8).
+2. `test_no_schema_plane_keeps_tool_surface_unchanged` was already red on `dev`: `BASE_TOOLS` lacked
+   `wiki_spec_consequences`. Added that name, because the file is in the Validation Contract.
