@@ -2473,7 +2473,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 summary["tool_count"] = tool_manager.tool_count()
                 summary["tools"] = list(tool_manager.list_tools())
             if dataset_summary is not None:
-                summary.update({key: value for key, value in dataset_summary.items() if key not in ("agent", "message")})
+                summary.update(
+                    {key: value for key, value in dataset_summary.items() if key not in ("agent", "message")}
+                )
 
             return self.json_response(summary, status=200)
 
