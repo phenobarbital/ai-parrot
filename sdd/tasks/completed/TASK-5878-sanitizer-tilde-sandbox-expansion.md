@@ -3,7 +3,7 @@
 **Feature**: FEAT-939 — CommandSanitizer — Expand `~` Before the Sandbox Check
 **Spec**: `sdd/specs/security-command-sanitizer-fixes.spec.md`
 **Discovered-from**: `issue:6f200c0c9ee8`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -226,10 +226,37 @@ Tests (names fixed by spec §4):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:ea3b0500 (Claude Opus 5.5, `/sdd-fix issue:6f200c0c9ee8`)
+**Date**: 2026-12-02
+**Notes**: `_check_path_sandbox` now treats every token that starts with `~` as a path: it expands
+it with `os.path.expanduser`, denies forms it cannot expand (unknown user, `~+`, `~-`, `~N`) with
+`cannot expand home-relative path`, and checks the result against the sandbox. Commits `9f5243beed`
+(fix + 24 tests) and `0febccc9c9` (review follow-up, +6 tests). Evidence:
+- 146 passed across the four Validation Contract files (worktree `PYTHONPATH`); `ruff check` and
+  `black --check -l 120` clean.
+- The new test file run on an `origin/dev` baseline tree (unfixed code): 20 failed, 4 passed (the 4
+  are the "still allowed" / "unchanged" controls) — the tests catch the bug.
+- The issue's repro list (`cat ~/.bashrc`, `cat ~/.ssh/known_hosts`, `cat ~`, `ls ~`, `cp ~/x ./`,
+  `cat ~root/x`, `cat ~nosuchuser/x`, `cat ~+/x`) is DENIED at MODERATE and PERMISSIVE.
+- Adversarial review (codex, neutral brief: diff + requirement + question), every finding verified by
+  hand before triage:
+  - F1 CONFIRM — quoted `'~/x'` stays literal in dash; checking only the expansion let a planted
+    `<sandbox>/~` symlink escape (regression vs the old literal check). Fixed: both readings
+    (expanded and literal) are checked. Test `test_quoted_tilde_literal_symlink_escape_denied`.
+  - F2 CONFIRM — the `://` URL skip ran before the `~` branch (`cat ~/a://b`,
+    `cat ~nosuchuser://x` ALLOWED). Fixed: `~` tokens are handled before the flag/URL skips. Test
+    `test_tilde_with_url_marker_still_checked`.
+  - F3 REJECT for this task — glob components such as `.[.]` expand to `..` in the shell; it affects
+    every path token (`cat ./.[.]/x` ALLOWED with or without this fix), not only `~`. Filed as
+    `issue:5ecad43d6fe7`.
+- Follow-ups filed while researching (out of this issue's scope): `issue:0cbd4c82688f` (paths glued
+  to flags / `key=` tokens, bare `..`, PERMISSIVE `$HOME`) and `issue:3620bd888c1c` (ShellTool's
+  LLM-supplied `work_dir` and `env` HOME bypass `sandbox_dir`; verified at run time on this branch
+  with scratch files).
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**:
+**Deviations from spec**: (1) spec §2 says a quoted `'~/x'` is checked "the same way" as the
+expanded form; after review F1 it is checked in both readings (expanded and literal), which is
+stricter. (2) Two tests beyond the six in spec §4 (`test_tilde_with_url_marker_still_checked`,
+`test_quoted_tilde_literal_symlink_escape_denied`), same test file, so the Validation Contract is
+unchanged. (3) `~` tokens are now handled before the flag and URL skips (review F2); the spec's
+skeleton placed the branch after them.

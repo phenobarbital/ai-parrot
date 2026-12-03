@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T17:30:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-03T00:23:16+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -15,9 +15,15 @@
         "kind": "pytest",
         "targets": [
           "packages/ai-parrot/tests/security/test_command_sanitizer_tilde.py",
+          "packages/ai-parrot/tests/security/test_command_sanitizer_exec_env.py",
+          "packages/ai-parrot/tests/security/test_command_sanitizer_code_runners.py",
+          "packages/ai-parrot/tests/security/test_command_sanitizer_git_preflight.py",
           "packages/ai-parrot/tests/test_command_sanitizer_core.py",
           "packages/ai-parrot-tools/tests/shell_tool/test_sandbox.py",
-          "packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py"
+          "packages/ai-parrot-tools/tests/shell_tool/test_command_sanitizer.py",
+          "packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_confinement.py",
+          "packages/ai-parrot-tools/tests/shell_tool/test_shell_tool_security.py",
+          "packages/ai-parrot-tools/tests/shell_tool/test_secure_shell_mixin.py"
         ],
         "settings": {
           "markers": ""
@@ -29,7 +35,7 @@
         ]
       }
     ],
-    "digest": "sha256:202fd9fa9d6ce4e597c0b4292412b75aa8ce5fce295c018d61db1eb871471311"
+    "digest": "sha256:96494bd4775ab0146f790e8f418b88c9e880259140dee2fcc7d58ab403b2f481"
   },
   "tasks": [
     {
@@ -39,14 +45,493 @@
       "feature_id": "FEAT-939",
       "feature": "security-command-sanitizer-fixes",
       "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "critical",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single task with no dependencies; modifies only command_sanitizer.py and adds one test file.",
-      "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-5878-sanitizer-tilde-sandbox-expansion.md"
+      "assigned_to": "agent:sdd-fix:ea3b0500",
+      "file": "sdd/tasks/completed/TASK-5878-sanitizer-tilde-sandbox-expansion.md",
+      "started_at": "2026-12-02T17:40:00+00:00",
+      "completed_at": "2026-12-02T16:57:52+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5879",
+      "slug": "shelltool-work-dir-env-confinement",
+      "title": "Confine ShellTool work_dir and env to the sandbox",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5878"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Runs after TASK-5878: both modify command_sanitizer.py (_check_path_sandbox).",
+      "assigned_to": "agent:sdd-fix:8e3d8be0",
+      "file": "sdd/tasks/completed/TASK-5879-shelltool-work-dir-env-confinement.md",
+      "discovered_from": "issue:3620bd888c1c",
+      "started_at": "2026-12-02T17:42:40+00:00",
+      "completed_at": "2026-12-02T17:50:46+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5880",
+      "slug": "sanitizer-shell-word-sandbox",
+      "title": "Check glued paths, globs, redirection targets and bare symlinks in the sandbox layer",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5879"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Runs after TASK-5879: both modify command_sanitizer.py (_check_path_sandbox and its validate() call site).",
+      "assigned_to": "agent:sdd-fix:52487f4f",
+      "file": "sdd/tasks/completed/TASK-5880-sanitizer-shell-word-sandbox.md",
+      "discovered_from": "issue:0cbd4c82688f, issue:5ecad43d6fe7, issue:7f05aaf6b531, issue:303def078376",
+      "started_at": "2026-12-02T17:58:35+00:00",
+      "completed_at": "2026-12-02T18:23:45+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5897",
+      "slug": "sanitizer-every-simple-command",
+      "title": "Run Layers 3 and 4 on every simple command of the line",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5880"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5880: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/completed/TASK-5897-sanitizer-every-simple-command.md",
+      "discovered_from": "issue:41a3a446883b",
+      "started_at": "2026-12-02T19:22:11+00:00",
+      "completed_at": "2026-12-02T19:22:49+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5898",
+      "slug": "sanitizer-assignment-allowlist",
+      "title": "Check NAME=value assignments in the command string against the env allowlist",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5897"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5897: uses _split_command_words; same files.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/completed/TASK-5898-sanitizer-assignment-allowlist.md",
+      "discovered_from": "issue:cb66794dbfa5",
+      "started_at": "2026-12-02T19:23:17+00:00",
+      "completed_at": "2026-12-02T19:24:56+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5899",
+      "slug": "sanitizer-launchers-interpreters",
+      "title": "Check the command a launcher runs; keep interpreters out of the sandboxed defaults",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5898"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5898: reuses _assignment_problem; same files.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/completed/TASK-5899-sanitizer-launchers-interpreters.md",
+      "discovered_from": "issue:d0afd898c480",
+      "started_at": "2026-12-02T19:25:06+00:00",
+      "completed_at": "2026-12-02T19:33:17+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5900",
+      "slug": "sanitizer-directory-changes",
+      "title": "Deny directory changes inside a sandboxed command line",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5899"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5899: uses the launcher table's chdir options; same files.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/completed/TASK-5900-sanitizer-directory-changes.md",
+      "discovered_from": "issue:289c322ea84c",
+      "completed_at": "2026-12-02T19:36:38+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5901",
+      "slug": "sanitizer-sed-awk-programs",
+      "title": "Deny the sed and awk program parts that run commands or open files",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5900"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5900: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/completed/TASK-5901-sanitizer-sed-awk-programs.md",
+      "discovered_from": "issue:41eebc05bb80",
+      "completed_at": "2026-12-02T19:48:38+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5902",
+      "slug": "shelltool-command-list-recheck",
+      "title": "Check each command of a sandboxed command list just before it runs",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5899"
+      ],
+      "parallel": true,
+      "parallelism_notes": "After TASK-5899: both modify shell_tool/tool.py and test_shell_tool_confinement.py.",
+      "assigned_to": "agent:sdd-fix:d668a899",
+      "file": "sdd/tasks/completed/TASK-5902-shelltool-command-list-recheck.md",
+      "discovered_from": "issue:679a24dbdb4f",
+      "completed_at": "2026-12-02T19:50:30+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5903",
+      "slug": "sanitizer-deny-source-dot",
+      "title": "Denylist source and . so every quoting form is refused",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "minor",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5901",
+        "TASK-5902"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5901 (same files) and TASK-5902 (last task of rev 0.5).",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/completed/TASK-5903-sanitizer-deny-source-dot.md",
+      "discovered_from": "issue:5a16bd2cd057",
+      "completed_at": "2026-12-02T21:27:54+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5904",
+      "slug": "sanitizer-awk-every-level",
+      "title": "Run the awk command checks at every level; RESTRICTIVE carries the default rules",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5903"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5903: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/completed/TASK-5904-sanitizer-awk-every-level.md",
+      "discovered_from": "issue:bdef9404cd5a",
+      "completed_at": "2026-12-02T21:29:57+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5905",
+      "slug": "sanitizer-sed-every-level",
+      "title": "Run the sed command checks at every level",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5904"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5904: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/completed/TASK-5905-sanitizer-sed-every-level.md",
+      "discovered_from": "issue:ecec1c099eb7",
+      "completed_at": "2026-12-02T21:31:12+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5906",
+      "slug": "sanitizer-pattern-words",
+      "title": "Leave sed scripts, awk programs and grep patterns out of the path check",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "minor",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5905"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5905: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/completed/TASK-5906-sanitizer-pattern-words.md",
+      "discovered_from": "issue:7cde092900f9",
+      "completed_at": "2026-12-02T21:33:50+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5907",
+      "slug": "sanitizer-name-lists",
+      "title": "Refuse the options that read file names from a file or stdin under a sandbox_dir",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5906"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5906: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/completed/TASK-5907-sanitizer-name-lists.md",
+      "discovered_from": "issue:5182993c8f59",
+      "completed_at": "2026-12-02T21:39:26+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5908",
+      "slug": "sanitizer-exec-options-git",
+      "title": "Refuse options that run commands, git config writes, and the builtins that run a string",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5907"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5907: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/completed/TASK-5908-sanitizer-exec-options-git.md",
+      "discovered_from": "issue:16bd7cc9020d",
+      "completed_at": "2026-12-02T21:50:48+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5909",
+      "slug": "sanitizer-rev06-review-fixes",
+      "title": "Fix the confirmed findings of the rev 0.6 adversarial review",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5908"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5908: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:34823831",
+      "file": "sdd/tasks/completed/TASK-5909-sanitizer-rev06-review-fixes.md",
+      "discovered_from": "issue:16bd7cc9020d",
+      "started_at": "2026-12-02T22:10:00+00:00",
+      "completed_at": "2026-12-02T22:19:09+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5910",
+      "slug": "sanitizer-wget-askpass",
+      "title": "Refuse the wget options that run a program or read wgetrc commands",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5909"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5909: same file (command_sanitizer.py).",
+      "assigned_to": "agent:sdd-fix:8334684d",
+      "file": "sdd/tasks/completed/TASK-5910-sanitizer-wget-askpass.md",
+      "discovered_from": "issue:11d7e1d85efa",
+      "started_at": "2026-12-02T22:22:49+00:00",
+      "completed_at": "2026-12-02T22:24:25+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5911",
+      "slug": "sanitizer-exec-variables",
+      "title": "Refuse the variables that make a program run a command, at every level",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "major",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5910"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5910: same file (command_sanitizer.py) and test file.",
+      "assigned_to": "agent:sdd-fix:8334684d",
+      "file": "sdd/tasks/completed/TASK-5911-sanitizer-exec-variables.md",
+      "discovered_from": "issue:855b5230e161",
+      "started_at": "2026-12-02T22:24:39+00:00",
+      "completed_at": "2026-12-02T22:28:21+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5912",
+      "slug": "sandbox-git-hardening",
+      "title": "Harden git under a sandbox_dir: built-in subcommands only, a fixed git environment",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5911"
+      ],
+      "parallel": false,
+      "parallelism_notes": "After TASK-5911: same files (command_sanitizer.py, the rev 0.7 test file).",
+      "assigned_to": "agent:sdd-fix:8334684d",
+      "file": "sdd/tasks/completed/TASK-5912-sandbox-git-hardening.md",
+      "discovered_from": "issue:a06075fae131",
+      "started_at": "2026-12-02T22:28:37+00:00",
+      "completed_at": "2026-12-02T22:44:43+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5933",
+      "slug": "sandbox-permissive-code-runners",
+      "title": "PERMISSIVE under a sandbox_dir denies code runners; their command options refused at every level",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5912"
+      ],
+      "parallelism_notes": "After TASK-5912: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/completed/TASK-5933-sandbox-permissive-code-runners.md",
+      "discovered_from": "issue:96ae06853ba1",
+      "started_at": "2026-12-02T23:41:28+00:00",
+      "completed_at": "2026-12-02T23:46:34+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5934",
+      "slug": "sandbox-git-repository-preflight",
+      "title": "Check git's repository and config right before git runs under a sandbox_dir; one action at a time per sandbox",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5933"
+      ],
+      "parallelism_notes": "After TASK-5933: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/completed/TASK-5934-sandbox-git-repository-preflight.md",
+      "discovered_from": "issue:27b2917b3493",
+      "started_at": "2026-12-02T23:47:03+00:00",
+      "completed_at": "2026-12-03T00:16:39+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5935",
+      "slug": "permissive-sandbox-more-runners",
+      "title": "PERMISSIVE under a sandbox_dir also denies the code runners, launchers and multiplexers rev 0.8 missed",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5934"
+      ],
+      "parallelism_notes": "After TASK-5934: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/completed/TASK-5935-permissive-sandbox-more-runners.md",
+      "discovered_from": "issue:96ae06853ba1",
+      "started_at": "2026-12-03T00:17:07+00:00",
+      "completed_at": "2026-12-03T00:19:13+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5936",
+      "slug": "less-secure-mode",
+      "title": "Run every ShellTool command with LESSSECURE=1; refuse env -u LESSSECURE",
+      "feature_id": "FEAT-939",
+      "feature": "security-command-sanitizer-fixes",
+      "spec": "sdd/specs/security-command-sanitizer-fixes.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "parallel": false,
+      "assigned_to": "agent:sdd-fix:821158fb",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5935"
+      ],
+      "parallelism_notes": "After TASK-5935: same files (command_sanitizer.py, test_shell_tool_confinement.py).",
+      "file": "sdd/tasks/completed/TASK-5936-less-secure-mode.md",
+      "discovered_from": "issue:6bfbae368128",
+      "started_at": "2026-12-03T00:19:23+00:00",
+      "completed_at": "2026-12-03T00:23:16+00:00",
+      "verification": "verified"
     }
   ]
 }
