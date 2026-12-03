@@ -347,7 +347,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -358,8 +358,9 @@
       "parallelism_notes": "TASK-5893: consume packages/ai-parrot/src/parrot/bots/database/agent.py; TASK-5894: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_migration.py",
       "assigned_to": null,
       "started_at": "2026-12-03T14:54:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5895-graph-navigator-demo.md"
+      "completed_at": "2026-12-03T17:50:42+00:00",
+      "file": "sdd/tasks/completed/TASK-5895-graph-navigator-demo.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5896",
