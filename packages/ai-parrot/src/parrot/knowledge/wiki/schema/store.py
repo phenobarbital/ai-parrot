@@ -160,7 +160,8 @@ class SchemaStore(SQLiteWikiStore):
                     (connection_id,),
                 )
                 header = await cursor.fetchone()
-                if header is None:
+                if header is None or header["revision"] == 0:
+                    # Revision 0 is a migrated placeholder: ownership without any live build.
                     raise GraphError("graph_not_built", "Graph snapshot is not available.")
                 payloads: dict[str, list[dict[str, Any]]] = {}
                 for table in ("tables", "relations", "categories", "communities"):
@@ -265,6 +266,7 @@ class SchemaStore(SQLiteWikiStore):
                         origin="ingest",
                     )
                 )
+            await self._carry_authored_attrs_conn(conn, pages)
             projection = await self._replace_source_slice_conn(conn, source_id, pages, edges, keep=keep)
             projection["columns_written"] = await self._replace_columns_conn(
                 conn,
@@ -295,6 +297,18 @@ class SchemaStore(SQLiteWikiStore):
                 sorted(table.node_id for table in snapshot.tables if table.enrichment_state == "enrichment_pending")
             ),
         )
+
+    async def _carry_authored_attrs_conn(self, conn: aiosqlite.Connection, pages: list[WikiPageRecord]) -> None:
+        """Keep attributes the graph projection does not own on pages that survive republication."""
+        if not await self._attrs_table_present(conn):
+            return
+        for page in pages:
+            async with conn.execute(
+                "SELECT key, value FROM page_attrs WHERE concept_id = ?", (page.concept_id,)
+            ) as cur:
+                for row in await cur.fetchall():
+                    if not row["key"].startswith("graph_"):
+                        page.attrs.setdefault(row["key"], row["value"])
 
     async def assert_legacy_write_allowed(self, origin: str) -> None:
         """Reject legacy writes for an origin already managed by the graph plane."""

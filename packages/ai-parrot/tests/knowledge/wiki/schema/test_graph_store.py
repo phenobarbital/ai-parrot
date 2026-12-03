@@ -173,6 +173,25 @@ async def test_publication_keeps_annotations_alias_and_views(store: SchemaStore)
         assert await cursor.fetchone() is None
 
 
+async def test_unbuilt_graph_is_unavailable_and_authored_attrs_survive(store: SchemaStore) -> None:
+    """A revision-0 placeholder is not a snapshot; human attributes survive republication."""
+    await store.initialize_graph()
+    async with store._write("test_placeholder") as conn:
+        await conn.execute("INSERT INTO graph_connections VALUES ('warehouse', 1, 0, 'm', 'm', '{}', 'warehouse')")
+    with pytest.raises(GraphError) as caught:
+        await store.read_graph("warehouse")
+    assert caught.value.code == "graph_not_built"
+
+    await store.publish_graph(_snapshot(1), expected_revision=0)
+    table_id = "table:warehouse/public.orders"
+    await store.upsert_attrs(table_id, {"human_note": "retain"})
+    await store.publish_graph(_snapshot(2), expected_revision=1)
+
+    page = await store.get_page(table_id)
+    assert page is not None and page["attrs"]["human_note"] == "retain"
+    assert page["attrs"]["graph_connection_id"] == "warehouse"
+
+
 async def test_ddl_fold_guard_uses_the_page_source(store: SchemaStore) -> None:
     """A managed origin containing a slash is still protected inside the write transaction."""
     await store.initialize_graph()
