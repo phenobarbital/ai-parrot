@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import os
+import uuid
+from typing import Any, AsyncIterator
+from urllib.parse import urlsplit, urlunsplit
 
+import asyncpg
 import pytest
+import pytest_asyncio
 
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
-from parrot.knowledge.wiki.schema.graph_models import ConnectionSpec, GraphLimits, GraphSnapshot, QueryRequest
+from parrot.knowledge.wiki.schema.graph_models import (
+    ConnectionSpec,
+    GraphError,
+    GraphLimits,
+    GraphSnapshot,
+    QueryRequest,
+)
 
 
 def _limits() -> GraphLimits:
@@ -21,7 +32,7 @@ def _limits() -> GraphLimits:
         max_context_chars=1000,
         max_rows=2,
         max_result_bytes=1024,
-        timeout_seconds=1,
+        timeout_seconds=5,
         max_concurrency=1,
         max_llm_calls=1,
         max_llm_output_tokens=10,
@@ -29,14 +40,14 @@ def _limits() -> GraphLimits:
     )
 
 
-def _empty_snapshot(connection: ConnectionSpec) -> GraphSnapshot:
-    """Build a valid snapshot for protocol-only BigQuery execution."""
+def _snapshot(connection: ConnectionSpec, tables: tuple = (), relations: tuple = ()) -> GraphSnapshot:
+    """Build a snapshot for execution against the scanned facts."""
     return GraphSnapshot(
         connection_id=connection.connection_id,
         generation=connection.generation,
         revision=1,
-        tables=(),
-        relations=(),
+        tables=tables,
+        relations=relations,
         categories=(),
         communities=(),
         taxonomy_version="test",
@@ -45,83 +56,129 @@ def _empty_snapshot(connection: ConnectionSpec) -> GraphSnapshot:
     )
 
 
-@pytest.mark.asyncio
-async def test_postgres_real_catalog_and_readonly_execution() -> None:
-    """A configured disposable PostgreSQL target is scanned through the production boundary."""
+@pytest_asyncio.fixture
+async def disposable(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, ConnectionSpec]]:
+    """Create a test-owned schema (and a read-only role when permitted), then drop both."""
     dsn = os.environ.get("GRAPH_DATABASE_TEST_PG_DSN")
     if not dsn:
         if os.environ.get("CI"):
             pytest.fail("CI must provide GRAPH_DATABASE_TEST_PG_DSN for graph connector coverage.")
         pytest.skip("GRAPH_DATABASE_TEST_PG_DSN is required for the disposable PostgreSQL contract target")
-    connection = ConnectionSpec(
-        connection_id="graph-test-pg",
-        driver="pg",
-        database="graph_test",
-        schemas=(os.environ.get("GRAPH_DATABASE_TEST_PG_SCHEMA", "public"),),
-        credentials_env="GRAPH_DATABASE_TEST_PG_DSN",
-        generation=1,
-    )
+    admin = await asyncpg.connect(dsn)
+    suffix = uuid.uuid4().hex[:12]
+    schema, role = f"graph_t_{suffix}", f"graph_r_{suffix}"
+    role_created = False
+    try:
+        await admin.execute(f"CREATE SCHEMA {schema}")
+        await admin.execute(f"CREATE TABLE {schema}.parent (id integer PRIMARY KEY)")
+        await admin.execute(
+            f"CREATE TABLE {schema}.child (id bigint PRIMARY KEY, parent_id integer REFERENCES {schema}.parent(id))"
+        )
+        await admin.execute(f"CREATE VIEW {schema}.report AS SELECT id FROM {schema}.parent")
+        await admin.execute(f"INSERT INTO {schema}.parent VALUES (1), (2), (3)")
+        query_dsn = dsn
+        parts = urlsplit(dsn)
+        try:
+            await admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{suffix}'")
+            role_created = True
+            await admin.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+            await admin.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO {role}")
+            if parts.hostname:
+                netloc = f"{role}:{suffix}@{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+                query_dsn = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        except asyncpg.InsufficientPrivilegeError:
+            pass
+        monkeypatch.setenv("GRAPH_TEST_QUERY_DSN", query_dsn)
+        connection = ConnectionSpec(
+            connection_id="graph-test-pg",
+            driver="pg",
+            database=await admin.fetchval("SELECT current_database()"),
+            schemas=(schema,),
+            credentials_env="GRAPH_TEST_QUERY_DSN",
+            generation=1,
+        )
+        yield admin, schema, connection
+    finally:
+        await admin.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        if role_created:
+            await admin.execute(f"DROP OWNED BY {role}")
+            await admin.execute(f"DROP ROLE {role}")
+        await admin.close()
+
+
+@pytest.mark.asyncio
+async def test_postgres_real_catalog_and_readonly_execution(disposable: tuple[Any, str, ConnectionSpec]) -> None:
+    """Scan and query a disposable schema through the production boundary."""
+    _admin, schema, connection = disposable
     adapter = PgGraphAdapter(connection, _limits())
     try:
         scan = await adapter.scan()
-        assert scan.connection_id == connection.connection_id
-        assert scan.enumerated_schemas == connection.schemas
+        assert {table.ref.table: table.object_kind for table in scan.tables} == {
+            "child": "BASE TABLE",
+            "parent": "BASE TABLE",
+            "report": "VIEW",
+        }
+        assert len(scan.relations) == 1 and scan.relations[0].enforced is True
+        result = await adapter.execute(
+            QueryRequest(
+                connection_id=connection.connection_id,
+                sql=f"SELECT id FROM {schema}.parent WHERE id >= :low ORDER BY id",
+                parameters=({"name": "low", "type": "int64", "value": 1},),
+                revision=1,
+                generation=1,
+            ),
+            _snapshot(connection, scan.tables, scan.relations),
+        )
+        assert result.rows == ((1,), (2,)) and result.truncated is True and result.columns == ("id",)
     finally:
         await adapter.close()
 
 
 @pytest.mark.asyncio
-async def test_postgres_drift_interleavings() -> None:
-    """The production boundary executes a readonly statement only on the disposable target."""
-    dsn = os.environ.get("GRAPH_DATABASE_TEST_PG_DSN")
-    if not dsn:
-        if os.environ.get("CI"):
-            pytest.fail("CI must provide GRAPH_DATABASE_TEST_PG_DSN for graph connector coverage.")
-        pytest.skip("GRAPH_DATABASE_TEST_PG_DSN is required for the disposable PostgreSQL contract target")
-    connection = ConnectionSpec(
-        connection_id="graph-test-pg",
-        driver="pg",
-        database="graph_test",
-        schemas=(os.environ.get("GRAPH_DATABASE_TEST_PG_SCHEMA", "public"),),
-        credentials_env="GRAPH_DATABASE_TEST_PG_DSN",
-        generation=1,
-    )
+async def test_postgres_drift_interleavings(disposable: tuple[Any, str, ConnectionSpec]) -> None:
+    """DDL committed after the scan discards the execution."""
+    admin, schema, connection = disposable
     adapter = PgGraphAdapter(connection, _limits())
     try:
-        result = await adapter.execute(
-            QueryRequest(connection_id=connection.connection_id, sql="SELECT 1 AS probe", revision=1, generation=1),
-            _empty_snapshot(connection),
+        scan = await adapter.scan()
+        snapshot = _snapshot(connection, scan.tables, scan.relations)
+        request = QueryRequest(
+            connection_id=connection.connection_id, sql=f"SELECT id FROM {schema}.parent", revision=1, generation=1
         )
-        assert result.remote_state == "complete"
-        assert result.rows == ((1,),)
+        await admin.execute(f"ALTER TABLE {schema}.parent ADD COLUMN note text")
+        with pytest.raises(GraphError) as caught:
+            await adapter.execute(request, snapshot)
+        assert caught.value.code == "schema_changed"
+        await admin.execute(f"DROP TABLE {schema}.parent CASCADE")
+        with pytest.raises(GraphError) as caught:
+            await adapter.execute(request, snapshot)
+        assert caught.value.code == "schema_changed"
     finally:
         await adapter.close()
 
 
 class _UncertainBigQueryClient:
-    """Protocol double that makes job submission uncertain but reconciliable."""
+    """Protocol double that makes job submission uncertain but reconcilable."""
 
     def __init__(self) -> None:
         self.insert_calls = 0
         self.job_id = ""
 
     async def execute_api_call(
-        self, service: str, resource: str, method: str, version: str | None = None, **kwargs: object
-    ) -> object:
-        assert (service, version) == ("bigquery", "v2")
-        if resource == "jobs" and method == "insert":
-            body = kwargs["body"]
+        self, service: str, resource: str, method: str, version: str | None = None, **kwargs: Any
+    ) -> Any:
+        assert (service, resource, version) == ("bigquery", "jobs", "v2")
+        if method == "insert":
+            body = kwargs["json"]
             self.job_id = body["jobReference"]["jobId"]
             self.insert_calls += 1
             if body["configuration"]["dryRun"]:
                 return {"statistics": {"query": {"totalBytesProcessed": "1"}}}
             raise OSError("simulated uncertain transport")
-        if resource == "jobs" and method == "get":
+        if method == "get":
             return {"status": {"state": "DONE"}}
-        if resource == "jobs" and method == "getQueryResults":
-            return {"schema": {"fields": []}, "rows": []}
-        if resource == "jobs" and method == "cancel":
-            return {"jobReference": {"jobId": kwargs["jobId"]}}
+        if method == "getQueryResults":
+            return {"jobComplete": True, "schema": {"fields": []}, "totalRows": "0"}
         raise AssertionError((resource, method, kwargs))
 
     async def close(self) -> None:
@@ -145,8 +202,9 @@ async def test_bigquery_paginated_transport_and_cancel() -> None:
     client = _UncertainBigQueryClient()
     adapter._client_instance = client
     result = await adapter.execute(
-        QueryRequest(connection_id="bq", sql="SELECT 1", revision=1, generation=1), _empty_snapshot(connection)
+        QueryRequest(connection_id="bq", sql="SELECT 1", revision=1, generation=1), _snapshot(connection)
     )
     assert result.remote_state == "complete"
     assert result.job_id == client.job_id
     assert client.insert_calls == 2
+    await adapter.close()
