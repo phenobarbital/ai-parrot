@@ -256,9 +256,11 @@ def test_preflight_refuses_a_foreign_parrot(tmp_path, monkeypatch):
 
 async def test_ergo_arm_uses_the_coder_prompt_and_keeps_usage(tmp_path, monkeypatch):
     from types import SimpleNamespace
+    from typing import get_args
 
     from parrot import conf
     from parrot.flows.dev_loop import dispatchers
+    from parrot.flows.dev_loop.session_state import NodeId
 
     from benchmarks.coder_seat_compare import arms
 
@@ -268,8 +270,9 @@ async def test_ergo_arm_uses_the_coder_prompt_and_keeps_usage(tmp_path, monkeypa
         def __init__(self, **kwargs):
             pass
 
-        async def dispatch(self, *, profile, session_host, **kwargs):
+        async def dispatch(self, *, profile, session_host, node_id, **kwargs):
             seen["subagent"] = profile.subagent
+            seen["node_id"] = node_id
             session_host.on_attempt_telemetry(
                 SimpleNamespace(
                     turns=3, provider_input_tokens=100, provider_output_tokens=20, turns_with_unknown_usage=0
@@ -280,4 +283,5 @@ async def test_ergo_arm_uses_the_coder_prompt_and_keeps_usage(tmp_path, monkeypa
     monkeypatch.setattr(dispatchers, "NovaCodeDispatcher", FakeDispatcher)
     run = await arms.run_ergo_arm(tmp_path / "ergo", "do it")
     assert seen["subagent"] == "sdd-coder"
+    assert seen["node_id"].split(".", 1)[0] in get_args(NodeId)
     assert (run.turns, run.input_tokens, run.output_tokens) == (3, 100, 20)

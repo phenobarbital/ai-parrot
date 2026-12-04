@@ -313,7 +313,7 @@ async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
             profile=profile,
             output_model=_ErgoOutput,
             run_id=f"coder-compare-{uuid.uuid4().hex[:8]}",
-            node_id="ergo",
+            node_id="development.ergo",  # NodeId is a closed Literal; the suffix is the seat
             cwd=str(workdir),
             session_host=host,
         )
