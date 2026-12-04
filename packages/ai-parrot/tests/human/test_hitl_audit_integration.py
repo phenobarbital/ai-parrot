@@ -826,6 +826,30 @@ class TestDurableRecovery:
         finally:
             await bad_redis.aclose()
 
+        asking = _manager(hitl_redis, _Channel(hitl_redis))
+        pending_interaction = _interaction("redis-outage-response", "human:blocked")
+        await asking.request_human_input_async(pending_interaction, channel="test", schedule_timeout=False)
+        delivery_id = asking.channels["test"].calls[0][1]
+        down = type(hitl_redis).from_url("redis://127.0.0.1:1", decode_responses=True)
+        answering = HumanInteractionManager(event_journal=HitlEventJournal(down))
+        answering._redis = hitl_redis
+        try:
+            with pytest.raises(HitlAuditUnavailable):
+                await answering.receive_response(
+                    HumanResponse(
+                        interaction_id=pending_interaction.interaction_id,
+                        response_id="response:redis-outage",
+                        delivery_id=delivery_id,
+                        respondent="human:blocked",
+                        response_type=InteractionType.APPROVAL,
+                        value=True,
+                    )
+                )
+            assert await asking.get_result(pending_interaction.interaction_id) is None
+            assert not await hitl_redis.exists(f"hitl:responses:{pending_interaction.interaction_id}")
+        finally:
+            await down.aclose()
+
         journal = HitlEventJournal(hitl_redis)
         subscriber = PostgresHitlAuditSubscriber("postgresql://nobody@127.0.0.1:1/unreachable")
         await subscriber.start(hitl_redis, stream=journal.stream)
@@ -877,15 +901,13 @@ class TestDurableRecovery:
             interaction.policy_id = policy.policy_id
         await first_manager.request_human_input_async(interaction, channel="test", schedule_timeout=False)
         delivery_id = channel.calls[0][1]
-        response_type = InteractionType.FREE_TEXT if race_kind == "response_escalation" else InteractionType.APPROVAL
-        response_value = ESCALATE_OPTION_KEY if race_kind == "response_escalation" else True
         response = HumanResponse(
             interaction_id=interaction.interaction_id,
             response_id=f"response:{race_kind}",
             delivery_id=delivery_id,
             respondent="human:one",
-            response_type=response_type,
-            value=response_value,
+            response_type=InteractionType.APPROVAL,
+            value=True,
         )
 
         if race_kind == "response_response":
@@ -910,8 +932,16 @@ class TestDurableRecovery:
             "hitl.interaction.cancelled",
             "hitl.interaction.timed_out",
         }
-        assert len([event for event in events if event.event_name in terminal_names]) == 1
+        terminal = [event.event_name for event in events if event.event_name in terminal_names]
+        assert len(terminal) == 1
         assert await hitl_redis.exists(f"hitl:result:{interaction.interaction_id}") == 1
+        # The winner decides both the stored result and the terminal evidence.
+        if result.status == InteractionStatus.COMPLETED:
+            assert result.consolidated_value is True
+            assert terminal == ["hitl.interaction.approved"]
+        else:
+            assert race_kind != "response_response"
+            assert terminal[0] in {"hitl.interaction.cancelled", "hitl.interaction.timed_out"}
 
     @pytest.mark.asyncio
     async def test_consumer_groups_are_independent(self, hitl_redis, hitl_postgres_dsn) -> None:
