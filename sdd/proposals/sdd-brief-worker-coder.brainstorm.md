@@ -72,9 +72,13 @@ Decisions taken in discovery (2026-12-04):
   ends; the issue stays claimed and is reported as handed off to
   `/sdd-done <KEY>`. The expensive model never waits on a worker.
 - **Batches**: one worker per group, in parallel, with a configurable cap.
-- **Light profile** for one-task briefs: cheaper orchestration and/or no full
+- **Light profile** for one-task briefs: Sonnet orchestrator kept, no full
   adversarial review; the full profile stays for multi-task briefs and high
   severity.
+- **Close after a confirmed merge** (the brief rule), with the claiming actor
+  recorded in the brief.
+- **Cap** in `sdd/config.json`, default 3; groups beyond it stay unclaimed.
+- **Linter-autofixable findings stay inline** (tentative).
 - **Coder failure**: the worker's existing fallback (it implements the task
   itself; otherwise `done-with-issues`).
 
@@ -88,9 +92,9 @@ Hard constraints from the codebase:
   (`.claude/commands/sdd-fix.md` step 7).
 - Never switch or dirty the main checkout; every lane works in a worktree from
   `parrot sdd worktree ensure`.
-- An agent session in auto mode may be refused when it runs
-  `parrot sdd launch worker` itself; a TTY-less `claude` stalls, tmux does not.
-  The command must degrade to printing the exact launch line.
+- The invoking session launches the worker itself (`--tmux --detach`; a
+  TTY-less `claude` stalls, tmux does not). If the launch fails or is refused,
+  the command degrades to printing the exact launch line.
 - Commands ship in several twins (`.claude/commands/`, `.agent/workflows/`,
   `.agents/skills/`, `packages/ai-parrot/src/parrot/sdd/_assets/…`); every
   change regenerates them with the asset-sync check.
@@ -301,18 +305,25 @@ the ledger issues of the brief (all of them, not one).
    worker for the same key, and returns after the worker starts.
 4. **Profile selection.** The worker picks the light profile when the resolved
    index is a brief with exactly one task and no issue of the group is
-   `critical` or a `vulnerability`. Light = the task's validation commands, the
+   `critical` or a `vulnerability`. The orchestrator stays on Sonnet in both
+   profiles; only the review changes. Light = the task's validation commands, the
    fidelity gate and one in-process reviewer pass; the external adversarial
    reviewer and the checkpoint/compaction machinery are skipped. Everything
    else runs the full profile.
 5. **Cap.** Before claiming the next group `/sdd-fix` counts live fix workers
    (tmux sessions of the launcher's naming scheme whose worker is alive) and
-   stops when the cap is reached. Claims stay "immediately before executing",
-   so nothing beyond the cap is ever claimed.
+   stops when the cap is reached. The cap is a key in `sdd/config.json`
+   (default 3 when absent; no command flag). Claims stay "immediately before
+   executing", so nothing beyond the cap is ever claimed.
 6. **Close.** The claim survives the session as a hand-off. `/sdd-done <KEY>`
    applies the same two keys (asserted resolved by a `done` task that cites the
-   issue AND a file of the issue in the diff) and closes with the recorded
-   actor. An issue that fails a key is unclaimed with the reason.
+   issue AND a file of the issue in the diff) with the actor recorded in the
+   brief, and follows the brief rule for timing: the issue closes only after a
+   confirmed merge; a PR-only finish prints the close command next to the PR
+   URL. An issue that fails a key is unclaimed with the reason.
+7. **Inline exception.** A group whose finding a configured linter fixes by
+   itself (for example `ruff check --fix`) is fixed inline as today — no brief,
+   no worker. Every other Fast-lane group is delegated.
 
 ### Edge Cases & Error Handling
 
@@ -376,7 +387,7 @@ the ledger issues of the brief (all of them, not one).
 | `parrot/sdd/scripts/brief_meta.py` | extends | Frontmatter fields for group issues and claim actor; index header |
 | `sdd/templates/brief.md` | modifies | New frontmatter keys |
 | `parrot/flows/dev_loop/feature_launcher.py` / `parrot/sdd/launch_cli.py` | extends | Live-worker count for the cap; profile signal to the worker (env) |
-| `sdd/config.json` (+ `parrot/sdd/config.py`) | extends | Cap setting |
+| `sdd/config.json` (+ `parrot/sdd/config.py`) | extends | Cap setting (default 3) |
 | `docs/sdd/WORKFLOW.md`, `sdd/WORKFLOW.md`, `CLAUDE.md` | modifies | Fix-lane description; `/sdd-fix` no longer opens the Fast-lane PR itself |
 | Release smoke (`smoke-sdd-foreign` scenarios) | depends on | Any new `parrot sdd` helper needs a scenario entry |
 
@@ -501,10 +512,11 @@ from parrot.flows.dev_loop import feature_launcher   # used at launch_cli.py:67
 - [x] Batches? — *Owner: Jesus Lara*: one worker per group, parallel, with a cap.
 - [x] Profile for one-task briefs? — *Owner: Jesus Lara*: light profile.
 - [x] Coder failure? — *Owner: Jesus Lara*: the worker's existing fallback.
-- [ ] Close timing: `/sdd-fix` closes on the PR commit, the brief lane only after a confirmed merge. Which rule does a fix-group brief follow? — *Owner: Jesus Lara*
-- [ ] Light profile orchestrator model: keep Sonnet and only reduce review, or also pass a cheaper model to the launcher for one-task briefs? — *Owner: Jesus Lara*
-- [ ] Cap default (2? 3?) and where it lives (`sdd/config.json` key vs a `/sdd-fix --max-workers` flag vs both). — *Owner: Jesus Lara*
-- [ ] Groups beyond the cap: leave unclaimed for the next run (proposed), or write their briefs now and print the launch lines? — *Owner: Jesus Lara*
-- [ ] Is a mini-brief worth it for a pure `ruff`-autofixable finding, or should that class stay inline automatically? — *Owner: Jesus Lara*
-- [ ] Claim ownership across the hand-off: record the `/sdd-fix` actor in the brief, or re-claim under a stable `agent:sdd-brief` actor at brief creation? — *Owner: spec author*
-- [ ] Can an auto-mode session run `parrot sdd launch worker … --tmux --detach` itself, or must the command always print the line for the user? — *Owner: spec author (verify on host)*
+- [x] Close timing: `/sdd-fix` closes on the PR commit, the brief lane only after a confirmed merge. Which rule does a fix-group brief follow? — *Owner: Jesus Lara*: the brief rule — close only after a confirmed merge; a PR-only finish prints the close command.
+- [x] Light profile orchestrator model: keep Sonnet and only reduce review, or also pass a cheaper model to the launcher for one-task briefs? — *Owner: Jesus Lara*: keep Sonnet; the light profile only reduces review.
+- [x] Cap default and where it lives. — *Owner: Jesus Lara*: a key in `sdd/config.json` only (no flag); default 3 when the key is absent.
+- [x] Groups beyond the cap: leave unclaimed for the next run, or write their briefs now and print the launch lines? — *Owner: Jesus Lara*: leave them unclaimed; report "not started (worker cap)".
+- [x] Is a mini-brief worth it for a pure `ruff`-autofixable finding, or should that class stay inline automatically? — *Owner: Jesus Lara*: it probably stays inline — a linter-autofixable group is fixed inline without a brief or a worker. Tentative: the spec defines the exact test for "autofixable".
+- [x] Claim ownership across the hand-off: record the `/sdd-fix` actor in the brief, or re-claim under a stable actor? — *Owner: Jesus Lara*: record the claiming actor (and the group's issue list) in the brief frontmatter; `/sdd-done` closes or unclaims with that actor. The claim is never released in between.
+- [x] Can an auto-mode session run `parrot sdd launch worker … --tmux --detach` itself, or must the command always print the line for the user? — *Owner: Jesus Lara*: the session launches the worker itself; printing the line is only the fallback when the launch fails.
+- [ ] How is "linter-autofixable" detected for the inline exception (issue `kind`, a dry `ruff check --fix` that clears the finding, or a planner field)? — *Owner: spec author*
