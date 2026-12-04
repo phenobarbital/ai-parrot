@@ -9,6 +9,7 @@ Provides REST endpoints for dataset operations:
 - DELETE /api/v1/agents/datasets/{agent_id}              - Delete dataset
 - GET    /api/v1/agents/datasets/{agent_id}/{dataset_id} - Describe a single dataset
 """
+
 from __future__ import annotations
 
 import inspect
@@ -48,6 +49,7 @@ MAX_FILE_SIZE = 50 * 1024 * 1024
 # ---------------------------------------------------------------------------
 # Module-level helpers shared by both handlers
 # ---------------------------------------------------------------------------
+
 
 def _clone_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
     """Copy one agent dataset into a user-owned entry, never sharing its source or frame."""
@@ -158,6 +160,7 @@ async def _resolve_dataset_manager(
 # Collection handler  — /api/v1/agents/datasets/{agent_id}
 # ---------------------------------------------------------------------------
 
+
 @is_authenticated()
 @user_session()
 class DatasetManagerHandler(BaseView):
@@ -222,12 +225,8 @@ class DatasetManagerHandler(BaseView):
                 await get_session(self.request), agent, agent_name=agent.name, context=context
             )
 
-        session_key = self.user_objects_handler.get_session_key(
-            agent_id, "dataset_manager"
-        )
-        return await _resolve_dataset_manager(
-            self.request, agent_id, session_key, self.logger
-        )
+        session_key = self.user_objects_handler.get_session_key(agent_id, "dataset_manager")
+        return await _resolve_dataset_manager(self.request, agent_id, session_key, self.logger)
 
     async def _authorized_agent(self, agent_id: str) -> Any:
         """Return the agent after its access policy accepts the caller, building it when needed.
@@ -258,9 +257,7 @@ class DatasetManagerHandler(BaseView):
     async def _forget_query_slug(self, name: str) -> None:
         """Drop the recorded slug of ``name`` so a rebuilt catalog does not bring it back."""
         catalog_agent, context = self._dataset_catalog
-        self.user_objects_handler.forget_query_slug(
-            await get_session(self.request), catalog_agent, context, name
-        )
+        self.user_objects_handler.forget_query_slug(await get_session(self.request), catalog_agent, context, name)
 
     async def _remember_query_slug(self, name: str, slug: str, metadata: dict) -> None:
         """Record a query slug added through this endpoint against the catalog the request resolved."""
@@ -303,7 +300,7 @@ class DatasetManagerHandler(BaseView):
         Endpoint:
             GET /api/v1/agents/datasets/{agent_id}
             GET /api/v1/agents/datasets/{agent_id}/{dataset_id}
-            
+
         Query params for detail:
             eda:           bool - Include EDA summary (default: true)
             samples:       bool - Include sample rows (default: false)
@@ -342,9 +339,7 @@ class DatasetManagerHandler(BaseView):
                 )
                 return self.json_response(metadata)
             except KeyError:
-                return self.json_response(
-                    {"error": f"Dataset '{dataset_id}' not found"}, status=404
-                )
+                return self.json_response({"error": f"Dataset '{dataset_id}' not found"}, status=404)
             except Exception as e:
                 self.logger.error("Error describing dataset '%s': %s", dataset_id, e)
                 return self.json_response({"error": str(e)}, status=500)
@@ -387,9 +382,7 @@ class DatasetManagerHandler(BaseView):
             data = await self.request.json()
             request_body = DatasetPatchRequest(**data)
         except ValidationError as e:
-            return self.json_response(
-                {"error": "Invalid request", "detail": str(e)}, status=400
-            )
+            return self.json_response({"error": "Invalid request", "detail": str(e)}, status=400)
         except Exception as e:
             return self.json_response({"error": f"Invalid JSON: {e}"}, status=400)
 
@@ -415,15 +408,15 @@ class DatasetManagerHandler(BaseView):
                     )
                 message = f"Dataset '{request_body.dataset_name}' deactivated"
 
-            return self.json_response({
-                "name": request_body.dataset_name,
-                "action": request_body.action,
-                "message": message,
-            })
-        except KeyError:
             return self.json_response(
-                {"error": f"Agent '{agent_id}' not found"}, status=404
+                {
+                    "name": request_body.dataset_name,
+                    "action": request_body.action,
+                    "message": message,
+                }
             )
+        except KeyError:
+            return self.json_response({"error": f"Agent '{agent_id}' not found"}, status=404)
         except Exception as e:
             self.logger.error("Error patching dataset: %s", e)
             return self.json_response({"error": str(e)}, status=500)
@@ -454,12 +447,7 @@ class DatasetManagerHandler(BaseView):
 
                     if len(data) > MAX_FILE_SIZE:
                         return self.json_response(
-                            {
-                                "error": (
-                                    f"File too large. "
-                                    f"Maximum size is {MAX_FILE_SIZE // (1024 * 1024)}MB"
-                                )
-                            },
+                            {"error": (f"File too large. " f"Maximum size is {MAX_FILE_SIZE // (1024 * 1024)}MB")},
                             status=400,
                         )
 
@@ -477,9 +465,7 @@ class DatasetManagerHandler(BaseView):
                 return self.json_response({"error": "No file provided"}, status=400)
 
             if not dataset_name:
-                dataset_name = (
-                    filename.rsplit(".", 1)[0] if filename else "uploaded_dataset"
-                )
+                dataset_name = filename.rsplit(".", 1)[0] if filename else "uploaded_dataset"
 
             dm = await self._dataset_manager_or_error(agent_id)
             if isinstance(dm, web.Response):
@@ -496,9 +482,7 @@ class DatasetManagerHandler(BaseView):
             return self.json_response(response.model_dump(), status=201)
 
         except KeyError:
-            return self.json_response(
-                {"error": f"Agent '{agent_id}' not found"}, status=404
-            )
+            return self.json_response({"error": f"Agent '{agent_id}' not found"}, status=404)
         except Exception as e:
             self.logger.error("Error uploading dataset: %s", e)
             return self.json_response({"error": str(e)}, status=500)
@@ -518,9 +502,7 @@ class DatasetManagerHandler(BaseView):
             request_body = DatasetQueryRequest(**data)
             request_body.validate_query_source()
         except ValidationError as e:
-            return self.json_response(
-                {"error": "Invalid request", "detail": str(e)}, status=400
-            )
+            return self.json_response({"error": "Invalid request", "detail": str(e)}, status=400)
         except ValueError as e:
             return self.json_response({"error": str(e)}, status=400)
         except Exception as e:
@@ -562,7 +544,9 @@ class DatasetManagerHandler(BaseView):
                     sql = ds.get("sql")
                     driver = ds.get("driver")
                     if not sql or not driver:
-                        return self.json_response({"error": "datasource.sql and datasource.driver are required for sql"}, status=400)
+                        return self.json_response(
+                            {"error": "datasource.sql and datasource.driver are required for sql"}, status=400
+                        )
                     dm.add_sql_source(
                         name=request_body.name,
                         sql=sql,
@@ -575,7 +559,9 @@ class DatasetManagerHandler(BaseView):
                     table = ds.get("table")
                     driver = ds.get("driver")
                     if not table or not driver:
-                        return self.json_response({"error": "datasource.table and datasource.driver are required for table"}, status=400)
+                        return self.json_response(
+                            {"error": "datasource.table and datasource.driver are required for table"}, status=400
+                        )
                     await dm.add_table_source(
                         name=request_body.name,
                         table=table,
@@ -591,7 +577,9 @@ class DatasetManagerHandler(BaseView):
                     table = ds.get("table")
                     api_key = ds.get("api_key")
                     if not base_id or not table:
-                        return self.json_response({"error": "datasource.base_id and datasource.table are required for airtable"}, status=400)
+                        return self.json_response(
+                            {"error": "datasource.base_id and datasource.table are required for airtable"}, status=400
+                        )
                     await dm.add_airtable_source(
                         name=request_body.name,
                         base_id=base_id,
@@ -606,7 +594,9 @@ class DatasetManagerHandler(BaseView):
                     sheet_id = ds.get("sheet_id")
                     access_token = ds.get("access_token")
                     if not sheet_id:
-                        return self.json_response({"error": "datasource.sheet_id is required for smartsheet"}, status=400)
+                        return self.json_response(
+                            {"error": "datasource.sheet_id is required for smartsheet"}, status=400
+                        )
                     await dm.add_smartsheet_source(
                         name=request_body.name,
                         sheet_id=str(sheet_id),
@@ -635,9 +625,7 @@ class DatasetManagerHandler(BaseView):
                         await dm.materialize(request_body.name, force_refresh=True)
                     else:
                         return self.json_response(
-                            {
-                                "error": f"Refresh is not supported for datasource type '{ds_type}' via this endpoint"
-                            },
+                            {"error": f"Refresh is not supported for datasource type '{ds_type}' via this endpoint"},
                             status=400,
                         )
 
@@ -690,9 +678,7 @@ class DatasetManagerHandler(BaseView):
                 status=201,
             )
         except KeyError:
-            return self.json_response(
-                {"error": f"Agent '{agent_id}' not found"}, status=404
-            )
+            return self.json_response({"error": f"Agent '{agent_id}' not found"}, status=404)
         except Exception as e:
             self.logger.error("Error adding query dataset: %s", e)
             return self.json_response({"error": str(e)}, status=500)
@@ -709,9 +695,7 @@ class DatasetManagerHandler(BaseView):
 
         dataset_name = self.request.query.get("name")
         if not dataset_name:
-            return self.json_response(
-                {"error": "Query parameter 'name' is required"}, status=400
-            )
+            return self.json_response({"error": "Query parameter 'name' is required"}, status=400)
 
         try:
             dm = await self._dataset_manager_or_error(agent_id)
@@ -728,14 +712,10 @@ class DatasetManagerHandler(BaseView):
             return self.json_response(response.model_dump())
 
         except KeyError:
-            return self.json_response(
-                {"error": f"Agent '{agent_id}' not found"}, status=404
-            )
+            return self.json_response({"error": f"Agent '{agent_id}' not found"}, status=404)
         except ValueError:
             # remove() raises ValueError when dataset not found
-            return self.json_response(
-                {"error": f"Dataset '{dataset_name}' not found"}, status=404
-            )
+            return self.json_response({"error": f"Dataset '{dataset_name}' not found"}, status=404)
         except Exception as e:
             self.logger.error("Error deleting dataset: %s", e)
             return self.json_response({"error": str(e)}, status=500)

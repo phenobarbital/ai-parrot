@@ -2519,9 +2519,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
                 if isinstance(dataset_result, web.Response):
                     return dataset_result
-                summary.update(
-                    {key: value for key, value in dataset_result.items() if key not in ("agent", "message")}
-                )
+                summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
 
             return self.json_response(summary, status=200)
 

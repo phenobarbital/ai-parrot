@@ -234,10 +234,13 @@ class ToolInterface:
             try:
                 registered.extend(await self._register_toolkit_spec(spec, policy, subject, owner))
             except ToolParamRefused as exc:  # the host hook refused the params: the toolkit is NOT built (fail closed)
-                self._record_tooling_failure(spec.slug, f"params refused by the host hook: {', '.join(exc.params) or '-'}")
+                self._record_tooling_failure(
+                    spec.slug, f"params refused by the host hook: {', '.join(exc.params) or '-'}"
+                )
                 self.logger.error(
                     "Toolkit spec '%s' refused by the host param hook (params: %s); the toolkit is not registered",
-                    exc.item or spec.slug, ", ".join(exc.params) or "-",
+                    exc.item or spec.slug,
+                    ", ".join(exc.params) or "-",
                 )
             except TenantToolingRefused as exc:
                 self._record_tooling_failure(spec.slug, f"refused by tenant policy: {exc.reason}")

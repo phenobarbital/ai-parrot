@@ -14,6 +14,7 @@ Key design decisions (from spec):
   a descriptive message.
 - Circular import avoided via ``TYPE_CHECKING`` for DatasetManager reference.
 """
+
 from __future__ import annotations
 
 import logging
@@ -165,8 +166,7 @@ class CompositeDataSource(DataSource):
                 merged.update(schema)
             except Exception as exc:
                 logger.warning(
-                    "CompositeDataSource '%s': prefetch_schema failed for "
-                    "component '%s': %s",
+                    "CompositeDataSource '%s': prefetch_schema failed for " "component '%s': %s",
                     self.name,
                     ds_name,
                     exc,
@@ -225,9 +225,7 @@ class CompositeDataSource(DataSource):
             comp_cols = self._get_component_columns(ds_name)
             applicable_filter: Dict[str, Any] = {}
             if filters and comp_cols:
-                applicable_filter = {
-                    k: v for k, v in filters.items() if k in comp_cols
-                }
+                applicable_filter = {k: v for k, v in filters.items() if k in comp_cols}
 
             df = await self._dm.materialize(ds_name, force_refresh=force_refresh)
 
@@ -276,7 +274,9 @@ class CompositeDataSource(DataSource):
 
         logger.debug(
             "Composite '%s' materialized: %d rows × %d cols",
-            self.name, len(result), result.shape[1],
+            self.name,
+            len(result),
+            result.shape[1],
         )
         return result
 
@@ -293,9 +293,7 @@ class CompositeDataSource(DataSource):
 
         for i, j in enumerate(self.joins, 1):
             on_str = j.on if isinstance(j.on, str) else ", ".join(j.on)
-            parts.append(
-                f"  Step {i}: {j.left} {j.how.upper()} JOIN {j.right} ON {on_str}"
-            )
+            parts.append(f"  Step {i}: {j.left} {j.how.upper()} JOIN {j.right} ON {on_str}")
         return "\n".join(parts)
 
     @property

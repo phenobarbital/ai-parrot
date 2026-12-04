@@ -6,6 +6,7 @@ Manages session-scoped ToolManager and DatasetManager instances for users.
 Extracted from AgentTalk to reduce complexity and centralize user object
 configuration logic.
 """
+
 from __future__ import annotations
 from typing import Callable, Dict, Any, List, Optional, Sequence, Union, TYPE_CHECKING
 
@@ -180,11 +181,7 @@ class UserObjectsHandler:
             except Exception as exc:  # noqa: BLE001 - one bad record must not lose the rest of the catalog.
                 self.logger.warning("Could not restore query slug dataset '%s' (%s)", name, type(exc).__name__)
 
-    async def _add_mcp_servers_to_tool_manager(
-        self,
-        tool_manager: ToolManager,
-        mcp_configs: list
-    ) -> None:
+    async def _add_mcp_servers_to_tool_manager(self, tool_manager: ToolManager, mcp_configs: list) -> None:
         """
         Add MCP servers directly to a ToolManager instance.
 
@@ -195,20 +192,16 @@ class UserObjectsHandler:
         for config_dict in mcp_configs:
             try:
                 config = MCPServerConfig(
-                    name=config_dict.get('name'),
-                    url=config_dict.get('url'),
-                    auth_type=config_dict.get('auth_type'),
-                    auth_config=config_dict.get('auth_config', {}),
-                    headers=config_dict.get('headers', {}),
-                    allowed_tools=config_dict.get('allowed_tools'),
-                    blocked_tools=config_dict.get('blocked_tools'),
+                    name=config_dict.get("name"),
+                    url=config_dict.get("url"),
+                    auth_type=config_dict.get("auth_type"),
+                    auth_config=config_dict.get("auth_config", {}),
+                    headers=config_dict.get("headers", {}),
+                    allowed_tools=config_dict.get("allowed_tools"),
+                    blocked_tools=config_dict.get("blocked_tools"),
                 )
                 tools = await tool_manager.add_mcp_server(config)
-                self.logger.info(
-                    "Added MCP server '%s' with %s tools to ToolManager",
-                    config.name,
-                    len(tools)
-                )
+                self.logger.info("Added MCP server '%s' with %s tools to ToolManager", config.name, len(tools))
             except Exception as e:
                 self.logger.error("Failed to add MCP server to ToolManager: %s", e)
 
@@ -250,9 +243,9 @@ class UserObjectsHandler:
         session_key = self.get_session_key(agent_name, "tool_manager")
         config_key = self.get_session_key(agent_name, "tool_config")
 
-        tool_config_payload = data.pop('tool_config', None)
-        tools_payload = data.pop('tools', None)
-        mcp_servers = data.pop('mcp_servers', [])
+        tool_config_payload = data.pop("tool_config", None)
+        tools_payload = data.pop("tools", None)
+        mcp_servers = data.pop("mcp_servers", [])
         tool_manager = None
 
         if tool_config_payload is not None or tools_payload is not None:
@@ -263,9 +256,9 @@ class UserObjectsHandler:
             if isinstance(tool_config_payload, dict):
                 config_payload.update(tool_config_payload)
             if tools_payload is not None:
-                config_payload['tools'] = tools_payload
+                config_payload["tools"] = tools_payload
             if mcp_servers:
-                config_payload.setdefault('mcp_servers', mcp_servers)
+                config_payload.setdefault("mcp_servers", mcp_servers)
 
             try:
                 tool_config = ToolConfig(**config_payload)
@@ -287,9 +280,7 @@ class UserObjectsHandler:
             if tool_config.tools:
                 tool_manager.register_tools(tool_config.tools)
             if tool_config.mcp_servers:
-                await self._add_mcp_servers_to_tool_manager(
-                    tool_manager, tool_config.mcp_servers
-                )
+                await self._add_mcp_servers_to_tool_manager(tool_manager, tool_config.mcp_servers)
 
             if request_session is not None:
                 request_session[session_key] = tool_manager
@@ -303,9 +294,7 @@ class UserObjectsHandler:
         # Cold-session hydration: re-add OAuth toolkits that were persisted in
         # DocumentDB but are missing from the (empty/new) session.
         if tool_manager is None and user_id and agent_id:
-            tool_manager = await self._hydrate_oauth_toolkits(
-                user_id, agent_id, session_key, request_session
-            )
+            tool_manager = await self._hydrate_oauth_toolkits(user_id, agent_id, session_key, request_session)
 
         if tool_manager is None and not (user_id and agent_id):
             self.logger.warning(
@@ -389,9 +378,9 @@ class UserObjectsHandler:
             return tool_manager
         except Exception:  # noqa: BLE001
             self.logger.exception(
-                "Failed to hydrate OAuth toolkits for user=%s agent=%s — "
-                "proceeding without hydration",
-                user_id, agent_id,
+                "Failed to hydrate OAuth toolkits for user=%s agent=%s — " "proceeding without hydration",
+                user_id,
+                agent_id,
             )
             return None
 
@@ -428,10 +417,7 @@ class UserObjectsHandler:
         if context is not None:
             return await self._configure_context_dataset_manager(request_session, agent, agent_name, context)
 
-        session_key = self.get_session_key(
-            agent_name or getattr(agent, 'name', None),
-            "dataset_manager"
-        )
+        session_key = self.get_session_key(agent_name or getattr(agent, "name", None), "dataset_manager")
 
         # Check for existing DatasetManager in session
         if request_session is not None:
@@ -439,14 +425,11 @@ class UserObjectsHandler:
             if existing_dm and isinstance(existing_dm, DatasetManager):
                 # Offer datasets the agent gained since this catalog was built; removed ones stay removed.
                 self.inherit_agent_state(existing_dm, getattr(agent, "_dataset_manager", None), self._share_entry)
-                self.logger.debug(
-                    "Using existing DatasetManager from session: %s",
-                    session_key
-                )
+                self.logger.debug("Using existing DatasetManager from session: %s", session_key)
                 return existing_dm
 
         # Create new DatasetManager inheriting config from the agent's DM
-        agent_dm = getattr(agent, '_dataset_manager', None)
+        agent_dm = getattr(agent, "_dataset_manager", None)
         user_dm = self.new_session_dataset_manager(agent_dm)
         self.logger.debug("Created new DatasetManager for session: %s", session_key)
 

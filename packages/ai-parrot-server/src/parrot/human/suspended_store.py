@@ -18,6 +18,7 @@ The ``delete`` method removes ONLY the suspended key — the interaction key is
 left intact so that the escalation sweeper (future feature) can still observe
 pending interactions via TTL expiry.
 """
+
 from __future__ import annotations
 
 import logging
@@ -25,7 +26,6 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
-
 
 __all__ = ["SuspendedExecution", "SuspendedExecutionStore"]
 
@@ -116,8 +116,7 @@ class SuspendedExecutionStore:
         """
         if ttl <= 0:
             self.logger.warning(
-                "SuspendedExecutionStore.save: non-positive ttl=%d for %s; "
-                "using defensive fallback of 7260s",
+                "SuspendedExecutionStore.save: non-positive ttl=%d for %s; " "using defensive fallback of 7260s",
                 ttl,
                 record.interaction_id,
             )
@@ -125,9 +124,7 @@ class SuspendedExecutionStore:
         key = self._key(record.interaction_id)
         payload = record.model_dump_json()
         await self.redis.setex(key, ttl, payload)
-        self.logger.debug(
-            "SuspendedExecutionStore: saved %s (ttl=%ds)", key, ttl
-        )
+        self.logger.debug("SuspendedExecutionStore: saved %s (ttl=%ds)", key, ttl)
 
     async def load(self, interaction_id: str) -> Optional[SuspendedExecution]:
         """Load a suspended-execution record from Redis.
@@ -142,9 +139,7 @@ class SuspendedExecutionStore:
         key = self._key(interaction_id)
         raw = await self.redis.get(key)
         if raw is None:
-            self.logger.debug(
-                "SuspendedExecutionStore: %s not found (expired or missing)", key
-            )
+            self.logger.debug("SuspendedExecutionStore: %s not found (expired or missing)", key)
             return None
         record = SuspendedExecution.model_validate_json(raw)
         self.logger.debug("SuspendedExecutionStore: loaded %s", key)

@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, create_model
 from ..conf import BASE_STATIC_URL
 from .abstract import AbstractTool, AbstractToolArgsSchema
 from .execution_gates import ServerManagedToolkit, checked_args_schema, checked_executor, toolkit_server_params
+
 if TYPE_CHECKING:
     from ..auth.permission import PermissionContext
     from ..auth.resolver import AbstractPermissionResolver
@@ -228,7 +229,9 @@ def effective_access(cls: type, method_name: str) -> Optional[str]:
     return "write" if _is_host_class(cls) else None
 
 
-class AbstractToolkit(ServerManagedToolkit, ABC):  # noqa: B024 -- deliberately has no required abstract methods; see below.
+class AbstractToolkit(
+    ServerManagedToolkit, ABC
+):  # noqa: B024 -- deliberately has no required abstract methods; see below.
     """
     Abstract base class for creating toolkits - collections of related tools.
 

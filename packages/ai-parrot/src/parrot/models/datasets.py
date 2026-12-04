@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from parrot.tools.dataset_manager.config import CONTEXT_NAME_PATTERN
 
+
 class DatasetAction(str, Enum):
     """Actions that can be performed on a dataset."""
 
@@ -48,17 +49,12 @@ class DatasetQueryRequest(BaseModel):
 
     name: str = Field(..., description="Dataset name/identifier")
     query: Optional[str] = Field(None, description="Raw SQL query")
-    query_slug: Optional[str] = Field(
-        None, description="Query slug from QuerySource"
-    )
-    description: Optional[str] = Field(
-        default="", description="Dataset description"
-    )
+    query_slug: Optional[str] = Field(None, description="Query slug from QuerySource")
+    description: Optional[str] = Field(default="", description="Dataset description")
     datasource: Optional[dict] = Field(
         default=None,
         description=(
-            "Datasource configuration. Supported types: dataframe, query_slug, "
-            "sql, table, airtable, smartsheet"
+            "Datasource configuration. Supported types: dataframe, query_slug, " "sql, table, airtable, smartsheet"
         ),
     )
 
@@ -77,9 +73,7 @@ class DatasetQueryRequest(BaseModel):
             return
 
         if not self.query and not self.query_slug:
-            raise ValueError(
-                "Either 'query', 'query_slug', or 'datasource' must be provided"
-            )
+            raise ValueError("Either 'query', 'query_slug', or 'datasource' must be provided")
         if self.query and self.query_slug:
             raise ValueError("Provide either 'query' or 'query_slug', not both")
 
@@ -141,9 +135,7 @@ class DatasetListResponse(BaseModel):
     Returns metadata about all datasets in the user's DatasetManager.
     """
 
-    datasets: list[dict] = Field(
-        ..., description="List of DatasetInfo dictionaries"
-    )
+    datasets: list[dict] = Field(..., description="List of DatasetInfo dictionaries")
     total: int = Field(..., description="Total number of datasets")
     active_count: int = Field(..., description="Number of active datasets")
 
