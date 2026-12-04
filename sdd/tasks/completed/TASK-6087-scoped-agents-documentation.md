@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-969 — AgentTalk scoped agent instances (no cross-user lock)
 **Spec**: `sdd/specs/agenttalk-scoped-agent-instances.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6085, TASK-6086
@@ -175,4 +175,4 @@ The techwiki check is not a registered test runner; run it by hand as well:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Created `wiki/server/agenttalk-scoped-agents.md`, added the scoped lifecycle subsection and Related link to `handlers-and-manager.md`, and the contract test (2 pass). `parrot sdd techwiki check` → `Docs: required — ok`. No deviations.
