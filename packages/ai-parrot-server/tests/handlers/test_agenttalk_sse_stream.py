@@ -351,6 +351,35 @@ class _ToolBot:
         )
 
 
+async def test_failed_tool_lifecycle_is_sanitized_on_agenttalk_wire(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real lifecycle registry reaches the SSE boundary without private error text."""
+
+    class FailedTool(AbstractTool):
+        """Offline failing tool with a private exception message."""
+
+        async def _execute(self, **kwargs: Any) -> ToolResult:
+            """Raise a failure that must be sanitized at the wire boundary."""
+            raise RuntimeError("private-database-password")
+
+    class FailedToolBot:
+        """Exercise the normal AbstractTool lifecycle dispatch."""
+
+        async def ask_stream(self, **kwargs: Any) -> AsyncIterator[str | AIMessage]:
+            """Recover from the tool failure and finish the conversational turn."""
+            try:
+                await FailedTool(name="failed_tool").execute()
+            except Exception:
+                pass
+            await asyncio.sleep(0.01)
+            yield _message()
+
+    recorder = await _stream(monkeypatch, FailedToolBot(), sse=True)
+    failed = [data for event, data in _frames(recorder) if event == "tool_event" and data["event"] == "failed"]
+    assert len(failed) == 1
+    assert failed[0]["error_message"] == "Tool execution failed"
+    assert b"private-database-password" not in recorder.body
+
+
 async def _wait_until(predicate: Any) -> None:
     """Wait briefly for an asynchronous stream observation."""
     for _ in range(200):

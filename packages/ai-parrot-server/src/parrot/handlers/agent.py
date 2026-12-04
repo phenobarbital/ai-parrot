@@ -177,6 +177,8 @@ async def _sse_tool_events(
     def _publish(event: Any) -> None:
         nonlocal seq
         seq += 1
+        # The shared wire formatter replaces failed-tool exception text before
+        # the event reaches any AgentTalk SSE response.
         queue.put_nowait(_tool_event_frame(event, turn_id=turn_id, seq=seq)["data"])
 
     async def _enqueue(event: Any) -> None:
