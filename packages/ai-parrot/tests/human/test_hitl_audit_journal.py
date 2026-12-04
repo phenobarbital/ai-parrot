@@ -345,7 +345,10 @@ class TestJournalTransitions:
         assert sum(result is None for result in outcomes) == 1
         assert sum(isinstance(result, HitlTransitionConflict) for result in outcomes) == 1
         stored = HumanInteraction.model_validate_json(await hitl_redis.get("hitl:interaction:interaction-atomic"))
-        stored_responses = [HumanResponse.model_validate(item) for item in json.loads(await hitl_redis.get("hitl:responses:interaction-atomic"))]
+        stored_responses = [
+            HumanResponse.model_validate(item)
+            for item in json.loads(await hitl_redis.get("hitl:responses:interaction-atomic"))
+        ]
         assert stored.revision == 1
         assert len(stored_responses) == 1
         assert stored_responses[0].respondent in {"human:ada", "human:grace"}

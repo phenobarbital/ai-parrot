@@ -14,7 +14,6 @@ from redis.asyncio import Redis
 from .events import HitlLifecycleEvent
 from .models import HumanInteraction, HumanResponse, InteractionResult
 
-
 class HitlAuditUnavailable(RuntimeError):
     """A durable journal operation failed; stop the affected step."""
 
