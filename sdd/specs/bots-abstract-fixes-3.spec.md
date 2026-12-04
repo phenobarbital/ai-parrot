@@ -36,20 +36,20 @@ Model defaults and false/true conversion, cold DB manager construction, request-
 
 ### Validation Contract
 runners:
-  pytest:
-    tests:
-      - packages/ai-parrot-server/tests/test_bot_custom_llm.py
-      - packages/ai-parrot-server/tests/test_admin_ui_agent_crud.py
-      - packages/ai-parrot-server/tests/handlers/test_llm_override_policy.py
-      - packages/ai-parrot/tests/migrations/test_bots_baseline.py
-      - packages/ai-parrot/tests/migrations/test_bots_db.py
-  vitest:
-    tests:
-      - src/pages/agents/form/TabsAI.test.ts
-      - src/lib/components/agents/ChatBubble.test.ts
-      - src/lib/components/agents/AgentChat.test.ts
-      - src/pages/agents/AgentChatPage.test.ts
-      - src/lib/stores/agent-form.test.ts
+- kind: pytest
+  tests:
+  - packages/ai-parrot-server/tests/test_bot_custom_llm.py
+  - packages/ai-parrot-server/tests/test_admin_ui_agent_crud.py
+  - packages/ai-parrot-server/tests/handlers/test_llm_override_policy.py
+  - packages/ai-parrot/tests/migrations/test_bots_baseline.py
+  - packages/ai-parrot/tests/migrations/test_bots_db.py
+- kind: vitest
+  tests:
+  - src/pages/agents/form/TabsAI.test.ts
+  - src/lib/components/agents/ChatBubble.test.ts
+  - src/lib/components/agents/AgentChat.test.ts
+  - src/pages/agents/AgentChatPage.test.ts
+  - src/lib/stores/agent-form.test.ts
 
 ## 5. Acceptance criteria
 1. New and existing DB bots deny custom models by default; opt-in survives CRUD and cold load.
