@@ -483,3 +483,28 @@ class TestDelegationToBot:
         assert result.output == "secondary answer"
         assert len(primary.ask_calls) == 1 and len(secondary.ask_calls) == 1
         assert result.metadata["model_switching"]["mode"] == "contrastive"
+
+
+class TestMixinReviewFixes:
+    @pytest.mark.asyncio
+    async def test_disabled_switching_builds_no_secondary(self):
+        from parrot.clients.models import ResiliencePolicy
+
+        class Declared(SwitchingBot):
+            resilience = ResiliencePolicy(secondary_llm="stub:secondary")
+
+        bot = Declared(enable_model_switching=False, configure_llm_result=FakeClient("a", "m"))
+        await bot.post_configure()
+        assert bot._secondary_client is None and bot.configure_llm_calls == []
+
+    def test_class_level_resilience_override_is_logged_once(self):
+        from parrot.clients.models import ResiliencePolicy
+
+        class Declared(SwitchingBot):
+            resilience = ResiliencePolicy(secondary_llm="stub:declared")
+
+        bot = Declared(secondary_llm="stub:mixin")
+        assert bot.resilience.secondary_llm == "stub:declared"
+        assert bot.logger.warning.call_count == 1
+        same = Declared(secondary_llm="stub:declared")
+        assert same.logger.warning.call_count == 0

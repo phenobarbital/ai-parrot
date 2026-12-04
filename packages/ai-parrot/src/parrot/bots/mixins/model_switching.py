@@ -34,8 +34,9 @@ Usage::
         model_switch_mode=ModelSwitchMode.CONTRASTIVE,
     )
 
-Limitations (v1): only non-streaming calls (``ask``) are switched;
-``ask_stream`` always uses the primary client.
+Streaming (FEAT-968): ``ask_stream`` is guarded at the first chunk only — when the primary fails (or
+exceeds ``resilience.timeout``) before yielding anything, the secondary's stream is used instead. Once a
+chunk has been yielded the stream is a passthrough. In ``contrastive`` mode ``ask_stream`` uses the primary.
 """
 
 from __future__ import annotations
@@ -117,8 +118,18 @@ class ModelSwitchingMixin:
             if current.secondary_llm is None:
                 # model_copy: never mutate a class-level policy shared by every instance.
                 self.resilience = current.model_copy(update={"secondary_llm": self.secondary_llm})
+            elif current.secondary_llm != self.secondary_llm:
+                self.logger.warning(
+                    "resilience.secondary_llm (%r) overrides the mixin's secondary_llm (%r)",
+                    current.secondary_llm,
+                    self.secondary_llm,
+                )
 
     # ── Core override ────────────────────────────────────────────────────
+
+    def _secondary_enabled(self) -> bool:
+        """``False`` when switching is disabled: no secondary client is built that would never be used."""
+        return bool(self.enable_model_switching)
 
     def _fallback_client(self) -> Optional[AbstractClient]:
         """``None`` in ``contrastive`` mode or when switching is disabled; otherwise ``super()``."""

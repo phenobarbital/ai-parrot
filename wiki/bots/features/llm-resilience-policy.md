@@ -109,6 +109,12 @@ agent = Agent(name="x", llm="anthropic:claude-sonnet-5", resilience={"timeout": 
   pass a pre-configured client instance as `secondary_llm`.
 - **There is no `LLMTimeoutError`.** The deadline raises the built-in `TimeoutError`.
 
+**`ModelSwitchingMixin` and streaming.** `ask_stream` is no longer primary-only: in `fallback` mode the bot's
+first-chunk guard fails over to the secondary's stream (see Gotchas); in `contrastive` mode `ask_stream`
+still uses the primary. With `enable_model_switching=False` the mixin builds no secondary client. If a
+class-level `resilience.secondary_llm` differs from the mixin's `secondary_llm`, the `resilience` one wins and a
+warning is logged once at construction.
+
 **Migrating from `ModelSwitchingMixin`.** Nothing breaks: `secondary_llm`, `model_switch_mode` and
 `enable_model_switching` keep working as class attributes or constructor kwargs. In `fallback` mode the mixin
 only copies `secondary_llm` into `resilience` (a copy; an explicit `resilience.secondary_llm` wins) and the

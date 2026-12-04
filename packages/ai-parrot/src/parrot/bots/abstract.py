@@ -1650,6 +1650,10 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """True for any exception except ``asyncio.CancelledError`` and ``BudgetError``; ``TimeoutError`` switches."""
         return not isinstance(error, (asyncio.CancelledError, BudgetError))
 
+    def _secondary_enabled(self) -> bool:
+        """Whether ``post_configure`` should build the secondary client; mixins override to opt out."""
+        return True
+
     def _fallback_client(self) -> Optional[AbstractClient]:
         """The client used for cross-provider fallback; default ``self._secondary_client``."""
         return self._secondary_client
@@ -2301,6 +2305,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """
         policy = self.resilience
         if policy is None or policy.secondary_llm is None or self._secondary_client is not None:
+            return None
+        if not self._secondary_enabled():
             return None
         self._building_secondary = True
         try:
