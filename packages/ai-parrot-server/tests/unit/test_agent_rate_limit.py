@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from navigator_session.conf import SESSION_STORAGE
+from navigator_session.conf import SESSION_OBJECT, SESSION_STORAGE
 from navigator_session.data import SessionData
 from pydantic import ValidationError
 
@@ -284,7 +284,24 @@ async def test_session_identity_needs_no_token_claim(monkeypatch: pytest.MonkeyP
         admitted["_agent_talk_validated_token"] = (None, payload)
         assert await resolve_agent_talk_principal(admitted) == AgentTalkPrincipal(user_id="7", tenant=None)
 
-    for payload in ({"user_id": 8}, {"user_id": ["7"]}, {"user_id": True}):
+    # A present but malformed configured claim is rejected even when falsy, never mistaken for an absent claim.
+    malformed = (
+        {"user_id": 8},
+        {"user_id": ["7"]},
+        {"user_id": True},
+        {"user_id": False},
+        {"user_id": []},
+        {"user_id": {}},
+        {"session": {"user_id": False}},
+    )
+    for payload in malformed:
+        denied = make_mocked_request("POST", "/", app=web.Application())
+        denied["_agent_talk_validated_token"] = (None, payload)
+        with pytest.raises(web.HTTPUnauthorized):
+            await resolve_agent_talk_principal(denied)
+
+    monkeypatch.setattr("navigator_auth.conf.AUTH_USERID_ATTRIBUTE", "login", raising=False)
+    for payload in ({"login": False}, {"login": []}, {"login": {}}):
         denied = make_mocked_request("POST", "/", app=web.Application())
         denied["_agent_talk_validated_token"] = (None, payload)
         with pytest.raises(web.HTTPUnauthorized):
@@ -317,7 +334,10 @@ async def test_jwt_only_and_http_charge_the_same_key() -> None:
     await enforce_agent_talk_rate_limit(request(token=("acme", {"user_id": 7})))
     # (b) A tenantless HTTP session and a JWT-only caller with no session but the same configured claim.
     await enforce_agent_talk_rate_limit(request(cookie="cookie-9"))
-    await enforce_agent_talk_rate_limit(request(token=("acme", {"user_id": 9, "sub": "someone-else"})))
+    jwt_only = request(token=("acme", {"user_id": 9, "sub": "someone-else"}))
+    await enforce_agent_talk_rate_limit(jwt_only)
+    # The storage has no session for that token, so the principal came from the configured-claim fallback.
+    assert jwt_only.get(SESSION_OBJECT) is None
 
     http_a, jwt_a, http_b, jwt_b = redis.keys
     assert http_a == jwt_a

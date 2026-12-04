@@ -147,9 +147,10 @@ or authorization denial during dispatch sends a 401/403 error frame and then clo
   address, conversation, agent, socket, and unverified token claims never select a quota. Custom resolvers must
   normalize the same account to the same principal on HTTP and WebSocket. A tenantless `None` principal is distinct
   from a tenant named `global`. An installed scope resolver alone decides the principal, so token claims are never
-  consulted on that path. Without one, a session identity wins, a validated token's `sub` is used only when no
-  session identity exists, and only the configured ID claim (`AUTH_USERID_ATTRIBUTE`) can conflict with the session
-  and cause a 401.
+  consulted on that path. Without one, a session identity wins, then the validated token's configured ID claim
+  (`AUTH_USERID_ATTRIBUTE`), and its `sub` is read (and validated) only when neither supplies an identity. Only the
+  configured ID claim can conflict with the session and cause a 401; a present but malformed configured claim is
+  always rejected.
 - **The token's tenant prefix is ignored.** The `<tenant>:` prefix on a Navigator token is not signed, so it never
   selects a quota. JWT-only callers without a session tenant share the tenantless quota of their user ID. Hosts that
   need tenant separation for them must install a scope resolver backed by server-owned or signed data. A prefix that

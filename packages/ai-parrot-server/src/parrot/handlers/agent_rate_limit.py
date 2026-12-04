@@ -148,6 +148,19 @@ def _configured_claim_user_id(payload: dict[str, Any] | None) -> str | None:
     """Return the validated token's configured ID claim, ``None`` when absent; reject malformed claims."""
     if payload is None:
         return None
+    # ``_claimed_user_value`` mirrors the canonical truthiness fallback, which would read ``False``/``[]``/``{}``
+    # as an absent claim. Validate every present candidate first so a malformed claim always rejects.
+    userid_attr = getattr(auth_conf, "AUTH_USERID_ATTRIBUTE", "user_id")
+    nested = payload.get(getattr(auth_conf, "AUTH_SESSION_OBJECT", "session"))
+    for source in (payload, nested) if isinstance(nested, dict) else (payload,):
+        for key in (userid_attr, "user_id"):
+            candidate = source.get(key)
+            if candidate is None or (isinstance(candidate, str) and not candidate):
+                continue
+            try:
+                _normalized_identifier(candidate)
+            except ValueError as exc:
+                raise _identity_required() from exc
     raw = _claimed_user_value(payload)
     if raw is None or (isinstance(raw, str) and not raw):
         return None
