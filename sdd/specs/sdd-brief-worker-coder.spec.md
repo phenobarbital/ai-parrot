@@ -91,7 +91,7 @@ by default, and `/sdd-fix` produces nothing a worker can consume.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:10163ab2e437118f182dd9ceefdd371a4e5b55af644b7161f5d89d229fe11e61 evaluation_digest=sha256:65c23151c327ba25cb4991cd5bbc125df65f8f46968d221e701fad05a021cd85 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:19354976ceee123ffb31945c9d34cd28f5b015d5e08673cdc345b268436e44c5 evaluation_digest=sha256:06b11d17b1b03005d15ba52f6dab9670fcae2aaa6991452fcebd08848ff798ca rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -522,6 +522,9 @@ tests:
 - packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py
 - packages/ai-parrot/tests/sdd/test_sdd_launch.py
 - packages/ai-parrot/tests/sdd/test_config.py
+- packages/ai-parrot/tests/flows/dev_loop/test_worker_prompt_orchestrator.py
+- packages/ai-parrot/tests/sdd/test_agy_worker_prompt.py
+- tests/sdd_scripts/test_check_asset_sync.py
 markers: none
 
 ### Test Data / Fixtures
@@ -718,7 +721,7 @@ None. `tmux` (already required by `launch worker --tmux`) and `click` (already u
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:10163ab2e437118f182dd9ceefdd371a4e5b55af644b7161f5d89d229fe11e61 evaluation_digest=sha256:65c23151c327ba25cb4991cd5bbc125df65f8f46968d221e701fad05a021cd85 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:19354976ceee123ffb31945c9d34cd28f5b015d5e08673cdc345b268436e44c5 evaluation_digest=sha256:06b11d17b1b03005d15ba52f6dab9670fcae2aaa6991452fcebd08848ff798ca rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -764,10 +767,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-brief-worker-coder.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:65c23151c327ba25cb4991cd5bbc125df65f8f46968d221e701fad05a021cd85",
+  "evaluation_digest": "sha256:06b11d17b1b03005d15ba52f6dab9670fcae2aaa6991452fcebd08848ff798ca",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:10163ab2e437118f182dd9ceefdd371a4e5b55af644b7161f5d89d229fe11e61",
+  "input_digest": "sha256:19354976ceee123ffb31945c9d34cd28f5b015d5e08673cdc345b268436e44c5",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
