@@ -448,7 +448,9 @@ class SeatUsageSummary(_Frozen):
     output_tokens: Optional[int] = None
     cost_usd: Optional[float] = None
     usage_known: bool = Field(default=False, description="At least one attempt reported provider token usage.")
-    cost_source: str = Field(default="unavailable", description="Shared source of the known costs, or 'mixed' (FEAT-966).")
+    cost_source: str = Field(
+        default="unavailable", description="Shared source of the known costs, or 'mixed' (FEAT-966)."
+    )
     cost_coverage: str = Field(
         default="unknown", description="Coverage of cost_usd; 'partial' when not every attempt is known."
     )
