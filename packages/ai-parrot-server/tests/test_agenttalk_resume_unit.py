@@ -38,6 +38,8 @@ def _mock_interaction(interaction_id: str = "iid-1"):
     interaction.interaction_id = interaction_id
     interaction.interaction_type = InteractionType.FREE_TEXT
     interaction.target_humans = ["user-1"]
+    # A pre-audit interaction carries no original-message context.
+    interaction.correlation_id = None
     return interaction
 
 
@@ -221,7 +223,12 @@ async def test_unauthenticated_rejected(view, fake_agent, fake_manager):
 @pytest.mark.asyncio
 async def test_alive_records_then_resumes(view, fake_agent, fake_manager, fake_request_session):
     """Alive interaction → receive_response called THEN agent.resume called."""
+    from parrot.human.models import InteractionResult, InteractionStatus
+
     suspended = _make_suspended()
+    # No tombstone before the submission; a terminal result once it is recorded.
+    winner = InteractionResult(interaction_id="iid-1", status=InteractionStatus.COMPLETED)
+    fake_manager.get_result = AsyncMock(side_effect=[None, winner])
 
     hitl_resp = {"turn_id": "iid-1", "value": "approved"}
 

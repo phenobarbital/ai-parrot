@@ -1536,7 +1536,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # Another outcome (a timeout, or a concurrent responder) may have won
         # between the tombstone check above and this submission.
         lost = result.status != InteractionStatus.COMPLETED or (
-            bool(result.responses) and all(item.response_id != human_response.response_id for item in result.responses)
+            (bool(result.responses) or result.escalated)
+            and all(item.response_id != human_response.response_id for item in result.responses)
         )
         if lost:
             return web.json_response(
@@ -2212,7 +2213,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             form_schema = None
             default_response = None
             deadline = None
-            interaction_obj = None
+            delivery_id = None
             try:
                 # Lazy imports to avoid module-level dependency on parrot.human
                 # (which would prevent agent.py from loading in environments
@@ -2259,6 +2260,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         interaction_id,
                         ttl,
                     )
+                    # The root interaction carries no attempt ID: read the dispatch mapping.
+                    delivery_id = await hitl_manager.delivery_id_for(interaction_id)
                 else:
                     self.logger.warning(
                         "AgentTalk: no HITL manager or interaction_id — " "PausedEnvelope will have minimal data"
@@ -2294,7 +2297,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 default_response=default_response,
                 deadline=deadline,
                 source_agent=_agent_name or None,
-                delivery_id=interaction_obj.delivery_id if interaction_obj is not None else None,
+                delivery_id=delivery_id,
             )
             return web.json_response(paused.model_dump(), status=200)
         finally:
