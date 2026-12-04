@@ -66,7 +66,7 @@ graph does not fit.
 
 - `project` — the column may appear in the result.
 - `use` — the column may be used outside the result: joins, filters, grouping, ordering.
-- `sample` — the column may be sampled, only when it also has `project` and the host enables sampling.
+- `sample` — reserved. Graph builds do not sample in this version, so this grant has no effect yet.
 
 Unknown means denied. `allowed_functions` uses the names the engine dialect renders (for PostgreSQL,
 `current_timestamp`, not `now`). Retrieval filters by grants before applying caps, and shows stored
@@ -74,8 +74,9 @@ descriptions only when the caller can project every column involved.
 
 ### Sampling
 
-Graph builds are metadata-only unless the host passes `SamplePolicy(enabled=True, columns=..., max_rows=...,
-max_bytes=...)`. No agent tool can enable sampling, and both demos keep it off.
+Graph builds and refreshes are metadata-only: they never read rows. `build` and `refresh` reject
+`SamplePolicy(enabled=True, ...)` with `sampling_denied` before any database or LLM call, so pass
+`SamplePolicy(enabled=False, ...)`. No agent tool can enable sampling, and both demos keep it off.
 
 ### Taxonomy, inference and communities
 
@@ -214,9 +215,18 @@ in it; that check counts names and does not separate the two lists.
 The graph never refreshes by itself. A request carries `revision` and `generation`; stale evidence or a changed
 schema is rejected (`stale_context`, `schema_changed`). Run `refresh` and retrieve a new context.
 
+A table or column comment edit counts as a schema change: governed queries on that table get `schema_changed`
+until you run `refresh`, which also describes the table again. Snapshots built by an earlier version need one
+`refresh` per connection after upgrading, and that refresh treats every table as changed. A targeted refresh
+(`refresh` with `table_ids`) keeps the declared keys of the tables it rescans and records new ones whose target
+table is already in the graph.
+
 ### Engines
 
 - PostgreSQL declares enforced keys. BigQuery foreign keys are recorded as not enforced.
+- A PostgreSQL adapter holds one database session and runs one query at a time. A query that arrives while
+  another runs gets `capacity_exceeded` at once instead of waiting for its time budget.
+- A PostgreSQL role without the privilege to read a referenced table gets `access_denied`.
 - BigQuery execution does a dry run against `max_bytes_billed` first.
 - A cancelled or timed-out BigQuery job whose final state cannot be confirmed raises `cancel_unconfirmed`, and
   the adapter stays unreconciled for that job. Do not assume it stopped.
