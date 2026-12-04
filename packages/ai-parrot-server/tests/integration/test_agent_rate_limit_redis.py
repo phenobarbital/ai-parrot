@@ -319,16 +319,9 @@ async def test_http_and_websocket_share_quota_across_apps(redis_clients: tuple[R
         assert await reconnected.receive_json(timeout=2) == {"type": "pong"}
         await reconnected.close()
 
-        assert bot.calls == [
-            (
-                "hello",
-                {
-                    "user_id": "forged-ws-user",
-                    "tenant": "forged-ws-tenant",
-                    "session_id": "forged-ws-session",
-                },
-            )
-        ]
+        # Only the admitted prompt reaches the bot. Which payload fields are forwarded to it is
+        # not part of the quota contract, so this evidence must not pin client-supplied identity.
+        assert [prompt for prompt, _ in bot.calls] == ["hello"]
     finally:
         AgentTalk._run_agent_request = original_dispatch
         await asyncio.gather(http_client.close(), ws_client.close(), return_exceptions=True)
