@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-962 — Schema graph — description provenance, taxonomy refresh and join alternatives
 **Spec**: `sdd/specs/schema-graph-enrichment-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6032
@@ -247,9 +247,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
-**Deviations from spec**:
+- Task: TASK-6035
+- Feature: schema-graph-enrichment-fixes
+- Implementation SHA: 6b96286d45821b37116fb8cc30c21df9b0c33922
+- Closed at (UTC): 2026-12-04T11:24:37+00:00
+- Fix commits: 6b96286d45821b37116fb8cc30c21df9b0c33922
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| review | Fixed: category_evidence exposed hidden column ids to partial callers (blueprint gap, no model feedback) |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 282.5s · Tokens: n/a |
+| validation | merge tier green after review fix |
