@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import sys
 import types
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ import pytest
 from pydantic import BaseModel
 
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.bots.base import BaseBot
 from parrot.human import get_default_human_manager, set_default_human_manager
 from parrot.human.actions.notify import NotifyConfig
 from parrot.human.approval import HumanApprovalTool
@@ -128,6 +130,44 @@ async def test_setup_hitl_policy_registers_and_binds(monkeypatch: pytest.MonkeyP
         assert tool._manager is manager
         assert tool._policy_id == policy.policy_id
     assert get_default_human_manager() is None
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_audit_binding() -> None:
+    """Explicit agents share the manager-owned journal across repeated setup."""
+    policy = _policy(channel="fake")
+    journal = object()
+    manager = MagicMock()
+    manager.channels = {"fake": object()}
+    manager.get_event_journal = AsyncMock(return_value=journal)
+    agents = [MagicMock(spec=BaseBot), MagicMock(spec=BaseBot)]
+
+    assert await setup_hitl_policy(policy, manager=manager, agents=agents) is True
+    assert await setup_hitl_policy(policy, manager=manager, agents=agents) is True
+
+    assert manager.get_event_journal.await_count == 2
+    for agent in agents:
+        assert agent.bind_hitl_journal.call_args_list == [call(journal), call(journal)]
+    assert manager.register_policy.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_audit_binding_failure() -> None:
+    """A requested journal-binding failure reaches the caller unchanged."""
+    policy = _policy(channel="fake")
+    journal = object()
+    manager = MagicMock()
+    manager.channels = {"fake": object()}
+    manager.get_event_journal = AsyncMock(return_value=journal)
+    agent = MagicMock(spec=BaseBot)
+    failure = RuntimeError("journal binding failed")
+    agent.bind_hitl_journal.side_effect = failure
+
+    with pytest.raises(RuntimeError, match="journal binding failed") as exc_info:
+        await setup_hitl_policy(policy, manager=manager, agents=[agent])
+
+    assert exc_info.value is failure
+    manager.register_policy.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -322,6 +362,15 @@ def test_lazy_exports() -> None:
         "EscalationActionType": EscalationActionType,
         "HitlTierEvent": HitlTierEvent,
         "TierCallback": TierCallback,
+        "HitlLifecycleEvent": None,
+        "HitlEventName": None,
+        "HitlEventJournal": None,
+        "HitlAuditUnavailable": None,
+        "HitlTransitionConflict": None,
+        "PostgresHitlAuditSubscriber": None,
+        "HitlMessageContext": None,
+        "hitl_message_scope": None,
+        "current_hitl_message": None,
     }
 
     assert set(expected) <= set(human.__all__)
@@ -333,6 +382,66 @@ def test_lazy_exports() -> None:
         "EscalationActionType": ".models",
         "HitlTierEvent": ".events",
         "TierCallback": ".events",
+        "HitlLifecycleEvent": ".events",
+        "HitlEventName": ".events",
+        "HitlEventJournal": ".journal",
+        "HitlAuditUnavailable": ".journal",
+        "HitlTransitionConflict": ".journal",
+        "PostgresHitlAuditSubscriber": ".audit",
+        "HitlMessageContext": ".ingress",
+        "hitl_message_scope": ".ingress",
+        "current_hitl_message": ".ingress",
     }
     for name, value in expected.items():
-        assert getattr(human, name) is value
+        if value is not None:
+            assert getattr(human, name) is value
+
+
+def test_audit_lazy_exports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Audit exports import without opening Redis, SQL, channels, or tasks."""
+    import redis.asyncio
+    import parrot.human as human
+
+    def fail_connection(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError(f"connection factory called: {args!r} {kwargs!r}")
+
+    monkeypatch.setattr(redis.asyncio, "from_url", fail_connection)
+    for module_name in ("parrot.human.audit", "parrot.human.ingress", "parrot.human.journal"):
+        sys.modules.pop(module_name, None)
+    for name in (
+        "HitlLifecycleEvent",
+        "HitlEventName",
+        "HitlEventJournal",
+        "HitlAuditUnavailable",
+        "HitlTransitionConflict",
+        "PostgresHitlAuditSubscriber",
+        "HitlMessageContext",
+        "hitl_message_scope",
+        "current_hitl_message",
+    ):
+        human.__dict__.pop(name, None)
+
+    importlib.invalidate_caches()
+    exported = {name: getattr(human, name) for name in human._LAZY_EXPORTS if name in {
+        "HitlLifecycleEvent",
+        "HitlEventName",
+        "HitlEventJournal",
+        "HitlAuditUnavailable",
+        "HitlTransitionConflict",
+        "PostgresHitlAuditSubscriber",
+        "HitlMessageContext",
+        "hitl_message_scope",
+        "current_hitl_message",
+    }}
+
+    assert set(exported) == {
+        "HitlLifecycleEvent",
+        "HitlEventName",
+        "HitlEventJournal",
+        "HitlAuditUnavailable",
+        "HitlTransitionConflict",
+        "PostgresHitlAuditSubscriber",
+        "HitlMessageContext",
+        "hitl_message_scope",
+        "current_hitl_message",
+    }
