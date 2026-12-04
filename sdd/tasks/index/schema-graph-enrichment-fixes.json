@@ -40,7 +40,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "No dependencies: only graph_models.py and test_graph_models.py; every other task consumes its fields.",
       "assigned_to": null,
       "started_at": "2026-12-04T11:02:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6032-graph-provenance-fields.md"
+      "completed_at": "2026-12-04T11:09:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6032-graph-provenance-fields.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6033",
