@@ -148,7 +148,7 @@
       "feature_id": "FEAT-968",
       "feature": "abstractbot-resilience-policy",
       "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -158,8 +158,9 @@
       "parallelism_notes": "Imports ResiliencePolicy (clients/models.py) and passes retry_policy= to AbstractClient ctor, both from TASK-6074; owns bots/abstract.py first among FEAT-968 tasks.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6079-abstractbot-resilience-policy-and-fallback.md"
+      "completed_at": "2026-12-04T16:59:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6079-abstractbot-resilience-policy-and-fallback.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6080",
