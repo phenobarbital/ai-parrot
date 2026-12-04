@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 
@@ -11,7 +12,8 @@ from navigator_eventbus.backends.redis_streams import DefaultCodec
 from redis.asyncio import Redis
 
 from parrot.human.events import HitlLifecycleEvent
-from parrot.human.journal import HitlAuditUnavailable, HitlEventJournal
+from parrot.human.journal import HitlAuditUnavailable, HitlEventJournal, HitlTransitionConflict
+from parrot.human.models import HumanInteraction, HumanResponse, InteractionResult, InteractionStatus, InteractionType
 
 TIMESTAMP = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 EVENT_ID = "00000000-0000-4000-8000-000000000101"
@@ -34,6 +36,28 @@ def _event(**overrides: object) -> HitlLifecycleEvent:
     }
     values.update(overrides)
     return HitlLifecycleEvent(**values)
+
+
+def _interaction(*, revision: int = 0, tier_level: int = 1) -> HumanInteraction:
+    """Create an interaction snapshot with a fixed journal identity."""
+    return HumanInteraction(
+        interaction_id="interaction-atomic",
+        question="Should this change proceed?",
+        policy_id="policy-atomic",
+        current_tier_level=tier_level,
+        revision=revision,
+    )
+
+
+def _response(respondent: str, value: bool) -> HumanResponse:
+    """Create a fixed approval response for the atomic interaction."""
+    return HumanResponse(
+        interaction_id="interaction-atomic",
+        response_id=f"response-{respondent}",
+        respondent=respondent,
+        response_type=InteractionType.APPROVAL,
+        value=value,
+    )
 
 
 class TestJournalAppend:
@@ -248,3 +272,265 @@ class TestJournalAppend:
             journal.stream,
         ]
         assert [await hitl_redis.ttl(key) for key in keys] == [-1, -1, -1, -1]
+
+
+class TestJournalTransitions:
+    """Verify the task acceptance criteria at public boundaries."""
+
+    @pytest.mark.asyncio
+    async def test_atomic_progress(self, hitl_redis: Redis) -> None:
+        """Commit exactly one of two concurrent partial response updates."""
+        journal = HitlEventJournal(hitl_redis)
+        interaction = _interaction()
+        initial_event = _event(
+            event_id="00000000-0000-4000-8000-000000000201",
+            interaction_id=interaction.interaction_id,
+            event_name="hitl.interaction.requested",
+            value=None,
+        )
+        await journal.commit_progress(
+            before=None,
+            after=interaction,
+            responses=[],
+            events=[initial_event],
+            ttl=60,
+        )
+        assert interaction.revision == 0
+
+        first_before = interaction.model_copy(deep=True)
+        second_before = interaction.model_copy(deep=True)
+        first_after = interaction.model_copy(update={"status": InteractionStatus.PARTIAL})
+        second_after = interaction.model_copy(update={"status": InteractionStatus.PARTIAL})
+        first_response = _response("human:ada", True)
+        second_response = _response("human:grace", False)
+        first_event = _event(
+            event_id="00000000-0000-4000-8000-000000000202",
+            interaction_id=interaction.interaction_id,
+            event_name="hitl.response.received",
+            response_id=first_response.response_id,
+            value=True,
+        )
+        second_event = _event(
+            event_id="00000000-0000-4000-8000-000000000203",
+            interaction_id=interaction.interaction_id,
+            event_name="hitl.response.received",
+            response_id=second_response.response_id,
+            actor_id="human:grace",
+            value=False,
+        )
+        pool = hitl_redis.connection_pool
+        second_pool = type(pool)(connection_class=pool.connection_class, **pool.connection_kwargs)
+        second_client = Redis.from_pool(second_pool)
+        try:
+            outcomes = await asyncio.gather(
+                journal.commit_progress(
+                    before=first_before,
+                    after=first_after,
+                    responses=[first_response],
+                    events=[first_event],
+                    ttl=60,
+                ),
+                HitlEventJournal(second_client).commit_progress(
+                    before=second_before,
+                    after=second_after,
+                    responses=[second_response],
+                    events=[second_event],
+                    ttl=60,
+                ),
+                return_exceptions=True,
+            )
+        finally:
+            await second_client.aclose()
+
+        assert sum(result is None for result in outcomes) == 1
+        assert sum(isinstance(result, HitlTransitionConflict) for result in outcomes) == 1
+        stored = HumanInteraction.model_validate_json(await hitl_redis.get("hitl:interaction:interaction-atomic"))
+        stored_responses = [
+            HumanResponse.model_validate(item)
+            for item in json.loads(await hitl_redis.get("hitl:responses:interaction-atomic"))
+        ]
+        assert stored.revision == 1
+        assert len(stored_responses) == 1
+        assert stored_responses[0].respondent in {"human:ada", "human:grace"}
+        assert 0 < await hitl_redis.ttl("hitl:interaction:interaction-atomic") <= 60
+
+    @pytest.mark.asyncio
+    async def test_atomic_terminal(self, hitl_redis: Redis) -> None:
+        """Allow one terminal winner and reject a stale nonterminal snapshot."""
+        journal = HitlEventJournal(hitl_redis)
+        interaction = _interaction()
+        await journal.commit_progress(
+            before=None,
+            after=interaction,
+            responses=[],
+            events=[
+                _event(
+                    event_id="00000000-0000-4000-8000-000000000204",
+                    interaction_id=interaction.interaction_id,
+                    event_name="hitl.interaction.requested",
+                    value=None,
+                )
+            ],
+            ttl=60,
+        )
+        result = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=InteractionStatus.COMPLETED,
+            tier_level=interaction.current_tier_level,
+            consolidated_value=True,
+        )
+        winner_event = _event(
+            event_id="00000000-0000-4000-8000-000000000205",
+            interaction_id=interaction.interaction_id,
+            event_name="hitl.interaction.completed",
+            value=True,
+        )
+        loser_event = _event(
+            event_id="00000000-0000-4000-8000-000000000206",
+            interaction_id=interaction.interaction_id,
+            event_name="hitl.interaction.completed",
+            value=True,
+        )
+
+        outcomes = await asyncio.gather(
+            journal.commit_terminal(interaction=interaction, result=result, events=[winner_event]),
+            journal.commit_terminal(interaction=interaction, result=result, events=[loser_event]),
+        )
+
+        assert sorted(outcomes) == [False, True]
+        assert await journal.commit_terminal(interaction=interaction, result=result, events=[winner_event]) is False
+        assert await hitl_redis.xlen(journal.stream) == 2
+        assert await hitl_redis.ttl("hitl:result:interaction-atomic") > 86000
+
+        stale = _interaction()
+        await hitl_redis.delete("hitl:result:interaction-atomic")
+        updated = stale.model_copy(update={"status": InteractionStatus.PARTIAL})
+        await journal.commit_progress(
+            before=stale,
+            after=updated,
+            responses=[_response("human:ada", True)],
+            events=[
+                _event(
+                    event_id="00000000-0000-4000-8000-000000000207",
+                    interaction_id=interaction.interaction_id,
+                    event_name="hitl.response.received",
+                    value=True,
+                )
+            ],
+            ttl=60,
+        )
+        with pytest.raises(HitlTransitionConflict, match="revision or tier changed"):
+            await journal.commit_terminal(
+                interaction=stale,
+                result=result,
+                events=[winner_event],
+            )
+
+    @pytest.mark.asyncio
+    async def test_batch_preflight_no_partial_writes(self, hitl_redis: Redis) -> None:
+        """Reject malformed and corrupted batches before changing operational state."""
+        journal = HitlEventJournal(hitl_redis)
+        interaction = _interaction()
+        first_event = _event(
+            event_id="00000000-0000-4000-8000-000000000208",
+            interaction_id=interaction.interaction_id,
+            event_name="hitl.interaction.requested",
+            value=None,
+        )
+        await journal.commit_progress(
+            before=None,
+            after=interaction,
+            responses=None,
+            events=[first_event],
+            ttl=60,
+        )
+        before_state = await hitl_redis.get("hitl:interaction:interaction-atomic")
+        before_stream = await hitl_redis.xlen(journal.stream)
+        update = interaction.model_copy(update={"status": InteractionStatus.PARTIAL})
+
+        with pytest.raises(ValueError, match="must not be empty"):
+            await journal.commit_progress(before=interaction, after=update, responses=[], events=[], ttl=60)
+
+        with pytest.raises(ValueError, match="all responses must belong"):
+            await journal.commit_progress(
+                before=interaction,
+                after=update,
+                responses=[
+                    HumanResponse(
+                        interaction_id="foreign-interaction",
+                        respondent="human:ada",
+                        response_type=InteractionType.APPROVAL,
+                        value=True,
+                    )
+                ],
+                events=[
+                    _event(
+                        event_id="00000000-0000-4000-8000-000000000209",
+                        interaction_id=interaction.interaction_id,
+                        event_name="hitl.response.received",
+                        value=True,
+                    )
+                ],
+                ttl=60,
+            )
+
+        with pytest.raises(ValueError, match="different content"):
+            await journal.commit_progress(
+                before=interaction,
+                after=update,
+                responses=[_response("human:ada", True)],
+                events=[
+                    _event(
+                        event_id=first_event.event_id,
+                        interaction_id=interaction.interaction_id,
+                        actor_id="human:grace",
+                    )
+                ],
+                ttl=60,
+            )
+
+        await hitl_redis.delete("hitl:audit:sequence:i:interaction-atomic")
+        await hitl_redis.rpush("hitl:audit:sequence:i:interaction-atomic", "corrupt")
+        with pytest.raises(HitlAuditUnavailable, match="sequence key has type list"):
+            await journal.commit_progress(
+                before=interaction,
+                after=update,
+                responses=[_response("human:ada", True)],
+                events=[
+                    _event(
+                        event_id="00000000-0000-4000-8000-000000000209",
+                        interaction_id=interaction.interaction_id,
+                        event_name="hitl.response.received",
+                        value=True,
+                    )
+                ],
+                ttl=60,
+            )
+
+        assert await hitl_redis.get("hitl:interaction:interaction-atomic") == before_state
+        assert await hitl_redis.xlen(journal.stream) == before_stream
+        assert not await hitl_redis.exists("hitl:responses:interaction-atomic")
+        assert not await hitl_redis.exists("hitl:audit:event:00000000-0000-4000-8000-000000000209")
+
+    @pytest.mark.asyncio
+    async def test_retry_and_expiry(self, hitl_redis: Redis) -> None:
+        """Keep immutable evidence after operational state expires and retry safely."""
+        journal = HitlEventJournal(hitl_redis)
+        interaction = _interaction()
+        event = _event(
+            event_id="00000000-0000-4000-8000-000000000210",
+            interaction_id=interaction.interaction_id,
+            event_name="hitl.interaction.requested",
+            value=None,
+        )
+        await journal.commit_progress(before=None, after=interaction, responses=[], events=[event], ttl=1)
+
+        stored = await journal.append(event)
+        assert stored.sequence == 1
+        await asyncio.sleep(1.1)
+
+        assert await hitl_redis.get("hitl:interaction:interaction-atomic") is None
+        assert await hitl_redis.get("hitl:responses:interaction-atomic") is None
+        assert await hitl_redis.exists(f"hitl:audit:event:{event.event_id}")
+        assert await hitl_redis.xlen(journal.stream) == 1
+        assert await hitl_redis.ttl(f"hitl:audit:event:{event.event_id}") == -1
