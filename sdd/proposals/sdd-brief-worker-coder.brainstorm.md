@@ -78,7 +78,8 @@ Decisions taken in discovery (2026-12-04):
 - **Close after a confirmed merge** (the brief rule), with the claiming actor
   recorded in the brief.
 - **Cap** in `sdd/config.json`, default 3; groups beyond it stay unclaimed.
-- **Linter-autofixable findings stay inline** (tentative).
+- **Linter-autofixable findings stay inline**, identified by a new ledger
+  issue kind `lint` and decided by the fix planner.
 - **Coder failure**: the worker's existing fallback (it implements the task
   itself; otherwise `done-with-issues`).
 
@@ -363,6 +364,7 @@ the ledger issues of the brief (all of them, not one).
 - `fix-delegated-dispatch`: both `/sdd-fix` lanes launch a detached worker and hand the claim off; `--inline` and an automatic inline fallback remain. *If not built*: `/sdd-fix` keeps building with the invoking model.
 - `brief-multi-issue-ledger-link`: a brief records every ledger issue of its group and the claiming actor. *If not built*: `/sdd-done` cannot close a multi-issue group, and its close is refused because the issue is claimed by the `/sdd-fix` session actor.
 - `fix-worker-parallel-cap`: a configurable maximum of concurrently started fix workers per run. *If not built*: `--top N` starts N sandboxed sessions at once and exhausts seats and the shared environment.
+- `ledger-lint-kind`: a `lint` issue kind, filed by `sdd-worker` for linter-autofixable findings, that the fix planner routes to an inline fix. *If not built*: either every Fast-lane group pays a brief + worker for a one-command autofix, or none is delegated.
 - `worker-light-profile`: reduced review/orchestration for a one-task, non-critical brief. *If not built*: every lint fix pays the full adversarial review, eroding the saving that motivates the feature.
 
 ### Modified Capabilities
@@ -391,7 +393,7 @@ the ledger issues of the brief (all of them, not one).
 | `sdd/templates/brief.md` | modifies | New frontmatter keys |
 | `parrot/flows/dev_loop/feature_launcher.py` / `parrot/sdd/launch_cli.py` | extends | Live-worker count for the cap; profile signal to the worker (env) |
 | `sdd/config.json` (+ `parrot/sdd/config.py`) | extends | Cap setting (default 3) |
-| `parrot/knowledge/wiki/ledger/events.py`, `fix_planner.py` | extends | Kind-driven inline/delegated decision per group (pending: new kind value) |
+| `parrot/knowledge/wiki/ledger/events.py`, `fix_planner.py` | extends | New `lint` kind; kind-driven inline/delegated decision per group; every `--kind` choice list (CLI, MCP `ledger_open`, `sdd-worker` prompt) gains it |
 | `docs/sdd/WORKFLOW.md`, `sdd/WORKFLOW.md`, `CLAUDE.md` | modifies | Fix-lane description; `/sdd-fix` no longer opens the Fast-lane PR itself |
 | Release smoke (`smoke-sdd-foreign` scenarios) | depends on | Any new `parrot sdd` helper needs a scenario entry |
 
@@ -529,4 +531,4 @@ from parrot.flows.dev_loop import feature_launcher   # used at launch_cli.py:67
 - [x] Claim ownership across the hand-off: record the `/sdd-fix` actor in the brief, or re-claim under a stable actor? — *Owner: Jesus Lara*: record the claiming actor (and the group's issue list) in the brief frontmatter; `/sdd-done` closes or unclaims with that actor. The claim is never released in between.
 - [x] Can an auto-mode session run `parrot sdd launch worker … --tmux --detach` itself, or must the command always print the line for the user? — *Owner: Jesus Lara*: the session launches the worker itself; printing the line is only the fallback when the launch fails.
 - [x] How is "linter-autofixable" detected for the inline exception? — *Owner: Jesus Lara*: by the ledger issue `kind`, the same mechanism that already routes lanes — `sdd-worker` assigns `kind` when it files a finding and `fix_planner.decide_lane` reads it. No ad-hoc detection in the command (no dry `ruff` run).
-- [ ] The four existing kinds (`bug|tech_debt|feature_gap|vulnerability`) cannot tell a linter-autofixable finding from any other `tech_debt`, and the Fast lane is already exactly "minor/low `tech_debt` in one file". Proposed: add a kind value (e.g. `lint`) to `IssueKind`, have `sdd-worker` file such findings with it, and let the planner emit the inline/delegated decision per group next to `lane`. Issues already filed as `tech_debt` stay delegated. Confirm the new kind value and its name. — *Owner: Jesus Lara*
+- [x] The four existing kinds (`bug|tech_debt|feature_gap|vulnerability`) cannot tell a linter-autofixable finding from any other `tech_debt`. Add a kind value? — *Owner: Jesus Lara*: yes — add `lint` to `IssueKind`; `sdd-worker` files linter-autofixable findings with it, and the planner emits the inline/delegated decision per group next to `lane`. Issues already filed as `tech_debt` stay delegated.
