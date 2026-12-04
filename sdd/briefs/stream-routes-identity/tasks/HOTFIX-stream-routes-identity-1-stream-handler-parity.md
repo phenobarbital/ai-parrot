@@ -175,3 +175,11 @@ Final code review (commit `1b76833cf9`; 37 tests across the brief's five validat
 - Not verified: `test_saas_auth_hardening.py` needs Postgres (18 failures in the sandbox, no baseline comparison).
 - Deferred, in the ledger: issue:923d13d51b47 (critical, `search_kwargs` SQL injection, pre-existing),
   issue:53fbd98d7364, issue:fb2b9f1043cd, issue:d3cae40ff08c, issue:62825a8051d7, issue:0425f0e682a2.
+
+Ledger follow-up (requested by the user, widens the brief's scope): commits `e7dc9c4935`, `7bc50556f1`, `573ba9105e`
+fix issue:923d13d51b47, issue:53fbd98d7364, issue:fb2b9f1043cd, issue:d3cae40ff08c, issue:62825a8051d7 and
+issue:0425f0e682a2, also touching `client_input.py` (new), `agent.py`, `chat.py`, the PgVector and BigQuery stores.
+They also fix a pre-existing WebSocket `ai_message` serialization failure and chat/AgentTalk stream error leaks.
+Merge-tier reds left over also fail on the base sources, except `test_turn_publish_after_save` (passes in a smaller
+run) and `test_hitl_web_suspend_resume.py` (`fakeredis` not installed). The last two commits were not re-reviewed.
+Open follow-ups: issue:5c9ac9251eef (Arango/Milvus filters), issue:68537446bd52 (AgentTalk/chat llm override).
