@@ -129,7 +129,7 @@ session.
 ```bash
 curl -X PATCH http://<host>/api/v1/agents/chat/sales_agent \
   -H "Content-Type: application/json" \
-  -d '{"dataset_context": "verizon", "session_id": "<dashboard-session-id>"}'
+  -d '{"dataset_context": "verizon"}'
 ```
 
 Response (200):
@@ -237,6 +237,9 @@ uses the active context of the session, if there is one, and otherwise the defau
 - **One `session_id` per dashboard.** Conversation history is keyed by `session_id`, and the server does
   not separate history per context. A frontend that uses one `session_id` for two dashboards mixes their
   conversations even though their catalogs stay separate. Send a different `session_id` for each dashboard.
+- **The active context belongs to the HTTP session, not to `session_id`.** `PATCH` does not read
+  `session_id`. Two dashboards that share one HTTP session share the active context, so the last activation
+  wins. A frontend with several dashboards open should send `dataset_context` on every `POST`.
 - **Lazy registration.** Query slugs (`kind: query_slug`) register without fetching. The agent loads a
   dataset during a turn, as it does for slugs added with `POST /api/v1/agents/datasets/{agent_id}`.
   Other kinds go through the standard replay, and a `table` descriptor opens a connection to read its
@@ -251,8 +254,10 @@ uses the active context of the session, if there is one, and otherwise the defau
   activation still returns 200 with a partial catalog, and an empty catalog is also a 200.
 - **Stale pointer.** A session pointer that names a context the agent no longer declares is cleared, and
   the default catalog is used. This is not an error.
-- **PBAC filters the loaded catalog.** The access filter runs on every turn and removes denied datasets
-  from the session catalog in place. It applies to context catalogs as it does to the default one.
+- **PBAC filters only loaded datasets.** The access filter runs on every turn and removes denied datasets
+  from the session catalog in place, but it only checks datasets that are already loaded. A lazily
+  registered dataset, including every context query slug and extra slug, is not checked at turn start. Do
+  not rely on dataset policies alone to restrict what a context or an extra slug can load.
 - **Tool keys in the same body.** A `PATCH` that carries both dataset keys and tool keys is authorized with
   `agent:configure`, and the tool branch runs as well as the dataset branch.
 - **Errors.** An undeclared context returns `404`. An invalid context name or an invalid `query_slugs`
