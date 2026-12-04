@@ -531,6 +531,12 @@ Sample snapshot of that approval (abridged):
   accepted only if exactly one attempt matches recipient and current tier; after a retry
   re-dispatch there are two, so it is ignored as `ambiguous_delivery`. An interaction with
   no `target_humans` has no mapping, so its responses are ignored.
+- The respondent must be the dispatched recipient. A channel that identifies people
+  differently overrides `HumanChannel.is_recipient_identity()`; Teams resolves a recipient
+  email through Graph and compares the AAD object ID. If it cannot be proven, the answer is
+  ignored as `respondent_mismatch`.
+- A transport retry with the same respondent and `response_id` reuses the stored receipt,
+  including its timestamp. The same ID with a different answer raises `ValueError`.
 - A submission for an interaction whose state already expired returns silently, with no
   receipt. Requests rejected by an HTTP handler (authentication, respondent gate,
   validation) never reach the journal. Each response also scans all
@@ -544,8 +550,10 @@ Sample snapshot of that approval (abridged):
   writes raise `HitlAuditUnavailable` (HTTP 503 in AgentTalk and the web respond
   handler), but state reads that happen first can surface the raw Redis exception.
 - A tier change commits before its action or send. If `tier.action_before` then fails, the
-  action does not run and no new timer is armed. If the journal fails while a timer task
-  is running, that task fails and is not retried: a blocking caller keeps waiting.
+  action does not run and no new timer is armed. A timer acts on the latest state and
+  retries a lost commit; if it still fails, the blocking caller receives the exception.
+- `HitlAuditUnavailable` raised inside a tool is never turned into a tool result: the tool
+  layer and the client tool loops propagate it, so the agent turn stops.
 - **A PostgreSQL outage does not stop HITL.** Entries stay in the `hitl-audit` pending
   list. The transport reclaims entries idle for 60 s, in a pass every 30 s, up to 32 per
   pass per consumer, so a large backlog drains slowly; more replicas help.
@@ -581,25 +589,21 @@ Sample snapshot of that approval (abridged):
 - A task created inside a scope (such as a timer) inherits it. A later message after the
   scope exits gets a new correlation ID, even in the same session.
 - Inside a scope, an interaction may leave `correlation_id`, `source_message_id`,
-  `source_message_received_at`, `session_id` and `source_agent` unset. A value that
-  differs from the context raises `ValueError`, **including a `session_id` when the scope
-  has none**, and a tool whose `source_agent` differs from the receiving agent's `name`
-  (also the case for a nested agent that uses its own name).
+  `source_message_received_at`, `session_id` and `source_agent` unset; they are filled from
+  the context. A different value for the first three, or for `session_id` when the scope has
+  one, raises `ValueError`. A tool or nested agent keeps its own `source_agent`.
 - The legacy non-policy `TimeoutAction.ESCALATE` path creates a child interaction with a
   new ID; outside a scope it also gets its own correlation ID.
 
 ### Current limitations of the implementation
 
-- **A transport retry with the same `response_id` is rejected.** Event IDs derive from
-  interaction, `response_id` and topic, but the content includes the response timestamp.
-  A redelivery that builds a new timestamp raises `ValueError` ("event_id already
-  identifies different content") instead of completing or being recorded as a duplicate,
-  including after a receipt was stored and the following commit failed.
-- **Teams identity does not match email targets.** Delivery mappings store the dispatched
-  recipient, while the Teams adapter reports the AAD object ID as `respondent`. When
-  targets are email addresses, answers are recorded as `response.ignored` with
-  `respondent_mismatch` and make no decision. The same check applies to any channel whose
-  respondent ID differs from the target string.
+- A reply without `delivery_id` is dropped after a `RETRY` re-dispatch (two attempts at one
+  tier), and an interaction without `target_humans` cannot be answered.
+- Delivery resolution scans the Redis keyspace for `hitl:audit:delivery:*`.
+- A notification the Teams channel failed to send can still be recorded as
+  `notification.sent`.
+- `PandasAgent.ask` and voice bots do not record the original message.
+- While an `ask_stream` is only partly consumed, its context is visible to the consumer.
 
 ### Upgrade boundary
 
