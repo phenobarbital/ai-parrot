@@ -3244,18 +3244,24 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self._cancel_suggestions_task(ai_message)
         except Exception as e:
             self._cancel_suggestions_task(ai_message)
-            if sse:
-                await stream_resp.write(
-                    _sse_frame("error", {"error": "Internal streaming error", "turn_id": stream_turn_id})
-                )
-            else:
-                error_payload = json_encoder({"error": "Internal streaming error"})
-                await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
             self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
+            try:
+                if sse:
+                    await stream_resp.write(
+                        _sse_frame("error", {"error": "Internal streaming error", "turn_id": stream_turn_id})
+                    )
+                else:
+                    error_payload = json_encoder({"error": "Internal streaming error"})
+                    await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
+            except Exception:
+                self.logger.warning("Unable to deliver stream error for agent '%s'", agent_name, exc_info=True)
         finally:
             if avatar_speaker is not None:
                 await avatar_speaker.aclose()
-            await stream_resp.write_eof()
+            try:
+                await stream_resp.write_eof()
+            except Exception:
+                self.logger.warning("Unable to finish stream response for agent '%s'", agent_name, exc_info=True)
         return stream_resp
 
     def _format_response(

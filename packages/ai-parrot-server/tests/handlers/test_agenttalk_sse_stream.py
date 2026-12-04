@@ -132,13 +132,13 @@ class _FailureBot:
 
 
 async def _stream(
-    monkeypatch: pytest.MonkeyPatch, bot: Any, *, response_factory: Any = _Recorder, **kwargs: Any
+    monkeypatch: pytest.MonkeyPatch, bot: Any, *, response_factory: Any = _Recorder, logger: Any = None, **kwargs: Any
 ) -> _Recorder:
     """Drive AgentTalk._handle_stream_response on a minimal handler."""
     monkeypatch.setattr(agent_module.web, "StreamResponse", response_factory)
     handler = SimpleNamespace(
         request=SimpleNamespace(app={}),
-        logger=MagicMock(),
+        logger=logger if logger is not None else MagicMock(),
         _maybe_start_avatar_speaker=AsyncMock(return_value=None),
     )
     handler._write_suggestions_trailer = types.MethodType(AgentTalk._write_suggestions_trailer, handler)
@@ -173,6 +173,29 @@ def test_sse_frame_shape() -> None:
     assert lines[1].startswith(b"data: ")
     assert json.loads(lines[1][6:]) == {"text": "a\nb"}
     assert frame.endswith(b"\n\n")
+
+
+@pytest.mark.parametrize("sse", [False, True])
+async def test_original_error_logged_before_failed_delivery(monkeypatch: pytest.MonkeyPatch, sse: bool) -> None:
+    """Broken error and EOF writes cannot erase the original stream traceback."""
+    logger = MagicMock()
+
+    class BrokenResponse(_Recorder):
+        """Fail only while delivering the terminal failure and EOF."""
+
+        async def write(self, data: bytes) -> None:
+            if b"Internal streaming error" in data:
+                assert logger.error.call_count == 1
+                raise ConnectionResetError("closed during error delivery")
+            await super().write(data)
+
+        async def write_eof(self) -> None:
+            raise ConnectionResetError("closed during EOF")
+
+    await _stream(monkeypatch, _FailureBot(), sse=sse, response_factory=BrokenResponse, logger=logger)
+    assert str(logger.error.call_args.args[-1]) == "secret detail"
+    assert logger.error.call_args.kwargs["exc_info"] is True
+    assert logger.warning.call_count == 2
 
 
 @pytest.mark.parametrize("suggestions_trailer", [False, True])
