@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-952 — Server-Sent Events framing for AgentTalk HTTP streaming
 **Spec**: `sdd/specs/agent-talk-streaming-sse.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5998
@@ -322,10 +322,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-5999
+- Feature: agent-talk-streaming-sse
+- Implementation SHA: 7376b5e6ad2d56572beac24f20d20fe9f1c60f7d
+- Closed at (UTC): 2026-12-04T00:49:25+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | No corrections; merge-tier validation 27 passed. feedback_id coder-review:117755146ba6e2bf4b320813 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 210.8s · Tokens: n/a |
