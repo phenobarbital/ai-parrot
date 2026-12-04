@@ -151,3 +151,25 @@ async def test_superuser_flag_must_be_a_real_boolean() -> None:
     user_id, _ = await _handler(_Truthy())._get_user_session({"user_id": "victim-7"})
 
     assert user_id == "42"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("flag", "expected"), [(True, "victim-7"), ("true", "42"), (None, "42")])
+async def test_default_session_resolver_decides_the_override(
+    flag: Any, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a host resolver, only a boolean ``superuser`` session flag grants the override."""
+    import parrot.handlers.scope as scope_module
+
+    userinfo = {} if flag is None else {"superuser": flag}
+
+    async def _get_session(request: Any) -> dict:
+        return {scope_module.AUTH_SESSION_OBJECT: userinfo}
+
+    monkeypatch.setattr(scope_module, "get_session", _get_session)
+    handler = _handler()
+    handler._request.app = {}
+
+    user_id, _ = await handler._get_user_session({"user_id": "victim-7"})
+
+    assert user_id == expected
