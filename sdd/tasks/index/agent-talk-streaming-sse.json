@@ -80,7 +80,7 @@
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -91,8 +91,9 @@
       "parallelism_notes": "Uses _sse_frame and stream_turn_id from TASK-5998 (handlers/agent.py). Serialized after TASK-5999 only because both modify handlers/agent.py and test_agenttalk_sse_stream.py (file overlap, lower id first) — no symbol dependency on TASK-5999.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6000-agenttalk-sse-tool-events.md"
+      "completed_at": "2026-12-04T01:02:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6000-agenttalk-sse-tool-events.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6001",

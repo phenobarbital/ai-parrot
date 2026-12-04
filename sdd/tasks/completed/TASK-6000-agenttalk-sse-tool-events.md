@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-952 — Server-Sent Events framing for AgentTalk HTTP streaming
 **Spec**: `sdd/specs/agent-talk-streaming-sse.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5998, TASK-5999
@@ -426,10 +426,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6000
+- Feature: agent-talk-streaming-sse
+- Implementation SHA: fd57e936fe54d8e8eda5cbd81df9729b49f991fe
+- Closed at (UTC): 2026-12-04T01:02:30+00:00
+- Fix commits: fd57e936fe54d8e8eda5cbd81df9729b49f991fe
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| deviation | Blueprint prescribed asyncio.wait_for for the keep-alive wait; replaced by asyncio.timeout because Python 3.11 wait_for can swallow the pump cancellation (probed on 3.11.15). Proposed convention note for its owner: do not use asyncio.wait_for in a loop that must be cancellable while Python 3.11 is supported. |
+| review | Fixed a queue.join task leak on cancel during flush. feedback_id coder-feedback:64e0cae1da54fae65b5f3256, coder-review:4b7f63509e04678f56b9af2b. Merge-tier validation 33 passed. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 539.1s · Tokens: n/a |
