@@ -28,7 +28,7 @@ def _new_talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     """Build one AgentTalk handler (aiohttp gives every request its own handler instance)."""
     handler = AgentTalk.__new__(AgentTalk)
     handler.logger = MagicMock(spec=logging.Logger)
-    handler._request = SimpleNamespace(app={})
+    handler._request = SimpleNamespace(headers={}, app={})
     handler._get_output_format = lambda *_: "json"
     handler._filter_datasets_for_user = AsyncMock()
     handler._speak_text_to_avatar = AsyncMock()

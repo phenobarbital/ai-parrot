@@ -52,7 +52,7 @@ def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     """The narrow AgentTalk POST surface."""
     talk = AgentTalk.__new__(AgentTalk)
     talk.logger = MagicMock(spec=logging.Logger)
-    talk._request = SimpleNamespace(app={})
+    talk._request = SimpleNamespace(headers={}, app={})
     talk._get_output_format = lambda *_: "json"
     talk._apply_user_toolkit_overrides = AsyncMock(side_effect=lambda _agent, _session, manager: manager)
     talk._speak_text_to_avatar = AsyncMock()

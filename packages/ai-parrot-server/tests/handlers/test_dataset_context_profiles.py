@@ -194,6 +194,7 @@ def _patch_talk(agent: PandasAgent, body: object, session: dict[str, Any], *, pb
     handler = AgentTalk.__new__(AgentTalk)
     handler.logger = MagicMock(spec=logging.Logger)
     handler._request = SimpleNamespace(
+        headers={},
         match_info={"agent_id": agent.name},
         json=AsyncMock(return_value=body),
         app={"bot_manager": SimpleNamespace(get_bot=AsyncMock(return_value=agent))},
@@ -208,7 +209,7 @@ def _post_talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     """Build the narrow AgentTalk POST surface used by context resolution tests."""
     handler = AgentTalk.__new__(AgentTalk)
     handler.logger = MagicMock(spec=logging.Logger)
-    handler._request = SimpleNamespace(app={})
+    handler._request = SimpleNamespace(headers={}, app={})
     handler._get_output_format = lambda *_: "json"
     handler._filter_datasets_for_user = AsyncMock()
     handler._speak_text_to_avatar = AsyncMock()
@@ -310,6 +311,7 @@ async def test_patch_non_pandas_agent_400() -> None:
     handler = AgentTalk.__new__(AgentTalk)
     handler.logger = MagicMock(spec=logging.Logger)
     handler._request = SimpleNamespace(
+        headers={},
         match_info={"agent_id": agent.name},
         json=AsyncMock(return_value={"dataset_context": "verizon"}),
         app={"bot_manager": SimpleNamespace(get_bot=AsyncMock(return_value=agent))},
@@ -453,6 +455,7 @@ async def test_datasets_handler_honours_context(monkeypatch: pytest.MonkeyPatch)
     handler = DatasetManagerHandler.__new__(DatasetManagerHandler)
     handler.logger = MagicMock(spec=logging.Logger)
     handler._request = SimpleNamespace(
+        headers={},
         query={"dataset_context": "verizon"},
         app={"bot_manager": SimpleNamespace(_bots={"sales_agent": agent})},
     )
@@ -852,7 +855,7 @@ async def test_pbac_removes_lazy_protected_datasets(monkeypatch: pytest.MonkeyPa
     guardian = SimpleNamespace(filter_resources=AsyncMock(return_value=SimpleNamespace(denied=["vz_sales"])))
     talk = AgentTalk.__new__(AgentTalk)
     talk.logger = MagicMock(spec=logging.Logger)
-    talk._request = SimpleNamespace(app={"security": guardian})
+    talk._request = SimpleNamespace(headers={}, app={"security": guardian})
     dataset_manager = await _context_manager(_pandas_agent())
 
     await talk._filter_datasets_for_user(dataset_manager)
@@ -1067,7 +1070,7 @@ def _datasets_handler(bot_manager: Any, monkeypatch: pytest.MonkeyPatch, query: 
     """Build a dataset endpoint handler around a bot manager and a fresh session."""
     handler = DatasetManagerHandler.__new__(DatasetManagerHandler)
     handler.logger = MagicMock(spec=logging.Logger)
-    handler._request = SimpleNamespace(query=query, app={"bot_manager": bot_manager})
+    handler._request = SimpleNamespace(headers={}, query=query, app={"bot_manager": bot_manager})
     handler._user_objects_handler = UserObjectsHandler()
     monkeypatch.setattr("parrot.handlers.datasets.get_session", AsyncMock(return_value=_Session()))
     return handler
@@ -1119,6 +1122,7 @@ async def test_datasets_handler_builds_uninstantiated_agent(monkeypatch: pytest.
     handler = DatasetManagerHandler.__new__(DatasetManagerHandler)
     handler.logger = MagicMock(spec=logging.Logger)
     handler._request = SimpleNamespace(
+        headers={},
         query={"dataset_context": "verizon"},
         app={"bot_manager": SimpleNamespace(_bots={}, get_bot=get_bot)},
     )
