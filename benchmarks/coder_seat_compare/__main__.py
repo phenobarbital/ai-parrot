@@ -8,6 +8,7 @@ import importlib
 import os
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 from benchmarks.coder_seat_compare.models import ArmRun, CompareReport, Score
@@ -53,11 +54,24 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _amain(args: argparse.Namespace) -> CompareReport:
+def _prepare_live(work_root: Path) -> None:
+    """Do everything that must happen before the event loop exists in a live run.
+
+    Importing parrot makes navconfig install the uvloop policy. Done inside an already running
+    default loop, that leaves every asyncio subprocess raising a bare ``NotImplementedError``.
+
+    Args:
+        work_root: Directory holding the arm workdirs.
+    """
+    os.environ["WORKTREE_BASE_PATH"] = str(work_root)
+    # The arm and judge modules snapshot the environment, so they come before parrot changes it.
+    importlib.import_module("benchmarks.coder_seat_compare.arms")
+    importlib.import_module("benchmarks.coder_seat_compare.judge")
+    _preflight()
+
+
+async def _amain(args: argparse.Namespace, work_root: Path) -> CompareReport:
     """Materialize, execute, and score the requested comparison mode."""
-    work_root = Path(tempfile.mkdtemp(prefix="coder-seat-compare-"))
-    if args.live:
-        os.environ["WORKTREE_BASE_PATH"] = str(work_root)
     pristine = work_root / "pristine"
     task_sha = materialize(_REPO_ROOT, pristine)
     runs = [ArmRun(arm="reference", launched=True)]
@@ -74,8 +88,6 @@ async def _amain(args: argparse.Namespace) -> CompareReport:
         )
         from benchmarks.coder_seat_compare.judge import build_packet, judge
 
-        # After the arm and judge imports, which snapshot the environment before parrot changes it.
-        _preflight()
         print(f"coder_seat_compare: arm workdirs and logs in {work_root}", file=sys.stderr)
         candidates = {"reference": (_REPO_ROOT / SOURCE_FILE).read_text(encoding="utf-8")}
         for arm in ("ergo", "codex", "agy"):
@@ -137,9 +149,13 @@ def main(argv: list[str] | None = None) -> int:
     # Resolved now: `import parrot` (navconfig) changes the working directory during a live run.
     args.output_dir = args.output_dir.resolve()
     try:
-        report = asyncio.run(_amain(args))
+        work_root = Path(tempfile.mkdtemp(prefix="coder-seat-compare-"))
+        if args.live:
+            _prepare_live(work_root)
+        report = asyncio.run(_amain(args, work_root))
     except Exception as exc:  # noqa: BLE001 - CLI boundary
-        print(f"coder_seat_compare: {exc}", file=sys.stderr)
+        traceback.print_exc()
+        print(f"coder_seat_compare: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     from benchmarks.coder_seat_compare.report import write_report
 

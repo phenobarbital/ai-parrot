@@ -285,3 +285,30 @@ async def test_ergo_arm_uses_the_coder_prompt_and_keeps_usage(tmp_path, monkeypa
     assert seen["subagent"] == "sdd-coder"
     assert seen["node_id"].split(".", 1)[0] in get_args(NodeId)
     assert (run.turns, run.input_tokens, run.output_tokens) == (3, 100, 20)
+
+
+def test_live_setup_leaves_asyncio_subprocesses_working():
+    """A fresh interpreter: parrot's import installs uvloop, which must happen before the loop starts."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    paths = [root, root / "packages/ai-parrot/src", root / "packages/ai-parrot-client-amazon/src"]
+    code = """
+import asyncio, importlib, sys
+from benchmarks.coder_seat_compare import __main__ as cli
+
+async def fake_amain(args, work_root):
+    importlib.import_module("parrot.conf")
+    process = await asyncio.create_subprocess_exec(sys.executable, "-c", "pass")
+    print("SPAWNED", await process.wait(), flush=True)
+    raise RuntimeError("stop before the report")
+
+cli._amain = fake_amain
+cli.main(["--live"])
+"""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths)), "AWS_NOVA_API_KEY": "fake-key"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert "SPAWNED 0" in done.stdout, done.stderr[-2000:]
