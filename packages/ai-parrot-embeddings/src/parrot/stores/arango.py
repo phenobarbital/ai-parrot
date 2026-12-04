@@ -565,7 +565,7 @@ class ArangoDBStore(AbstractStore):
             docs_only = [d for d in documents if isinstance(d, Document)]
             if docs_only:
                 per_doc_texts = self._apply_contextual_augmentation(docs_only)
-                for doc, atext in zip(docs_only, per_doc_texts):
+                for doc, atext in zip(docs_only, per_doc_texts, strict=False):
                     augmented_texts[id(doc)] = atext
 
         # Process in batches
