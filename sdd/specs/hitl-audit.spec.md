@@ -149,6 +149,7 @@ exist before an interaction ID is allocated; a request links that receipt withou
 `revision` starts at zero for deserialized old interactions and increments on every committed
 progress update. Compatible old in-flight interactions can be journaled from their next observed
 step; no pre-upgrade history is invented. Document this boundary when enabling the feature.
+Replying to such an interaction is covered by the dispatch-less rules in Module 5.
 
 Each inbound transport response gets a stable `response_id` from its activity/callback ID when
 available. For legacy inputs with none, generate one per observed submission; identical network
@@ -264,6 +265,8 @@ card mutation hook. An asynchronous consumer may observe it after the send has h
   `hitl:audit:sequence:<aggregate>` (integer; `i:<interaction_id>` or `c:<correlation_id>`),
   `hitl:audit:event:<event_id>` (canonical logical digest plus assigned serialized event),
   `hitl:audit:delivery:<delivery_id>` (interaction/tier/recipient/channel/attempt mapping),
+  `hitl:audit:deliveries:<interaction_id>` (list of that interaction's mappings, oldest first,
+  appended atomically with each new mapping; resolution never scans the keyspace),
   and the dedicated stream. Journal keys have no automatic TTL in this feature. Prefixes
   must not be discovered as Streams; consumers use the explicit stream list.
   An event-ID retry compares content excluding the server-assigned sequence; a mismatch
@@ -480,6 +483,9 @@ class HitlEventJournal:
     async def append(self, event: HitlLifecycleEvent) -> HitlLifecycleEvent:
         """Durably append once by event_id and return its assigned sequence; reject divergent duplicates."""
 
+    async def deliveries(self, interaction_id: str) -> list[dict[str, Any]]:
+        """Return one interaction's delivery mappings, oldest first; raise HitlAuditUnavailable on failure."""
+
     async def commit_progress(
         self, *, before: HumanInteraction | None, after: HumanInteraction,
         responses: list[HumanResponse] | None, events: list[HitlLifecycleEvent], ttl: int,
@@ -678,6 +684,23 @@ not authorization credentials. Existing authentication and respondent checks sti
 Use platform activity/callback IDs for transport dedup where available. For legacy responses
 without delivery ID, resolve a unique matching server dispatch only; ambiguous or stale-tier
 submissions are recorded as ignored, never assigned to the current tier by guessing.
+
+Two dispatch-less cases are accepted as exceptions to that rule. Both require a reply without
+`delivery_id`, an interaction with no delivery mapping at all and no `policy_id`:
+
+- `open_broadcast`: the interaction names no `target_humans`; any respondent that reaches
+  manager ingress may answer.
+- `pre_audit`: the interaction has no `correlation_id` (created before auditing) and the
+  respondent is one of its `target_humans`, matched directly or by the channel's recipient
+  check; otherwise the reply is ignored as `respondent_mismatch`.
+
+`details.delivery_attribution` carries the case name on the `hitl.response.received`,
+`approved`, `rejected` and `ignored` events; no delivery or recipient evidence is invented.
+Every other reply without a unique match stays ignored, including after a retry re-dispatch
+and for tiered interactions. A redelivered reply keeps the provenance of its first receipt.
+
+`HumanChannel.send_notification` returns `Optional[bool]`: `False` means the notice was not
+accepted and is journaled as `hitl.notification.failed`; `True` or `None` counts as sent.
 Do not change `HumanChannel.send_interaction(...) -> bool`. A single delivery ID belongs to
 one recipient/attempt, never the mutable shared interaction's last target. Dispatch passes a
 model snapshot with that ID; the root interaction retains its own stable ID. Register the
@@ -1196,3 +1219,4 @@ Do not launch implementation until this spec is approved and decomposed into tas
 |---|---|---|---|
 | 0.1 | 2026-12-03 | Jesus Lara / Codex | Initial research draft. |
 | 0.2 | 2026-12-04 | Jesus Lara / Codex | Confirmed subscriber architecture and both ingress boundaries; completed contracts and validation plan. |
+| 0.3 | 2026-12-04 | Jesus Lara / Claude | Approved the `open_broadcast` and `pre_audit` dispatch-less replies; declared the delivery-list key, `HitlEventJournal.deliveries`, `details.delivery_attribution` and the `send_notification` return value. |
