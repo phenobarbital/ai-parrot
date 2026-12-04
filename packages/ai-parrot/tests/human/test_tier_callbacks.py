@@ -179,6 +179,44 @@ async def test_callback_fires_entered_on_start(hitl_manager, tier_events) -> Non
 
 
 @pytest.mark.asyncio
+async def test_preset_start_tier_records_no_skips(hitl_manager) -> None:
+    """A caller-supplied cursor must not fabricate skipped-tier evidence."""
+    policy = EscalationPolicy(
+        policy_id="preset",
+        name="preset",
+        tiers=[
+            EscalationTier(level=1, name="first", target_humans=["alice"]),
+            EscalationTier(level=2, name="second", target_humans=["bob"]),
+        ],
+    )
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy, level=2)
+
+    await hitl_manager.request_human_input_async(interaction, channel="fake", schedule_timeout=False)
+
+    names = [event.event_name for event in hitl_manager._event_journal.events]
+    assert "hitl.tier.advanced" not in names
+    assert names.count("hitl.tier.entered") == 1
+
+
+@pytest.mark.asyncio
+async def test_last_tier_timeout_keeps_legacy_departure_callback(hitl_manager, tier_events) -> None:
+    """Timing out on the last tier still reports the departure, then exhaustion."""
+    policy = _policy("last-timeout", callback=tier_events)
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy, level=2)
+    await hitl_manager._commit_requested(interaction)
+
+    await hitl_manager._escalate_to_next_tier(interaction, "fake", cause="timeout")
+    await _drain()
+
+    assert [(event.kind, event.tier_level) for event in tier_events.events] == [
+        ("timeout", 2),
+        ("exhausted", 2),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_retry_commits_timeout_before_redispatch(hitl_manager) -> None:
     """A tier retry durably records its timeout before another send attempt."""
     policy = _policy("retry")

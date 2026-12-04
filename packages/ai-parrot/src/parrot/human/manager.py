@@ -727,7 +727,9 @@ class HumanInteractionManager:
         causation_id: str | None = None
         cursor = before.current_tier_level
         selected_level = interaction.current_tier_level
-        for tier in sorted(policy.tiers, key=lambda item: item.level):
+        # A caller-supplied cursor means no tier was evaluated, so none was skipped.
+        candidates = sorted(policy.tiers, key=lambda item: item.level) if resolved_start else []
+        for tier in candidates:
             if selected_level > 0 and tier.level >= selected_level:
                 break
             skipped = self._tier_advance_event(
@@ -818,9 +820,12 @@ class HumanInteractionManager:
         action_kind: str,
         causation_id: str | None = None,
         error: str | bool | None = None,
+        recipients: list[str] | None = None,
     ) -> HitlLifecycleEvent:
         """Build durable evidence for an action boundary without action payloads."""
         details: dict[str, Any] = {"action_kind": action_kind}
+        if recipients is not None:
+            details["recipients"] = list(recipients)
         if error is not None:
             details["error"] = error
         return HitlLifecycleEvent(
@@ -2139,6 +2144,7 @@ class HumanInteractionManager:
                 actor_id=actor_id,
                 cause=cause,
                 tier_timed_out=cause == "timeout",
+                departure_cause=cause if _depth == 0 and cause in ("reject", "timeout") else None,
             )
             return
 
@@ -2357,6 +2363,7 @@ class HumanInteractionManager:
                     tier_level=next_level,
                     action_kind=action_kind,
                     causation_id=transition_events[-1].event_id,
+                    recipients=next_tier.target_humans or [],
                 )
             )
             try:
@@ -2703,8 +2710,13 @@ class HumanInteractionManager:
         actor_id: str | None,
         cause: str,
         tier_timed_out: bool,
+        departure_cause: str | None = None,
     ) -> None:
-        """Claim a terminal chain result with evidence for its actual cause."""
+        """Claim a terminal chain result with evidence for its actual cause.
+
+        ``departure_cause`` asks the winner to also deliver the legacy
+        ``hitl.tier.advanced`` emission for leaving the last tier.
+        """
         result = self._build_timeout_result(interaction)
         result.tier_level = interaction.current_tier_level
         terminal_events: list[HitlLifecycleEvent] = []
@@ -2753,30 +2765,24 @@ class HumanInteractionManager:
 
         # The resolved waiter may cancel the very timer task running this method,
         # so the winner's remaining effects run in their own task.
-        await asyncio.shield(self._spawn(self._run_timeout_effects(interaction, emit_exhausted, response)))
+        await asyncio.shield(self._spawn(self._run_timeout_effects(interaction, emit_exhausted, departure_cause)))
 
     async def _run_timeout_effects(
         self,
         interaction: HumanInteraction,
         emit_exhausted: bool,
-        response: HumanResponse | None,
+        departure_cause: str | None,
     ) -> None:
-        """Emit chain exhaustion (when asked) and schedule the final requester notice."""
-        if response is not None:
+        """Emit the final departure and exhaustion, then schedule the requester notice."""
+        if departure_cause is not None:
             await self._emit(
-                "hitl.response.escalated",
-                HitlTierEvent(
-                    kind="escalated",
+                "hitl.tier.advanced",
+                HitlTierAdvancedEvent(
                     interaction_id=interaction.interaction_id,
                     policy_id=interaction.policy_id,
-                    tier_level=interaction.current_tier_level,
-                    tier_name=self._tier_name(interaction, interaction.current_tier_level),
-                    cause="manual_escalation",
-                    respondent=response.respondent,
-                    value=response.value,
-                    originator=interaction.originator,
-                    source_agent=interaction.source_agent,
-                    question=interaction.question,
+                    from_level=interaction.current_tier_level,
+                    to_level=interaction.current_tier_level + 1,
+                    cause=departure_cause,
                 ),
                 interaction=interaction,
             )

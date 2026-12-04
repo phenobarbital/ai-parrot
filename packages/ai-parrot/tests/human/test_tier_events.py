@@ -178,6 +178,9 @@ class TestEventEmission:
             "hitl.tier.action_executed",
         ]
         assert durable[1].causation_id == durable[0].event_id
+        assert durable[0].details["recipients"] == mgr._event_journal.interactions[
+            durable[0].interaction_id
+        ].policy.tiers[0].target_humans
 
     @pytest.mark.asyncio
     async def test_emits_action_failed_on_exception(self, mgr_with_events, events_log):
