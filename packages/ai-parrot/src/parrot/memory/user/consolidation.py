@@ -27,6 +27,14 @@ class UserConsolidator:
         config: GateConfig,
         embedding_provider: SharedEpisodeEmbeddingProvider | None = None,
     ) -> None:
+        """Bind the consolidator to one user store and one gate configuration.
+
+        Args:
+            store: User memory store whose atoms are gated and where receipts are persisted.
+            config: Gate thresholds; also part of every ``run_id``.
+            embedding_provider: Optional provider used to embed atoms lacking a vector for its
+                model identity; without one the gate runs on the vector-less path.
+        """
         self._store = store
         self._config = config
         self._provider = embedding_provider
@@ -34,6 +42,9 @@ class UserConsolidator:
 
     async def run(self, *, scope: MemoryRequestScope, now: datetime) -> GateResult | None:
         """Gate the user's active, currently valid atoms that no schema cites; persist one receipt row per stage.
+
+        At most ``config.max_items`` atoms are gated per run: the most recently updated ones
+        (``updated_at`` then ``knowledge_id``, both descending — the store's recency order).
 
         ``run_id`` is a hash of the sorted input ids and revisions and of the config; when receipts
         for that ``run_id`` already exist the run is skipped and ``None`` is returned.
@@ -68,7 +79,19 @@ class UserConsolidator:
         return result
 
     async def _load_atoms(self, identity: tuple[str, str, str], now: datetime) -> list[_LoadedAtom]:
-        """Load active, valid, uncited atoms for exactly one trusted identity."""
+        """Load active, valid, uncited atoms for exactly one trusted identity.
+
+        Bounded by ``config.max_items``: the most recently updated atoms are kept (same
+        ``updated_at DESC, knowledge_id DESC`` order the store uses for its bounded reads), then
+        returned ordered by ``knowledge_id``.
+
+        Args:
+            identity: Trusted ``(tenant_id, agent_id, user_id)`` triple bound into the query.
+            now: Reference time for the validity window.
+
+        Returns:
+            At most ``config.max_items`` loaded atoms, ordered by ``knowledge_id``.
+        """
         timestamp = now.isoformat()
         async with self._store.transaction() as database:
             cursor = await database.execute(
@@ -77,13 +100,14 @@ class UserConsolidator:
                 "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
                 "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?) "
                 "AND knowledge_id NOT IN (SELECT knowledge_id FROM user_schema_evidence) "
-                "ORDER BY knowledge_id",
-                (*identity, timestamp, timestamp),
+                "ORDER BY updated_at DESC, knowledge_id DESC LIMIT ?",
+                (*identity, timestamp, timestamp, self._config.max_items),
             )
             try:
                 rows = await cursor.fetchall()
             finally:
                 await cursor.close()
+        rows = sorted(rows, key=lambda row: str(row[0]))
         return [
             (
                 UserKnowledge.model_validate_json(row[1]),

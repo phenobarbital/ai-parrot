@@ -46,6 +46,7 @@ These are provisional first version defaults. They are not calibrated against re
 | `link_threshold` | `0.75` | Cosine that links two items in a cluster |
 | `attach_threshold` | `0.80` | Centroid cosine that attaches a cluster to an anchor |
 | `max_clusters` | `5` | Admitted clusters kept per run |
+| `max_items` | `200` | Items a caller loads per run; `UserConsolidator` keeps the most recently updated atoms. The gate itself does not truncate |
 
 Every integer must be at least 1, every threshold must lie in (0, 1], and
 `link_threshold <= attach_threshold <= dup_threshold`. Unknown keys are rejected.

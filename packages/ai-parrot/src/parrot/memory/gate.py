@@ -7,6 +7,7 @@ code and integer counts only — never content or record ids.
 from __future__ import annotations
 
 import math
+import operator
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal
@@ -14,7 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 GateStage = Literal["triage", "dedup", "cluster", "attach", "admission", "budget", "filter", "induce"]
-_INT_FIELDS = ("min_new_items", "min_support", "min_sessions", "min_span_days", "max_clusters")
+_INT_FIELDS = ("min_new_items", "min_support", "min_sessions", "min_span_days", "max_clusters", "max_items")
 
 
 class GateConfig(BaseModel):
@@ -30,6 +31,14 @@ class GateConfig(BaseModel):
     link_threshold: float = 0.75
     attach_threshold: float = 0.80
     max_clusters: int = 5
+    max_items: int = Field(
+        default=200,
+        description=(
+            "Most items a caller loads into one run. The gate's dedup and cluster stages are quadratic in "
+            "pure Python, so callers bound their load by this value (UserConsolidator keeps the most recently "
+            "updated atoms); run_gate itself does not truncate its input."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate_coherence(self) -> GateConfig:
@@ -102,16 +111,34 @@ class GateResult(BaseModel):
     receipts: tuple[GateReceipt, ...] = ()
 
 
+def _norm(vector: Sequence[float]) -> float:
+    """Euclidean norm of ``vector``, computed once per vector by the pairwise stages."""
+    return math.sqrt(sum(value * value for value in vector))
+
+
+def _cosine_normed(a: Sequence[float], norm_a: float, b: Sequence[float], norm_b: float) -> float:
+    """Cosine similarity from precomputed norms; 0.0 for a zero vector or a length mismatch.
+
+    Same products, summation order and final division as recomputing both norms per pair, so the
+    result is bit-identical to ``_cosine`` while each norm is computed only once per vector.
+
+    Args:
+        a: First vector.
+        norm_a: ``_norm(a)``.
+        b: Second vector.
+        norm_b: ``_norm(b)``.
+
+    Returns:
+        The cosine similarity of ``a`` and ``b``.
+    """
+    if len(a) != len(b) or norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return sum(map(operator.mul, a, b)) / (norm_a * norm_b)
+
+
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     """Cosine similarity; 0.0 for a zero vector or a length mismatch."""
-    if len(a) != len(b):
-        return 0.0
-    dot = sum(left * right for left, right in zip(a, b, strict=True))
-    norm_a = math.sqrt(sum(value * value for value in a))
-    norm_b = math.sqrt(sum(value * value for value in b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
+    return _cosine_normed(a, _norm(a), b, _norm(b))
 
 
 def _centroid(vectors: Sequence[Sequence[float]]) -> tuple[float, ...]:
@@ -124,9 +151,11 @@ def connected_components(vectors: Sequence[Sequence[float]], threshold: float) -
     """Group indices whose cosine similarity is >= threshold, transitively (union-find).
 
     Independent of input order: each component is sorted and components are ordered by their
-    smallest index.
+    smallest index. Norms are computed once per vector, and a pair already in one component is not
+    compared again; neither changes the result.
     """
     parents = list(range(len(vectors)))
+    norms = [_norm(vector) for vector in vectors]
 
     def find(index: int) -> int:
         while parents[index] != index:
@@ -141,8 +170,12 @@ def connected_components(vectors: Sequence[Sequence[float]], threshold: float) -
             parents[max(left_root, right_root)] = min(left_root, right_root)
 
     for left in range(len(vectors)):
+        left_vector = vectors[left]
+        left_norm = norms[left]
         for right in range(left + 1, len(vectors)):
-            if _cosine(vectors[left], vectors[right]) >= threshold:
+            if find(left) == find(right):
+                continue
+            if _cosine_normed(left_vector, left_norm, vectors[right], norms[right]) >= threshold:
                 union(left, right)
 
     grouped: dict[int, list[int]] = {}
@@ -161,7 +194,8 @@ def run_gate(
     """Run triage, dedup, cluster, attach, admission and budget; stop when no cluster remains.
 
     No I/O, no clock, no randomness: the same items in any order give the same result.
-    Reason codes and counts are listed in the task's Implementation Notes table.
+    Every stage's reason codes and count keys are listed in ``wiki/memory/consolidation-gate.md``
+    ("Stages and reason codes").
     """
     ordered = sorted(items, key=lambda item: item.item_id)
     ordered_anchors = sorted(anchors, key=lambda anchor: anchor.anchor_id)
@@ -175,6 +209,8 @@ def run_gate(
         return GateResult(run_id=run_id, receipts=tuple(receipts))
 
     deduplicated: list[GateItem] = []
+    # Parallel to ``deduplicated``: each kept item's vector norm (0.0 without a vector, never read then).
+    kept_norms: list[float] = []
     seen_keys: set[tuple[str, str]] = set()
     for item in ordered:
         # Duplicates are only ever detected inside one partition: equal claims in two contexts both survive.
@@ -182,14 +218,16 @@ def run_gate(
         if partition_key in seen_keys:
             continue
         seen_keys.add(partition_key)
+        item_norm = _norm(item.vector) if item.vector is not None else 0.0
         if item.vector is not None and any(
             kept.partition == item.partition
             and kept.vector is not None
-            and _cosine(item.vector, kept.vector) >= config.dup_threshold
-            for kept in deduplicated
+            and _cosine_normed(item.vector, item_norm, kept.vector, kept_norm) >= config.dup_threshold
+            for kept, kept_norm in zip(deduplicated, kept_norms, strict=True)
         ):
             continue
         deduplicated.append(item)
+        kept_norms.append(item_norm)
     receipts.append(
         GateReceipt(
             stage="dedup",

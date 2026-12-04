@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import itertools
+import math
+import random
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from parrot.memory.gate import GateAnchor, GateConfig, GateItem, connected_components, run_gate
+from parrot.memory.gate import GateAnchor, GateConfig, GateItem, _cosine, connected_components, run_gate
 
 _T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -211,6 +213,7 @@ def test_attach_and_budget() -> None:
     "overrides",
     [
         {"min_support": 0},
+        {"max_items": 0},
         {"dup_threshold": 1.5},
         {"link_threshold": 0.0},
         {"link_threshold": 0.9, "attach_threshold": 0.8},
@@ -228,3 +231,60 @@ def test_connected_components_is_transitive() -> None:
     vectors = [(1.0, 0.0), (0.766, 0.643), (0.174, 0.985)]
 
     assert connected_components(vectors, 0.75) == [[0, 1, 2]]
+
+
+def _reference_cosine(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    """The pre-optimisation cosine: both norms recomputed for every pair."""
+    if len(a) != len(b):
+        return 0.0
+    dot = sum(left * right for left, right in zip(a, b, strict=True))
+    norm_a = math.sqrt(sum(value * value for value in a))
+    norm_b = math.sqrt(sum(value * value for value in b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def _reference_components(vectors: list[tuple[float, ...]], threshold: float) -> list[list[int]]:
+    """The pre-optimisation clustering: every pair compared with ``_reference_cosine``."""
+    parents = list(range(len(vectors)))
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            index = parents[index]
+        return index
+
+    for left in range(len(vectors)):
+        for right in range(left + 1, len(vectors)):
+            if _reference_cosine(vectors[left], vectors[right]) >= threshold:
+                left_root, right_root = find(left), find(right)
+                if left_root != right_root:
+                    parents[max(left_root, right_root)] = min(left_root, right_root)
+    grouped: dict[int, list[int]] = {}
+    for index in range(len(vectors)):
+        grouped.setdefault(find(index), []).append(index)
+    return sorted(grouped.values(), key=lambda component: component[0])
+
+
+def _vector_fixture() -> list[tuple[float, ...]]:
+    """Deterministic noisy clusters plus a zero vector and a vector of another length."""
+    rng = random.Random(942)
+    centers = [tuple(rng.gauss(0.0, 1.0) for _ in range(16)) for _ in range(4)]
+    vectors = [tuple(value + rng.gauss(0.0, 0.4) for value in centers[index % 4]) for index in range(40)]
+    return [*vectors, (0.0,) * 16, (1.0, 0.0)]
+
+
+def test_precomputed_norms_keep_cosine_bit_identical() -> None:
+    """Norms computed once per vector give exactly the per-pair cosine, edge cases included."""
+    vectors = _vector_fixture()
+
+    for left, right in itertools.combinations(vectors, 2):
+        assert _cosine(left, right) == _reference_cosine(left, right)
+
+
+@pytest.mark.parametrize("threshold", [0.3, 0.5, 0.75, 0.9, 0.99])
+def test_connected_components_match_per_pair_reference(threshold: float) -> None:
+    """Precomputed norms and skipping already-joined pairs leave the components unchanged."""
+    vectors = _vector_fixture()
+
+    assert connected_components(vectors, threshold) == _reference_components(vectors, threshold)
