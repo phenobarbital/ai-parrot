@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-963 — ArangoDBStore implements delete_documents
 **Spec**: `sdd/specs/stores-arango-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -197,10 +197,33 @@ then close the task with `scripts/sdd/close_task.sh`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude (sdd-fix, actor agent:sdd-fix:61fdc802)
+**Date**: 2026-12-04
+**Notes**: Implemented in 5d9a1c1b65 and 64ff7ebb93 (review fixes). `ArangoDBStore.delete_documents` now exists with
+the `AbstractStore` signature: `pk` validated by `_safe_attribute_path` before anything else, values bound as
+`@values`, `collection or table or self.collection_name`, removed count from `RETURN OLD`. `ArangoDBStore()`
+instantiates directly. 25 tests in `test_arango_delete_documents.py` and 44 in `test_store_filter_escaping.py` pass
+(plus the 4 of `packages/ai-parrot/tests/unit/stores/test_contextual_arango.py`), with
+`PYTHONPATH=packages/ai-parrot-embeddings/src:packages/ai-parrot/src`. `ruff check` reports only the 5 findings already
+on `dev` for `arango.py` (4× F401, 1× B905); the test file is clean and black-formatted. The AQL was checked against
+the asyncdb 2.16.3 driver source, not against a running ArangoDB server.
 
-**Completed by**:
-**Date**:
-**Notes**:
+Independent review: codex (`codex exec --sandbox read-only`, could not run tests in its sandbox; source and driver
+inspection) and a Claude code-review subagent (ran the task tests: 19 passed at the time). Disposition:
+- CONFIRM — zero matches raised `RuntimeError`: asyncdb's `query()` returns `([], "ArangoDB: No Data Found, code: 404")`
+  for an empty cursor (verified in the installed driver). Now returns `0`; any other error still raises.
+- CONFIRM — no connection guard: connects when `self._db is None`, as Postgres/Milvus do.
+- CONFIRM — a dotted `pk` in `documents=` mode read the literal key while AQL used the nested path; extraction now
+  walks the nested path.
+- CONFIRM — empty derived values (`""`, `0`, `False`) are skipped, as in Postgres (`if value`) and Milvus (`if val`).
+- REJECT — dotted `pk` should match a literal key like the siblings: every filter method of this store treats a dotted
+  key as a nested attribute (FEAT-955), so the store stays self-consistent.
+- REJECT — `collection` / `table` unvalidated in AQL text: spec non-goal (configuration, same as every method).
+- REJECT — `values=5` raises `TypeError` from `list(5)`: same in both siblings; the signature types `values` as
+  `str | List[str]`.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: one. Spec §1 Non-Goals said "No connection guard"; the review showed the sibling stores
+connect first, so the method now does `if self._db is None: await self.connection()` (only when there is something to
+delete). Also beyond §2: zero-match handling for asyncdb's "No Data Found" error, nested-path extraction for a dotted
+`pk`, and skipping empty derived values. Pre-existing and out of scope: `delete_documents_by_filter` raises on zero
+matches for the same asyncdb reason (filed as `issue:fe73ab8f8218`).
