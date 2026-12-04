@@ -254,10 +254,16 @@ uses the active context of the session, if there is one, and otherwise the defau
   activation still returns 200 with a partial catalog, and an empty catalog is also a 200.
 - **Stale pointer.** A session pointer that names a context the agent no longer declares is cleared, and
   the default catalog is used. This is not an error.
-- **PBAC filters only loaded datasets.** The access filter runs on every turn and removes denied datasets
-  from the session catalog in place, but it only checks datasets that are already loaded. A lazily
-  registered dataset, including every context query slug and extra slug, is not checked at turn start. Do
-  not rely on dataset policies alone to restrict what a context or an extra slug can load.
+- **Dataset PBAC does not protect context catalogs.** The access filter only checks datasets that are
+  already loaded, so a lazily registered dataset, including every context query slug and extra slug, is not
+  checked at turn start. Context query slugs and extra slugs are also registered as protected entries, which
+  the filter cannot remove even once loaded. Do not rely on dataset policies to restrict what a context or
+  an extra slug can load.
+- **Known defect: dataset tools of a default `PandasAgent`.** On an agent without the dataset router, the
+  `dataset_*` tools stay bound to the agent's own catalog while a context is active, so they list and read
+  the base datasets and cannot load the context's datasets. The isolation described above does not hold for
+  those agents until this is fixed. In `inprocess` execution mode the Python REPL also keeps the base
+  DataFrames.
 - **Tool keys in the same body.** A `PATCH` that carries both dataset keys and tool keys is authorized with
   `agent:configure`, and the tool branch runs as well as the dataset branch.
 - **Errors.** An undeclared context returns `404`. An invalid context name or an invalid `query_slugs`
