@@ -396,6 +396,22 @@ class AttemptTelemetryCollector:
             terminal = "failed"
             error_class = self.error_class
 
+        _cost, _source, _coverage = usage.get("total_cost_usd"), None, None
+        if self.telemetry is not None:
+            telemetry_cost = getattr(self.telemetry, "total_cost_usd", None)
+            _source = getattr(self.telemetry, "cost_source", None)
+            _coverage = getattr(self.telemetry, "cost_coverage", None)
+            if telemetry_cost is not None:
+                _cost = telemetry_cost
+            elif _cost is not None:
+                _source, _coverage = "provider", "unknown"
+        elif _cost is not None:
+            _source, _coverage = "provider", "unknown"
+        if _cost is not None:
+            usage["total_cost_usd"] = _cost
+        usage["cost_source"] = _source or "unavailable"
+        usage["cost_coverage"] = _coverage or "unknown"
+
         return AttemptRecord(
             attempt=self.attempt,
             seat_label=self.seat.label,
@@ -3671,7 +3687,12 @@ class SddCoderEngine:
         """FEAT-783 M7: the one place an attempt's SDD attribution is built (never inferred from cwd)."""
         backend = (seat.backend or "").lower()
         # RosterSeat.backend spells the Claude SDK seat "claude-code".
-        dispatch_kind = "sdk" if backend in ("claude", "claude-code") else "cli" if backend == "codex" else "in-process"
+        if backend in ("claude", "claude-code", "google_antigravity"):
+            dispatch_kind = "sdk"
+        elif backend in ("codex", "google_coding", "gemini"):
+            dispatch_kind = "cli"
+        else:
+            dispatch_kind = "in-process"
         return UsageAttribution(
             feat_id=ctx.feature_id,
             task_id=task.task_id,
