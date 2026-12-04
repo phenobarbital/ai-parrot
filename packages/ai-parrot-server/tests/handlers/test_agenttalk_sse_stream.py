@@ -584,6 +584,20 @@ async def test_tool_events_precede_message(monkeypatch: pytest.MonkeyPatch) -> N
     assert message["metadata"]["turn_id"] == "turn-events"
 
 
+async def test_tool_events_precede_stream_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An immediate provider failure still flushes the completed tool's lifecycle."""
+    gate = asyncio.Event()
+    gate.set()
+    recorder = await _stream(monkeypatch, _ToolBot(gate, raises_after_tool=True), sse=True)
+
+    frames = _frames(recorder)
+    tool_events = [data for event, data in frames if event == "tool_event"]
+    assert [data["event"] for data in tool_events] == ["started", "finished"]
+    assert [data["seq"] for data in tool_events] == [1, 2]
+    assert frames[-1][0] == "error"
+    assert not _stream_helper_tasks()
+
+
 def _share_global_registry() -> None:
     """Create the lifecycle registry in the test's own context, as a running server has it.
 

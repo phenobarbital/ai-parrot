@@ -273,10 +273,18 @@ async def _sse_tool_events(
         await asyncio.gather(pump, return_exceptions=True)
         raise
     finally:
-        for sid in sub_ids:
-            registry.unsubscribe(sid)
-        if not pump.done():
-            await stop()
+        try:
+            if not pump.done():
+                # Provider failures can precede scheduled lifecycle dispatch.
+                # Keep subscriptions alive until those events reach the writer.
+                await flush()
+        except asyncio.CancelledError:
+            abort()
+            await asyncio.gather(pump, return_exceptions=True)
+            raise
+        finally:
+            for sid in sub_ids:
+                registry.unsubscribe(sid)
 
 
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:
