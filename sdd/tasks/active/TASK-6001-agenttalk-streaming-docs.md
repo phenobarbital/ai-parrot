@@ -32,7 +32,7 @@ Implements spec §3 Module 4 and §10. It runs last so the page describes the co
 
 **NOT in scope**: editing `wiki/bots/agent.md`, `wiki/server/API_ENDPOINTS.md` or any other page;
 any code or test change; documenting deferred items as if they existed (GET / `EventSource` endpoint,
-`Last-Event-ID`, keep-alives, a `paused` event).
+`Last-Event-ID`, a `paused` event).
 
 ---
 
@@ -77,6 +77,8 @@ Verified against `origin/dev` at `b7f35c6779`, plus the symbols TASK-5998 / 5999
 # SSE events: chunk {"text"} · tool_event {call_id, tool_name, turn_id, seq, at, event started|finished|failed, …} ·
 #   message <envelope> · auth_required <trailer> · suggestions <trailer> · done {} ·
 #   error {"error": "Internal streaming error", "turn_id"}                    # spec §2 frame grammar table
+# Keep-alive (SSE): the comment `: keep-alive` is written when KEEPALIVE_SECONDS (25 s) pass with no tool event while
+#   the agent runs; clients must ignore comment lines                     # _sse_tool_events (TASK-6000), connection_events.py:15
 # Turn id (SSE): body "message_id", else a generated uuid; equals message.metadata.turn_id and tool_event.turn_id
 # tool_event fields beyond the common five: started → args_summary; finished → duration_ms, result_status,
 #   result_size_bytes; failed → duration_ms, error_type, error_message      # handlers/stream.py:21-55 (_tool_event_frame)
@@ -86,7 +88,8 @@ Verified against `origin/dev` at `b7f35c6779`, plus the symbols TASK-5998 / 5999
 
 ### Does NOT Exist
 - ~~a GET stream endpoint or browser `EventSource` support~~ — POST only; `EventSource` cannot send a body or an `Authorization` header (deferred)
-- ~~`id:` / `retry:` SSE fields, `Last-Event-ID` resume, keep-alive comments~~ — deferred; do not document them as available
+- ~~`id:` / `retry:` SSE fields, `Last-Event-ID` resume~~ — deferred; do not document them as available
+- ~~keep-alives in chunked mode or after the `message` frame~~ — SSE only, and only while the agent runs
 - ~~a `paused` stream event for HITL~~ — deferred
 - ~~`wiki/server/agenttalk-streaming.md`~~ — created by this task
 - ~~an AgentTalk streaming section in `wiki/bots/agent.md`~~ — none; do not add one here (out of scope)
@@ -166,7 +169,8 @@ summary: "How to stream an AgentTalk reply over HTTP: the default chunked-aimess
 <!-- FILL IN: headers; frame shape `event: <name>` / `data: <one-line JSON>` / blank line; table of the seven events
      with their data and when they occur; order (chunk / tool_event interleaved → message → [auth_required] →
      [suggestions] → done); exactly one of done / error ends the stream; the error event never carries exception
-     text; tool_event is real time and every tool_event precedes message; turn id rules. -->
+     text; tool_event is real time and every tool_event precedes message; keep-alive comments (when, interval,
+     ignore them); turn id rules. -->
 
 ## Usage Examples
 
@@ -177,8 +181,8 @@ summary: "How to stream an AgentTalk reply over HTTP: the default chunked-aimess
 ## Gotchas
 
 <!-- FILL IN: X-Parrot-Stream tells the client which grammar it got; the suggestions_trailer flag does not change the
-     header in SSE mode; Accept: text/event-stream with stream false returns the normal JSON reply; no keep-alive
-     frames are sent (idle proxies may cut long tool runs); the admin UI still uses the chunked framing;
+     header in SSE mode; Accept: text/event-stream with stream false returns the normal JSON reply; keep-alives exist
+     only in SSE mode and only until the message event (the chunked framing sends none); the admin UI still uses the chunked framing;
      AgentTranscribeOnly never streams. -->
 
 ## Related
@@ -192,7 +196,7 @@ summary: "How to stream an AgentTalk reply over HTTP: the default chunked-aimess
 - [ ] Purpose paragraph; bounded by spec §1 Problem Statement / §2 Overview
 - [ ] Request fields, selection rule, 400, not-streamed cases; bounded by spec §2 "Selection" and AC2–AC6
 - [ ] Chunked grammar; bounded by the merged `_handle_stream_response` (unchanged bytes, AC1)
-- [ ] SSE grammar, event table, order, terminators, turn id; bounded by spec §2 frame grammar table and AC7–AC12
+- [ ] SSE grammar, event table, order, terminators, keep-alive, turn id; bounded by spec §2 frame grammar table, AC7–AC12 and AC18
 - [ ] Usage examples (fetch + ReadableStream, curl); bounded by spec §10
 - [ ] Gotchas; bounded by spec §7 Known Risks and §1 Non-Goals
 
