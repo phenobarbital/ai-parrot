@@ -523,6 +523,14 @@ class HumanInteraction(BaseModel):
 
     interaction_id: str = Field(default_factory=lambda: str(uuid4()))
 
+    # Audit correlation (optional for legacy callers)
+    correlation_id: str | None = None
+    source_message_id: str | None = None
+    source_message_received_at: datetime | None = None
+    session_id: str | None = None
+    delivery_id: str | None = None
+    revision: int = 0
+
     # Content
     question: str
     context: Optional[str] = None
@@ -642,6 +650,8 @@ class HumanResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     interaction_id: str
+    response_id: str | None = None
+    delivery_id: str | None = None
     respondent: str
     response_type: InteractionType
 
