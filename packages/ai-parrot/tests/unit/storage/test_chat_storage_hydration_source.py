@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from parrot.memory.hydration import (
+    HydrationInvalidError,
     HydrationNotReadyError,
     HydrationSource,
     HydrationUnavailableError,
@@ -81,8 +82,9 @@ async def test_unready_index_raises_not_ready_but_deletion_wins(backend, tmp_pat
     raw.close()
     await backend.put_tombstone("u1", "agent-name", "legacy-dead")
     source = ChatStorageHydrationSource(backend)
-    with pytest.raises(HydrationNotReadyError):
+    with pytest.raises(HydrationNotReadyError) as err:
         await source.load_turns("agent-name", "u1", "legacy", 5)
+    assert not isinstance(err.value, HydrationInvalidError)  # pending is retryable, not terminal
     with pytest.raises(SessionDeletedError):
         await source.load_turns("agent-name", "u1", "legacy-dead", 5)
 
@@ -120,3 +122,24 @@ async def test_corrupt_row_is_unavailable_not_silently_truncated(backend):
 async def test_max_turns_must_be_positive(backend):
     with pytest.raises(ValueError):
         await ChatStorageHydrationSource(backend).load_turns("agent-name", "u1", "s1", 0)
+
+
+async def _invalid_index(user_id, agent_id, session_id):
+    return "invalid"
+
+
+async def test_invalid_index_raises_hydration_invalid_error(backend, monkeypatch):
+    """issue:d92d8b354d1e — an invalid index is a terminal outcome, still caught as not-ready by older callers."""
+    monkeypatch.setattr(backend, "get_index_state", _invalid_index)
+    source = ChatStorageHydrationSource(backend)
+    with pytest.raises(HydrationInvalidError) as err:
+        await source.load_turns("agent-name", "u1", "s1", 5)
+    assert isinstance(err.value, HydrationNotReadyError)
+
+
+async def test_deleted_session_wins_over_invalid_index(backend, monkeypatch):
+    monkeypatch.setattr(backend, "get_index_state", _invalid_index)
+    await backend.put_tombstone("u1", "agent-name", "s1")
+    source = ChatStorageHydrationSource(backend)
+    with pytest.raises(SessionDeletedError):
+        await source.load_turns("agent-name", "u1", "s1", 5)
