@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: done
+**Status**: done-with-issues
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6052

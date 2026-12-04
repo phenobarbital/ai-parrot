@@ -312,3 +312,38 @@ cli.main(["--live"])
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths)), "AWS_NOVA_API_KEY": "fake-key"}
     done = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=120)
     assert "SPAWNED 0" in done.stdout, done.stderr[-2000:]
+
+
+def test_terminal_result_usage_is_not_added_to_the_steps():
+    import json
+
+    from benchmarks.coder_seat_compare.arms import _parse_usage
+
+    events = [
+        {"event": "step_update", "step_update": {"usage": {"input_tokens": 30, "output_tokens": 3}}},
+        {"event": "step_update", "step_update": {"usage": {"input_tokens": 10, "output_tokens": 4}}},
+        {"event": "result", "result": {"num_turns": 1, "usage": {"input_tokens": 40, "output_tokens": 7}}},
+    ]
+    stdout = "\n".join(json.dumps(event) for event in events).encode()
+    assert _parse_usage(stdout) == (40, 7, 1)
+
+
+def test_scoring_hides_later_environment_from_the_candidate(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    from benchmarks.coder_seat_compare import score
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((argv, kwargs.get("env")))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    for name in ("models.py", "test_bedrock_models.py", "conftest.py"):
+        (Path(tmp_path) / name).write_text("", encoding="utf-8")
+    monkeypatch.setenv("LOADED_AFTER_IMPORT_SECRET", "x")
+    monkeypatch.setattr(score.subprocess, "run", fake_run)
+    score.score_candidate("ergo", tmp_path / "models.py", tmp_path)
+    env = next(env for argv, env in seen if "pytest" in argv)
+    assert env is not None and "LOADED_AFTER_IMPORT_SECRET" not in env

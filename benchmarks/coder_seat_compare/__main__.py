@@ -22,7 +22,8 @@ _FIXED_LIMITS = [
     "Ergo runs the parrot nova seat loop; codex (gpt-5.6-luna, a strong model) and agy run their own harnesses.",
     "Arms are isolated by directory only; a CLI arm could read files outside its workdir.",
     "agy runs with --dangerously-skip-permissions; codex with --skip-git-repo-check.",
-    "Costs ignore cached-input discounts; turn counts are not comparable across harnesses.",
+    "Input tokens are not comparable: codex includes cached input (priced in full), agy excludes cache reads "
+    "(not priced). Turn counts are not comparable across harnesses.",
     "A failed test score on an arm with a failure reason may reflect infrastructure, not the model.",
 ]
 _PREFLIGHT_MODULES = ("parrot.clients.amazon.models", "parrot.flows.dev_loop.models.nova")
@@ -121,9 +122,12 @@ async def _amain(args: argparse.Namespace, work_root: Path) -> CompareReport:
             else:
                 # Fresh pristine tests, written after the arm exited: it could have edited an earlier copy.
                 with tempfile.TemporaryDirectory(prefix="coder-seat-pristine-") as fresh:
-                    if materialize(_REPO_ROOT, Path(fresh)) != task_sha:
-                        limits.append(f"Task files of the checkout changed while the {arm} arm ran.")
-                    scores.append(await asyncio.to_thread(score_candidate, arm, workdir / "models.py", Path(fresh)))
+                    unchanged = materialize(_REPO_ROOT, Path(fresh)) == task_sha
+                    score = await asyncio.to_thread(score_candidate, arm, workdir / "models.py", Path(fresh))
+                    if not unchanged:
+                        limits.append(f"Task files of the checkout changed while the {arm} arm ran; it cannot pass.")
+                        score = score.model_copy(update={"deterministic_pass": False})
+                    scores.append(score)
 
         packet, label_map = build_packet(candidates, scores, args.seed)
         (work_root / "judge.packet.txt").write_text(packet, encoding="utf-8")

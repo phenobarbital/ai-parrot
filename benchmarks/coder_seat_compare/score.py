@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,8 @@ from benchmarks.coder_seat_compare.models import Score
 
 _PYTEST_TIMEOUT_S = 300
 _RUFF_CONFIG = Path(__file__).resolve().parents[2] / "ruff.toml"
+# Captured before `import parrot` loads project env files: the pytest subprocess runs model-written code.
+_BASE_ENV = dict(os.environ)
 
 
 def _junit_counts(junit: Path) -> tuple[int, int, int, int] | None:
@@ -99,6 +102,7 @@ def score_candidate(arm: str, candidate: Path, pristine_tests: Path) -> Score:
             subprocess.run(
                 pytest_args,
                 cwd=work,
+                env=_BASE_ENV,
                 timeout=_PYTEST_TIMEOUT_S,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

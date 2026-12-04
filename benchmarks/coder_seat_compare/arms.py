@@ -166,7 +166,11 @@ def _turns_from_event(event: Any) -> Optional[int]:
 
 
 def _parse_usage(stdout: bytes) -> tuple[Optional[int], Optional[int], Optional[int]]:
-    """Aggregate token and turn observations from a JSON-lines CLI stream."""
+    """Aggregate token and turn observations from a JSON-lines CLI stream.
+
+    A terminal ``result`` event with usage (agy) is already the run total and wins; adding it to the
+    per-step observations would count every token twice.
+    """
     input_total = 0
     output_total = 0
     turns_total = 0
@@ -179,6 +183,8 @@ def _parse_usage(stdout: bytes) -> tuple[Optional[int], Optional[int], Optional[
         except ValueError:
             continue
         input_tokens, output_tokens = _usage_from_event(event)
+        if isinstance(event, dict) and event.get("event") == "result" and input_tokens is not None:
+            return input_tokens, output_tokens, _turns_from_event(event)
         if input_tokens is not None:
             input_total += input_tokens
             saw_input = True

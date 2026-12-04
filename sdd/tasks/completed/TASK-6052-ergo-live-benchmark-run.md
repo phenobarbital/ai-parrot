@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: done
+**Status**: done-with-issues
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6047, TASK-6050, TASK-6051
@@ -175,6 +175,16 @@ None — evidence task.
   `<redacted>` lacks `bedrock:InvokeModel` on `inference-profile/global.amazon.ergo-1.0` (us-east-2).
   Ergo through the Converse client is therefore unverified.
 - One repetition: this does not show how Ergo behaves with a larger output budget.
+
+- **Correction to the committed report** (left unedited per AC12): the `agy` row is doubled. The harness added
+  agy's terminal `result.usage` to its per-step usage. Real totals: 40,018 input / 9,409 output tokens, about $0.13
+  (not 80,036 / 18,818 / $0.261). Input columns are also not comparable: codex's includes 171,648 cached tokens
+  priced in full; agy's excludes 107,047 cache reads, which are not priced. Scores and the gate are unaffected.
+- Evidence kept outside git by the operator: Ergo's turn-by-turn log is `~/coder-seat-compare.log`; the arm logs
+  are in `/tmp/coder-seat-compare-sutd3w_z` (ephemeral). The AC3 pass and the AC2 error come from pytest output
+  the operator pasted into the session.
+- Coder feedback NOT recorded for the TASK-6051 harness defects found after the executions closed (doubled agy
+  usage, scoring environment, parrot imported inside the event loop).
 
 **Deviations from spec**:
 - Step 1 says not to run the comparison if a live test fails. It was run anyway, on this worker's advice that

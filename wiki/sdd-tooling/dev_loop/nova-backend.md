@@ -106,6 +106,8 @@ text and no tool call, and it changed nothing. That is one attempt at one task,
 and says nothing about a larger output budget. The seeded rosters do not list
 it and operators have no line to add. See the
 [comparison report](../../../benchmarks/coder_seat_compare/results/report.md).
+Its token and cost figures for the `agy` arm are double the real ones (a parsing
+bug, since fixed): the run used 40,018 input and 9,409 output tokens, about $0.13.
 The Converse path (public id `ergo-1.0`) was not verified live: the test account
 lacked `bedrock:InvokeModel` on the inference profile.
 
