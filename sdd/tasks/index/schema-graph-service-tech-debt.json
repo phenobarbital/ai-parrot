@@ -120,7 +120,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -131,7 +131,7 @@
       "parallel": true,
       "parallelism_notes": "documents the sampling refusal of TASK-6027, the comment-aware hash of TASK-6028 and the PostgreSQL codes of TASK-6029",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T02:53:42Z",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6030-docs-graph-database-toolkit.md"
     }
