@@ -285,7 +285,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -295,8 +295,9 @@
       "parallelism_notes": "TASK-5991: overlapping test_hitl_audit_channels.py and established manager provenance contract. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5992-hitl-audit-telegram-provenance.md"
+      "completed_at": "2026-12-04T04:33:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5992-hitl-audit-telegram-provenance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5993",

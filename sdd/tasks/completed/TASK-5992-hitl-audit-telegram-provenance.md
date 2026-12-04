@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5991
@@ -191,7 +191,16 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5992
+- Feature: hitl-audit
+- Implementation SHA: 7e9ca788eda937e30f3dbcc1dcf7bc217a9c78af
+- Closed at (UTC): 2026-12-04T04:33:29+00:00
+- Fix commits: 7e9ca788eda937e30f3dbcc1dcf7bc217a9c78af
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 665.758s · Tokens: n/a |
+| validation | Merge tier on 7e9ca788e GREEN (exit 0); 32 Telegram and channel tests also pass locally. |
