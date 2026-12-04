@@ -327,6 +327,22 @@ class AnthropicClient(AbstractClient):
             return True
         return super()._is_capacity_error(error)
 
+    def _is_retryable_error(self, error: Exception) -> bool:
+        """Errors the SDK's own ``max_retries`` would have retried (FEAT-968).
+
+        Under a ``retry_policy`` the SDK is switched to ``max_retries=0``, so the policy must cover at least
+        what the SDK retried: connection errors, timeouts, ``InternalServerError`` and status 408/409/5xx,
+        plus the capacity errors (429/503/529). ``BudgetError`` / ``CancelledError`` are excluded by
+        ``_retry_call`` itself.
+        """
+        from anthropic import APIConnectionError, APIStatusError, APITimeoutError, InternalServerError
+
+        if isinstance(error, (APIConnectionError, APITimeoutError, InternalServerError)):
+            return True
+        if isinstance(error, APIStatusError) and (error.status_code in (408, 409) or error.status_code >= 500):
+            return True
+        return self._is_capacity_error(error)
+
     # ── Model-capability guards ─────────────────────────────────────────────
     # API version 2026-10-21 (anthropic SDK 2.x) removed the sampling
     # parameters (``temperature`` / ``top_p`` / ``top_k``): sending any returns
@@ -483,7 +499,7 @@ class AnthropicClient(AbstractClient):
             return await self._messages_resource(payload).create(**payload)
         view = self.client.with_options(max_retries=0)
         resource = self._messages_resource(payload, client=view)
-        return await self._retry_call(lambda: resource.create(**payload))
+        return await self._retry_call(lambda: resource.create(**payload), retry_on=self._is_retryable_error)
 
     def _sdk_stream(self, payload: dict) -> Any:
         """Sanitize and return the selected SDK streaming context manager."""

@@ -50,6 +50,16 @@ deadline. `should_switch_on` is true for every exception except `asyncio.Cancell
 (`TimeoutError` does switch); override it for finer control. If the secondary also fails the **primary**
 error is raised, chained `from` the secondary one.
 
+**What a client retries under a `retry_policy`.** Declaring a policy switches the SDK to no-retry
+(`max_retries=0` / the no-retry Bedrock client), so the policy classifier must cover at least what the SDK
+retried on its own. `BudgetError` and `asyncio.CancelledError` are never retried, whatever the provider.
+
+| Provider | Retried under a policy | Not retried |
+|---|---|---|
+| Anthropic | `APIConnectionError`, `APITimeoutError`, `InternalServerError`, any `APIStatusError` with status 408, 409 or ≥ 500, plus capacity errors (`RateLimitError`, 429/503/529, string markers) | other 4xx (400, 401, 403, 404, 422) |
+| Bedrock | botocore `EndpointConnectionError`, `ConnectTimeoutError`, `ReadTimeoutError`, `ConnectionClosedError`; `ClientError` with HTTP status ≥ 500 or code `InternalServerException`; capacity codes (`ThrottlingException`, `ServiceUnavailableException`, `ModelNotReadyException`, `ModelTimeoutException`) | other `ClientError`s (`ValidationException`, `AccessDeniedException`, …) |
+| Other providers | capacity errors only (`_is_capacity_error`: 429/503 and string markers) | everything else |
+
 The response carries `metadata["model_switching"]` (`mode: "fallback"`, `switched`, `primary`, `served_by`)
 and a switch emits the `model_switched` event, exactly as `ModelSwitchingMixin` did.
 
