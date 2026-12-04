@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T02:56:04+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T11:51:57+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -122,7 +122,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -133,8 +133,9 @@
       "parallelism_notes": "Same files as TASK-6035 (graph_retrieval.py, test_graph_retrieval.py) and as TASK-6034 (test_graph_runtime.py); needs GraphContext.alternatives from TASK-6032.",
       "assigned_to": null,
       "started_at": "2026-12-04T11:02:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6036-retrieval-join-alternatives.md"
+      "completed_at": "2026-12-04T11:51:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6036-retrieval-join-alternatives.md",
+      "verification": "verified"
     }
   ]
 }

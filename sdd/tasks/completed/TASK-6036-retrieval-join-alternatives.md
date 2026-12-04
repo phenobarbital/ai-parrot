@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-962 — Schema graph — description provenance, taxonomy refresh and join alternatives
 **Spec**: `sdd/specs/schema-graph-enrichment-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6035, TASK-6034
@@ -296,9 +296,18 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
-**Deviations from spec**:
+- Task: TASK-6036
+- Feature: schema-graph-enrichment-fixes
+- Implementation SHA: 633b248cf18ff719fa9f9f3788d28063a3be74c2
+- Closed at (UTC): 2026-12-04T11:51:57+00:00
+- Fix commits: 633b248cf18ff719fa9f9f3788d28063a3be74c2
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:966c1c6f93640f9220c0d101 |
+| review | Fixed: ambiguous pair over the table cap was reported ready |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 566.2s · Tokens: n/a |
+| validation | merge tier green before (73 passed) and after the review fix |
