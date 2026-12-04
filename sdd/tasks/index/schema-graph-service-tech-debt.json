@@ -99,7 +99,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,14 +108,14 @@
       "parallel": true,
       "parallelism_notes": "TASK-6028 also modifies graph_adapters.py and test_graph_adapters.py (file overlap, serialized)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T02:46:26Z",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6029-postgres-saturation-grants-paging.md"
     },
     {
       "id": "TASK-6030",
       "slug": "docs-graph-database-toolkit",
-      "title": "Documentation — wiki/bots/graph-database-toolkit.md",
+      "title": "Documentation \u2014 wiki/bots/graph-database-toolkit.md",
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
