@@ -366,6 +366,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     """Timeout, retry and fallback of the bot's LLM calls (FEAT-968). None = today's behaviour."""
     EVENT_MODEL_SWITCHED = "model_switched"
     _secondary_client: Optional[AbstractClient] = None
+    _building_secondary: bool = False  # True while post_configure builds the secondary: it gets only ``retry``
 
     def __init__(
         self,
@@ -1249,13 +1250,17 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         return client
 
     def _policy_client_kwargs(self, config: LLMConfig) -> Dict[str, Any]:
-        """``config.extra`` plus ``retry_policy`` / ``fallback_model`` from the policy; ``extra`` wins."""
+        """``config.extra`` plus ``retry_policy`` / ``fallback_model`` from the policy; ``extra`` wins.
+
+        The secondary client (built while ``_building_secondary``) receives ONLY ``retry_policy``:
+        ``fallback_model`` names a model of the primary's provider.
+        """
         extra = dict(config.extra)
         policy = self.resilience
         if policy is not None:
             if policy.retry is not None:
                 extra.setdefault("retry_policy", policy.retry)
-            if policy.fallback_model is not None:
+            if policy.fallback_model is not None and not self._building_secondary:
                 extra.setdefault("fallback_model", policy.fallback_model)
         return extra
 
@@ -1267,7 +1272,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         if policy.retry is not None:
             client.retry_policy = policy.retry
             self.logger.info("resilience: retry policy applied to injected client %s", type(client).__name__)
-        if policy.fallback_model is not None:
+        if policy.fallback_model is not None and not self._building_secondary:
             client._fallback_model = policy.fallback_model
             self.logger.info(
                 "resilience: fallback_model=%s applied to injected client %s",
@@ -2285,6 +2290,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         policy = self.resilience
         if policy is None or policy.secondary_llm is None or self._secondary_client is not None:
             return None
+        self._building_secondary = True
         try:
             if isinstance(policy.secondary_llm, dict):
                 self._secondary_client = self.configure_llm(model_config=policy.secondary_llm)
@@ -2292,6 +2298,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 self._secondary_client = self.configure_llm(llm=policy.secondary_llm)
         except Exception as exc:
             raise ConfigError(f"resilience: cannot resolve secondary_llm {policy.secondary_llm!r}: {exc}") from exc
+        finally:
+            self._building_secondary = False
         self.logger.info(
             "Resilience fallback enabled: primary=%s secondary=%s",
             self._client_label(getattr(self, "_llm", None)),

@@ -64,7 +64,7 @@ The response carries `metadata["model_switching"]` (`mode: "fallback"`, `switche
 and a switch emits the `model_switched` event, exactly as `ModelSwitchingMixin` did.
 
 **How the policy reaches clients.** `AbstractBot._create_llm_client` forwards `retry_policy=` and
-`fallback_model=` to the client constructor unless `config.extra` already names them. For an injected client
+`fallback_model=` to the primary client constructor (the secondary gets `retry_policy=` only) unless `config.extra` already names them. For an injected client
 instance the bot assigns them on the instance (the bot declaration wins and an INFO line is logged).
 
 ## Usage Examples
@@ -103,10 +103,10 @@ agent = Agent(name="x", llm="anthropic:claude-sonnet-5", resilience={"timeout": 
   into several bots with different policies means the last assignment wins; give each bot its own client.
 - **Budgeted calls keep one attempt.** Budget-enforced attempt paths and `BudgetError` are untouched: a
   budget error never retries and never switches, and `ctx["single_attempt"]` still forces one attempt.
-- **The secondary is built through `configure_llm`**, so it also receives the policy's `retry` and
-  `fallback_model`. `fallback_model` names a model of the primary provider; a secondary on another provider
-  gets a name it does not know. Pass `fallback_model` only when that is acceptable, or configure the
-  secondary explicitly.
+- **The secondary receives only `retry`.** It is built through `configure_llm`, but `fallback_model` names a
+  model of the primary's provider, so it is applied to the primary client alone — a secondary on another
+  provider never gets a model name it does not know. To give the secondary its own same-provider fallback,
+  pass a pre-configured client instance as `secondary_llm`.
 - **There is no `LLMTimeoutError`.** The deadline raises the built-in `TimeoutError`.
 
 **Migrating from `ModelSwitchingMixin`.** Nothing breaks: `secondary_llm`, `model_switch_mode` and

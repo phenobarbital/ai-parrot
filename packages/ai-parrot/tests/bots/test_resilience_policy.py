@@ -187,3 +187,18 @@ async def test_agent_ask_with_full_policy():
     assert response.metadata["model_switching"]["switched"] is True
     history = await bot.conversation_memory.get_history("u", "s", chatbot_id="uuid-1")
     assert len(history.turns) == 1
+
+
+@pytest.mark.parametrize("as_class", [False, True], ids=["instance", "class"])
+async def test_secondary_gets_only_retry_policy(as_class):
+    """``fallback_model`` names a primary-provider model: it applies to the primary client alone."""
+    retry = LLMRetryPolicy(max_attempts=2)
+    spec = FakeClient if as_class else FakeClient()
+    primary = FakeClient()
+    bot = await _bot(
+        primary, resilience=ResiliencePolicy(retry=retry, fallback_model="primary-fallback", secondary_llm=spec)
+    )
+    assert primary._fallback_model == "primary-fallback"
+    assert bot._secondary_client.retry_policy == retry
+    assert bot._secondary_client._fallback_model != "primary-fallback"
+    assert bot._building_secondary is False
