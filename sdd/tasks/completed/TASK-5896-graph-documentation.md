@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-938 — DatabaseToolkit con grafo ontológico y SQL gobernado
 **Spec**: `sdd/specs/graph-databasetoolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-5881, TASK-5882, TASK-5883, TASK-5884, TASK-5885, TASK-5886, TASK-5887, TASK-5888, TASK-5889, TASK-5890, TASK-5891, TASK-5892, TASK-5893, TASK-5894, TASK-5895
@@ -53,6 +53,17 @@ No existing Python callable is modified by this task; the file anchors/templates
 - **N9 (M9)**: `rg -n '(migrate_schema_graph|mso_jobs|modules_groups)' packages/ai-parrot/examples/database packages/ai-parrot/tests/knowledge/wiki/schema packages/ai-parrot/tests/integration/knowledge/wiki` → sin coincidencias (exit 1). Backup SQLite existe en plataforma; falta mapping/migración de identidad y escenario Navigator verificable. No basta un cambio único R6; R3–R5 aportan primitivas, no esta semántica.
 
 New graph APIs are absent at the baseline. Imports supplied by preceding tasks must be reverified after those tasks land; never substitute a similarly named historical toolkit or assume graph support already exists.
+
+### Verified behaviour after review fixes (binding; the page must match it, verify in source)
+
+- Accepted SQL: one `SELECT` over schema-qualified scalar base tables; non-recursive CTEs, derived tables in FROM/JOIN, scalar subqueries only in the root projection. No predicate or ORDER BY subqueries, set operations, USING, NATURAL, comma/cross joins, LATERAL, UNNEST or set-returning functions. Only INNER/LEFT joins with ON backed by an eligible relation. Parameters are `:name` only.
+- Columns used outside the root output need the `use` grant; arrays, enum/user-defined, json/jsonb, interval and inet columns are denied. `allowed_functions` uses engine-rendered names.
+- `GraphDatabaseToolkit(runtime)` exposes `graphdb_search_tables`, `graphdb_describe_table`, `graphdb_plan_join`, `graphdb_validate_query`, `graphdb_execute_query`; execution always revalidates.
+- `DatabaseAgent(graph_runtime=...)` excludes `toolkits`/`schema_plane`, forwards only an allowlist of `ask()` options (see `_GRAPH_ASK_OPTIONS`), disables vector context, and passes caller context as escaped untrusted text. A closed agent cannot be reconfigured.
+- Retrieval filters by grants before caps and may return `empty` with `truncated`; stored descriptions appear only when the caller can project every column involved.
+- `migrate_schema_graph` is host-only, needs an existing catalog, an exact mapping of unowned legacy origins and a new backup path; migrated origins reject legacy writes and need an explicit build.
+- Demos: `python -m examples.database.navigator_graph_agent <module-slug>` with `NAVIGATOR_GRAPH_CONFIG` (read both example headers). Exit 0 when unconfigured, 1 on a configured failure. There is no simulated-client demo mode; say so.
+- CI runs the real-PostgreSQL connector contracts with `GRAPH_DATABASE_TEST_PG_DSN` and `GRAPH_DATABASE_REQUIRE_PG`; without them those cases skip. They were not run locally.
 
 ## Complexity Contract
 
@@ -141,4 +152,15 @@ The test file blueprints above identify behavioral cases, not implementation-mir
 
 ## Completion Note
 
-Pending. The finalizer records implementation evidence here after the task is actually completed.
+
+- Task: TASK-5896
+- Feature: graph-databasetoolkit
+- Implementation SHA: 42991927a54249f44cd5b37615d16c000e19a33e
+- Closed at (UTC): 2026-12-03T17:55:59+00:00
+- Fix commits: 42991927a54249f44cd5b37615d16c000e19a33e
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 137.088s · Tokens: 1950639/4666 |

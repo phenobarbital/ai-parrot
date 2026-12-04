@@ -1,11 +1,11 @@
-# TASK-5883: Taxonomía, snapshots e informes de publicación
+# TASK-5882: Hechos físicos, evidencia y parámetros tipados
 
 **Feature**: FEAT-938 — DatabaseToolkit con grafo ontológico y SQL gobernado
 **Spec**: `sdd/specs/graph-databasetoolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
-**Depends-on**: TASK-5882
+**Depends-on**: TASK-5881
 **Assigned-to**: unassigned
 
 ## Context
@@ -24,7 +24,7 @@ Original module row: | M1 Contracts | R7 | Pydantic core `packages/ai-parrot/pyp
 
 **NOT in scope**: any file/public API/dependency outside the table and spec; production migration/live exploration; unrelated refactoring. Earlier model declarations and legacy non-graph consumers remain intact.
 
-**Parallelism**: `true`. TASK-5882: serialize writes to packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py, packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py; Same declared models/test files are extended; preserve preceding contracts and serialize the writers.
+**Parallelism**: `true`. TASK-5881: serialize writes to packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py, packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py; Same declared models/test files are extended; preserve preceding contracts and serialize the writers.
 
 ## Files to Create / Modify
 
@@ -40,7 +40,8 @@ Original module row: | M1 Contracts | R7 | Pydantic core `packages/ai-parrot/pyp
 Imports below are from the read source anchors, declared dependency manifests, Python stdlib, or explicitly marked outputs of this feature. A planned import is not claimed to exist on the baseline.
 
 ```python
-from pathlib import Path
+from datetime import date, datetime
+from decimal import Decimal
 from __future__ import annotations
 import pytest
 from parrot.knowledge.wiki.schema import graph_models as models
@@ -108,77 +109,64 @@ Blueprint field spellings specialize the models already declared in spec §2; no
 # Currently absent because this file is CREATE in the approved spec, not baseline drift.
 # Re-run grep -F -x -c after dependencies land; stop if not exactly 1.
 # Insert new declarations/tests BEFORE this preserved anchor; merge imports at top.
-from pathlib import Path
-class CategoryRecord(BaseModel):
-    """Configurable category with attributable support and normalized ID."""
+from datetime import date, datetime
+from decimal import Decimal
+class FacetStatus(BaseModel):
+    """Known empty is distinct from unsupported or failed metadata."""
     model_config = ConfigDict(extra="forbid", frozen=True)
-    category_id: str
-    label: str
-    aliases: tuple[str, ...]
-    description: str
+    state: Literal["verified", "unsupported", "failed"]
+    reason: str | None = None
+class ColumnFact(BaseModel):
+    """Physical catalog facts; values are never sampled implicitly."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    ref: ColumnRef
+    data_type: str
+    nullable: bool
+    ordinal: int
+    comment: str | None = None
+    default: str | None = None
+class Evidence(BaseModel):
+    """Record provenance and support references, never sampled values."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: Literal["catalog", "name", "type", "constraint", "comment", "llm", "human", "sample"]
+    source_refs: tuple[str, ...]
+    detail: str
+    model: str | None = None
+    prompt_digest: str | None = None
+class RelationRecord(BaseModel):
+    """Preserve ordered composite pairs and distinguish evidence from permission."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    relation_id: str
+    source: TableRef
+    target: TableRef
+    kind: Literal["declared-key", "inferred-key", "same-category"]
+    column_pairs: tuple[tuple[ColumnRef, ColumnRef], ...]
+    confidence: float = Field(ge=0, le=1)
     evidence: tuple[Evidence, ...]
-class Taxonomy(BaseModel):
-    """Versioned design thresholds; confidence is not a probability."""
+    state: Literal["eligible", "ambiguous", "rejected", "stale"]
+    cardinality: Literal["one-to-one", "many-to-one", "many-to-many", "unknown"]
+    enforced: bool | None = None
+class TableNode(BaseModel):
+    """Immutable physical metadata plus derived descriptions; no raw samples."""
     model_config = ConfigDict(extra="forbid", frozen=True)
-    version: str
-    categories: tuple[CategoryRecord, ...]
-    fuzzy_threshold: float = 85.0
-    relation_threshold: float = 0.80
-    ambiguity_margin: float = 0.15
-class CommunityRecord(BaseModel):
-    """Deterministic members and support; partial visibility suppresses shared prose."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    community_id: str
-    member_ids: tuple[str, ...]
-    relation_ids: tuple[str, ...]
+    ref: TableRef
+    node_id: str
+    object_kind: str
+    columns: tuple[ColumnFact, ...]
+    primary_keys: tuple[ColumnRef, ...]
+    unique_keys: tuple[tuple[ColumnRef, ...], ...]
+    facets: dict[str, FacetStatus]
+    structural_hash: str
+    comment: str | None
     description: str
-    algorithm: str
-    seed: int
-    algorithm_version: str
-    evidence_refs: tuple[str, ...]
-class CatalogScan(BaseModel):
-    """Only complete enumeration can prove deletion; failures preserve prior facts."""
+    category_ids: tuple[str, ...]
+    enrichment_state: str
+class QueryParameter(BaseModel):
+    """Validate exact declared type and typed null; never text interpolation."""
     model_config = ConfigDict(extra="forbid", frozen=True)
-    connection_id: str
-    generation: int
-    tables: tuple[TableNode, ...]
-    relations: tuple[RelationRecord, ...]
-    enumerated_schemas: tuple[str, ...]
-    complete_schemas: tuple[str, ...]
-    failures: dict[str, str]
-class GraphSnapshot(BaseModel):
-    """One coherent bounded partition; validate references and copy mutable members."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    connection_id: str
-    generation: int
-    revision: int
-    tables: tuple[TableNode, ...]
-    relations: tuple[RelationRecord, ...]
-    categories: tuple[CategoryRecord, ...]
-    communities: tuple[CommunityRecord, ...]
-    taxonomy_version: str
-    enrichment_digest: str
-    failed_objects: dict[str, str]
-class RefreshReport(BaseModel):
-    """Sanitized publication outcome; no credentials or SQL values."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    connection_id: str
-    old_revision: int
-    new_revision: int
-    created: tuple[str, ...]
-    updated: tuple[str, ...]
-    removed: tuple[str, ...]
-    unchanged: tuple[str, ...]
-    failures: dict[str, str]
-    enrichment_pending: tuple[str, ...]
-class MigrationReport(BaseModel):
-    """Report backup and mapping outcome without granting execution."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    backup_path: Path
-    schema_version: int
-    migrated_origins: tuple[str, ...]
-    rebuild_required: tuple[str, ...]
-    failures: dict[str, str]
+    name: str
+    type: Literal["string", "int64", "float64", "bool", "date", "timestamp", "numeric"]
+    value: str | int | float | bool | date | datetime | Decimal | None
 ```
 
 **Why this shape**: Declared M1 contracts; this task adds only its named model layer. Merge at the verified/planned attachment points; never replace unrelated contents.
@@ -195,16 +183,16 @@ class MigrationReport(BaseModel):
 from __future__ import annotations
 import pytest
 from parrot.knowledge.wiki.schema import graph_models as models
-def test_snapshot_reference_integrity() -> None:
-    """Dangling/cross-partition references and generation mismatches are rejected."""
+def test_facet_failure_is_not_empty() -> None:
+    """Permission failure remains failed, not a verified empty constraint set."""
     # FILL IN: arrange real boundary/isolated fixture; assert this behavior and failure outcome.
     raise NotImplementedError
-def test_snapshot_copy_is_independent() -> None:
-    """Mutation of caller nested dicts cannot change a published/copied snapshot."""
+def test_composite_relation_is_ordered() -> None:
+    """Composite pairs preserve their order and physical partition."""
     # FILL IN: arrange real boundary/isolated fixture; assert this behavior and failure outcome.
     raise NotImplementedError
-def test_taxonomy_and_reports_roundtrip() -> None:
-    """Categories, provenance and sanitized reports preserve their complete contracts."""
+def test_parameter_types_are_exact() -> None:
+    """bool is not int64; dates/decimal/typed null validate without interpolation."""
     # FILL IN: arrange real boundary/isolated fixture; assert this behavior and failure outcome.
     raise NotImplementedError
 ```
@@ -234,7 +222,7 @@ The test file blueprints above identify behavioral cases, not implementation-mir
 
 ## Agent Instructions
 
-1. Work in the feature worktree provisioned by `$sdd-start TASK-5883`; never implement on dev.
+1. Work in the feature worktree provisioned by `$sdd-start TASK-5882`; never implement on dev.
 2. Read `sdd/specs/graph-databasetoolkit.spec.md` and require all Depends-on entries done in `sdd/tasks/index/graph-databasetoolkit.json`.
 3. Reverify source/import/attachment contracts, including dependency-produced anchors. If a baseline anchor disappeared, stop and report drift.
 4. Commit only scoped implementation files after completing and testing every blueprint gap.
@@ -242,4 +230,15 @@ The test file blueprints above identify behavioral cases, not implementation-mir
 
 ## Completion Note
 
-Pending. The finalizer records implementation evidence here after the task is actually completed.
+
+- Task: TASK-5882
+- Feature: graph-databasetoolkit
+- Implementation SHA: f0bee11ff0f30b8ff83e06aac67b287818761aad
+- Closed at (UTC): 2026-12-03T15:21:37+00:00
+- Fix commits: f0bee11ff0f30b8ff83e06aac67b287818761aad
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 271.133s · Tokens: n/a |

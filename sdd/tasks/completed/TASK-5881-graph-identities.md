@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-938 — DatabaseToolkit con grafo ontológico y SQL gobernado
 **Spec**: `sdd/specs/graph-databasetoolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -230,4 +230,9 @@ The test file blueprints above identify behavioral cases, not implementation-mir
 
 ## Completion Note
 
-Pending. The finalizer records implementation evidence here after the task is actually completed.
+- Implementation commit: 76c5a99b84 (merged by eeccafb4a2); files are exactly the two declared.
+- Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 292.062s · Tokens: n/a
+- Review: zero fixes (coder-review:141251c6d907b59a981d9a7b). Merge-tier validation completed green.
+- Closed with `scripts/sdd/close_task.sh`, NOT `parrot sdd task finalize`: the worker recorded this
+  review after committing the TASK-5886 fix (0cd0b301ce), so the review head was not an ancestor of
+  this task's own implementation commit and finalize rejected it (orchestrator ordering mistake).

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-938 — DatabaseToolkit con grafo ontológico y SQL gobernado
 **Spec**: `sdd/specs/graph-databasetoolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5888, TASK-5889, TASK-5890, TASK-5886
@@ -77,6 +77,14 @@ class DataPlanePolicyGuard:
 - **N7 (M7)**: `rg -n 'class (DatabaseGraphService|GraphQueryRuntime)' packages/ai-parrot/src/parrot` → sin coincidencias (exit 1). Servicio/cache y guard existentes no coordinan build manual, revision/generation, joins evidenciados y ejecución acotada. No basta un cambio único R6; R3–R5 aportan primitivas, no esta semántica.
 
 New graph APIs are absent at the baseline. Imports supplied by preceding tasks must be reverified after those tasks land; never substitute a similarly named historical toolkit or assume graph support already exists.
+
+### Verified dependency behaviour after review fixes (binding; verify in source)
+
+- Adapters (`schema/graph_adapters.py`): `execute(request, expected)` accepts one `SELECT` with `:name` placeholders matching the declared parameters exactly and schema-qualified base tables present in `expected`. Function and column authorization MUST happen upstream. Request, snapshot and connection generations and the request revision must match. Unresolved remote jobs raise `GraphError("cancel_unconfirmed")` and return no data; `close()` raises the same while one is unresolved. Keep ONE adapter instance per connection so capacity holds. A targeted `scan` returns `complete_schemas=()`: it never proves deletion.
+- Retrieval (`schema/graph_retrieval.py`): returned `structural_hash` and community IDs are derived from the caller's visible view. Freshness checks MUST use the stored snapshot, never a retrieved view. `retrieve`/`describe` may raise `catalog_limit_exceeded`.
+- Storage (`schema/store.py`): `read_graph` raises `graph_not_built` when no snapshot exists, including a revision-0 migrated placeholder; the first live publish then uses `expected_revision=0`.
+- Enrichment (`schema/graph_enrichment.py`): `enrich(candidate, previous, samples=...)` returns the candidate's revision and generation; unfinished tables are `enrichment_pending`.
+- SQL analysis (`parrot/security/sql_analysis.py`): whole-row references and correlated subqueries are denied (`unresolved_lineage`); keep that fail-closed behaviour.
 
 ## Complexity Contract
 
@@ -269,4 +277,15 @@ The test file blueprints above identify behavioral cases, not implementation-mir
 
 ## Completion Note
 
-Pending. The finalizer records implementation evidence here after the task is actually completed.
+
+- Task: TASK-5891
+- Feature: graph-databasetoolkit
+- Implementation SHA: f143557cb109831cd009c7466b07bcb160a8ca8d
+- Closed at (UTC): 2026-12-03T16:47:54+00:00
+- Fix commits: f143557cb109831cd009c7466b07bcb160a8ca8d
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 893.965s · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-938 — DatabaseToolkit con grafo ontológico y SQL gobernado
 **Spec**: `sdd/specs/graph-databasetoolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-5891
@@ -68,6 +68,14 @@ class AbstractToolkit(ServerManagedToolkit, ABC):  # noqa: B024 -- deliberately 
 - **N8 (M8)**: `rg -n '(GraphDatabaseToolkit|graphdb_execute_query|graph_runtime)' packages/ai-parrot/src/parrot/bots/database packages/ai-parrot-tools/src/parrot_tools` → sin coincidencias (exit 1). AbstractToolkit y agente se reutilizan; ninguna configuración crea las cinco tools ni desactiva todas las rutas legacy en ese modo. No basta un cambio único R6; R3–R5 aportan primitivas, no esta semántica.
 
 New graph APIs are absent at the baseline. Imports supplied by preceding tasks must be reverified after those tasks land; never substitute a similarly named historical toolkit or assume graph support already exists.
+
+### Verified runtime behaviour after TASK-5891 review fixes (binding; verify in source)
+
+- Accepted SQL: one `SELECT` over schema-qualified scalar base tables; non-recursive CTEs, derived tables in FROM/JOIN, scalar subqueries only in the root projection. No predicate or ORDER BY subqueries, set operations, USING, NATURAL, comma/cross joins, LATERAL, UNNEST or set-returning functions. Only INNER/LEFT joins with ON backed by an eligible relation. Parameters are `:name` only and must match the declared list.
+- `allowed_functions` uses engine-rendered names (`current_timestamp`, not `now`, on PostgreSQL). Arrays, enum/user-defined, json/jsonb, interval and inet columns are denied.
+- `normalized_sql` is in the connection dialect and keeps `:name`; invalid reports echo the request revision and generation.
+- `build`/`refresh` require a subject, policy revision and the connection in `access.connection_ids` (`access_denied`). `context`/`describe` call `access_provider` twice and raise `stale_context` on change. Closed runtimes raise `adapter_closed`.
+- Error codes: access_denied, sampling_denied, stale_context, schema_changed, unsupported_sql, unsupported_source, unresolved_lineage, invalid_parameter, function_denied, usage_denied, projection_denied, join_unverified, capacity_exceeded, execution_timeout, cancel_unconfirmed, adapter_closed, plus adapter codes.
 
 ## Complexity Contract
 
@@ -203,4 +211,15 @@ The test file blueprints above identify behavioral cases, not implementation-mir
 
 ## Completion Note
 
-Pending. The finalizer records implementation evidence here after the task is actually completed.
+
+- Task: TASK-5892
+- Feature: graph-databasetoolkit
+- Implementation SHA: cea2f9803004b928fa60cf13d1166c7197198925
+- Closed at (UTC): 2026-12-03T16:54:28+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 283.981s · Tokens: n/a |
