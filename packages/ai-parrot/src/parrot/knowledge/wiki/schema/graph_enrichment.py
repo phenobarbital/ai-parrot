@@ -7,6 +7,7 @@ import itertools
 import json
 import logging
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 import rustworkx
@@ -31,7 +32,8 @@ from parrot.knowledge.wiki.schema.graph_models import (
 )
 
 _COMMUNITY_ALGORITHM_VERSION = "louvain-v1"
-_MAX_REPAIR_CALLS = 2
+_MAX_REPAIR_CALLS = 1
+_MAX_PROVIDER_FAILURES = 3
 _MAX_DESCRIPTION_CHARS = 240
 _MAX_COMPOSITE_OPTIONS = 64
 _PROMPT_VERSION = "enrichment-v3"
@@ -83,6 +85,16 @@ class _EnrichmentOutput(BaseModel):
             except ValidationError:
                 continue
         return tuple(accepted)
+
+
+@dataclass
+class _EnrichmentRun:
+    """What one enrichment run obtained from its per-table LLM requests."""
+
+    replies: dict[str, tuple[_EnrichmentOutput, str]] = field(default_factory=dict)
+    failed: bool = False
+    omitted: bool = False
+    skipped: bool = False
 
 
 class _RelationCandidate:
@@ -144,23 +156,15 @@ class GraphEnricher:
 
         tables = _deterministic_tables(candidate.tables, self.taxonomy, previous, self.model)
         targets = _tables_needing_enrichment(tables, self.taxonomy, previous, self.model)
-        prompt, prompted = _enrichment_prompt(
-            targets, self.taxonomy, samples, self.limits.max_context_chars - len(_REPAIR_PREFIX)
-        )
-        llm_output, llm_failed, sent_prompt = (
-            await self._request_enrichment(prompt) if prompted else (None, False, None)
-        )
+        run = await self._request_tables(targets, candidate.categories, samples)
         tables, proposed = _apply_llm_output(
             tables,
             targets,
-            prompted,
+            run.replies,
             self.taxonomy,
-            llm_output,
             samples,
             candidate.categories,
             model=self.model,
-            prompt_digest=_prompt_digest(sent_prompt),
-            commented=_commented(targets, prompted),
         )
 
         inferred = infer_relations(tables, self.taxonomy, self.limits)
@@ -170,14 +174,16 @@ class GraphEnricher:
         failed_objects.update({f"relation:{relation_id}": "stale_human_relation" for relation_id in stale})
         pending = {table.node_id for table in tables if table.enrichment_state == "enrichment_pending"}
         incomplete = False
-        if llm_failed:
+        if run.failed:
             failed_objects["enrichment"] = "llm_failed"
         elif targets and (self.client is None or self.model is None or self.limits.max_llm_calls <= 0):
             failed_objects["enrichment"] = "llm_unavailable"
         elif pending:
             incomplete = True
-            omitted = any(table.node_id not in prompted for table in targets)
-            failed_objects["enrichment"] = "context_truncated" if omitted else "incomplete_response"
+            if run.omitted:
+                failed_objects["enrichment"] = "context_truncated"
+            else:
+                failed_objects["enrichment"] = "llm_budget_exhausted" if run.skipped else "incomplete_response"
 
         base = candidate.model_copy(
             update={
@@ -195,16 +201,57 @@ class GraphEnricher:
         )
         enriched = GraphSnapshot.model_validate(enriched.model_dump(mode="python"))
         # Failed or partial LLM results must stay retryable.
-        if not (llm_failed or incomplete):
+        if not (run.failed or incomplete):
             self._cache[cache_key] = enriched
         return enriched
 
-    async def _request_enrichment(self, prompt: str) -> tuple[_EnrichmentOutput | None, bool, str | None]:
-        """Make at most one structured request and one bounded repair request."""
+    async def _request_tables(
+        self,
+        targets: tuple[TableNode, ...],
+        existing: tuple[CategoryRecord, ...],
+        samples: dict[str, list[dict[str, Any]]] | None,
+    ) -> _EnrichmentRun:
+        """Ask about one table per prompt, within the call budget, so no reply can describe another table."""
+        run = _EnrichmentRun()
         if self.client is None or self.model is None or self.limits.max_llm_calls <= 0:
-            return None, False, None
+            return run
 
-        for attempt in range(min(_MAX_REPAIR_CALLS, self.limits.max_llm_calls)):
+        calls_left = self.limits.max_llm_calls
+        repairs_left = _MAX_REPAIR_CALLS
+        provider_failures = 0
+        for table in targets:
+            prompt = _enrichment_prompt(
+                table,
+                self.taxonomy,
+                _own_categories(table, existing, self.taxonomy),
+                samples,
+                self.limits.max_context_chars - len(_REPAIR_PREFIX),
+            )
+            if prompt is None:
+                run.omitted = True
+                continue
+            if calls_left <= 0 or provider_failures >= _MAX_PROVIDER_FAILURES:
+                run.skipped = True
+                continue
+            output, sent, calls, unreachable = await self._request_enrichment(prompt, min(calls_left, 1 + repairs_left))
+            calls_left -= calls
+            repairs_left -= calls - 1
+            provider_failures = provider_failures + 1 if unreachable else 0
+            if output is None:
+                run.failed = True
+            else:
+                run.replies[table.node_id] = (output, _prompt_digest(sent))
+        return run
+
+    async def _request_enrichment(self, prompt: str, attempts: int) -> tuple[_EnrichmentOutput | None, str, int, bool]:
+        """Send one table prompt, repairing at most ``attempts - 1`` times.
+
+        Returns:
+            The parsed reply or None, the last prompt sent, the calls made and whether every call raised.
+        """
+        sent = prompt
+        raised = 0
+        for attempt in range(attempts):
             sent = prompt if attempt == 0 else _REPAIR_PREFIX + prompt
             try:
                 response = await self.client.ask(
@@ -217,11 +264,12 @@ class GraphEnricher:
                 )
                 parsed = _parse_enrichment_response(response)
                 if parsed is not None:
-                    return parsed, False, sent
+                    return parsed, sent, attempt + 1, False
             except Exception as exc:  # noqa: BLE001 - provider failures degrade to deterministic metadata
                 # Only the exception type is logged: messages may echo prompt metadata.
+                raised += 1
                 self.logger.warning("Graph enrichment LLM call failed: %s", type(exc).__name__)
-        return None, True, None
+        return None, sent, attempts, raised == attempts
 
 
 def infer_relations(
@@ -369,15 +417,33 @@ def build_communities(snapshot: GraphSnapshot) -> tuple[CommunityRecord, ...]:
     return tuple(sorted(records, key=lambda community: community.community_id))
 
 
-def _prompt_digest(prompt: str | None) -> str | None:
-    """Return the SHA-256 hex digest of the exact prompt sent, or None without one."""
-    return hashlib.sha256(prompt.encode("utf-8")).hexdigest() if prompt is not None else None
+def _prompt_digest(prompt: str) -> str:
+    """Return the SHA-256 hex digest of the exact prompt sent."""
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
-def _commented(targets: tuple[TableNode, ...], prompted: frozenset[str]) -> frozenset[str]:
-    """Return prompted table IDs whose prompt line included a non-empty table comment."""
-    return frozenset(
-        table.node_id for table in targets if table.node_id in prompted and table.comment and table.comment.strip()
+def _table_refs(table: TableNode) -> tuple[str, ...]:
+    """Return the support references of everything one table's prompt line shows."""
+    return tuple(sorted((table.node_id, *(encode_column_id(column.ref) for column in table.columns))))
+
+
+def _is_llm_category(category: CategoryRecord, taxonomy: Taxonomy) -> bool:
+    """Whether a snapshot category was created by the model rather than configured."""
+    return category.category_id not in {item.category_id for item in taxonomy.categories} and any(
+        item.kind == "llm" for item in category.evidence
+    )
+
+
+def _own_categories(
+    table: TableNode, existing: tuple[CategoryRecord, ...], taxonomy: Taxonomy
+) -> tuple[CategoryRecord, ...]:
+    """Return model categories supported by this table alone; others would carry another table into its prompt."""
+    refs = set(_table_refs(table))
+    return tuple(
+        category
+        for category in sorted(existing, key=lambda item: item.category_id)
+        if _is_llm_category(category, taxonomy)
+        and all(item.source_refs and refs.issuperset(item.source_refs) for item in category.evidence)
     )
 
 
@@ -388,10 +454,9 @@ def _human_evidence(evidence: tuple[Evidence, ...]) -> bool:
 
 def _llm_evidence(table: TableNode, model: str | None, prompt_digest: str | None) -> Evidence:
     """Build provenance for an LLM value from the table and columns it received."""
-    source_refs = tuple(sorted((table.node_id, *(encode_column_id(column.ref) for column in table.columns))))
     return Evidence(
         kind="llm",
-        source_refs=source_refs,
+        source_refs=_table_refs(table),
         detail=f"prompt={_PROMPT_VERSION}",
         model=model,
         prompt_digest=prompt_digest,
@@ -501,46 +566,47 @@ def _tables_needing_enrichment(
 def _apply_llm_output(
     tables: tuple[TableNode, ...],
     targets: tuple[TableNode, ...],
-    prompted: frozenset[str],
+    replies: dict[str, tuple[_EnrichmentOutput, str]],
     taxonomy: Taxonomy,
-    output: _EnrichmentOutput | None,
     samples: dict[str, list[dict[str, Any]]] | None,
     existing: tuple[CategoryRecord, ...],
     *,
     model: str | None,
-    prompt_digest: str | None,
-    commented: frozenset[str],
 ) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]:
-    """Apply validated LLM values with provenance and return accepted proposed categories."""
-    # A proposal may summarize anything the LLM read, so the whole prompt is its support.
-    prompt_refs = tuple(
-        sorted(
-            {
-                reference
-                for table in targets
-                if table.node_id in prompted
-                for reference in (table.node_id, *(encode_column_id(column.ref) for column in table.columns))
-            }
+    """Apply each table's own validated reply with provenance and return accepted proposed categories."""
+    proposed: list[CategoryRecord] = []
+    mappings: dict[str, dict[str, str]] = {}
+    for table in targets:
+        if table.node_id not in replies:
+            continue
+        output, digest = replies[table.node_id]
+        mappings[table.node_id], accepted = _accept_proposals(
+            output,
+            taxonomy,
+            (*existing, *proposed),
+            model,
+            digest,
+            samples,
+            source_refs=_table_refs(table),
+            capacity=_MAX_NEW_CATEGORIES - len(proposed),
         )
-    )
-    mapping, proposed_categories = _accept_proposals(
-        output, taxonomy, existing, model, prompt_digest, samples, source_refs=prompt_refs
-    )
+        proposed.extend(accepted)
+
     target_ids = {table.node_id for table in targets}
-    valid_category_ids = {category.category_id for category in taxonomy.categories} | set(mapping.values())
+    known_ids = {category.category_id for category in taxonomy.categories}
+    known_ids.update(category.category_id for category in existing if _is_llm_category(category, taxonomy))
+    known_ids.update(category.category_id for category in proposed)
     result: list[TableNode] = []
     for table in tables:
         if table.node_id not in target_ids:
             result.append(table)
             continue
-        answered = (
-            output is not None
-            and table.node_id in prompted
-            and (table.node_id in output.descriptions or table.node_id in output.categories)
-        )
-        if not answered:
+        output, prompt_digest = replies.get(table.node_id, (None, ""))
+        if output is None or (table.node_id not in output.descriptions and table.node_id not in output.categories):
             result.append(table.model_copy(update={"enrichment_state": "enrichment_pending"}))
             continue
+        mapping = mappings[table.node_id]
+        valid_category_ids = known_ids | set(mapping.values())
 
         human_categories = {
             category_id: evidence
@@ -579,16 +645,16 @@ def _apply_llm_output(
                 _llm_evidence(table, model, prompt_digest),
                 *(
                     (Evidence(kind="comment", source_refs=(table.node_id,), detail="table comment in prompt"),)
-                    if table.node_id in commented
+                    if table.comment and table.comment.strip()
                     else ()
                 ),
             )
         result.append(table.model_copy(update=updates))
-    return tuple(result), proposed_categories
+    return tuple(result), tuple(proposed)
 
 
 def _accept_proposals(
-    output: _EnrichmentOutput | None,
+    output: _EnrichmentOutput,
     taxonomy: Taxonomy,
     existing: tuple[CategoryRecord, ...],
     model: str | None,
@@ -596,11 +662,9 @@ def _accept_proposals(
     samples: dict[str, list[dict[str, Any]]] | None,
     *,
     source_refs: tuple[str, ...],
+    capacity: int,
 ) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]:
-    """Validate, deduplicate, and cap LLM-proposed categories."""
-    if output is None:
-        return {}, ()
-
+    """Validate, deduplicate, and cap the categories one reply proposes."""
     records = {category.category_id: category for category in existing}
     records.update({category.category_id: category for category in taxonomy.categories})
     known: dict[str, str] = {}
@@ -632,7 +696,7 @@ def _accept_proposals(
         if matches:
             mapping[category_id] = sorted(matches)[0]
             continue
-        if len(accepted) >= _MAX_NEW_CATEGORIES:
+        if len(accepted) >= capacity:
             continue
         record = CategoryRecord(
             category_id=category_id,
@@ -957,33 +1021,28 @@ def _parse_enrichment_response(response: Any) -> _EnrichmentOutput | None:
 
 
 def _enrichment_prompt(
-    tables: tuple[TableNode, ...],
+    table: TableNode,
     taxonomy: Taxonomy,
+    own: tuple[CategoryRecord, ...],
     samples: dict[str, list[dict[str, Any]]] | None,
     limit: int,
-) -> tuple[str, frozenset[str]]:
-    """Build a bounded metadata-only prompt of whole table lines; sample values never enter it."""
-    categories = "; ".join(f"{item.category_id} ({item.label})" for item in taxonomy.categories)
-    lines = [
-        "Classify database tables from metadata only. Return JSON with descriptions and categories keyed by table id.",
-        f"Allowed category ids: {categories}",
-        "You may propose new categories in new_categories (label, description, aliases); reference them in categories by their label.",
-    ]
-    size = len("\n".join(lines))
-    included: set[str] = set()
-    for table in tables:
-        columns = ", ".join(f"{'.'.join(column.ref.path)} {column.data_type}" for column in table.columns)
-        support = "; sample support authorized" if table.node_id in (samples or {}) else ""
-        line = (
+) -> str | None:
+    """Build the bounded metadata-only prompt of one whole table; sample values never enter it."""
+    categories = "; ".join(f"{item.category_id} ({item.label})" for item in (*taxonomy.categories, *own))
+    columns = ", ".join(f"{'.'.join(column.ref.path)} {column.data_type}" for column in table.columns)
+    support = "; sample support authorized" if table.node_id in (samples or {}) else ""
+    prompt = "\n".join(
+        (
+            "Classify one database table from metadata only. "
+            "Return JSON with descriptions and categories keyed by table id.",
+            f"Allowed category ids: {categories}",
+            "You may propose new categories in new_categories (label, description, aliases); "
+            "reference them in categories by their label.",
             f"{table.node_id}: {table.ref.schema_name}.{table.ref.table}; "
-            f"comment={table.comment or ''}; columns={columns}{support}"
+            f"comment={table.comment or ''}; columns={columns}{support}",
         )
-        if size + len(line) + 1 > limit:
-            continue
-        lines.append(line)
-        size += len(line) + 1
-        included.add(table.node_id)
-    return "\n".join(lines), frozenset(included)
+    )
+    return prompt if len(prompt) <= limit else None
 
 
 def _merge_categories(

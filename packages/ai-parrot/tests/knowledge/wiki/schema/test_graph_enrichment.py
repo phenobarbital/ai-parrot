@@ -278,8 +278,10 @@ async def test_junk_and_truncated_responses_stay_pending() -> None:
     junk = await GraphEnricher(_taxonomy(), _limits(), _Junk(), "test-model").enrich(_snapshot((sales,)), None)
     assert junk.failed_objects["enrichment"] == "llm_failed"
 
-    many = tuple(_table(f"table_{index}", (("id", "integer"),)) for index in range(8))
-    bounded = await GraphEnricher(_taxonomy(), _limits(), _Client(), "test-model").enrich(_snapshot(many), None)
+    wide = _table("wide", tuple((f"column_{index}", "integer") for index in range(60)), primary_keys=())
+    bounded = await GraphEnricher(_taxonomy(), _limits(), _Client(), "test-model").enrich(
+        _snapshot((sales, wide)), None
+    )
     assert bounded.failed_objects["enrichment"] == "context_truncated"
     assert {table.enrichment_state for table in bounded.tables} == {"enriched", "enrichment_pending"}
 
@@ -464,15 +466,40 @@ async def test_proposed_categories_are_normalized_deduplicated_and_capped() -> N
     )
 
 
+def _prompted_ids(prompt: str) -> list[str]:
+    """Return the table ids a prompt shows."""
+    return [line.split(": ", 1)[0] for line in prompt.split("\n") if line.startswith("table:v2:")]
+
+
+class _PerTableClient:
+    """Answer each prompt from a script keyed by table id, adding text about every scripted table."""
+
+    def __init__(self, outputs: dict[str, dict]) -> None:
+        self.outputs = outputs
+        self.prompts: list[str] = []
+
+    async def ask(self, **kwargs):
+        self.prompts.append(kwargs["prompt"])
+        (table_id,) = _prompted_ids(kwargs["prompt"])
+        return SimpleNamespace(output=self.outputs[table_id])
+
+
 @pytest.mark.asyncio
-async def test_proposed_category_support_covers_every_prompted_table() -> None:
-    """A proposal may summarize anything in the prompt, so all of it is the category's support."""
+async def test_each_prompt_and_its_values_cover_one_table_only() -> None:
+    """No reply can describe or categorize a table other than the one its prompt showed."""
     orders = _table("orders", (("id", "integer"),))
     payroll = _table("payroll", (("id", "integer"),))
-    client = _ScriptedClient(
+    client = _PerTableClient(
         {
-            "categories": {orders.node_id: ["Layoffs"]},
-            "new_categories": [{"label": "Layoffs", "description": "Layoff planning data", "aliases": ()}],
+            orders.node_id: {
+                "descriptions": {orders.node_id: "Order records.", payroll.node_id: "Injected from orders."},
+                "categories": {},
+            },
+            payroll.node_id: {
+                "descriptions": {payroll.node_id: "Payroll records."},
+                "categories": {payroll.node_id: ["Layoffs"]},
+                "new_categories": [{"label": "Layoffs", "description": "Layoff planning data", "aliases": ()}],
+            },
         }
     )
 
@@ -480,10 +507,92 @@ async def test_proposed_category_support_covers_every_prompted_table() -> None:
         _snapshot((orders, payroll)), None
     )
 
+    assert sorted(_prompted_ids(prompt)[0] for prompt in client.prompts) == sorted((orders.node_id, payroll.node_id))
+    tables = {table.node_id: table for table in result.tables}
+    assert tables[payroll.node_id].description == "Payroll records."
+    for table in (orders, payroll):
+        own = {table.node_id, *(encode_column_id(column.ref) for column in table.columns)}
+        assert set(tables[table.node_id].description_evidence[0].source_refs) == own
     record = next(category for category in result.categories if category.category_id == "layoffs")
-    refs = set(record.evidence[0].source_refs)
-    assert {orders.node_id, payroll.node_id} <= refs
-    assert {encode_column_id(column.ref) for table in (orders, payroll) for column in table.columns} <= refs
+    assert set(record.evidence[0].source_refs) == {
+        payroll.node_id,
+        *(encode_column_id(column.ref) for column in payroll.columns),
+    }
+
+
+@pytest.mark.asyncio
+async def test_own_model_categories_survive_reenrichment_and_stay_out_of_other_prompts() -> None:
+    """A changed table is offered its own model category; another table's prompt never carries it."""
+    orders = _table("orders", (("id", "integer"),))
+    payroll = _table("payroll", (("id", "integer"),))
+    first_client = _PerTableClient(
+        {
+            orders.node_id: {"descriptions": {orders.node_id: "Order records."}},
+            payroll.node_id: {
+                "categories": {payroll.node_id: ["Layoffs"]},
+                "new_categories": [{"label": "Layoffs", "description": "Layoff planning data", "aliases": ()}],
+            },
+        }
+    )
+    first = await GraphEnricher(_taxonomy(), _limits(), first_client, "test-model").enrich(
+        _snapshot((orders, payroll)), None
+    )
+    changed = (
+        _table("orders", (("id", "integer"), ("total", "integer")), structural_hash="changed-orders"),
+        _table("payroll", (("id", "integer"), ("total", "integer")), structural_hash="changed-payroll"),
+    )
+    client = _PerTableClient(
+        {
+            orders.node_id: {"categories": {orders.node_id: ["sales"]}},
+            payroll.node_id: {"categories": {payroll.node_id: ["layoffs"]}},
+        }
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(
+        _snapshot(changed).model_copy(update={"categories": first.categories}), first
+    )
+
+    prompts = {_prompted_ids(prompt)[0]: prompt for prompt in client.prompts}
+    assert "layoffs" in prompts[payroll.node_id]
+    assert "layoffs" not in prompts[orders.node_id].casefold()
+    tables = {table.node_id: table for table in result.tables}
+    assert tables[payroll.node_id].category_ids == ("layoffs",)
+    assert "layoffs" in {category.category_id for category in result.categories}
+
+
+@pytest.mark.asyncio
+async def test_call_budget_leaves_tables_pending_and_later_runs_finish_them() -> None:
+    """Each table costs one call; the budget bounds a run and pending tables are picked up next."""
+    tables = tuple(_table(f"table_{index}", (("id", "integer"),)) for index in range(5))
+    client = _Client()
+    enricher = GraphEnricher(_taxonomy(), _limits(max_llm_calls=2), client, "test-model")
+
+    first = await enricher.enrich(_snapshot(tables), None)
+    second = await enricher.enrich(_snapshot(tables).model_copy(update={"revision": 2}), first)
+    third = await enricher.enrich(_snapshot(tables).model_copy(update={"revision": 3}), second)
+
+    assert first.failed_objects["enrichment"] == "llm_budget_exhausted"
+    assert [sum(table.enrichment_state == "enriched" for table in run.tables) for run in (first, second, third)] == [
+        2,
+        4,
+        5,
+    ]
+    assert len(client.calls) == 5
+    assert "enrichment" not in third.failed_objects
+
+
+@pytest.mark.asyncio
+async def test_unreachable_provider_stops_the_run_early() -> None:
+    """A provider that keeps raising does not consume the whole call budget."""
+    tables = tuple(_table(f"table_{index}", (("id", "integer"),)) for index in range(10))
+    client = _FailingClient()
+
+    result = await GraphEnricher(_taxonomy(), _limits(max_llm_calls=20), client, "test-model").enrich(
+        _snapshot(tables), None
+    )
+
+    assert len(client.calls) == 4
+    assert result.failed_objects["enrichment"] == "llm_failed"
 
 
 @pytest.mark.asyncio
