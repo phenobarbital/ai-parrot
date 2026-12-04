@@ -258,7 +258,15 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
+**Completed by**: pending (BLOCKED, not completed)
+**Date**: 2026-12-04
+**Notes**: Blocked on test infrastructure. Three engine attempts (gpt-5.6-terra twice, gpt-5.6-sol once) ended
+`validation_failed`: all 4 journal tests fail at fixture setup with "redis-server is required for HITL durability
+tests; install it on the test host PATH". No redis-server binary was found on the host. `HITL_TEST_POSTGRES_ADMIN_DSN`
+(needed from TASK-5985 on) is not set in the worker session and no PostgreSQL binary was found either.
+
+The unmerged, unreviewed delivery is kept on branch
+`feat-FEAT-951-hitl-audit--TASK-5982-a3-59c39f3fedee49b4b22f867ef4d3474b` (head `04db8627b0`): `journal.py`,
+`tests/human/conftest.py`, `test_hitl_audit_journal.py`. To resume: provide `redis-server` on PATH and a dedicated
+PostgreSQL test server in `HITL_TEST_POSTGRES_ADMIN_DSN`, then validate and review that branch before merging it.
 **Deviations from spec**: none planned
