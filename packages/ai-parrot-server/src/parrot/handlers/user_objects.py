@@ -94,6 +94,89 @@ class UserObjectsHandler:
         else:
             request_session[key] = context
 
+    @staticmethod
+    def new_session_dataset_manager(agent_dm: Any) -> DatasetManager:
+        """Build an empty session DatasetManager that keeps the agent manager's settings and guards.
+
+        Dataset tool calls of a request are served by the session manager (FEAT-949), so it must enforce the
+        same policy and data-plane guards and load query slugs the same way as the agent's own manager.
+
+        Args:
+            agent_dm: The agent's DatasetManager, or ``None``.
+
+        Returns:
+            A new DatasetManager with an empty catalog.
+        """
+        session_dm = DatasetManager(
+            df_prefix=getattr(agent_dm, "df_prefix", "df"),
+            generate_guide=getattr(agent_dm, "generate_guide", False),
+            include_summary_stats=getattr(agent_dm, "include_summary_stats", False),
+            auto_detect_types=getattr(agent_dm, "auto_detect_types", True),
+            policy_guard=getattr(agent_dm, "_policy_guard", None),
+            dataplane_guard=getattr(agent_dm, "_dataplane_guard", None),
+            usage_rules=getattr(agent_dm, "_usage_rules", None),
+            expose_admin_tools=getattr(agent_dm, "expose_admin_tools", False),
+        )
+        query_loader = getattr(agent_dm, "_query_loader", None)
+        if query_loader is not None:
+            session_dm.set_query_loader(query_loader)
+        return session_dm
+
+    def _query_slugs_key(self, agent_name: str, context: Optional[str]) -> str:
+        """Return the session key of the user-added query slugs of one catalog."""
+        return f"{self.get_dataset_session_key(agent_name, context)}_query_slugs"
+
+    def remember_query_slug(
+        self,
+        request_session: Any,
+        agent_name: str,
+        context: Optional[str],
+        name: str,
+        slug: str,
+        description: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Record a user-added query slug as plain session data.
+
+        Session DatasetManagers are in-memory objects the session storage does not persist; this record is
+        what lets a rebuilt catalog get the slug back on a later request.
+        """
+        if request_session is None:
+            return
+        key = self._query_slugs_key(agent_name, context)
+        records = dict(request_session.get(key) or {})
+        records[name] = {"slug": slug, "description": description or "", "metadata": dict(metadata or {})}
+        request_session[key] = records  # reassigned so the session is marked changed
+
+    def forget_query_slug(self, request_session: Any, agent_name: str, context: Optional[str], name: str) -> None:
+        """Drop the record of a user-added query slug, if any."""
+        if request_session is None:
+            return
+        key = self._query_slugs_key(agent_name, context)
+        records = dict(request_session.get(key) or {})
+        if records.pop(name, None) is not None:
+            request_session[key] = records
+
+    def restore_query_slugs(
+        self, dataset_manager: DatasetManager, request_session: Any, agent_name: str, context: Optional[str] = None
+    ) -> None:
+        """Re-register the recorded user-added query slugs on a freshly built catalog."""
+        if request_session is None:
+            return
+        records = request_session.get(self._query_slugs_key(agent_name, context)) or {}
+        for name, record in records.items():
+            if dataset_manager.get_dataset_entry(name) is not None:
+                continue
+            try:
+                dataset_manager.add_query(
+                    name,
+                    record["slug"],
+                    description=record.get("description", ""),
+                    metadata=dict(record.get("metadata") or {}),
+                )
+            except Exception as exc:  # noqa: BLE001 - one bad record must not lose the rest of the catalog.
+                self.logger.warning("Could not restore query slug dataset '%s' (%s)", name, type(exc).__name__)
+
     async def _add_mcp_servers_to_tool_manager(
         self,
         tool_manager: ToolManager,
@@ -359,11 +442,7 @@ class UserObjectsHandler:
 
         # Create new DatasetManager inheriting config from the agent's DM
         agent_dm = getattr(agent, '_dataset_manager', None)
-        user_dm = DatasetManager(
-            df_prefix=getattr(agent_dm, 'df_prefix', 'df') if agent_dm else 'df',
-            generate_guide=getattr(agent_dm, 'generate_guide', False) if agent_dm else False,
-            auto_detect_types=getattr(agent_dm, 'auto_detect_types', True) if agent_dm else True,
-        )
+        user_dm = self.new_session_dataset_manager(agent_dm)
         self.logger.debug("Created new DatasetManager for session: %s", session_key)
 
         # Copy ALL dataset entries from agent's DatasetManager — including
@@ -407,6 +486,8 @@ class UserObjectsHandler:
                     "Failed to copy datasets from agent DatasetManager: %s", e
                 )
 
+        self.restore_query_slugs(user_dm, request_session, agent_name or getattr(agent, "name", None))
+
         # Save to session
         if request_session is not None:
             request_session[session_key] = user_dm
@@ -434,23 +515,32 @@ class UserObjectsHandler:
             if isinstance(existing, DatasetManager):
                 return existing
 
-        user_dm = DatasetManager(
-            df_prefix=getattr(agent_dm, "df_prefix", "df") if agent_dm else "df",
-            generate_guide=getattr(agent_dm, "generate_guide", False) if agent_dm else False,
-            auto_detect_types=getattr(agent_dm, "auto_detect_types", True) if agent_dm else True,
-        )
-        registered = await self._register_context_datasources(user_dm, profiles[context], context)
+        user_dm = self.new_session_dataset_manager(agent_dm)
+        failed: List[str] = []
+        registered = await self._register_context_datasources(user_dm, profiles[context], context, failed)
+        self.restore_query_slugs(user_dm, request_session, name, context)
         self.logger.debug(
             "Built DatasetManager for context '%s' (%d datasets): %s", context, len(registered), session_key
         )
-        if request_session is not None:
+        # A partial catalog is not cached, so a transient failure is retried on the next request.
+        if request_session is not None and not failed:
             request_session[session_key] = user_dm
         return user_dm
 
     async def _register_context_datasources(
-        self, dataset_manager: DatasetManager, profile: Sequence[Any], context: str
+        self, dataset_manager: DatasetManager, profile: Sequence[Any], context: str, failed: Optional[List[str]] = None
     ) -> List[str]:
-        """Register a context profile, retaining query slugs as lazy DatasetManager entries."""
+        """Register a context profile, retaining query slugs as lazy DatasetManager entries.
+
+        Args:
+            dataset_manager: The context catalog being built.
+            profile: Datasource descriptors of the context.
+            context: Context name, for logging.
+            failed: When supplied, receives the name of every descriptor that did not register.
+
+        Returns:
+            The names registered.
+        """
         adapter = TypeAdapter(DatasourceSpec)
         registered: List[str] = []
         for raw in profile:
@@ -469,17 +559,35 @@ class UserObjectsHandler:
                     )
                     registered.append(descriptor.name)
                 else:
-                    registered.extend(await dataset_manager.replay_datasources([descriptor]))
+                    replayed = await dataset_manager.replay_datasources([descriptor])
+                    registered.extend(replayed)
+                    # replay_datasources reports an isolated failure by leaving the name out.
+                    if not replayed and failed is not None:
+                        failed.append(descriptor_name)
             except Exception as exc:  # noqa: BLE001 - malformed individual descriptors are isolated by design.
                 self.logger.warning(
                     "Dataset context '%s': skipped '%s' (%s)", context, descriptor_name, type(exc).__name__
                 )
+                if failed is not None:
+                    failed.append(str(descriptor_name))
         return registered
 
     def add_query_slugs(
-        self, dataset_manager: DatasetManager, query_slugs: Sequence["ExtraQuerySlug"]
+        self,
+        dataset_manager: DatasetManager,
+        query_slugs: Sequence["ExtraQuerySlug"],
+        request_session: Any = None,
+        agent_name: str = "",
+        context: Optional[str] = None,
     ) -> tuple[List[str], List[str]]:
         """Add query slugs without replacing existing dataset entries.
+
+        Args:
+            dataset_manager: The catalog receiving the slugs.
+            query_slugs: Validated slugs to add.
+            request_session: When supplied, added slugs are recorded so a rebuilt catalog keeps them.
+            agent_name: Agent that owns the catalog.
+            context: Dataset context of the catalog, ``None`` for the default one.
 
         Returns:
             A pair of the added and skipped dataset names, respectively.
@@ -492,5 +600,6 @@ class UserObjectsHandler:
                 skipped.append(name)
                 continue
             dataset_manager.add_query(name, item.slug, description=item.description)
+            self.remember_query_slug(request_session, agent_name, context, name, item.slug, item.description)
             added.append(name)
         return added, skipped

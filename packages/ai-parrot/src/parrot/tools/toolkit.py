@@ -10,6 +10,7 @@ from types import UnionType
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     ClassVar,
     Optional,
     Union,
@@ -159,8 +160,13 @@ class ToolkitTool(AbstractTool):
         Returns:
             Method result (possibly transformed by ``_post_execute``).
         """
-        toolkit = getattr(self.bound_method, "__self__", None)
+        method = self.bound_method
+        toolkit = getattr(method, "__self__", None)
         is_toolkit = isinstance(toolkit, AbstractToolkit)
+        if is_toolkit:
+            # A toolkit may serve this call from a request-local instance (FEAT-949).
+            method = toolkit._dispatch_method(method)
+            toolkit = getattr(method, "__self__", toolkit)
 
         # FEAT-391: lazy resource acquisition for the toolkit (opt-in via
         # auto_open), before the _pre_execute() hook so the toolkit's
@@ -181,7 +187,7 @@ class ToolkitTool(AbstractTool):
         if is_toolkit:
             kwargs = await toolkit._prepare_kwargs(self.name, kwargs)
 
-        sig = inspect.signature(self.bound_method)
+        sig = inspect.signature(method)
         params = sig.parameters
         has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         if not has_var_keyword:
@@ -190,7 +196,7 @@ class ToolkitTool(AbstractTool):
                 self.logger.debug("Ignoring unknown kwargs for %s: %s", self.name, unknown)
             kwargs = {k: v for k, v in kwargs.items() if k in params}
 
-        result = await self.bound_method(**kwargs)
+        result = await method(**kwargs)
 
         if is_toolkit:
             # NOTE: _post_execute intentionally receives only tool params (kwargs),
@@ -487,6 +493,19 @@ class AbstractToolkit(ServerManagedToolkit, ABC):  # noqa: B024 -- deliberately 
             The (possibly modified) kwargs dict.
         """
         return kwargs
+
+    def _dispatch_method(self, bound_method: Callable[..., Any]) -> Callable[..., Any]:
+        """Return the callable that serves a tool call registered with ``bound_method``.
+
+        Override to serve a call from a request-local toolkit instance without re-registering tools.
+
+        Args:
+            bound_method: The method the tool was generated from.
+
+        Returns:
+            ``bound_method`` itself unless a subclass redirects it.
+        """
+        return bound_method
 
     async def _pre_execute(self, tool_name: str, /, **kwargs) -> None:
         """Lifecycle hook called before every tool execution.

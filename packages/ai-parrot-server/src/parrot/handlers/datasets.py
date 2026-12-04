@@ -65,7 +65,7 @@ def _clone_agent_dm(agent: object, logger: object) -> DatasetManager | None:
     if not agent_dm or not agent_dm._datasets:
         return None
 
-    user_dm = DatasetManager()
+    user_dm = UserObjectsHandler.new_session_dataset_manager(agent_dm)
     for name, entry in agent_dm._datasets.items():
         try:
             cloned_entry = DatasetEntry(
@@ -131,7 +131,10 @@ async def _resolve_dataset_manager(
         raise KeyError(agent_id)
 
     # Seed from agent's catalog (may be empty for a freshly-configured agent).
-    dm = _clone_agent_dm(agent, logger) or DatasetManager()
+    dm = _clone_agent_dm(agent, logger) or UserObjectsHandler.new_session_dataset_manager(
+        getattr(agent, "_dataset_manager", None)
+    )
+    UserObjectsHandler(logger=logger).restore_query_slugs(dm, request_session, agent_id)
     request_session[session_key] = dm
     return dm
 
@@ -155,6 +158,8 @@ class DatasetManagerHandler(BaseView):
     """
 
     _user_objects_handler: UserObjectsHandler = None
+    #: ``(agent name, dataset context)`` of the catalog resolved for this request.
+    _dataset_catalog: tuple[str, str | None] = ("", None)
 
     @property
     def user_objects_handler(self) -> UserObjectsHandler:
@@ -185,6 +190,16 @@ class DatasetManagerHandler(BaseView):
 
         bot_manager = self.request.app.get("bot_manager")
         agent = bot_manager._bots.get(agent_id) if bot_manager else None
+        get_bot = getattr(bot_manager, "get_bot", None)
+        if agent is None and get_bot is not None:
+            # Not instantiated yet: contexts live on the agent, so build it (get_bot applies agent PBAC).
+            try:
+                agent = await get_bot(agent_id, request=self.request)
+            except web.HTTPException:
+                raise
+            except Exception as exc:  # noqa: BLE001 - an agent that cannot be built is handled as not found.
+                self.logger.error("Could not build agent '%s' for a dataset request: %s", agent_id, exc)
+        self._dataset_catalog = (agent_id, None)
         if context is None and agent is not None:
             request_session = await get_session(self.request)
             active_context = self.user_objects_handler.get_active_dataset_context(request_session, agent.name)
@@ -197,6 +212,7 @@ class DatasetManagerHandler(BaseView):
         if context is not None:
             if agent is None:
                 raise KeyError(agent_id)
+            self._dataset_catalog = (agent.name, context)
             return await self.user_objects_handler.configure_dataset_manager(
                 await get_session(self.request), agent, agent_name=agent.name, context=context
             )
@@ -206,6 +222,19 @@ class DatasetManagerHandler(BaseView):
         )
         return await _resolve_dataset_manager(
             self.request, agent_id, session_key, self.logger
+        )
+
+    async def _remember_query_slug(self, name: str, slug: str, metadata: dict) -> None:
+        """Record a query slug added through this endpoint against the catalog the request resolved."""
+        catalog_agent, context = self._dataset_catalog
+        self.user_objects_handler.remember_query_slug(
+            await get_session(self.request),
+            catalog_agent,
+            context,
+            name,
+            slug,
+            metadata.get("description", ""),
+            metadata,
         )
 
     async def _dataset_manager_or_error(self, agent_id: str) -> DatasetManager | web.Response:
@@ -241,14 +270,9 @@ class DatasetManagerHandler(BaseView):
         if not agent_id:
             return self.json_response({"error": "agent_id is required"}, status=400)
 
-        try:
-            dm = await self._dataset_manager_or_error(agent_id)
-            if isinstance(dm, web.Response):
-                return dm
-        except KeyError:
-            return self.json_response(
-                {"error": f"Agent '{agent_id}' not found"}, status=404
-            )
+        dm = await self._dataset_manager_or_error(agent_id)
+        if isinstance(dm, web.Response):
+            return dm
 
         if dataset_id:
             q = self.request.query
@@ -483,6 +507,7 @@ class DatasetManagerHandler(BaseView):
                     if not slug:
                         return self.json_response({"error": "datasource.slug is required for query_slug"}, status=400)
                     dm.add_query(name=request_body.name, query_slug=slug, metadata=metadata)
+                    await self._remember_query_slug(request_body.name, slug, metadata)
                 elif ds_type == "sql":
                     sql = ds.get("sql")
                     driver = ds.get("driver")
@@ -578,6 +603,9 @@ class DatasetManagerHandler(BaseView):
                     query_slug=request_body.query_slug,
                     metadata={"description": request_body.description or ""},
                 )
+                await self._remember_query_slug(
+                    request_body.name, request_body.query_slug, {"description": request_body.description or ""}
+                )
                 query_type = "query_slug"
             elif request_body.query:
                 dm.add_query(
@@ -587,6 +615,11 @@ class DatasetManagerHandler(BaseView):
                         "description": request_body.description or "",
                         "raw_sql": request_body.query,
                     },
+                )
+                await self._remember_query_slug(
+                    request_body.name,
+                    request_body.name,
+                    {"description": request_body.description or "", "raw_sql": request_body.query},
                 )
                 query_type = "query"
             else:
@@ -631,7 +664,12 @@ class DatasetManagerHandler(BaseView):
             dm = await self._dataset_manager_or_error(agent_id)
             if isinstance(dm, web.Response):
                 return dm
+            resolved_name = dm._resolve_name(dataset_name)
             dm.remove(dataset_name)
+            catalog_agent, context = self._dataset_catalog
+            self.user_objects_handler.forget_query_slug(
+                await get_session(self.request), catalog_agent, context, resolved_name
+            )
 
             response = DatasetDeleteResponse(name=dataset_name)
             return self.json_response(response.model_dump())

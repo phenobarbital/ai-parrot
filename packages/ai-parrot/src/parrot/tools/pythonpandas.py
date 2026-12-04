@@ -334,6 +334,13 @@ class PythonPandasTool(PythonREPLTool):
         # docstring).
         clone.df_locals = dict(self.df_locals)
         if dm:
+            # FEAT-949: the session catalog replaces the source's. Drop the copied source frames (and their
+            # aliases/summaries) so code run in-process cannot read datasets outside this catalog.
+            for namespace in (clone.locals, clone.globals):
+                stale = set(self.df_locals)
+                stale.update(key for key, value in namespace.items() if isinstance(value, (pd.DataFrame, pd.Series)))
+                for key in stale:
+                    namespace.pop(key, None)
             active_dfs = dm.get_active_dataframes()
             clone.dataframes = active_dfs
             alias_map = dm._get_alias_map()

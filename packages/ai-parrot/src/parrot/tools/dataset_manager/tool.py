@@ -10,13 +10,30 @@ Provides:
 """
 
 from __future__ import annotations
+import contextlib
 import io
 import re
 import warnings
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, List, Literal, Optional, Any, Sequence, Set, Tuple, Union, TYPE_CHECKING
+from typing import (
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Any,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+    TYPE_CHECKING,
+)
 from parrot._imports import lazy_import
 import redis.asyncio as aioredis
 from os import PathLike
@@ -665,6 +682,12 @@ class FileEntry:
     metadata: Optional[Dict[str, Any]] = None
 
 
+#: FEAT-949 — request-local redirects of dataset tool calls: ``id(source manager) -> target manager``.
+_tool_redirects: ContextVar[Optional[Mapping[int, "DatasetManager"]]] = ContextVar(
+    "dataset_manager_tool_redirects", default=None
+)
+
+
 class DatasetManager(AbstractToolkit):
     """
     Dataset Catalog and toolkit for managing DataFrames and Queries.
@@ -808,6 +831,31 @@ class DatasetManager(AbstractToolkit):
         # ContextVar (set by _pre_execute, read by _get_current_pctx).
         # Using a ContextVar instead of an instance attribute isolates concurrent
         # requests on a shared DatasetManager from cross-contaminating contexts.
+
+    # ── FEAT-949: request-local tool dispatch ─────────────────────
+
+    @contextlib.contextmanager
+    def _redirect_tools(self, target: "DatasetManager") -> Iterator[None]:
+        """Serve this manager's tool calls from ``target`` in the current context only.
+
+        Tools registered from this manager (for example on a shared agent's ToolManager) read and write
+        ``target``'s catalog until the block exits; concurrent contexts are unaffected.
+
+        Args:
+            target: The request's session DatasetManager.
+        """
+        token = _tool_redirects.set({**(_tool_redirects.get() or {}), id(self): target})
+        try:
+            yield
+        finally:
+            _tool_redirects.reset(token)
+
+    def _dispatch_method(self, bound_method: Callable[..., Any]) -> Callable[..., Any]:
+        """Return the redirected manager's method when this context redirects this manager."""
+        target = (_tool_redirects.get() or {}).get(id(self))
+        if target is None:
+            return bound_method
+        return getattr(target, bound_method.__name__, bound_method)
 
     # ── FEAT-228: Data-plane authorization factory ────────────────
 

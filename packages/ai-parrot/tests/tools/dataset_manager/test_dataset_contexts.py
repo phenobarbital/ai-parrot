@@ -128,6 +128,36 @@ async def test_register_dataset_manager_assigns_contexts(monkeypatch: pytest.Mon
     new_replay.assert_awaited_once_with([])
 
 
+@pytest.mark.asyncio
+async def test_register_dataset_manager_without_contexts_keeps_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A spec that declares no contexts leaves the ones already on the manager."""
+    bot = _Bot()
+    bot._dataset_manager = DatasetManager(generate_guide=False, contexts=CONTEXTS)
+    monkeypatch.setattr(bot._dataset_manager, "replay_datasources", AsyncMock(return_value=[]))
+
+    await bot._register_dataset_manager(ToolkitSpec(slug="dataset_manager"), {"datasources": []})
+
+    assert bot._dataset_manager.contexts == CONTEXTS
+
+
+@pytest.mark.asyncio
+async def test_tool_redirect_is_scoped_to_the_block() -> None:
+    """A redirect serves the source manager's registered tools from the target only inside the block."""
+    source, target = DatasetManager(generate_guide=False), DatasetManager(generate_guide=False)
+    source.add_query("base_orders", "orders_daily")
+    target.add_query("vz_sales", "vz_sales_daily")
+    manager = ToolManager()
+    manager.register_toolkit(source)
+    tool = manager.get_tool("dataset_list_datasets")
+
+    with source._redirect_tools(target):
+        redirected = str((await tool.execute()).result)
+    restored = str((await tool.execute()).result)
+
+    assert "vz_sales" in redirected and "base_orders" not in redirected
+    assert "base_orders" in restored and "vz_sales" not in restored
+
+
 def test_context_request_coerces_bare_slug() -> None:
     """Bare query-slug strings are accepted as slug objects."""
     request = DatasetContextRequest(query_slugs=["vz_extra"])
