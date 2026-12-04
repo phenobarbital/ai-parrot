@@ -125,7 +125,7 @@
       "feature_id": "FEAT-953",
       "feature": "agent-talk-ratelimit",
       "spec": "sdd/specs/agent-talk-ratelimit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -137,8 +137,9 @@
       "parallelism_notes": "TASK-6003 supplies all documented limiter public symbols and creates test_agent_rate_limit.py, whose named documentation check is appended here. TASK-6004 supplies actual HTTP admission/accounting behavior; TASK-6005 supplies actual WebSocket identity/error/setup behavior. Only wiki page and the scoped unit-test addition are written; concurrent integration tests use a different file.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6007-agent-talk-rate-limit-documentation.md"
+      "completed_at": "2026-12-04T01:27:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6007-agent-talk-rate-limit-documentation.md",
+      "verification": "verified"
     }
   ]
 }
