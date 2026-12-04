@@ -104,7 +104,7 @@ def test_packet_hides_provenance():
     from benchmarks.coder_seat_compare.models import Score
 
     source = "\n\n".join(f"def {name}():\n    return True" for name in TARGET_FUNCTIONS)
-    candidates = {arm: source for arm in ("reference", "ergo", "codex", "agy")}
+    candidates = dict.fromkeys(("reference", "ergo", "codex", "agy"), source)
     scores = [
         Score(
             arm=arm,

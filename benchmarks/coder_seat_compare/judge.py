@@ -26,9 +26,7 @@ def _target_source(code: str) -> str:
     except SyntaxError:
         return "# does not parse\n" + code
     functions = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in TARGET_FUNCTIONS
+        node.name: node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in TARGET_FUNCTIONS
     }
     return "\n\n".join(ast.unparse(functions[name]) for name in TARGET_FUNCTIONS if name in functions)
 

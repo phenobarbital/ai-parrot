@@ -248,8 +248,7 @@ async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
             model=ERGO_MODEL,
             launched=False,
             failure_reason=(
-                f"workdir {workdir} is not under WORKTREE_BASE_PATH={base}; "
-                "export it before importing parrot"
+                f"workdir {workdir} is not under WORKTREE_BASE_PATH={base}; " "export it before importing parrot"
             ),
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
