@@ -706,8 +706,8 @@ class StreamHandler(BaseHandler):
     async def _authenticate_token(self, request: web.Request, token: str) -> bool:
         """Validate a JWT and attach its session user to the request.
 
-        Requires session storage on the request, so it can only run inside the
-        session middleware (i.e. from the route handler). Fails closed.
+        Requires session storage on the request, so it runs inside the
+        session middleware. Fails closed.
         """
         payload = await self._decode_token(request, token)
         if payload is None:
@@ -729,23 +729,14 @@ class StreamHandler(BaseHandler):
     async def _authorize_subprotocol_uri(self, request: web.Request) -> None:
         """Evaluate the URI policy for a request authenticated by its subprotocol token.
 
-        ``_ws_subprotocol_preauth_middleware`` runs ahead of the session
-        middleware, so it can mark the request authenticated but cannot attach
-        a session. navigator-auth's ``abac_middleware`` therefore evaluates the
-        URI policy for a subprotocol-only client against an anonymous subject
-        (no user, no groups), and a URI policy that names a group never matches
-        the caller. This repeats that evaluation with the session and user the
-        token resolved to, so such a policy applies here as it does to a
-        cookie- or header-authenticated client.
+        The subprotocol adapter feeds native bearer authentication before ABAC.
+        This defense-in-depth check uses the session and user resolved by the
+        route, also when the global policy middleware is not installed.
 
         It runs whenever the subprotocol token is used, also when the request
         carries a cookie or an ``Authorization`` header: ``_authenticate_token``
         makes the token's user the request identity, so that is the subject
         the policy must allow.
-
-        Known limit: the middleware's anonymous evaluation still runs first.
-        A policy set whose only URI allow names a group rejects a
-        subprotocol-only client there (428) before this method is reached.
 
         It mirrors ``abac_middleware``: a deny raises the PDP's own HTTP error
         (403, or 428 when no policy matches); a ``TypeError`` or ``KeyError``
@@ -790,12 +781,13 @@ class StreamHandler(BaseHandler):
         ``app.middlewares.insert(0, ...)`` in ``configure_routes()``
         (order-independent of when ``AuthHandler.setup()`` runs — insert
         at index 0 always wins the front position at call time). For the
-        WS route only, validates the subprotocol token with the exact
-        same check ``stream_websocket()`` performs; on success it marks
-        ``request["authenticated"] = True``, which navigator-auth's
-        ``verify_exceptions()`` treats as "already authenticated" and
-        skips its own check — matching the pattern navigator-auth's own
-        ``auth_middleware`` uses for a valid ``Authorization`` header.
+        WS route only, validates the subprotocol token and forwards it as a
+        bearer header on a request clone. Native authentication then loads the
+        token session and identity before ABAC evaluates URI policies. Never
+        mark an identity-free request authenticated: group-scoped policies
+        must see the real subject on their first evaluation. The subprotocol
+        credential takes precedence over a competing Authorization header,
+        matching the route's existing credential precedence.
         Every other route, and a WS request without a valid subprotocol
         token, is untouched: normal Authorization-header/session-cookie
         enforcement still applies (a browser client with a same-origin
@@ -816,8 +808,11 @@ class StreamHandler(BaseHandler):
             parts = [p.strip() for p in request.headers["Sec-WebSocket-Protocol"].split(",") if p.strip()]
             if "jwt" in parts:
                 parts.remove("jwt")
-                if parts and await self._validate_token(request, parts[0]):
-                    request["authenticated"] = True
+                if not parts or not await self._validate_token(request, parts[0]):
+                    raise web.HTTPUnauthorized(reason="Invalid or expired WebSocket token")
+                headers = request.headers.copy()
+                headers["Authorization"] = f"Bearer {parts[0]}"
+                request = request.clone(headers=headers)
         return await handler(request)
 
     async def _handle_message(
