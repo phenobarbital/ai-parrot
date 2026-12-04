@@ -2,6 +2,7 @@
 
 Contract tests for FEAT-965 light review profile and --kind lint.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,13 +19,13 @@ def test_light_profile_documented_on_every_twin() -> None:
         assert "review_profile" in content, f"{twin_path}: missing review_profile"
         # Light profile branch documented
         assert "light profile" in content.lower(), f"{twin_path}: missing light profile documentation"
-    
+
     # Codex twin
     codex_path = _ROOT / ".codex/agents/sdd-worker.toml"
     codex_content = codex_path.read_text()
     assert "review_profile" in codex_content, ".codex/agents/sdd-worker.toml: missing review_profile"
     assert "light" in codex_content, ".codex/agents/sdd-worker.toml: missing light profile"
-    
+
     # Model stays sonnet
     claude_worker = (_ROOT / ".claude/agents/sdd-worker.md").read_text()
     assert "model: sonnet" in claude_worker, ".claude/agents/sdd-worker.md: model should stay sonnet"
