@@ -34,12 +34,24 @@ def _calls_to(attr: str):
 
 
 def test_ask_and_ask_stream_receive_the_client_turn_id():
-    for attr in ("ask", "ask_stream"):
+    # FEAT-952: ask_stream receives stream_turn_id, which the handler derives from the client's id.
+    for attr, expected in (("ask", "client_message_id"), ("ask_stream", "stream_turn_id")):
         calls = [c for c in _calls_to(attr) if isinstance(c.func.value, ast.Name) and c.func.value.id == "bot"]
         assert calls, attr
         for call in calls:
             kw = {k.arg: k.value for k in call.keywords}
-            assert isinstance(kw.get("turn_id"), ast.Name) and kw["turn_id"].id == "client_message_id"
+            assert isinstance(kw.get("turn_id"), ast.Name) and kw["turn_id"].id == expected
+
+
+def test_stream_turn_id_is_derived_from_the_client_turn_id():
+    """The client id wins; a uuid is minted only for SSE requests that sent none."""
+    values = [
+        ast.unparse(n.value)
+        for n in ast.walk(_tree())
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "stream_turn_id" for t in n.targets)
+    ]
+    assert values == ["client_message_id or str(uuid.uuid4()) if sse else client_message_id"]
 
 
 def test_followup_keeps_its_own_turn_id():
