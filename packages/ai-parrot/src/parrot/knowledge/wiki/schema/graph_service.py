@@ -18,8 +18,6 @@ from parrot.knowledge.wiki.schema.graph_models import (
     SamplePolicy,
     TableNode,
     decode_table_id,
-    encode_column_id,
-    encode_table_id,
 )
 from parrot.knowledge.wiki.schema.store import SchemaStore
 
@@ -72,7 +70,7 @@ class DatabaseGraphService:
         self._authorize(connection, sample_policy, access)
         await self.store.initialize_graph()
         previous = await self._read_optional(connection_id)
-        return await self._refresh(connection, previous, (), sample_policy, access, full=True)
+        return await self._refresh(connection, previous, (), full=True)
 
     async def refresh(
         self,
@@ -90,7 +88,7 @@ class DatabaseGraphService:
         if table_ids and previous.generation != connection.generation:
             raise GraphError("stale_context", "A new connection generation requires a full build.")
         targets = self._targets(connection, previous, table_ids)
-        return await self._refresh(connection, previous, targets, sample_policy, access, full=not table_ids)
+        return await self._refresh(connection, previous, targets, full=not table_ids)
 
     async def close(self) -> None:
         """Close only adapters owned by this service."""
@@ -112,8 +110,6 @@ class DatabaseGraphService:
         connection: ConnectionSpec,
         previous: GraphSnapshot | None,
         targets: tuple[Any, ...],
-        sample_policy: SamplePolicy,
-        access: GraphAccess,
         *,
         full: bool,
     ) -> RefreshReport:
@@ -131,8 +127,7 @@ class DatabaseGraphService:
         if unchanged and not self._can_retry_enrichment(previous):
             return self._unchanged_report(previous, scan.failures)
 
-        samples = await adapter.sample(candidate, sample_policy, access) if sample_policy.enabled else None
-        enriched = await self.enricher.enrich(candidate, previous, samples=samples)
+        enriched = await self.enricher.enrich(candidate, previous)
         if enriched.connection_id != connection.connection_id or enriched.generation != connection.generation:
             raise GraphError("metadata_incomplete", "Enrichment returned metadata for another connection generation.")
         if enriched.revision != candidate.revision:
@@ -311,7 +306,7 @@ class DatabaseGraphService:
 
     @staticmethod
     def _authorize(connection: ConnectionSpec, sample_policy: SamplePolicy, access: GraphAccess) -> None:
-        """Require an identified, connection-authorized caller and exact sample grants before any I/O."""
+        """Require an identified, connection-authorized caller and refuse sampling before any I/O."""
         if (
             access is None
             or not access.subject_id.strip()
@@ -319,14 +314,9 @@ class DatabaseGraphService:
             or connection.connection_id not in access.connection_ids
         ):
             raise GraphError("access_denied", "The subject cannot administer this graph connection.")
-        if not sample_policy.enabled:
-            return
-        for column in sample_policy.columns:
-            grant = access.table_grants.get(encode_table_id(column.table), {}).get(encode_column_id(column))
-            if column.table.connection_id != connection.connection_id or grant is None:
-                raise GraphError("sampling_denied", "Sampling is not authorized.")
-            if not grant.project or not grant.sample:
-                raise GraphError("sampling_denied", "Sampling is not authorized.")
+        if sample_policy.enabled:
+            # Enrichment is metadata-only in v1: reading rows would expose data for no benefit.
+            raise GraphError("sampling_denied", "Sampling is not available in this version.")
 
     def _adapter(self, connection: ConnectionSpec) -> PgGraphAdapter | BigQueryGraphAdapter:
         """Lazily create exactly one adapter per connection."""
