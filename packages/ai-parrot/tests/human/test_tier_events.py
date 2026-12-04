@@ -27,7 +27,6 @@ from parrot.human.models import (
 )
 from .conftest import _RecordingHitlJournal
 
-
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 def _make_policy(*tiers: EscalationTier) -> EscalationPolicy:

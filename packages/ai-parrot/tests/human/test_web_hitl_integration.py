@@ -39,7 +39,6 @@ from parrot.agents.demo import HITLDemoAgent, BookFlightTool
 from parrot.core.exceptions import HumanInteractionInterrupt
 from .conftest import _RecordingHitlJournal
 
-
 # ---------------------------------------------------------------------------
 # In-process fake Redis (dict-backed, no external dependency)
 # ---------------------------------------------------------------------------

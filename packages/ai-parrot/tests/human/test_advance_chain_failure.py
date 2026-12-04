@@ -9,7 +9,6 @@ from parrot.human.models import (
 from parrot.human.manager import HumanInteractionManager
 from .conftest import _RecordingHitlJournal
 
-
 def _make_policy_two_notify_tiers() -> EscalationPolicy:
     """Two NOTIFY tiers; both will be mocked to fail."""
     return EscalationPolicy(

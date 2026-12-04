@@ -24,7 +24,6 @@ from parrot.human.models import (
 )
 from .human.conftest import _RecordingHitlJournal
 
-
 @pytest.fixture
 def mock_channel():
     """Create a mock HumanChannel."""

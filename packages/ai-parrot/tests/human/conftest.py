@@ -27,7 +27,6 @@ from parrot.human.events import HitlLifecycleEvent
 from parrot.human.journal import HitlTransitionConflict
 from parrot.human.models import HumanInteraction, HumanResponse, InteractionResult
 
-
 @pytest.fixture
 def notify_log(monkeypatch):
     """Install a fake ``notify`` module and return the captured-send log.

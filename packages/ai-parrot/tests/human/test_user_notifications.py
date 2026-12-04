@@ -21,7 +21,6 @@ from parrot.human.models import (
 )
 from .conftest import _RecordingHitlJournal
 
-
 # notify_log fixture is provided by tests/human/conftest.py
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

@@ -970,19 +970,21 @@ class HumanInteractionManager:
 
         # Store callback metadata for rehydration
         redis = await self._get_redis()
-        callback_data = json.dumps({
-            "source_agent": interaction.source_agent,
-            "source_flow": interaction.source_flow,
-            "source_node": interaction.source_node,
-            "correlation_id": interaction.correlation_id,
-            "source_message_id": interaction.source_message_id,
-            "source_message_received_at": (
-                interaction.source_message_received_at.isoformat()
-                if interaction.source_message_received_at is not None
-                else None
-            ),
-            "session_id": interaction.session_id,
-        })
+        callback_data = json.dumps(
+            {
+                "source_agent": interaction.source_agent,
+                "source_flow": interaction.source_flow,
+                "source_node": interaction.source_node,
+                "correlation_id": interaction.correlation_id,
+                "source_message_id": interaction.source_message_id,
+                "source_message_received_at": (
+                    interaction.source_message_received_at.isoformat()
+                    if interaction.source_message_received_at is not None
+                    else None
+                ),
+                "session_id": interaction.session_id,
+            }
+        )
         ttl = int(interaction.timeout)
         await redis.setex(
             f"hitl:callback:{interaction.interaction_id}",
@@ -2038,20 +2040,22 @@ class HumanInteractionManager:
             redis = await self._get_redis()
             await redis.publish(
                 "hitl:completed",
-                json.dumps({
-                    "interaction_id": interaction.interaction_id,
-                    "source_agent": interaction.source_agent,
-                    "source_flow": interaction.source_flow,
-                    "source_node": interaction.source_node,
-                    "correlation_id": interaction.correlation_id,
-                    "source_message_id": interaction.source_message_id,
-                    "source_message_received_at": (
-                        interaction.source_message_received_at.isoformat()
-                        if interaction.source_message_received_at is not None
-                        else None
-                    ),
-                    "session_id": interaction.session_id,
-                }),
+                json.dumps(
+                    {
+                        "interaction_id": interaction.interaction_id,
+                        "source_agent": interaction.source_agent,
+                        "source_flow": interaction.source_flow,
+                        "source_node": interaction.source_node,
+                        "correlation_id": interaction.correlation_id,
+                        "source_message_id": interaction.source_message_id,
+                        "source_message_received_at": (
+                            interaction.source_message_received_at.isoformat()
+                            if interaction.source_message_received_at is not None
+                            else None
+                        ),
+                        "session_id": interaction.session_id,
+                    }
+                ),
             )
         except Exception:
             self.logger.exception(
