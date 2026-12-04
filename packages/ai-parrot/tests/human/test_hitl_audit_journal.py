@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+import asyncpg
 import pytest
 from navigator_eventbus.backends.redis_streams import DefaultCodec
 from redis.asyncio import Redis
@@ -162,14 +163,67 @@ class TestJournalAppend:
         pending = await hitl_redis.xpending(journal.stream, "hitl-audit")
         assert pending["pending"] == 3
 
-        socket_path = hitl_redis.connection_pool.connection_kwargs["path"]
-        byte_client = Redis(unix_socket_path=socket_path, decode_responses=False)
+        pool = hitl_redis.connection_pool
+        byte_pool = type(pool)(
+            connection_class=pool.connection_class,
+            **{**pool.connection_kwargs, "decode_responses": False},
+        )
+        byte_client = Redis.from_pool(byte_pool)
         try:
             byte_entries = await byte_client.xrange(journal.stream)
             byte_envelope = codec.decode(byte_entries[0][1])
         finally:
             await byte_client.aclose()
         assert byte_envelope.event_id == receipt.event_id
+
+    @pytest.mark.asyncio
+    async def test_evidence_survives_the_script_unchanged(self, hitl_redis: Redis) -> None:
+        """Verify empty containers and large integers are stored exactly as submitted."""
+        journal = HitlEventJournal(hitl_redis)
+        value = {"empty_list": [], "empty_map": {}, "big": 12345678901234567, "text": "", "none": None}
+        event = _event(event_name="hitl.response.received", value=value, details={"form": []})
+
+        stored = await journal.append(event)
+        retried = await journal.append(event)
+        ((_, fields),) = await hitl_redis.xrange(journal.stream)
+        published = DefaultCodec().decode(fields).payload
+
+        assert stored.value == retried.value == published["value"] == value
+        assert stored.details == published["details"] == {"form": []}
+        assert published["sequence"] == 1
+
+    @pytest.mark.asyncio
+    async def test_response_may_reference_a_dispatch_delivery(self, hitl_redis: Redis) -> None:
+        """Verify a response referencing a delivery ID neither conflicts nor remaps it."""
+        journal = HitlEventJournal(hitl_redis)
+        dispatched = _event(
+            event_name="hitl.dispatch.before",
+            actor_kind="agent",
+            actor_id="agent:router",
+            recipient="human:ada",
+            delivery_id="delivery-ref",
+            channel="teams",
+            value=None,
+        )
+        await journal.append(dispatched)
+        mapping = await hitl_redis.get("hitl:audit:delivery:delivery-ref")
+
+        answer = await journal.append(
+            _event(event_id="00000000-0000-4000-8000-000000000106", delivery_id="delivery-ref")
+        )
+
+        assert answer.sequence == 2
+        assert await hitl_redis.get("hitl:audit:delivery:delivery-ref") == mapping
+
+    @pytest.mark.asyncio
+    async def test_postgres_fixture_provides_a_disposable_database(self, hitl_postgres_dsn: str) -> None:
+        """Verify the PostgreSQL fixture reaches a real server and its own database."""
+        connection = await asyncpg.connect(hitl_postgres_dsn)
+        try:
+            name = await connection.fetchval("SELECT current_database()")
+        finally:
+            await connection.close()
+        assert name.startswith("parrot_hitl_")
 
     @pytest.mark.asyncio
     async def test_journal_keys_do_not_expire(self, hitl_redis: Redis) -> None:

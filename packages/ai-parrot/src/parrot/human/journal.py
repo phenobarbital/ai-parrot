@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Any
+from uuid import uuid4
 
 from navigator_eventbus import EventEnvelope
 from navigator_eventbus.backends.redis_streams import DefaultCodec
@@ -42,9 +43,12 @@ local event_key = KEYS[2]
 local stream_key = KEYS[3]
 local delivery_key = KEYS[4]
 local digest = ARGV[1]
-local event_json = ARGV[2]
-local envelope_json = ARGV[3]
-local delivery_mapping = ARGV[4]
+local delivery_mapping = ARGV[2]
+local submitted_sequence = ARGV[3]
+-- Pre-encoded JSON split around the sequence value. Evidence is never decoded and
+-- re-encoded here: cjson would turn empty arrays into objects and round numbers.
+local event_prefix, event_suffix = ARGV[4], ARGV[5]
+local envelope_prefix, envelope_suffix = ARGV[6], ARGV[7]
 
 local event_type = key_type(event_key)
 if event_type ~= "none" and event_type ~= "string" then
@@ -56,13 +60,13 @@ if event_type == "string" then
         return {"unavailable", "event key unexpectedly expires"}
     end
     local record_ok, record = pcall(cjson.decode, redis.call("GET", event_key))
-    if not record_ok or type(record) ~= "table" or type(record["event"]) ~= "table" then
+    if not record_ok or type(record) ~= "table" or type(record["event"]) ~= "string" then
         return {"unavailable", "stored event record is invalid"}
     end
     if record["digest"] ~= digest then
         return {"event_conflict", "event_id already identifies different content"}
     end
-    return {"existing", cjson.encode(record["event"])}
+    return {"existing", record["event"]}
 end
 
 local sequence_type = key_type(sequence_key)
@@ -96,16 +100,8 @@ if delivery_mapping ~= "" then
     end
 end
 
-local event_ok, event = pcall(cjson.decode, event_json)
-local envelope_ok, envelope = pcall(cjson.decode, envelope_json)
-if not event_ok or type(event) ~= "table" or not envelope_ok or type(envelope) ~= "table" then
-    return {"unavailable", "pre-encoded event or envelope is invalid"}
-end
-if event["sequence"] ~= 0 then
+if submitted_sequence ~= "0" then
     return {"input_conflict", "a new event must have sequence zero"}
-end
-if type(envelope["payload"]) ~= "table" then
-    return {"unavailable", "pre-encoded envelope payload is invalid"}
 end
 
 local current = 0
@@ -116,14 +112,12 @@ if sequence_type == "string" then
     end
 end
 
-local assigned = current + 1
-event["sequence"] = assigned
-envelope["payload"]["sequence"] = assigned
-local assigned_event = cjson.encode(event)
-local assigned_envelope = cjson.encode(envelope)
+local assigned = string.format("%d", current + 1)
+local assigned_event = event_prefix .. assigned .. event_suffix
+local assigned_envelope = envelope_prefix .. assigned .. envelope_suffix
 
-redis.call("SET", sequence_key, tostring(assigned))
-redis.call("SET", event_key, cjson.encode({digest=digest, event=event}))
+redis.call("SET", sequence_key, assigned)
+redis.call("SET", event_key, cjson.encode({digest=digest, event=assigned_event}))
 if delivery_mapping ~= "" then
     redis.call("SET", delivery_key, delivery_mapping)
 end
@@ -162,25 +156,31 @@ return {"appended", assigned_event}
         )
         digest = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
 
+        # Serialize with a unique placeholder so the script only has to splice in the sequence.
+        placeholder = f"__hitl_sequence_{uuid4().hex}__"
+        template = {**payload, "sequence": placeholder}
         envelope = EventEnvelope(
             topic=event.event_name,
-            payload=payload,
+            payload=template,
             event_id=event.event_id,
             timestamp=event.occurred_at,
             correlation_id=event.correlation_id,
             schema_version=event.schema_version,
         )
-        encoded_fields = DefaultCodec().encode(envelope)
-        encoded_envelope = encoded_fields.get("envelope")
+        encoded_envelope = DefaultCodec().encode(envelope).get("envelope")
         if not isinstance(encoded_envelope, str):
             raise HitlAuditUnavailable("DefaultCodec did not produce the expected envelope field")
+        event_json = json.dumps(template, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        event_parts = self._split_at(event_json, placeholder)
+        envelope_parts = self._split_at(encoded_envelope, placeholder)
 
         aggregate = f"i:{event.interaction_id}" if event.interaction_id is not None else f"c:{event.correlation_id}"
         sequence_key = f"hitl:audit:sequence:{aggregate}"
         event_key = f"hitl:audit:event:{event.event_id}"
-        delivery_key = f"hitl:audit:delivery:{event.delivery_id}" if event.delivery_id else ""
-        delivery_mapping = self._delivery_mapping(event) if event.delivery_id else ""
-        event_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        # Only dispatch attempts own a delivery mapping; later responses merely reference it.
+        owns_delivery = bool(event.delivery_id) and event.event_name.startswith("hitl.dispatch.")
+        delivery_key = f"hitl:audit:delivery:{event.delivery_id}" if owns_delivery else ""
+        delivery_mapping = self._delivery_mapping(event) if owns_delivery else ""
 
         try:
             response = await self.redis.eval(
@@ -191,9 +191,10 @@ return {"appended", assigned_event}
                 self.stream,
                 delivery_key,
                 digest,
-                event_json,
-                encoded_envelope,
                 delivery_mapping,
+                str(event.sequence),
+                *event_parts,
+                *envelope_parts,
             )
         except Exception as exc:
             raise HitlAuditUnavailable("Redis failed to append durable HITL evidence") from exc
@@ -207,6 +208,14 @@ return {"appended", assigned_event}
             return HitlLifecycleEvent.model_validate_json(stored_event)
         except Exception as exc:
             raise HitlAuditUnavailable("Redis returned invalid stored HITL evidence") from exc
+
+    @staticmethod
+    def _split_at(encoded: str, placeholder: str) -> tuple[str, str]:
+        """Split pre-encoded JSON around the single quoted sequence placeholder."""
+        parts = encoded.split(json.dumps(placeholder))
+        if len(parts) != 2:
+            raise HitlAuditUnavailable("pre-encoded HITL evidence has no unique sequence slot")
+        return parts[0], parts[1]
 
     @staticmethod
     def _delivery_mapping(event: HitlLifecycleEvent) -> str:

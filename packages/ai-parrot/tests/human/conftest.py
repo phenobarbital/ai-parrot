@@ -1,4 +1,5 @@
 """Shared pytest fixtures for parrot.human tests."""
+
 from __future__ import annotations
 
 import asyncio
@@ -8,16 +9,17 @@ import sys
 import types
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import asyncpg
 import redis.asyncio as aioredis
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
+
 
 @pytest.fixture
 def notify_log(monkeypatch):
@@ -142,15 +144,61 @@ class InMemoryRedis:
         return None
 
 
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_HITL_KEY_PATTERNS = ("hitl:*", "parrot:hitl:*")
+_HITL_TEST_LOCK = "parrot-test-lock:hitl"
+
+
+async def _hitl_keys(client: Redis) -> list[str]:
+    """List the keys in the namespaces owned by the HITL durability tests."""
+    return [key for pattern in _HITL_KEY_PATTERNS async for key in client.scan_iter(match=pattern)]
+
+
+async def _loopback_redis() -> AsyncIterator[Redis]:
+    """Borrow the HITL namespaces of a running loopback Redis for one test.
+
+    ``HITL_TEST_REDIS_URL`` overrides the default database 15. The fixture refuses
+    to start when HITL keys already exist, so it only ever deletes test-made keys.
+    """
+    url = os.environ.get("HITL_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    if urlsplit(url).hostname not in _LOOPBACK_HOSTS:
+        pytest.fail("HITL_TEST_REDIS_URL must point to a loopback Redis server", pytrace=False)
+    client = Redis.from_url(url, decode_responses=True)
+    token = uuid.uuid4().hex
+    locked = False
+    try:
+        try:
+            for _ in range(600):
+                locked = bool(await client.set(_HITL_TEST_LOCK, token, nx=True, ex=120))
+                if locked:
+                    break
+                await asyncio.sleep(0.1)
+        except Exception as exc:
+            pytest.fail(f"no redis-server on PATH and the loopback Redis is unreachable: {exc}", pytrace=False)
+        if not locked:
+            pytest.fail("timed out waiting for the HITL test Redis lock", pytrace=False)
+        if await _hitl_keys(client):
+            pytest.fail("the test Redis database already holds HITL keys; refusing to touch them", pytrace=False)
+        try:
+            yield client
+        finally:
+            keys = await _hitl_keys(client)
+            if keys:
+                await client.delete(*keys)
+    finally:
+        if locked and await client.get(_HITL_TEST_LOCK) == token:
+            await client.delete(_HITL_TEST_LOCK)
+        await client.aclose()
+
+
 @pytest_asyncio.fixture
 async def hitl_redis(tmp_path: Path) -> AsyncIterator[Redis]:
-    """Own one isolated redis-server process and client per test."""
+    """Provide real Redis: a private server process, else the loopback test database."""
     binary = shutil.which("redis-server")
     if binary is None:
-        pytest.fail(
-            "redis-server is required for HITL durability tests; install it on the test host PATH",
-            pytrace=False,
-        )
+        async with asynccontextmanager(_loopback_redis)() as shared:
+            yield shared
+        return
 
     socket_path = tmp_path / "redis.sock"
     process = await asyncio.create_subprocess_exec(
@@ -205,15 +253,33 @@ async def hitl_redis(tmp_path: Path) -> AsyncIterator[Redis]:
                 await process.wait()
 
 
-@pytest_asyncio.fixture
-async def hitl_postgres_dsn() -> AsyncIterator[str]:
-    """Own a disposable UUID-named database on the explicit test server."""
-    admin_dsn = os.environ.get("HITL_TEST_POSTGRES_ADMIN_DSN")
-    if not admin_dsn:
+def _loopback_admin_dsn() -> str:
+    """Build an admin DSN from the configured credentials, for loopback servers only."""
+    from navconfig import config
+
+    user = config.get("DBUSER")
+    password = config.get("DBPWD")
+    host = config.get("DBHOST", fallback="localhost")
+    port = config.get("DBPORT", fallback=5432)
+    if not user or host not in _LOOPBACK_HOSTS:
         pytest.fail(
-            "HITL_TEST_POSTGRES_ADMIN_DSN must point to a dedicated PostgreSQL test server",
+            "set HITL_TEST_POSTGRES_ADMIN_DSN, or configure DBUSER/DBPWD for a loopback PostgreSQL server",
             pytrace=False,
         )
+    credentials = quote(str(user), safe="")
+    if password:
+        credentials = f"{credentials}:{quote(str(password), safe='')}"
+    return f"postgresql://{credentials}@{host}:{port}/postgres"
+
+
+@pytest_asyncio.fixture
+async def hitl_postgres_dsn() -> AsyncIterator[str]:
+    """Own a disposable UUID-named database on the test server.
+
+    Uses ``HITL_TEST_POSTGRES_ADMIN_DSN`` when set, else the loopback credentials
+    from the environment configuration. Only the database created here is dropped.
+    """
+    admin_dsn = os.environ.get("HITL_TEST_POSTGRES_ADMIN_DSN") or _loopback_admin_dsn()
 
     parsed = urlsplit(admin_dsn)
     if parsed.scheme not in {"postgres", "postgresql"}:
