@@ -19,7 +19,6 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
-
 @pytest.fixture
 def notify_log(monkeypatch):
     """Install a fake ``notify`` module and return the captured-send log.
