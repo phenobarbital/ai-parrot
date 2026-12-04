@@ -107,6 +107,9 @@ agent = Agent(name="x", llm="anthropic:claude-sonnet-5", resilience={"timeout": 
   model of the primary's provider, so it is applied to the primary client alone — a secondary on another
   provider never gets a model name it does not know. To give the secondary its own same-provider fallback,
   pass a pre-configured client instance as `secondary_llm`.
+- **Google's `max_attempts` is one combined budget.** The `ask()` loop bound is `policy.max_attempts`, and the
+  MAX_TOKENS and MALFORMED_FUNCTION_CALL retries draw from the same counter as transport errors. A policy of
+  `max_attempts=3` means three sends in total, however they fail — not three per failure kind.
 - **There is no `LLMTimeoutError`.** The deadline raises the built-in `TimeoutError`.
 
 **`ModelSwitchingMixin` and streaming.** `ask_stream` is no longer primary-only: in `fallback` mode the bot's

@@ -122,7 +122,33 @@ def test_google_ask_attempts_from_policy():
     # retryDelay hint (30s -> 31) still wins over the computed backoff
     assert client._retry_delay_from_error(1, "RESOURCE_EXHAUSTED retryDelay: '30s'") == 31
 
-    # attempts default: the ask() loop bound is taken from the policy, with 2 as the legacy default
-    src = inspect.getsource(GoogleGenAIClient._ask_with_request_tools)
-    assert 'kwargs.pop("max_retries", default_attempts)' in src
-    assert "self.retry_policy.max_attempts if self.retry_policy is not None else 2" in src
+
+def _google_with_failing_chat(**kwargs):
+    from unittest.mock import AsyncMock, MagicMock
+
+    client = GoogleGenAIClient(api_key="test-key", **kwargs)
+    client.logger = MagicMock()
+    transport = MagicMock()
+    transport.send_message = AsyncMock(side_effect=RuntimeError("temporary"))
+    sdk_client = MagicMock()
+    sdk_client.aio.chats.create.return_value = transport
+    client.get_client = AsyncMock(return_value=sdk_client)
+    return client, transport
+
+
+@pytest.mark.asyncio
+async def test_google_ask_attempts_bounded_by_policy():
+    """The ask() loop makes exactly ``policy.max_attempts`` sends; without a policy the legacy bound is 2."""
+    from unittest.mock import AsyncMock, patch
+
+    from parrot.clients.models import LLMRetryPolicy
+
+    client, transport = _google_with_failing_chat(retry_policy=LLMRetryPolicy(max_attempts=4, base_delay=0))
+    with patch("asyncio.sleep", AsyncMock()), pytest.raises(RuntimeError, match="temporary"):
+        await client.ask("q")
+    assert transport.send_message.await_count == 4
+
+    client, transport = _google_with_failing_chat()
+    with patch("asyncio.sleep", AsyncMock()), pytest.raises(RuntimeError, match="temporary"):
+        await client.ask("q")
+    assert transport.send_message.await_count == 2

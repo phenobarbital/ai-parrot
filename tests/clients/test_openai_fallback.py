@@ -113,3 +113,106 @@ def test_openai_retry_strategy_default_and_policy():
     stop, wait = client._retry_strategy()
     assert stop.max_attempt_number == 2
     assert isinstance(wait, wait_combine)
+
+
+
+class _RecordingSDK:
+    """OpenAI-shaped double: records ``with_options`` and fails every ``create`` with a capacity error."""
+
+    def __init__(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        self.with_options_calls = []
+        self.chat = MagicMock()
+        self.chat.completions.create = AsyncMock(side_effect=_rate_limit_error())
+        self.chat.completions.parse = self.chat.completions.create
+
+    def with_options(self, **kwargs):
+        self.with_options_calls.append(kwargs)
+        return self
+
+
+def _rate_limit_error():
+    import httpx
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    return RateLimitError("rate limited", response=httpx.Response(429, request=request), body=None)
+
+
+def _bound_openai(sdk, **attrs):
+    import asyncio
+    import weakref
+
+    from parrot.clients.base import _LoopClientEntry
+
+    client = OpenAIClient(api_key="k")
+    for key, value in attrs.items():
+        setattr(client, key, value)
+    loop = asyncio.get_running_loop()
+    client._clients_by_loop[id(loop)] = _LoopClientEntry(client=sdk, loop_ref=weakref.ref(loop), metadata={})
+    return client
+
+
+@pytest.mark.asyncio
+async def test_openai_unbudgeted_funnel_no_sdk_retries_under_policy():
+    """Policy → SDK view with ``max_retries=0`` and the policy bounds the attempts; no policy → SDK untouched."""
+    from unittest.mock import AsyncMock, patch
+
+    from parrot.clients.models import LLMRetryPolicy
+
+    sdk = _RecordingSDK()
+    client = _bound_openai(sdk, retry_policy=LLMRetryPolicy(max_attempts=3, base_delay=0, jitter=False))
+    with patch("asyncio.sleep", AsyncMock()), pytest.raises(RateLimitError):
+        await client._chat_completion(model="gpt-4.1", messages=[], use_tools=True)
+    assert sdk.with_options_calls == [{"max_retries": 0}]
+    assert sdk.chat.completions.create.await_count == 3
+
+    sdk = _RecordingSDK()
+    client = _bound_openai(sdk)
+    with patch("asyncio.sleep", AsyncMock()), pytest.raises(RateLimitError):
+        await client._chat_completion(model="gpt-4.1", messages=[], use_tools=True)
+    assert sdk.with_options_calls == []
+
+
+@pytest.mark.asyncio
+async def test_openai_budgeted_funnel_no_sdk_retries_and_single_attempt_wins():
+    """The budgeted funnel uses ``with_options(max_retries=0)`` too, and ``single_attempt`` beats the policy."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from parrot.clients.budget_scope import BudgetScope
+    from parrot.clients.models import LLMRetryPolicy
+    from parrot.clients.openai_base import _BUDGET_CALL_CTX
+    from parrot.models.token_budget import BudgetReservation, TokenBudgetPolicy, TokenEstimate
+
+    ledger = MagicMock()
+    ledger.reserve = AsyncMock(
+        return_value=BudgetReservation(
+            reservation_id="r", operation_id="o", call_id="c", round_number=1, attempt_number=1, phase="work",
+            input_allowance=10, output_cap=50, request_fingerprint="fp",
+        )
+    )
+    ledger.settle = AsyncMock()
+    ledger.mark_uncertain = AsyncMock()
+    ledger.policy = TokenBudgetPolicy(token_budget=10000, enforcement="enforce")
+    scope = BudgetScope(ledger, registry=MagicMock(), is_root=True)
+    adapter = MagicMock()
+    adapter.count_input = AsyncMock(
+        return_value=TokenEstimate(input_tokens=10, method="test", quality="estimated", request_fingerprint="fp")
+    )
+
+    async def run(single_attempt: bool) -> tuple:
+        sdk = _RecordingSDK()
+        client = _bound_openai(sdk, retry_policy=LLMRetryPolicy(max_attempts=3, base_delay=0, jitter=False))
+        client.budget_adapter_factory = MagicMock(return_value=adapter)
+        token = _BUDGET_CALL_CTX.set({"single_attempt": single_attempt})
+        try:
+            with patch("asyncio.sleep", AsyncMock()), pytest.raises(Exception):
+                await client._chat_completion_budgeted(
+                    scope, model="gpt-4.1", messages=[], use_tools=True, stream=False
+                )
+        finally:
+            _BUDGET_CALL_CTX.reset(token)
+        return sdk.with_options_calls, sdk.chat.completions.create.await_count
+
+    assert await run(single_attempt=False) == ([{"max_retries": 0}], 3)
+    assert await run(single_attempt=True) == ([{"max_retries": 0}], 1)
