@@ -446,6 +446,15 @@ def test_voice_endpoint_inherits_stream_path() -> None:
     assert "super().post()" in inspect.getsource(agent_voice.AgentVoiceTalk.post)
 
 
+def test_transcribe_only_has_its_own_nonstreaming_post() -> None:
+    """The transcription-only endpoint does not inherit AgentTalk streaming dispatch."""
+    voice = pytest.importorskip("parrot.handlers.agent_voice")
+    assert "post" in voice.AgentTranscribeOnly.__dict__
+    source = inspect.getsource(inspect.unwrap(voice.AgentTranscribeOnly.post))
+    assert "_handle_stream_response" not in source
+    assert "super().post()" not in source
+
+
 class _GatedTool(AbstractTool):
     """Tool whose execution blocks until the test opens ``gate``."""
 

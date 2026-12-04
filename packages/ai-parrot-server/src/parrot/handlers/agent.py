@@ -2026,6 +2026,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         use_stream = data.pop("stream", False)
         # FEAT-952: framing selector, popped unconditionally so it never reaches the bot; a client "sse" key would
         # collide with the explicit sse= keyword passed to _handle_stream_response next to **data.
+        # Validate before JSON-only and HITL branches too: invalid selectors are always HTTP 400.
         stream_format = data.pop("stream_format", None)
         data.pop("sse", None)
         try:

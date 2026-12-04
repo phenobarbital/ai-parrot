@@ -38,6 +38,9 @@ Choose SSE when you want a standard stream with tool events; choose chunked when
 
 ### Not streamed
 
+The selector is still validated on these paths and when `stream` is false or absent.
+An invalid `stream_format` returns HTTP 400 before the bot or HITL resume runs.
+
 - `OutputMode.INFOGRAPHIC` and `OutputMode.INTERACTIVE` — streaming is force-disabled; the response is a normal JSON object.
 - The HITL resume branch — never streamed today.
 
@@ -262,6 +265,8 @@ Browser `EventSource` cannot be used because it only supports GET requests, and 
 - **`AgentTranscribeOnly`** — never streams; it only transcribes and returns a JSON response.
 - **Error messages** — in SSE mode, the `error` event carries a fixed message `"Internal streaming error"` and the turn ID; the exception text is logged only, never sent to the client.
 - **Tool events** — are real-time and every `tool_event` precedes the `message` event. They are emitted on the global lifecycle registry and filtered by a per-request scope the server mints, so requests that reuse a `message_id` never see each other's tools. A call's `started` frame is written before its `finished` or `failed` frame.
+- **Slow clients** — shutdown waits up to five seconds for queued tool events and an active keep-alive write. On timeout, the connection is closed before the writer is cancelled; the client may receive no terminal frame. Normal shutdown never cancels a shared transport drain waiter.
+- **Failed tools** — the `tool_event` failure message is `Tool execution failed`; private exception details stay in server logs.
 - **Turn ID** — in SSE mode, `message_id` from the request body becomes the turn ID; otherwise the handler generates a UUID and passes it to the bot. The turn ID labels `tool_event` frames and the `error` event; it does not select which events a stream receives.
 
 ## Related
