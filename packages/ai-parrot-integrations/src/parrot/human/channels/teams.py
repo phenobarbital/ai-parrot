@@ -33,8 +33,9 @@ Security:
 
 Late-reply handling:
     If a ``hitl:result:{interaction_id}`` tombstone key exists in Redis, the
-    card submit was received after the interaction expired; the channel sends
-    an in-thread acknowledgment and does NOT invoke the response callback.
+    card submit was received after the interaction expired.  The channel still
+    invokes the response callback so the manager can durably record the ignored
+    receipt before an in-thread acknowledgment is sent.
 """
 from __future__ import annotations
 
@@ -295,20 +296,14 @@ class TeamsHumanChannel(HumanChannel):
             self.logger.warning("HITL activity missing interaction_id; ignoring.")
             return
 
-        # Check for late-reply tombstone.
+        # Check for a late-reply tombstone.  A tombstone changes only the
+        # acknowledgment text: the manager must still receive the submission
+        # so it can durably record response.received/response.ignored.
         tombstone_key = f"{_TOMBSTONE_PREFIX}{interaction_id}"
         try:
             tombstone = await self._redis.get(tombstone_key)
         except Exception:  # noqa: BLE001
             tombstone = None
-
-        if tombstone:
-            # Interaction already resolved; send an in-thread ack.
-            await turn_context.send_activity(
-                "Esta solicitud ya ha vencido o fue resuelta. "
-                "No se registrará esta respuesta."
-            )
-            return
 
         # Build HumanResponse — respondent from BF-validated activity, never payload.
         respondent = (
@@ -320,15 +315,21 @@ class TeamsHumanChannel(HumanChannel):
 
         parsed_value = self._parse_response_value(value)
         response_type = self._infer_response_type(value, parsed_value)
+        activity_id = getattr(activity, "id", None)
+        response_id = activity_id if isinstance(activity_id, str) and activity_id else None
+        raw_delivery_id = value.get("delivery_id")
+        delivery_id = raw_delivery_id if isinstance(raw_delivery_id, str) and raw_delivery_id else None
 
         try:
             human_response = HumanResponse(
                 interaction_id=interaction_id,
+                response_id=response_id,
+                delivery_id=delivery_id,
                 respondent=respondent,
                 response_type=response_type,
                 value=parsed_value,
                 timestamp=datetime.now(timezone.utc),
-                metadata={"channel": "teams", "teams_value": value},
+                metadata={"channel": "teams"},
             )
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
@@ -345,6 +346,15 @@ class TeamsHumanChannel(HumanChannel):
                 "No response callback registered; discarding response for %r.",
                 interaction_id,
             )
+            return
+
+        if tombstone:
+            await turn_context.send_activity(
+                "Esta solicitud ya ha vencido o fue resuelta. "
+                "La respuesta se registró como tardía."
+            )
+        else:
+            await turn_context.send_activity("Respuesta registrada.")
 
     @staticmethod
     def _infer_response_type(
@@ -417,13 +427,13 @@ class TeamsHumanChannel(HumanChannel):
         if "response_text" in value:
             return value["response_text"]
 
-        # Form: return whole payload sans hitl / interaction_id metadata.
+        # Form: return only business fields, without transport correlation.
         form_data = {
             k: v
             for k, v in value.items()
-            if k not in ("hitl", "interaction_id", "field")
+            if k not in ("hitl", "interaction_id", "delivery_id", "field")
         }
-        return form_data or value
+        return form_data
 
     # ── Outbound ───────────────────────────────────────────────────────────
 
