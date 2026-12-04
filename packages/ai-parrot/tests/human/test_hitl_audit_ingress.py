@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
+from parrot.bots.base import BaseBot
 from parrot.human.events import HitlLifecycleEvent
 from parrot.human.ingress import HitlMessageContext, current_hitl_message, hitl_message_scope
 from parrot.human.journal import HitlEventJournal
@@ -277,4 +278,164 @@ class TestMessageScope:
         assert body_started is False
         assert len(journal.attempts) == 1
         assert journal.events == []
+        assert current_hitl_message() is None
+
+
+def make_probe_bot(journal: HitlEventJournal | None = None) -> BaseBot:
+    """Build a minimal BaseBot instance for entry-boundary tests."""
+
+    bot = object.__new__(BaseBot)
+    bot.name = "agent:reviewer"
+    if journal is not None:
+        bot.bind_hitl_journal(journal)
+    return bot
+
+
+class TestBaseBotIngress:
+    """Verify the task acceptance criteria at public boundaries."""
+
+    @pytest.mark.asyncio
+    async def test_all_four_entry_boundaries(self) -> None:
+        """Verify every boundary commits the complete message before agent work."""
+
+        question = f"Approve all attachment references? {'x' * 700}"
+        journal = RecordingJournal(failure=RuntimeError("journal unavailable"))
+        bot = make_probe_bot(journal)
+
+        for entry_name in ("ask", "invoke", "conversation"):
+            with pytest.raises(RuntimeError, match="journal unavailable"):
+                await getattr(bot, entry_name)(question, user_id="human:ada", session_id="session-1")
+            assert current_hitl_message() is None
+
+        stream = bot.ask_stream(question, user_id="human:ada", session_id="session-1")
+        with pytest.raises(RuntimeError, match="journal unavailable"):
+            await anext(stream)
+        assert current_hitl_message() is None
+
+        assert len(journal.attempts) == 4
+        for receipt in journal.attempts:
+            assert receipt.event_name == "hitl.message.received"
+            assert receipt.details == {"question": question}
+            assert receipt.actor_kind == "human"
+            assert receipt.actor_id == "human:ada"
+            assert receipt.session_id == "session-1"
+            assert receipt.source_agent == "agent:reviewer"
+
+    @pytest.mark.asyncio
+    async def test_nested_non_hitl_and_fresh_turn(self) -> None:
+        """Verify nested reuse, unbound compatibility, and fresh-turn correlation."""
+
+        journal = RecordingJournal()
+        bot = make_probe_bot(journal)
+        observed: list[HitlMessageContext | None] = []
+
+        async def conversation_body(**kwargs: object) -> HitlMessageContext | None:
+            """Return the message scope visible at the first downstream boundary."""
+
+            context = current_hitl_message()
+            observed.append(context)
+            return context
+
+        bot._conversation_body = conversation_body
+
+        first = await bot.conversation("First", user_id="human:ada", session_id="session-shared")
+        second = await bot.conversation("Second", user_id="human:ada", session_id="session-shared")
+        assert first is not None
+        assert second is not None
+        assert first.correlation_id != second.correlation_id
+        assert first.source_message_id != second.source_message_id
+        assert len(journal.events) == 2
+
+        async with hitl_message_scope(
+            journal,
+            question="Outer trusted ingress",
+            source_agent="agent:http",
+            user_id="human:grace",
+            session_id="session-outer",
+            received_at=RECEIVED_AT,
+        ) as outer:
+            nested = await bot.conversation("Nested", user_id="human:mallory", session_id="session-nested")
+            assert nested is outer
+            assert len(journal.events) == 3
+
+        unbound = make_probe_bot()
+        unbound._conversation_body = conversation_body
+        assert await unbound.conversation("No HITL journal") is None
+        assert len(journal.events) == 3
+        assert observed == [first, second, outer, None]
+        assert current_hitl_message() is None
+
+    @pytest.mark.asyncio
+    async def test_concurrent_users(self) -> None:
+        """Verify a shared bot isolates simultaneous trusted user scopes."""
+
+        journal = RecordingJournal()
+        bot = make_probe_bot(journal)
+        both_entered = asyncio.Event()
+        release = asyncio.Event()
+        observed: dict[str, HitlMessageContext] = {}
+
+        async def conversation_body(**kwargs: object) -> HitlMessageContext:
+            """Hold each call while both request-local contexts are active."""
+
+            context = current_hitl_message()
+            assert context is not None
+            user_id = str(kwargs["user_id"])
+            observed[user_id] = context
+            if len(observed) == 2:
+                both_entered.set()
+            await both_entered.wait()
+            assert current_hitl_message() is context
+            await release.wait()
+            assert current_hitl_message() is context
+            return context
+
+        bot._conversation_body = conversation_body
+        first_task = asyncio.create_task(bot.conversation("For Ada", user_id="human:ada", session_id="session:ada"))
+        second_task = asyncio.create_task(
+            bot.conversation("For Grace", user_id="human:grace", session_id="session:grace")
+        )
+        await both_entered.wait()
+        release.set()
+        first, second = await asyncio.gather(first_task, second_task)
+
+        assert first.user_id == "human:ada"
+        assert second.user_id == "human:grace"
+        assert first.correlation_id != second.correlation_id
+        assert first.source_message_id != second.source_message_id
+        assert {event.actor_id for event in journal.events} == {"human:ada", "human:grace"}
+        assert current_hitl_message() is None
+
+    @pytest.mark.asyncio
+    async def test_generator_close_and_failure(self) -> None:
+        """Verify stream close and pre-yield audit failure both reset scope."""
+
+        journal = RecordingJournal()
+        bot = make_probe_bot(journal)
+
+        async def skill_turn(question: str) -> tuple[str, str]:
+            """Return an offline direct-response route while checking ingress."""
+
+            assert current_hitl_message() is not None
+            return question, ""
+
+        bot._skill_turn_for = skill_turn
+        bot._consume_direct_skill_response = lambda: "direct response"
+        bot._apply_default_output_mode = lambda output_mode: output_mode
+        bot._exit_task_turn = lambda task_turn: None
+
+        stream = bot.ask_stream("Stream", user_id="human:ada", session_id="session-stream")
+        assert await anext(stream) == "direct response"
+        active = current_hitl_message()
+        assert active is not None
+        assert active.user_id == "human:ada"
+        await stream.aclose()
+        assert current_hitl_message() is None
+        assert len(journal.events) == 1
+
+        failed_journal = RecordingJournal(failure=RuntimeError("journal unavailable"))
+        failed_bot = make_probe_bot(failed_journal)
+        failed_stream = failed_bot.ask_stream("Fail before work")
+        with pytest.raises(RuntimeError, match="journal unavailable"):
+            await anext(failed_stream)
         assert current_hitl_message() is None
