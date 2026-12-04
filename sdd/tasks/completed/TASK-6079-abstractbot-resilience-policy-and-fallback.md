@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6074
@@ -356,4 +356,4 @@ Spec §4 M7 rows + integration row `test_agent_ask_with_full_policy` (see CREATE
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint; mixin untouched. Tests: bots/test_resilience_policy.py 9 passed; bots/test_model_switching_mixin.py 21 passed (only FakeBase/_execute_llm_call_once wiring edited); unit/bots/test_turn_publish_after_save.py passed; ruff clean. ESCALATE (as the task requested, not silently chosen): configure_llm routes the secondary through _create_llm_client, so the secondary client ALSO receives resilience.fallback_model (a model name that belongs to the primary provider) and retry_policy. No test broke, so the blueprint behaviour was kept; the conservative alternative is a for_secondary flag on _policy_client_kwargs passing only retry_policy. Owner should decide. Also: BudgetError/ResiliencePolicy imported at module top of abstract.py (clients.models was already imported there).

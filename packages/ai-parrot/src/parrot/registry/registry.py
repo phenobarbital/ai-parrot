@@ -107,22 +107,24 @@ class BotMetadata:
         if self.at_startup:
             self.singleton = True
 
-    async def get_instance(self, *args, **kwargs) -> AbstractBot:
-        """
-        Get or create an instance of the bot.
+    async def get_instance(self, *args, fresh: bool = False, **kwargs) -> AbstractBot:
+        """Get or create an instance of the bot.
 
-        This implements lazy instantiation - instances are only created when needed.
-        For singleton bots, the same instance is returned on subsequent calls.
+        With ``fresh=True`` the singleton shortcut is skipped and the built instance is NOT stored in
+        ``self._instance``: the caller owns it. ``fresh`` is never forwarded to the factory. Every other
+        step (kwargs merge, MCP servers, vector store, ``configure()`` for non-startup agents, lifecycle
+        events) is identical. Raises ``RemoteAgentNotInstantiable`` for a non-LOCAL agent and
+        ``ValueError`` when the factory fails, as today.
         """
         if self.kind != AgentKind.LOCAL:
             raise RemoteAgentNotInstantiable(f"{self.name} is a {self.kind.value} agent; use the protocol client")
         # Singleton path
-        if self.singleton and self._instance is not None:
+        if not fresh and self.singleton and self._instance is not None:
             return self._instance
 
         async with self._lock:
             # Double-check pattern for singletons
-            if self.singleton and self._instance is not None:
+            if not fresh and self.singleton and self._instance is not None:
                 return self._instance
 
             # Merge startup config with runtime kwargs
@@ -232,7 +234,7 @@ class BotMetadata:
                     )
 
             # Store instance if singleton
-            if self.singleton:
+            if self.singleton and not fresh:
                 self._instance = instance
 
             return instance

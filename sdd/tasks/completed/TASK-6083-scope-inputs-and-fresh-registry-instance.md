@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-969 — AgentTalk scoped agent instances (no cross-user lock)
 **Spec**: `sdd/specs/agenttalk-scoped-agent-instances.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -239,4 +239,4 @@ Spec §4 rows `test_fresh_instance_bypasses_and_keeps_singleton`, `test_fresh_in
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `UserContext.tenant` (last field), `AbstractBot.scoped_instances = True`, three `AGENT_TALK_SCOPED_*` settings, `BotMetadata.get_instance(fresh=)` (both singleton checks + store guard; `fresh` never reaches the factory). 5 tests pass (`test_fresh_instance.py`); ruff clean. No deviations. Test uses `at_startup=True` metadata so `configure()` is skipped.

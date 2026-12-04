@@ -1059,7 +1059,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     def _retry_delay_from_error(self, retry_count: int, error: Union[Exception, str]) -> int:
         """Compute retry delay using exponential backoff and retryDelay hints."""
         error_text = str(error)
-        delay = min(2 ** max(retry_count, 1), 60)
+        policy = self.retry_policy
+        if policy is None:
+            delay = min(2 ** max(retry_count, 1), 60)
+        else:
+            delay = int(min(policy.base_delay * policy.backoff_factor ** (max(retry_count, 1) - 1), policy.max_delay))
         try:
             match = re.search(r"retryDelay.*?(\d+)s", error_text, re.IGNORECASE)
             if match:
@@ -3802,7 +3806,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     reason_code="unsupported_mode",
                 )
 
-        max_retries = kwargs.pop("max_retries", 2)
+        default_attempts = self.retry_policy.max_attempts if self.retry_policy is not None else 2
+        max_retries = kwargs.pop("max_retries", default_attempts)
         retry_on_fail = kwargs.pop("retry_on_fail", True)
 
         if not retry_on_fail:

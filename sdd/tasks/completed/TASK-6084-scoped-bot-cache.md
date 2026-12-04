@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-969 — AgentTalk scoped agent instances (no cross-user lock)
 **Spec**: `sdd/specs/agenttalk-scoped-agent-instances.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -277,4 +277,4 @@ Spec §4 Module 3 rows (see CREATE block).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented `manager/scoped.py` per skeleton. `retry_after` = idle TTL rounded up, capped at 60 s, min 1 (documented in `reserve`). Pending builds count toward the per-user cap. Entries handed out (evicted / retired / reclaimed / all_entries) are marked `cleaned`. 11 tests pass; ruff clean. No deviations.

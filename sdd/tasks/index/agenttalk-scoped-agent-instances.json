@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T16:40:10+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T17:01:08+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,16 +43,17 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: additive fields in auth/context.py, bots/abstract.py, conf.py and BotMetadata.get_instance(fresh=) in registry.py; consumed by TASK-6085.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6083-scope-inputs-and-fresh-registry-instance.md"
+      "started_at": "2026-12-04T16:54:11+00:00",
+      "completed_at": "2026-12-04T16:54:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6083-scope-inputs-and-fresh-registry-instance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6084",
@@ -61,16 +62,17 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: new module manager/scoped.py with its own test file; runs concurrently with TASK-6083.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6084-scoped-bot-cache.md"
+      "started_at": "2026-12-04T16:54:11+00:00",
+      "completed_at": "2026-12-04T16:55:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6084-scoped-bot-cache.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6085",
@@ -79,7 +81,7 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -89,9 +91,10 @@
       "parallel": true,
       "parallelism_notes": "Imports ScopedBotCache/BotScope/ScopedBotEntry from TASK-6084 (manager/scoped.py); uses UserContext.tenant, AGENT_TALK_SCOPED_* settings, scoped_instances and BotMetadata.get_instance(fresh=True) from TASK-6083.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6085-botmanager-scoped-lifecycle.md"
+      "started_at": "2026-12-04T16:54:11+00:00",
+      "completed_at": "2026-12-04T16:58:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6085-botmanager-scoped-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6086",
@@ -100,7 +103,7 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -109,9 +112,10 @@
       "parallel": true,
       "parallelism_notes": "Calls BotManager.lease_scoped_bot/release_scoped_bot and catches ScopedBotBuildError from TASK-6085 (manager/manager.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6086-agenttalk-scoped-request.md"
+      "started_at": "2026-12-04T16:54:11+00:00",
+      "completed_at": "2026-12-04T17:00:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6086-agenttalk-scoped-request.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6087",
@@ -120,7 +124,7 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -130,9 +134,10 @@
       "parallel": true,
       "parallelism_notes": "Documents BotManager.lease_scoped_bot lifecycle from TASK-6085 (manager/manager.py) and the 429/503 handler behaviour from TASK-6086 (handlers/agent.py); last in the graph.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6087-scoped-agents-documentation.md"
+      "started_at": "2026-12-04T16:54:11+00:00",
+      "completed_at": "2026-12-04T17:01:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6087-scoped-agents-documentation.md",
+      "verification": "verified"
     }
   ]
 }

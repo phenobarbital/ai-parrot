@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6074
@@ -194,4 +194,4 @@ Spec §4 row `test_openai_retry_strategy_default_and_policy`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint. tests/clients/test_openai_fallback.py 14 passed; ruff clean. No ESCALATE.
