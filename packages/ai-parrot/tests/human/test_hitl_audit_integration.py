@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from navigator_eventbus.backends.redis_streams import RedisStreamsBackend
 
+from parrot.human.audit import PostgresHitlAuditSubscriber
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
 from parrot.human.events import HitlLifecycleEvent
+from parrot.human.ingress import hitl_message_scope
 from parrot.human.journal import HitlAuditUnavailable, HitlEventJournal
 from parrot.human.manager import HumanInteractionManager
 from parrot.human.models import (
@@ -22,6 +27,51 @@ from parrot.human.models import (
     InteractionStatus,
     InteractionType,
 )
+
+
+async def _eventually(check: Callable[[], Awaitable[bool]], *, timeout: float = 5.0) -> None:
+    """Wait for a service-backed condition with a bounded deadline."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        if await check():
+            return
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            pytest.fail("condition was not reached in time")
+        await asyncio.sleep(min(0.02, remaining))
+
+
+def _standalone_event(event_id: str = "00000000-0000-4000-8000-000000000001") -> HitlLifecycleEvent:
+    """Create fixed valid evidence for stream/projection integration checks."""
+    return HitlLifecycleEvent(
+        event_id=event_id,
+        event_name="hitl.response.received",
+        occurred_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        correlation_id="correlation:recovery",
+        interaction_id="interaction:recovery",
+        sequence=0,
+        policy_id="policy:recovery",
+        tier_level=1,
+        tier_name="review",
+        actor_kind="human",
+        actor_id="human:reviewer",
+        channel="test",
+        value=True,
+        details={"question": "Approve recovery?"},
+    )
+
+
+async def _correlation_events(redis, correlation_id: str) -> list[HitlLifecycleEvent]:
+    """Return all durable events for one correlation, including ingress receipt."""
+    events: list[HitlLifecycleEvent] = []
+    async for key in redis.scan_iter(match="hitl:audit:event:*"):
+        record = json.loads(await redis.get(key))
+        event = HitlLifecycleEvent.model_validate_json(record["event"])
+        if event.correlation_id == correlation_id:
+            events.append(event)
+    return sorted(events, key=lambda event: (event.occurred_at, event.sequence, event.event_id))
+
 
 async def _events_for(redis, interaction_id: str) -> list[HitlLifecycleEvent]:
     """Return one interaction's immutable events ordered by assigned sequence."""
@@ -664,3 +714,428 @@ class TestTierLifecycle:
             await manager._escalate_to_next_tier(interaction, "test")
 
         execute.assert_not_awaited()
+
+
+class TestDurableRecovery:
+    """Verify recovery, races, and multi-tier evidence at public boundaries."""
+
+    @pytest.mark.asyncio
+    async def test_audit_reclaims_after_restart(self, hitl_redis, hitl_postgres_dsn) -> None:
+        """Verify a pre-commit consumer restart reclaims the pending entry."""
+        journal = HitlEventJournal(hitl_redis)
+        stored = await journal.append(_standalone_event())
+        first = PostgresHitlAuditSubscriber("postgresql://nobody@127.0.0.1:1/unreachable")
+        await first.start(hitl_redis, stream=journal.stream)
+        first_backend = first._backend
+        assert first_backend is not None
+        first_backend._min_idle_time_ms = 50
+        first_backend._autoclaim_interval = 10
+
+        async def pending() -> bool:
+            return (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] == 1
+
+        try:
+            await _eventually(pending)
+        finally:
+            await first.close()
+
+        replacement = PostgresHitlAuditSubscriber(hitl_postgres_dsn)
+        try:
+            await replacement.start(hitl_redis, stream=journal.stream)
+            backend = replacement._backend
+            assert backend is not None
+            backend._min_idle_time_ms = 50
+            backend._autoclaim_interval = 0.05
+
+            async def reclaimed() -> bool:
+                return (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] == 0
+
+            await _eventually(reclaimed)
+            assert await replacement.history(interaction_id=stored.interaction_id) == [stored]
+        finally:
+            await replacement.close()
+
+    @pytest.mark.asyncio
+    async def test_audit_commit_before_ack(self, hitl_redis, hitl_postgres_dsn) -> None:
+        """Verify a post-commit/pre-ACK crash retries to one unchanged SQL row."""
+        journal = HitlEventJournal(hitl_redis)
+        stored = await journal.append(_standalone_event())
+        committed = asyncio.Event()
+
+        class _CommittedSubscriber(PostgresHitlAuditSubscriber):
+            async def __call__(self, envelope) -> None:
+                await super().__call__(envelope)
+                committed.set()
+
+        subscriber = _CommittedSubscriber(hitl_postgres_dsn)
+        await subscriber.start(hitl_redis, stream=journal.stream)
+        backend = subscriber._backend
+        assert backend is not None
+        backend._min_idle_time_ms = 50
+        backend._autoclaim_interval = 10
+        original_ack = backend._ack
+        ack_failed = False
+        ack_attempted = asyncio.Event()
+
+        async def fail_ack(stream, message_id) -> None:
+            nonlocal ack_failed
+            if not ack_failed:
+                ack_failed = True
+                ack_attempted.set()
+                raise RuntimeError("injected crash before acknowledgement")
+            await original_ack(stream, message_id)
+
+        backend._ack = fail_ack
+        try:
+            await asyncio.wait_for(committed.wait(), timeout=5)
+            await asyncio.wait_for(ack_attempted.wait(), timeout=5)
+            assert ack_failed
+            assert (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] == 1
+            assert await subscriber.history(interaction_id=stored.interaction_id) == [stored]
+        finally:
+            await subscriber.close()
+
+        replacement = PostgresHitlAuditSubscriber(hitl_postgres_dsn)
+        try:
+            await replacement.start(hitl_redis, stream=journal.stream)
+            replacement_backend = replacement._backend
+            assert replacement_backend is not None
+            replacement_backend._min_idle_time_ms = 50
+            replacement_backend._autoclaim_interval = 0.05
+
+            async def reclaimed() -> bool:
+                return (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] == 0
+
+            await _eventually(reclaimed)
+            assert await replacement.history(interaction_id=stored.interaction_id) == [stored]
+        finally:
+            await replacement.close()
+
+    @pytest.mark.asyncio
+    async def test_postgres_and_redis_outages(self, hitl_redis, hitl_postgres_dsn) -> None:
+        """Verify Redis fails closed while PostgreSQL outage leaves recoverable backlog."""
+        bad_redis = type(hitl_redis).from_url("redis://127.0.0.1:1", decode_responses=True)
+        blocked_channel = _Channel(hitl_redis)
+        blocked_manager = _manager(bad_redis, blocked_channel)
+        try:
+            with pytest.raises(HitlAuditUnavailable):
+                await blocked_manager.request_human_input_async(
+                    _interaction("redis-outage", "human:blocked"), channel="test", schedule_timeout=False
+                )
+            assert blocked_channel.calls == []
+        finally:
+            await bad_redis.aclose()
+
+        journal = HitlEventJournal(hitl_redis)
+        subscriber = PostgresHitlAuditSubscriber("postgresql://nobody@127.0.0.1:1/unreachable")
+        await subscriber.start(hitl_redis, stream=journal.stream)
+        backend = subscriber._backend
+        assert backend is not None
+        backend._min_idle_time_ms = 50
+        backend._autoclaim_interval = 0.05
+        channel = _Channel(hitl_redis, inline=True)
+        manager = _manager(hitl_redis, channel, journal=journal)
+        interaction = _interaction("postgres-outage", "human:reviewer")
+        try:
+            result = await manager.request_human_input(interaction, channel="test")
+            assert result.status == InteractionStatus.COMPLETED
+
+            async def pending() -> bool:
+                return (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] > 0
+
+            await _eventually(pending)
+            subscriber._dsn = hitl_postgres_dsn
+
+            async def drained() -> bool:
+                return (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] == 0
+
+            await _eventually(drained)
+            history = await subscriber.history(interaction_id=interaction.interaction_id)
+            assert any(event.event_name == "hitl.interaction.approved" for event in history)
+        finally:
+            await subscriber.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "race_kind", ["response_response", "response_timeout", "response_cancel", "response_escalation"]
+    )
+    async def test_cross_worker_terminal_races(self, hitl_redis, hitl_postgres_dsn, race_kind: str) -> None:
+        """Verify competing workers create one terminal result and one terminal batch."""
+        del hitl_postgres_dsn
+        channel = _Channel(hitl_redis)
+        first_manager = _manager(hitl_redis, channel)
+        second_manager = HumanInteractionManager(event_journal=HitlEventJournal(hitl_redis))
+        second_manager._redis = hitl_redis
+        interaction = _interaction(f"race-{race_kind}", "human:one")
+        if race_kind == "response_escalation":
+            policy = EscalationPolicy(
+                policy_id=f"policy:{race_kind}",
+                name="Single tier race",
+                tiers=[EscalationTier(level=1, name="review", channel_type="test", target_humans=["human:one"])],
+            )
+            first_manager.register_policy(policy)
+            interaction.policy_id = policy.policy_id
+        await first_manager.request_human_input_async(interaction, channel="test", schedule_timeout=False)
+        delivery_id = channel.calls[0][1]
+        response_type = InteractionType.FREE_TEXT if race_kind == "response_escalation" else InteractionType.APPROVAL
+        response_value = ESCALATE_OPTION_KEY if race_kind == "response_escalation" else True
+        response = HumanResponse(
+            interaction_id=interaction.interaction_id,
+            response_id=f"response:{race_kind}",
+            delivery_id=delivery_id,
+            respondent="human:one",
+            response_type=response_type,
+            value=response_value,
+        )
+
+        if race_kind == "response_response":
+            competitor = second_manager.receive_response(
+                response.model_copy(update={"response_id": "response:competitor"})
+            )
+        elif race_kind == "response_timeout":
+            competitor = second_manager.advance_chain(interaction.interaction_id, "timeout")
+        elif race_kind == "response_cancel":
+            competitor = second_manager.cancel_pending(interaction.interaction_id)
+        else:
+            competitor = second_manager.advance_chain(interaction.interaction_id, "reject", actor_id="human:escalator")
+        await asyncio.gather(first_manager.receive_response(response), competitor)
+
+        result = await first_manager.get_result(interaction.interaction_id)
+        assert result is not None
+        events = await _events_for(hitl_redis, interaction.interaction_id)
+        terminal_names = {
+            "hitl.interaction.approved",
+            "hitl.interaction.rejected",
+            "hitl.interaction.completed",
+            "hitl.interaction.cancelled",
+            "hitl.interaction.timed_out",
+        }
+        assert len([event for event in events if event.event_name in terminal_names]) == 1
+        assert await hitl_redis.exists(f"hitl:result:{interaction.interaction_id}") == 1
+
+    @pytest.mark.asyncio
+    async def test_consumer_groups_are_independent(self, hitl_redis, hitl_postgres_dsn) -> None:
+        """Verify audit and business groups each receive and deduplicate the event."""
+        journal = HitlEventJournal(hitl_redis)
+        audit = PostgresHitlAuditSubscriber(hitl_postgres_dsn)
+        business_received = asyncio.Event()
+        business_events: list = []
+
+        async def business_handler(envelope) -> None:
+            business_events.append(envelope)
+            business_received.set()
+
+        business = RedisStreamsBackend(
+            client=hitl_redis,
+            streams=[journal.stream],
+            stream_key_fn=lambda _topic: journal.stream,
+            group="hitl-business-test",
+            dedup_prefix="hitl:audit:dedup:hitl-business-test:",
+            retention=None,
+            max_deliveries=None,
+        )
+        try:
+            await audit.start(hitl_redis, stream=journal.stream)
+            await business.start_consumer(business_handler)
+            event = await journal.append(_standalone_event())
+            await asyncio.wait_for(business_received.wait(), timeout=5)
+
+            async def projected() -> bool:
+                return bool(await audit.history(interaction_id=event.interaction_id))
+
+            await _eventually(projected)
+
+            async def groups_drained() -> bool:
+                return (
+                    await hitl_redis.get(f"hitl:audit:dedup:hitl-audit:{event.event_id}") == "1"
+                    and await hitl_redis.get(f"hitl:audit:dedup:hitl-business-test:{event.event_id}") == "1"
+                    and (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] == 0
+                    and (await hitl_redis.xpending(journal.stream, "hitl-business-test"))["pending"] == 0
+                )
+
+            await _eventually(groups_drained)
+            assert [item.event_id for item in business_events] == [event.event_id]
+            assert await hitl_redis.get(f"hitl:audit:dedup:hitl-audit:{event.event_id}") == "1"
+            assert await hitl_redis.get(f"hitl:audit:dedup:hitl-business-test:{event.event_id}") == "1"
+            assert (await hitl_redis.xpending(journal.stream, "hitl-audit"))["pending"] == 0
+            assert (await hitl_redis.xpending(journal.stream, "hitl-business-test"))["pending"] == 0
+        finally:
+            await business.close()
+            await audit.close()
+
+    @pytest.mark.asyncio
+    async def test_audit_survives_operational_expiry(self, hitl_redis, hitl_postgres_dsn) -> None:
+        """Verify operational key expiry does not trim Redis stream or SQL history."""
+        journal = HitlEventJournal(hitl_redis)
+        subscriber = PostgresHitlAuditSubscriber(hitl_postgres_dsn)
+        event = await journal.append(_standalone_event())
+        await subscriber.start(hitl_redis, stream=journal.stream)
+        try:
+
+            async def projected() -> bool:
+                return bool(await subscriber.history(interaction_id=event.interaction_id))
+
+            await _eventually(projected)
+            await hitl_redis.set(f"hitl:interaction:{event.interaction_id}", "operational", ex=1)
+
+            async def expired() -> bool:
+                return not await hitl_redis.exists(f"hitl:interaction:{event.interaction_id}")
+
+            await _eventually(expired, timeout=3)
+            assert await hitl_redis.xlen(journal.stream) == 1
+            assert await subscriber.history(interaction_id=event.interaction_id) == [event]
+        finally:
+            await subscriber.close()
+
+    @pytest.mark.asyncio
+    async def test_dispatch_races(self, hitl_redis, hitl_postgres_dsn) -> None:
+        """Verify an in-flight old-tier send cannot overwrite a newer tier state."""
+        del hitl_postgres_dsn
+        entered_first = asyncio.Event()
+        entered_second = asyncio.Event()
+        release = asyncio.Event()
+
+        class _GatedChannel(_Channel):
+            async def send_interaction(self, interaction: HumanInteraction, recipient: str) -> bool:
+                self.calls.append((recipient, interaction.delivery_id, interaction.current_tier_level))
+                if len(self.calls) == 1:
+                    entered_first.set()
+                else:
+                    entered_second.set()
+                await release.wait()
+                return True
+
+        channel = _GatedChannel(hitl_redis)
+        first_manager = _manager(hitl_redis, channel)
+        second_manager = HumanInteractionManager(channels={"test": channel}, event_journal=HitlEventJournal(hitl_redis))
+        second_manager._redis = hitl_redis
+        policy = EscalationPolicy(
+            policy_id="policy:dispatch-race",
+            name="Dispatch race",
+            tiers=[
+                EscalationTier(level=1, name="first", channel_type="test", target_humans=["human:first"]),
+                EscalationTier(level=2, name="second", channel_type="test", target_humans=["human:second"]),
+            ],
+        )
+        first_manager.register_policy(policy)
+        interaction = _interaction("dispatch-race", "human:first")
+        interaction.policy_id = policy.policy_id
+        request = asyncio.create_task(
+            first_manager.request_human_input_async(interaction, channel="test", schedule_timeout=False)
+        )
+        await asyncio.wait_for(entered_first.wait(), timeout=5)
+        advance = asyncio.create_task(second_manager.advance_chain(interaction.interaction_id, "timeout"))
+        await asyncio.wait_for(entered_second.wait(), timeout=5)
+        release.set()
+        await asyncio.gather(request, advance)
+
+        events = await _events_for(hitl_redis, interaction.interaction_id)
+        sent = [event for event in events if event.event_name == "hitl.dispatch.sent"]
+        assert {event.tier_level for event in sent} == {1, 2}
+        persisted = HumanInteraction.model_validate_json(
+            await hitl_redis.get(f"hitl:interaction:{interaction.interaction_id}")
+        )
+        assert persisted.current_tier_level == 2
+        await second_manager.close()
+        await first_manager.close()
+
+    @pytest.mark.asyncio
+    async def test_multitier_history(self, hitl_redis, hitl_postgres_dsn) -> None:
+        """Verify receipt, request, escalation, answer, and final notice history."""
+        journal = HitlEventJournal(hitl_redis)
+        subscriber = PostgresHitlAuditSubscriber(hitl_postgres_dsn)
+        await subscriber.start(hitl_redis, stream=journal.stream)
+        channel = _Channel(hitl_redis)
+        manager = _manager(hitl_redis, channel, journal=journal)
+        policy = EscalationPolicy(
+            policy_id="policy:three-tier",
+            name="Three tier",
+            tiers=[
+                EscalationTier(level=1, name="review", channel_type="test", target_humans=["human:reviewer"]),
+                EscalationTier(level=2, name="senior", channel_type="test", target_humans=["human:senior"]),
+                EscalationTier(level=3, name="director", channel_type="test", target_humans=["human:director"]),
+            ],
+        )
+        manager.register_policy(policy)
+        interaction = _interaction("multitier", "human:reviewer")
+        interaction.policy_id = policy.policy_id
+        interaction.notify_channel = "test"
+        interaction.notify_recipient = "user:requester"
+        received_at = datetime(2026, 12, 3, 12, 1, tzinfo=timezone.utc)
+        try:
+            async with hitl_message_scope(
+                journal,
+                question=interaction.question,
+                source_agent="agent:audit-test",
+                user_id="user:requester",
+                session_id="session:multitier",
+                channel="test",
+                received_at=received_at,
+            ) as context:
+                await manager.request_human_input_async(interaction, channel="test", schedule_timeout=False)
+            first_delivery = channel.calls[0][1]
+            await manager.receive_response(
+                HumanResponse(
+                    interaction_id=interaction.interaction_id,
+                    response_id="response:multitier:escalate",
+                    delivery_id=first_delivery,
+                    respondent="human:reviewer",
+                    response_type=InteractionType.FREE_TEXT,
+                    value=ESCALATE_OPTION_KEY,
+                )
+            )
+            second_delivery = channel.calls[1][1]
+            await manager.receive_response(
+                HumanResponse(
+                    interaction_id=interaction.interaction_id,
+                    response_id="response:multitier:approve",
+                    delivery_id=second_delivery,
+                    respondent="human:senior",
+                    response_type=InteractionType.APPROVAL,
+                    value=True,
+                )
+            )
+
+            async def final_notice_projected() -> bool:
+                history = await subscriber.history(interaction_id=interaction.interaction_id)
+                return sum(event.event_name == "hitl.notification.sent" for event in history) >= 2
+
+            await _eventually(final_notice_projected)
+            result = await manager.get_result(interaction.interaction_id)
+            assert result is not None and result.consolidated_value is True
+            events = await _correlation_events(hitl_redis, context.correlation_id)
+            receipt = next(event for event in events if event.event_name == "hitl.message.received")
+            requested = next(event for event in events if event.event_name == "hitl.interaction.requested")
+            escalated = next(event for event in events if event.event_name == "hitl.response.escalated")
+            advanced = next(event for event in events if event.event_name == "hitl.tier.advanced")
+            approved = next(event for event in events if event.event_name == "hitl.response.approved")
+            assert receipt.interaction_id is None
+            assert (receipt.actor_kind, receipt.actor_id, receipt.occurred_at) == (
+                "human",
+                "user:requester",
+                received_at,
+            )
+            assert (requested.source_message_id, requested.actor_kind, requested.actor_id) == (
+                receipt.event_id,
+                "agent",
+                "agent:audit-test",
+            )
+            assert (escalated.actor_id, escalated.tier_level, escalated.value) == (
+                "human:reviewer",
+                1,
+                ESCALATE_OPTION_KEY,
+            )
+            assert (advanced.from_level, advanced.to_level, advanced.cause, advanced.actor_id) == (
+                1,
+                2,
+                "manual_escalation",
+                "human:reviewer",
+            )
+            assert (approved.actor_id, approved.tier_level, approved.value) == ("human:senior", 2, True)
+            assert requested.occurred_at >= receipt.occurred_at
+            projected = await subscriber.history(interaction_id=interaction.interaction_id)
+            assert {event.event_id for event in projected} == {
+                event.event_id for event in events if event.interaction_id == interaction.interaction_id
+            }
+        finally:
+            await subscriber.close()
