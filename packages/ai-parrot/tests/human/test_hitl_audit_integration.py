@@ -22,7 +22,6 @@ from parrot.human.models import (
     InteractionType,
 )
 
-
 async def _events_for(redis, interaction_id: str) -> list[HitlLifecycleEvent]:
     """Return one interaction's immutable events ordered by assigned sequence."""
     events: list[HitlLifecycleEvent] = []
@@ -277,7 +276,11 @@ class TestResponseDecisions:
         events = await _events_for(hitl_redis, interaction.interaction_id)
         assert result is not None
         assert result.consolidated_value == {"conflict": True, "responses": [True, False]}
-        assert [(event.event_name, event.actor_id, event.value) for event in events if event.event_name.startswith("hitl.response.") and event.event_name != "hitl.response.received"] == [
+        assert [
+            (event.event_name, event.actor_id, event.value)
+            for event in events
+            if event.event_name.startswith("hitl.response.") and event.event_name != "hitl.response.received"
+        ] == [
             ("hitl.response.approved", "human:one", True),
             ("hitl.response.rejected", "human:two", False),
         ]

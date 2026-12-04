@@ -1078,6 +1078,7 @@ class TestActionFailureAdvances:
         async def fake_persist_result(result, *, interaction, events):
             persisted.append(result)
             return True
+
         mgr._persist_result = fake_persist_result
         mgr._persist_interaction = AsyncMock()
         mgr._update_status = AsyncMock()
@@ -1117,6 +1118,7 @@ class TestActionFailureAdvances:
         async def fake_persist_result(result, *, interaction, events):
             persisted.append(result)
             return True
+
         mgr._persist_result = fake_persist_result
         mgr._persist_interaction = AsyncMock()
         mgr._update_status = AsyncMock()
@@ -1155,6 +1157,7 @@ class TestAdvanceChainPublic:
         advanced_to = []
         async def fake_next_tier(inter, ch, cause="timeout", _depth=0, **kwargs):
             advanced_to.append(cause)
+
         mgr._escalate_to_next_tier = fake_next_tier
 
         await mgr.advance_chain(interaction.interaction_id, cause="reject")
@@ -1319,6 +1322,7 @@ class TestRejectDetectorIntegration:
         advanced = []
         async def fake_advance(iid, cause, *, actor_id, response):
             advanced.append(cause)
+
         mgr.advance_chain = fake_advance
 
         await mgr.receive_response(response)
@@ -1416,6 +1420,7 @@ class TestEscalateButtonInterception:
         advanced = []
         async def fake_advance(iid, cause, *, actor_id, response):
             advanced.append(cause)
+
         mgr.advance_chain = fake_advance
 
         response = HumanResponse(

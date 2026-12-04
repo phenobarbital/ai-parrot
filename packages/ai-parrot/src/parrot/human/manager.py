@@ -1528,7 +1528,11 @@ class HumanInteractionManager:
 
             acc = await self._load_responses(interaction.interaction_id)
             duplicate = any(
-                (item.delivery_id == response.delivery_id if response.delivery_id else item.respondent == response.respondent)
+                (
+                    item.delivery_id == response.delivery_id
+                    if response.delivery_id
+                    else item.respondent == response.respondent
+                )
                 for item in acc
             )
             if duplicate:
