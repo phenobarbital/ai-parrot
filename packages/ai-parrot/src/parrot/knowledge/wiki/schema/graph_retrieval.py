@@ -182,7 +182,7 @@ class GraphRetriever:
             nodes = {candidate, *alternative_nodes}.union(*(path.node_ids for path in linking))
             if len(selected | nodes) > cap:
                 # A join is returned whole or not at all.
-                if explicit or (linking and len(accepted) < 2):
+                if explicit or ((linking or alternatives) and len(accepted) < 2):
                     return _empty_context(snapshot=view.snapshot, truncated=True)
                 truncated = True
                 break

@@ -365,6 +365,29 @@ async def test_unambiguous_paths_survive_an_ambiguous_pair(store: SchemaStore) -
     }
 
 
+async def test_ambiguous_pair_over_the_table_cap_is_never_reported_ready(store: SchemaStore) -> None:
+    """Alternatives that exceed the table cap empty the context instead of silently dropping the pair."""
+    alpha = _table("alpha", columns=("id", "left_id", "right_id"))
+    left = _table("zz_left", columns=("id", "omega_id"))
+    right = _table("zz_right", columns=("id", "omega_id"))
+    omega = _table("omega")
+    relations = (
+        _relation("alpha-left", alpha, left, source_column=1),
+        _relation("alpha-right", alpha, right, source_column=2),
+        _relation("left-omega", left, omega, source_column=1),
+        _relation("right-omega", right, omega, source_column=1),
+    )
+    snapshot = _snapshot((alpha, left, right, omega), relations)
+    await _publish(store, snapshot)
+    request = RetrievalRequest(question="alpha omega", connection_id="warehouse")
+
+    result = await GraphRetriever(store, _limits(max_context_tables=3, max_candidates_per_table=1)).retrieve(
+        request, _access(snapshot.tables)
+    )
+
+    assert (result.status, result.truncated) == ("empty", True)
+
+
 async def test_budget_and_order(store: SchemaStore) -> None:
     """Table/column caps, truncation, and canonical ties remain stable after reload."""
     charlie = _table("charlie", columns=("z", "a"))
