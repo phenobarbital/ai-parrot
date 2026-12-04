@@ -9,8 +9,9 @@ These tests verify:
   path is unchanged — ``response_chunk`` with model audio is forwarded.
 
 All Gemini / bot internals are mocked — no real network connections.
-``google.genai`` is injected into sys.modules so tests run without the optional
-``google-genai`` distribution being installed.
+``google-genai`` is a declared dependency of ``ai-parrot-client-google``, so the real
+package is imported; never stub it in ``sys.modules`` — the stub would outlive this
+module and break every later import of ``parrot.clients.google`` (issue:9f34c545b02f).
 
 Module loading note: the venv's editable-install for ``parrot.voice.handler``
 and ``parrot.clients.google.live`` points to the *main* repo.  We extend
@@ -23,7 +24,6 @@ from __future__ import annotations
 
 import importlib
 import sys
-import types
 from pathlib import Path
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
@@ -76,78 +76,6 @@ for _key in list(sys.modules):
         del sys.modules[_key]
 importlib.invalidate_caches()
 
-
-# ---------------------------------------------------------------------------
-# Inject google.genai stub so parrot.clients.google.live can be imported without the
-# real google-genai distribution (which may not be installed in the test env).
-# ---------------------------------------------------------------------------
-
-
-def _inject_genai_stub() -> None:
-    """Inject a minimal google.genai stub into sys.modules."""
-    if "google.genai" in sys.modules:
-        return  # already present (real or stub)
-
-    google_mod = sys.modules.get("google") or types.ModuleType("google")
-    if not hasattr(google_mod, "__path__"):
-        google_mod.__path__ = []
-
-    genai_mod = types.ModuleType("google.genai")
-    types_mod = types.ModuleType("google.genai.types")
-
-    class _Stub:
-        """Generic stub that records constructor kwargs as attributes."""
-
-        def __init__(self, *args, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-            self._args = args
-
-    class _StubEnum:
-        START_SENSITIVITY_HIGH = "high"
-        END_SENSITIVITY_HIGH = "high"
-        MEDIA_RESOLUTION_LOW = "low"
-
-    for _name in [
-        "AudioTranscriptionConfig",
-        "LiveConnectConfig",
-        "SpeechConfig",
-        "VoiceConfig",
-        "PrebuiltVoiceConfig",
-        "ContextWindowCompressionConfig",
-        "SlidingWindow",
-        "RealtimeInputConfig",
-        "AutomaticActivityDetection",
-        "Tool",
-        "FunctionDeclaration",
-        "FunctionResponse",
-        "Content",
-        "Part",
-        # FEAT-418 (TASK-2168): _build_live_config() now always requests
-        # session resumption via types.SessionResumptionConfig(...).
-        "SessionResumptionConfig",
-    ]:
-        setattr(types_mod, _name, _Stub)
-
-    types_mod.StartSensitivity = _StubEnum()
-    types_mod.EndSensitivity = _StubEnum()
-    types_mod.MediaResolution = _StubEnum()
-
-    genai_mod.Client = MagicMock
-    genai_mod.types = types_mod
-
-    oauth2_mod = types.ModuleType("google.oauth2")
-    sa_mod = types.ModuleType("google.oauth2.service_account")
-    sa_mod.Credentials = MagicMock
-
-    sys.modules.setdefault("google", google_mod)
-    sys.modules["google.genai"] = genai_mod
-    sys.modules["google.genai.types"] = types_mod
-    sys.modules["google.oauth2"] = oauth2_mod
-    sys.modules["google.oauth2.service_account"] = sa_mod
-
-
-_inject_genai_stub()
 
 # Now import from the worktree's versions.
 from parrot.models.voice import LiveVoiceResponse  # noqa: E402
@@ -442,7 +370,7 @@ async def test_stt_only_absent_defaults_to_false():
 
 
 # ---------------------------------------------------------------------------
-# GeminiLiveClient._build_live_config tests (unit — stubbed google.genai)
+# GeminiLiveClient._build_live_config tests (unit — real google.genai types)
 # ---------------------------------------------------------------------------
 
 
