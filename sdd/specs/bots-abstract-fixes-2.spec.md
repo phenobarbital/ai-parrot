@@ -63,9 +63,10 @@ source titles) is invisible to the caller.
 ### Goals
 - G1. An `invalid` chronological index is a distinct, terminal hydration outcome: `HydrationInvalidError`, a
   subclass of `HydrationNotReadyError`. A deleted session still wins over it.
-- G2. On that outcome `AbstractBot` marks the history `metadata["hydration"] = {"state": "invalid"}`, logs one
-  WARNING, and later rounds of the session are history hits: no `load_turns` call and no WARNING. The round
-  itself proceeds with the turns the hot tier has, as a `pending` round does today.
+- G2. On that outcome `AbstractBot` logs one WARNING and later rounds of the session are history hits: no
+  `load_turns` call and no WARNING. A new history carries `metadata["hydration"] = {"state": "invalid"}`; an
+  existing `pending` history stops being pending. The round itself proceeds with the turns the hot tier has,
+  as a `pending` round does today.
 - G3. A wrapper the OUTPUT guardrails BLOCK still falls back to the passing answer and the response is still
   not blocked (`metadata["error"]` is not set). The event becomes observable:
   `metadata["output_wrapper_blocked"] = True`, `metadata["block_reason"]` when the guardrail gave one, and one
@@ -92,7 +93,7 @@ source titles) is invisible to the caller.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:f921731f2cc7ef9208a01e80c59a8c80e674c0bcd008810de93539530aec9202 evaluation_digest=sha256:6b35347660605794064ab9b0b906c328f4b418c03a35e04acd2d7037ba2b407d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5b6b09d675be8c466366327e6d3e5013d7e1b872be707d7c515177593096779f evaluation_digest=sha256:52ec711597214f4c32c64bcf79194c03aac2a87d025ef92ee539ea9fb67d1085 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -110,10 +111,12 @@ other state raises `IndexNotReadyError` as today. `load_turns` catches only stor
 `AbstractBot._hydrate_history` handles `HydrationInvalidError` in a clause placed before the existing
 `(HydrationNotReadyError, HydrationUnavailableError)` clause:
 
-- with no existing history: `install_history(..., [], metadata={"hydration": {"state": "invalid"}})` (NX, like
-  the pending path), then return the stored history;
-- with an existing `pending` history (the source was unavailable on an earlier round): set its
-  `metadata["hydration"]` to `{"state": "invalid"}`, persist it with `memory.update_history`, and return it;
+- one call, `install_history(..., [], metadata={"hydration": {"state": "invalid"}})`, then return the stored
+  history. With no existing history it installs (NX, like the pending path) a history marked `invalid`. With
+  an existing `pending` history (the source was unavailable on an earlier round) the install is the atomic
+  pending merge with nothing to prepend: it clears the pending marker and keeps every turn, including one
+  another worker added meanwhile. `update_history` is not used: it rewrites the whole record from a snapshot
+  and could drop such a turn (review finding, rev 0.2);
 - log one WARNING naming the user and session.
 
 `_hydration_pending` is unchanged: it is true only for `state == "pending"`, so an `invalid` history is a hit
@@ -154,7 +157,7 @@ _run_output_pipeline → _propagate_output_verdict
 | `ChatStorageHydrationSource._require_ready` | modifies | raises the new class for `invalid` |
 | `AbstractBot._hydrate_history` | modifies | new `except` clause |
 | `AbstractBot._propagate_output_verdict` | modifies | flag merge + block marker |
-| `ConversationMemory.install_history` / `update_history` | uses, unchanged | NX install, metadata persist |
+| `ConversationMemory.install_history` | uses, unchanged | NX install / atomic pending merge |
 | `AbstractBot._run_output_pipeline`, `PandasAgent._guard_answer` | consumers, unchanged | |
 
 ### Data Models
@@ -175,7 +178,7 @@ Response metadata gains the optional key `output_wrapper_blocked: bool`.
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: invalid-index outcome | R7 | `HydrationNotReadyError` — verified: `packages/ai-parrot/src/parrot/memory/hydration.py:23`; `_require_ready` — verified: `packages/ai-parrot/src/parrot/storage/hydration.py:84`. Nothing distinguishes `invalid`: Does NOT Exist `HydrationInvalidError` (query: `git grep -n "HydrationInvalidError\|IndexInvalidError" -- packages`) | G1 | 1 exception class, 1 branch | ~10 |
-| M2: terminal handling in the bot | R6 | `install_history` — verified: `packages/ai-parrot/src/parrot/memory/abstract.py:572`; `update_history` — verified: `packages/ai-parrot/src/parrot/memory/abstract.py:480` | G2 | one `except` clause | ~15 |
+| M2: terminal handling in the bot | R6 | `install_history` — verified: `packages/ai-parrot/src/parrot/memory/abstract.py:572` | G2 | one `except` clause | ~10 |
 | M3: visible wrapper BLOCK | R6 | `PipelineOutcome.flag_reports` / `.reason` — verified: `packages/ai-parrot/src/parrot/bots/guardrails/pipeline.py:62` | G3, G4 | a few lines in one branch | ~10 |
 | M4: wiki page | R6 | `wiki/memory/durable-conversation-memory.md:121` | G5 | one table row, one sentence | 0 |
 
@@ -227,9 +230,10 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   async def _hydrate_history(self, memory, source, user_id, session_id, existing) -> ConversationHistory:
       """Load the newest window, install it atomically, recheck the guard, return the history.
 
-      ``HydrationInvalidError`` is terminal: the history is marked ``metadata['hydration'] = {'state':
-      'invalid'}`` (NX install, or ``update_history`` on an existing pending history), one WARNING is logged,
-      and later rounds are history hits. Not-ready / unavailable stay ``pending`` and are retried.
+      ``HydrationInvalidError`` is terminal: one WARNING is logged and later rounds are history hits. A new
+      history is installed (NX) with ``metadata['hydration'] = {'state': 'invalid'}``; an existing pending
+      history has its pending marker cleared by the same atomic install. Not-ready / unavailable stay
+      ``pending`` and are retried.
       """
   ```
   The `except HydrationInvalidError` clause comes before `except (HydrationNotReadyError,
@@ -272,7 +276,7 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_invalid_index_raises_hydration_invalid_error` | M1 | `load_turns` on a backend whose `get_index_state` is `invalid` raises `HydrationInvalidError` (also an instance of `HydrationNotReadyError`) |
 | `test_deleted_session_wins_over_invalid_index` | M1 | `invalid` + tombstoned raises `SessionDeletedError` |
 | `test_invalid_index_is_marked_once_and_not_retried` | M2 | first round: state `invalid`, one `load_turns` call; second round: same history, still one call |
-| `test_invalid_index_flips_an_existing_pending_history` | M2 | a `pending` history becomes `invalid` and keeps its live turns; a third round does not call `load_turns` |
+| `test_invalid_index_stops_the_retry_of_an_existing_pending_history` | M2 | a `pending` history stops being pending and keeps its live turns; a third round does not call `load_turns` |
 | `test_a_blocked_wrapper_falls_back_to_the_passing_output` (extended) | M3 | still no `metadata["error"]`; `output_wrapper_blocked is True`, `block_reason == "div"` |
 | `test_wrapper_flag_reports_reach_metadata` | M3 | a guardrail that FLAGs only on the wrapper text: its report is in `metadata["guardrails"]` |
 
@@ -309,7 +313,8 @@ The existing helpers are enough: `ScriptedSource` (`load_exc`, `turns`, `guard_e
       `HydrationNotReadyError` that is not a `HydrationInvalidError`.
 - [ ] AC3. After one round on an invalid index the history's `metadata["hydration"]["state"]` is `"invalid"`,
       and a second round does not call `load_turns`.
-- [ ] AC4. An existing `pending` history is flipped to `invalid` and keeps its turns.
+- [ ] AC4. An existing `pending` history stops being pending and keeps its turns; it is settled by
+      `install_history`, never by a whole-record `update_history`.
 - [ ] AC5. The deletion guard still runs on every round, including rounds on an `invalid` history.
 - [ ] AC6. A blocked wrapper: `response.response == response.output`, `"error" not in metadata`,
       `metadata["output_wrapper_blocked"] is True`, `metadata["block_reason"]` equals the guardrail's reason.
@@ -371,14 +376,15 @@ class PipelineOutcome(BaseModel):                       # line 62
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
 | `HydrationInvalidError` | `_require_ready` | `raise` | `storage/hydration.py:84` |
-| `except HydrationInvalidError` | `memory.install_history` / `memory.update_history` | method call | `memory/abstract.py:572`, `:480` |
+| `except HydrationInvalidError` | `memory.install_history` | method call | `memory/abstract.py:572` |
 | wrapper flag merge | `response.metadata.setdefault("guardrails", {}).update(...)` | same idiom as | `bots/abstract.py:3498-3499` |
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`HydrationInvalidError`~~, ~~`IndexInvalidError`~~ — not in the repository before this feature
   (`git grep -n "HydrationInvalidError\|IndexInvalidError" -- packages` is empty). Only the first is added.
 - ~~`parrot.memory.HydrationInvalidError`~~ — not exported from `parrot.memory` (Deferred, §1).
-- ~~`ConversationMemory.update_metadata()`~~ / ~~`set_metadata()`~~ — not real methods; use `update_history`.
+- ~~`ConversationMemory.update_metadata()`~~ / ~~`set_metadata()`~~ — not real methods. Do not use
+  `update_history` here either (whole-record write); `install_history` is the only write.
 - ~~`metadata["error"] = "security_block"` on a wrapper BLOCK~~ — must not be set (FEAT-894, pinned by test).
 - ~~`AbstractBot._deletion_guard_cache`~~ or any guard TTL — not part of this feature.
 
@@ -411,9 +417,9 @@ Verified against: `20d7697743`
 - **Custom `HydrationSource`.** A source that never raises the new class behaves as today.
 - **Repaired data.** A session marked `invalid` in the hot tier stays so until that history expires or is
   deleted; hydration is not retried earlier. This is the stated behaviour (§1 Non-Goals).
-- **`update_history` on a custom memory.** The base implementation is a no-op (`memory/abstract.py:480`). The
-  in-memory, file and Redis memories implement it. A custom memory that does not keeps the `pending` state and
-  retries, as today.
+- **Settled pending history carries no marker.** A history that was `pending` and is settled by the invalid
+  outcome has no `hydration` key afterwards (the pending merge clears it); only a freshly installed one says
+  `invalid`. Both are history hits. The WARNING is the record of why.
 - **`block_reason` without `error`.** Callers that test `metadata["error"] == "security_block"`
   (`bots/data.py:1887`) are unaffected. A caller that keyed on `block_reason` alone would now see it on a
   delivered answer; none exists in the repository (`git grep -n "block_reason" -- packages` shows writers only).
@@ -427,7 +433,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:f921731f2cc7ef9208a01e80c59a8c80e674c0bcd008810de93539530aec9202 evaluation_digest=sha256:6b35347660605794064ab9b0b906c328f4b418c03a35e04acd2d7037ba2b407d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5b6b09d675be8c466366327e6d3e5013d7e1b872be707d7c515177593096779f evaluation_digest=sha256:52ec711597214f4c32c64bcf79194c03aac2a87d025ef92ee539ea9fb67d1085 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -478,10 +484,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/bots-abstract-fixes-2.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:6b35347660605794064ab9b0b906c328f4b418c03a35e04acd2d7037ba2b407d",
+  "evaluation_digest": "sha256:52ec711597214f4c32c64bcf79194c03aac2a87d025ef92ee539ea9fb67d1085",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:f921731f2cc7ef9208a01e80c59a8c80e674c0bcd008810de93539530aec9202",
+  "input_digest": "sha256:5b6b09d675be8c466366327e6d3e5013d7e1b872be707d7c515177593096779f",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -550,3 +556,4 @@ None.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara (via /sdd-fix) | Initial spec from `issue:d92d8b354d1e` and `issue:eabc58316d0a` |
+| 0.2 | 2026-12-04 | Jesus Lara (via /sdd-fix) | M2: settle an existing pending history through `install_history` instead of `update_history` (code-review finding: a whole-record write could drop a turn added concurrently). AC4 reworded. |
