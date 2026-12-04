@@ -40,6 +40,13 @@ class TurnUsage(BaseModel):
     output_tokens: Optional[int] = Field(None, ge=0)
 
 
+CostSource = Literal["provider", "pricing_table_estimate", "quota/unavailable", "unavailable", "mixed"]
+"""Where an attempt's cost came from. ``mixed`` only appears in seat aggregates (FEAT-966)."""
+
+CostCoverage = Literal["model_tokens_only", "total_reported", "partial", "unknown"]
+"""What an attempt's cost covers. ``total_reported`` only where the provider documents that scope (FEAT-966)."""
+
+
 class AttemptTelemetry(BaseModel):
     """Terminal telemetry for ONE dispatch attempt — success, failure or salvage."""
 
@@ -53,3 +60,7 @@ class AttemptTelemetry(BaseModel):
     turns_with_unknown_usage: int = Field(0, ge=0)
     budget_report: Optional[Dict[str, Any]] = None
     """`BudgetReport.model_dump()` when an observational ledger was bound, else None."""
+    total_cost_usd: Optional[float] = Field(None, ge=0)
+    """Terminal cost of this attempt; ``None`` when unknown — never ``0.0`` for unknown (FEAT-966)."""
+    cost_source: CostSource = "unavailable"
+    cost_coverage: CostCoverage = "unknown"
