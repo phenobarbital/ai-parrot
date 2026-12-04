@@ -626,6 +626,11 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             from .prompts.presets import get_preset
 
             self._prompt_builder = get_preset(prompt_preset)
+        # FEAT-956: HTTP callers may pick this bot's provider/model only when it opts in
+        # (constructor kwarg or a subclass class attribute); superusers always may.
+        self.allow_custom_llm: bool = (
+            kwargs.get("allow_custom_llm", getattr(type(self), "allow_custom_llm", False)) is True
+        )
         # FEAT-181: Provider-Agnostic Prompt Caching
         self._prompt_caching: bool = kwargs.get("prompt_caching", False)
         if self._prompt_caching and self._prompt_builder is not None:

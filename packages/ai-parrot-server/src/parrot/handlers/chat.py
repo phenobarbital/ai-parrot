@@ -30,7 +30,7 @@ try:
 except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
-from .client_input import sanitize_search_params
+from .client_input import drop_llm_override, has_llm_override, llm_override_allowed, sanitize_search_params
 from .models import BotModel
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -431,6 +431,13 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     {"message": f"Chatbot {name} not found."},
                     status=404,
                 )
+        # Only a superuser, or a bot that opts in, may switch provider or model (FEAT-956).
+        wants_llm_override = llm is not None or model is not None or has_llm_override(data)
+        llm_override_ok = not wants_llm_override or await llm_override_allowed(self.request, chatbot)
+        if not llm_override_ok and (llm is not None or model is not None):
+            self.logger.warning("Ignoring client-supplied llm/model for chatbot %s", name)
+            llm = None
+            model = None
         # getting the question:
         question = data.pop('query', None)
         search_type = data.pop('search_type', 'similarity')
@@ -514,6 +521,9 @@ class ChatHandler(SafeUploadMixin, BaseView):
                             exception=exc,
                             status=400
                         )
+                if not llm_override_ok:
+                    # Past the method-invocation branch: these would reach ask() through **data.
+                    drop_llm_override(data, name)
                 if not question:
                     return self.json_response(
                         {
