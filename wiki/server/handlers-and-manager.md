@@ -170,6 +170,17 @@ returned; `AgentAccessDenied` propagates.
 - The default `SessionScopeResolver` reads the navigator-auth session object and yields a tenant only when `programs` has exactly one entry.
 - `BotManager` itself keys crews as `"{tenant}:{name}"` with `"global"` as the default tenant.
 
+### Scoped AgentTalk instances (FEAT-969)
+
+`AgentTalk._run_agent_request` leases a per-`(tenant, agent, user, session)` instance from the manager so users do not queue behind each other:
+
+- `BotManager.lease_scoped_bot(base, user_context)` returns the cached instance (or builds it, once per scope) with one lease, or `None` to use the shared bot (opt-out, anonymous, user bot, unbuildable). `ScopedBotLimitError` becomes HTTP 429, `ScopedBotBuildError` HTTP 503.
+- `BotManager.release_scoped_bot(entry)` runs in a `finally`; it cleans the instance only when it was retired and this was the last lease.
+- Sweep: `_cleanup_expired_bots` cleans unleased instances idle past `AGENT_TALK_SCOPED_IDLE_TTL`.
+- `reload_agent(name)` retires the agent's scoped instances; shutdown (`_cleanup_all_bots`) cleans all of them.
+
+Details and settings: [AgentTalk scoped agent instances](agenttalk-scoped-agents.md).
+
 ## Gotchas
 
 - `BotManager.get_bot` is a coroutine; forgetting `await` returns a coroutine, not a bot.
@@ -184,6 +195,7 @@ returned; `AgentAccessDenied` propagates.
 
 ## Related
 
+- [AgentTalk scoped agent instances](agenttalk-scoped-agents.md) — per-scope agent instances, settings, 429/503.
 - [Infographic Handler Frontend API Contract](infographic_handler_api.md) — full endpoint map for `InfographicTalk`.
 - [Admin UI](admin-ui.md) — the web UI that consumes these endpoints.
 - [API Endpoints](API_ENDPOINTS.md) — HTTP endpoint notes for the server.
