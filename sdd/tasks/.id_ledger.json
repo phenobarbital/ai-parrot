@@ -1,6 +1,6 @@
 {
   "next_task_id": 6031,
-  "next_feature_id": 963,
-  "updated_at": "2026-12-04T02:36:31+00:00",
-  "updated_by": "schema-graph-enrichment-fixes"
+  "next_feature_id": 964,
+  "updated_at": "2026-12-04T02:46:52+00:00",
+  "updated_by": "stores-arango-fixes-2"
 }
