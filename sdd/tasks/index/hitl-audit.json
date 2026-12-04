@@ -157,7 +157,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -168,8 +168,9 @@
       "parallelism_notes": "TASK-5983: atomic progress/terminal journal API. TASK-5984: current_hitl_message context; immutable source fields. Exclusive: modifies loaded packages/ai-parrot/tests/human/conftest.py; do not run concurrent tests while its fixture definitions change.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5986-hitl-audit-manager-dispatch.md"
+      "completed_at": "2026-12-04T01:47:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5986-hitl-audit-manager-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5987",
