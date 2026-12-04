@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.bots.abstract import AbstractBot
 from parrot.handlers import agent as agent_module
@@ -15,6 +16,7 @@ from parrot.handlers.agent import AgentTalk
 from parrot.manager.manager import BotManager
 from parrot.manager.scoped import ScopedBotCache
 from parrot.registry.registry import AgentKind
+from parrot.tools.manager import ToolManager
 from parrot.tools.spec import agent_tooling_ref
 
 TIMEOUT = 2
@@ -25,6 +27,9 @@ class _Bot(AbstractBot):
 
     def __init__(self, name: str = "agent", **kwargs):
         self.name = name
+        self._configured = True
+
+    async def configure(self, app=None) -> None:
         self._configured = True
 
     async def cleanup(self) -> None:
@@ -67,7 +72,9 @@ def _talk(manager, monkeypatch, tenant=None) -> AgentTalk:
     """A distinct handler per request, as aiohttp creates one view per request."""
     talk = AgentTalk.__new__(AgentTalk)
     talk.logger = MagicMock(spec=logging.Logger)
-    talk._request = SimpleNamespace(headers={}, app={"bot_manager": manager})
+    app = web.Application()
+    app["bot_manager"] = manager
+    talk._request = make_mocked_request("POST", "/api/v1/agents/chat/agent", app=app)
     monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=tenant))
     return talk
 
@@ -254,12 +261,157 @@ async def test_session_tool_manager_reaches_scoped_instance(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_tenant_comes_from_resolver_not_body(monkeypatch):
+@pytest.mark.parametrize("where", ["body", "query", "header"])
+async def test_tenant_comes_from_resolver_not_client(monkeypatch, where):
+    """The tenant is whatever ``resolve_request_tenant(app, request)`` says; a client-supplied one is ignored."""
     mgr, base = _manager(), _Bot("agent")
-    talk = _talk(mgr, monkeypatch, tenant="acme")
+    app = web.Application()
+    app["bot_manager"] = mgr
+    url = "/api/v1/agents/chat/agent" + ("?tenant=evil" if where == "query" else "")
+    headers = {"X-Tenant": "evil", "X-Tenant-Id": "evil"} if where == "header" else {}
+    request = make_mocked_request("POST", url, headers=headers, app=app)
+    resolver = AsyncMock(return_value="acme")
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", resolver)
+    talk = AgentTalk.__new__(AgentTalk)
+    talk.logger = MagicMock(spec=logging.Logger)
+    talk._request = request
     talk._post_with_agent = AsyncMock(return_value=web.Response(status=200))
-    await talk._run_agent_request(
-        base, data={"tenant": "evil", "metadata": {"tenant": "evil"}}, user_id="u1", user_session="s", is_user_bot=False
-    )
+    data = {"tenant": "evil", "metadata": {"tenant": "evil"}} if where == "body" else {}
+    await talk._run_agent_request(base, data=data, user_id="u1", user_session="s", is_user_bot=False)
     assert [e.scope.tenant for e in _live(mgr)] == ["acme"]
-    agent_module.resolve_request_tenant.assert_awaited_once()
+    resolver.assert_awaited_once_with(app, request)
+
+
+# ---------------------------------------------------------------------------
+# AC8 / AC13 through the real ``post()`` (stream and background paths)
+# ---------------------------------------------------------------------------
+
+
+class _Recorder:
+    """Fake StreamResponse recording writes (the real one needs a live transport)."""
+
+    def __init__(self, **kwargs) -> None:
+        self.headers = kwargs["headers"]
+        self.writes: list[bytes] = []
+
+    async def prepare(self, request) -> None: ...
+
+    async def write(self, data: bytes) -> None:
+        self.writes.append(data)
+
+    async def drain(self) -> None: ...
+
+    async def write_eof(self) -> None: ...
+
+    def force_close(self) -> None: ...
+
+
+class _PostBot(_Bot):
+    """Scoped-instance double that streams, runs a background method and records its tool manager."""
+
+    def __init__(self, name: str = "agent", **kwargs):
+        super().__init__(name)
+        self.tool_manager = "shared-tool-manager"
+        self.enable_tools = False
+        self.seen_tool_manager: list = []
+        self.gate = asyncio.Event()
+        self.method_started = asyncio.Event()
+        self.stream_calls = 0
+
+    def session(self, **kwargs):
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def _ctx():
+            yield self
+
+        return _ctx()
+
+    async def ask_stream(self, **kwargs):
+        self.stream_calls += 1
+        self.seen_tool_manager.append(self.tool_manager)
+        yield "hello"
+
+    async def refresh_data(self) -> None:
+        self.method_started.set()
+        await self.gate.wait()
+
+
+def _post_handler(monkeypatch, manager, base, payload, session=None):
+    """The real ``post()`` chain on a mocked request with a real app holding the manager."""
+    app = web.Application()
+    app["bot_manager"] = manager
+    handler = AgentTalk.__new__(AgentTalk)
+    handler._request = make_mocked_request("POST", "/api/v1/agents/chat/agent", app=app)
+    handler._request["authenticated"] = True
+    handler._request[SESSION_OBJECT] = session if session is not None else {}
+    handler.logger = MagicMock()
+    handler.query_parameters = lambda request: {}
+    handler._check_pbac_agent_access = AsyncMock(return_value=None)
+    handler.handle_upload = AsyncMock(return_value=({}, dict(payload)))
+    handler._get_user_session = AsyncMock(return_value=("u1", "s1"))
+    handler._resolve_bot = AsyncMock(return_value=(base, False))
+    handler._get_output_format = lambda *args: "json"
+    handler._persist_attachments = AsyncMock(return_value={})
+    handler._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+    handler._speak_text_to_avatar = AsyncMock()
+    handler._format_response = MagicMock(return_value=web.json_response({"ok": True}))
+    handler._apply_user_toolkit_overrides = AsyncMock(side_effect=lambda agent, sess, tm: tm)
+    handler._filter_tools_for_user = AsyncMock()
+    handler._sync_brain_admin_tools = AsyncMock()
+    handler.error = lambda message, status: web.json_response({"error": message}, status=status)
+    handler.json_response = lambda payload, status=200, **kw: web.json_response(payload, status=status)
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_module, "enforce_agent_talk_rate_limit", AsyncMock())
+    monkeypatch.setattr(agent_module.web, "StreamResponse", _Recorder)
+    return handler
+
+
+def _post_manager(scoped_factory):
+    return _manager(meta=_Meta(AsyncMock(side_effect=lambda **kw: scoped_factory())))
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_runs_on_scoped_instance_and_releases_lease(monkeypatch):
+    """AC8: the stream path leases a scoped instance, streams from it, and releases the lease at the end."""
+    scoped = _PostBot("agent")
+    mgr = _post_manager(lambda: scoped)
+    base = _PostBot("agent")
+    handler = _post_handler(monkeypatch, mgr, base, {"query": "hi", "stream": True, "stream_format": "sse"})
+    response = await handler.post()
+    assert isinstance(response, _Recorder) and response.headers["X-Parrot-Stream"] == "sse"
+    assert scoped.stream_calls == 1 and base.stream_calls == 0
+    assert _live(mgr) and all(e.leases == 0 for e in _live(mgr))
+
+
+@pytest.mark.asyncio
+async def test_background_request_holds_lease_until_task_ends(monkeypatch):
+    """AC8: the 202-style background ack returns at once; the lease is held until the task finishes."""
+    scoped = _PostBot("agent")
+    mgr = _post_manager(lambda: scoped)
+    base = _PostBot("agent")
+    payload = {"query": "x", "method_name": "refresh_data", "background": True}
+    handler = _post_handler(monkeypatch, mgr, base, payload)
+    response = await asyncio.wait_for(handler.post(), TIMEOUT)
+    assert response.status == 200 and b"background" in response.body
+    await asyncio.wait_for(scoped.method_started.wait(), TIMEOUT)
+    assert [e.leases for e in _live(mgr)] == [1]  # still leased while the background task runs
+    scoped.gate.set()
+    await asyncio.wait_for(asyncio.gather(*agent_module._BACKGROUND_AGENT_REQUESTS), TIMEOUT)
+    assert [e.leases for e in _live(mgr)] == [0]
+
+
+@pytest.mark.asyncio
+async def test_session_tool_manager_is_used_by_scoped_instance(monkeypatch):
+    """AC13: the tool manager PATCH stored in the session is what the scoped instance runs with, not the base's."""
+    scoped = _PostBot("agent")
+    mgr = _post_manager(lambda: scoped)
+    base = _PostBot("agent")
+    session_tm = MagicMock(spec=ToolManager)
+    session_tm.tool_count.return_value = 2
+    session = {f"{agent_tooling_ref(base)}_tool_manager": session_tm}
+    handler = _post_handler(monkeypatch, mgr, base, {"query": "hi", "stream": True}, session=session)
+    await handler.post()
+    assert scoped.seen_tool_manager == [session_tm]
+    assert scoped.tool_manager == "shared-tool-manager"  # restored after the request
+    assert base.stream_calls == 0 and base.tool_manager == "shared-tool-manager"
