@@ -264,7 +264,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -274,8 +274,9 @@
       "parallelism_notes": "TASK-5988: manager receipt/ignored/action semantics and per-recipient dispatch mapping. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5991-hitl-audit-teams-provenance.md"
+      "completed_at": "2026-12-04T04:18:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5991-hitl-audit-teams-provenance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5992",
@@ -325,7 +326,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -337,8 +338,9 @@
       "parallelism_notes": "TASK-5988: HumanInteractionManager.get_event_journal and lifecycle contract. TASK-5989: BaseBot.bind_hitl_journal. TASK-5985: PostgresHitlAuditSubscriber public export. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5994-hitl-audit-bootstrap-exports.md"
+      "completed_at": "2026-12-04T04:18:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5994-hitl-audit-bootstrap-exports.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5995",
