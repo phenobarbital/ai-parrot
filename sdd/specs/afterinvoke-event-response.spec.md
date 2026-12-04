@@ -66,7 +66,7 @@ code, which is exactly the coupling the observability events exist to remove.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:9356a19cb1099ed7dc2900d4bddca96fa90c9a9f74ff77dd851188d6625ab429 evaluation_digest=sha256:c0df18cacbadc5cd2d106768126e0a31a28db5c5ce8f6a724d687f3d10c48fc3 rules_version=1 status=invalid -->
+<!-- decision-audit: input_digest=sha256:99c54cdbaf123f99d1891279d38613a5b7790906173b4329c1d0f4c96aaed997 evaluation_digest=sha256:dbbb17ca8e79c40a169040756615084a47698dbbf1a8b8520eb57ee15b8cacc8 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -396,7 +396,7 @@ entries:
   - id: invoke-content-stays-in-process
     statement: The question and response carried by AfterInvokeEvent are visible to in-process subscribers only; the usage fan-out and the autonomous ledger never publish or store them.
     relation: requires
-    about: [observability]
+    about: [bots, server]
     targets: ["file:packages/ai-parrot/src/parrot/observability/fanout.py", "file:packages/ai-parrot-server/src/parrot/autonomous/ledger.py"]
     contradicts: []
     supersedes: []
@@ -417,15 +417,15 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:9356a19cb1099ed7dc2900d4bddca96fa90c9a9f74ff77dd851188d6625ab429 evaluation_digest=sha256:c0df18cacbadc5cd2d106768126e0a31a28db5c5ce8f6a724d687f3d10c48fc3 rules_version=1 status=invalid -->
+<!-- decision-audit: input_digest=sha256:99c54cdbaf123f99d1891279d38613a5b7790906173b4329c1d0f4c96aaed997 evaluation_digest=sha256:dbbb17ca8e79c40a169040756615084a47698dbbf1a8b8520eb57ee15b8cacc8 rules_version=1 status=pass -->
 
-Audit status: `invalid` (exit 2)
+Audit status: `pass` (exit 0)
 
 Findings:
 - none
 
 Diagnostics:
-- `SPEC_INVALID_ID`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/afterinvoke-event-response.spec.md; message: unknown subsystem 'observability' in about
+- none
 
 Coverage:
 - Subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, server, skills, tools
@@ -463,18 +463,11 @@ Coverage:
       "observability"
     ]
   },
-  "diagnostics": [
-    {
-      "code": "SPEC_INVALID_ID",
-      "decision_id": "adr:spec:afterinvoke-event-response#invoke-content-stays-in-process",
-      "message": "unknown subsystem 'observability' in about",
-      "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/afterinvoke-event-response.spec.md"
-    }
-  ],
-  "evaluation_digest": "sha256:c0df18cacbadc5cd2d106768126e0a31a28db5c5ce8f6a724d687f3d10c48fc3",
-  "exit_code": 2,
+  "diagnostics": [],
+  "evaluation_digest": "sha256:dbbb17ca8e79c40a169040756615084a47698dbbf1a8b8520eb57ee15b8cacc8",
+  "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:9356a19cb1099ed7dc2900d4bddca96fa90c9a9f74ff77dd851188d6625ab429",
+  "input_digest": "sha256:99c54cdbaf123f99d1891279d38613a5b7790906173b4329c1d0f4c96aaed997",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -493,7 +486,7 @@ Coverage:
     "structural_revision": "sha256:9fa77779231428cb291852aa2d709992ed2d38938d815aaca1d777092aff8033",
     "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
   },
-  "status": "invalid"
+  "status": "pass"
 }
 ```
 
