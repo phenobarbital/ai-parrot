@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Callable, TypeVar
 
@@ -118,3 +119,31 @@ def brief(ctx: click.Context, host: str, source: str, rest: tuple[str, ...]) -> 
 def fix(ctx: click.Context, host: str, rest: tuple[str, ...]) -> None:
     """Open a Claude session running `/sdd-fix [issue-id | --top N ...]` in the primary checkout."""
     _session(ctx, ["/sdd-fix", *rest], host=host)
+
+
+@launch.command("workers")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Print the result as JSON.")
+@click.pass_context
+def workers(ctx: click.Context, as_json: bool) -> None:
+    """Print this repository's live workers and the remaining /sdd-fix capacity (read-only)."""
+    from parrot.flows.dev_loop import feature_launcher  # noqa: PLC0415
+    from parrot.sdd.config import SddConfigError, load_sdd_config  # noqa: PLC0415
+
+    try:
+        primary = feature_launcher.resolve_primary_checkout(feature_launcher._invocation_dir())
+        cap = load_sdd_config(primary).fix_max_workers
+    except feature_launcher.LaunchError as exc:
+        click.echo(f"launch: {exc}", err=True)
+        ctx.exit(exc.exit_code)
+    except SddConfigError as exc:
+        click.echo(f"launch: {exc}", err=True)
+        ctx.exit(2)
+
+    live = feature_launcher.live_worker_sessions(primary)
+    payload = {"live": live, "cap": cap, "available": max(cap - len(live), 0)}
+    if as_json:
+        click.echo(json.dumps(payload))
+        return
+    for name in live:
+        click.echo(name)
+    click.echo(f"{payload['available']}/{cap} worker slot(s) free")
