@@ -64,6 +64,29 @@ def test_agy_codec_reads_init_nested_model() -> None:
     assert codec.resolved_model == "gemini-4-neon-medium"
 
 
+@pytest.mark.parametrize(
+    "usage",
+    [{}, {"total_tokens": 1500}, {"inputTokens": 12, "outputTokens": 3}, {"input_tokens": 12}, {"output_tokens": 3}],
+)
+def test_agy_codec_never_fabricates_zero_tokens(usage: dict) -> None:
+    """A usage block without both recognised counts is unknown, not zero."""
+    codec = AgyUsageCodec()
+    codec.observe({"type": "result", "usage": usage})
+
+    assert codec.result() is None
+
+
+def test_agy_codec_reads_gemini_usage_metadata_names() -> None:
+    """Gemini's usage_metadata field names are mapped; unnamed counters are not marked as reported."""
+    codec = AgyUsageCodec()
+    codec.observe({"type": "result", "usage_metadata": {"prompt_token_count": 1200, "candidates_token_count": 300}})
+
+    usage = codec.result()
+    assert usage is not None
+    assert (usage.input_tokens, usage.output_tokens) == (1200, 300)
+    assert "cache_read_tokens" not in usage.model_fields_set
+
+
 @pytest.mark.skipif(not FIXTURE.exists(), reason="captured by the FEAT-966 Phase 0 probe (TASK-6063)")
 def test_agy_codec_fixture_1_5_24() -> None:
     """The captured agy 1.5.24 stream parses without error."""

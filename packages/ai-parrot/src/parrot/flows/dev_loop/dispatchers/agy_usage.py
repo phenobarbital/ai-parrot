@@ -19,6 +19,12 @@ class AgyUsageCodec:
     """Fold agy stream-json events into one usage observation. Never fabricates 0 tokens or $0.00."""
 
     _USAGE_KEYS = ("usage", "token_usage", "usage_metadata")
+    _TOKEN_SPELLINGS = {
+        "prompt_tokens": ("input_tokens", "prompt_token_count"),
+        "completion_tokens": ("output_tokens", "candidates_token_count"),
+        "cache_read_tokens": ("cached_content_token_count",),
+        "reasoning_output_tokens": ("thoughts_token_count",),
+    }
     _COST_KEYS = ("total_cost_usd", "cost_usd")
     _MODEL_KEYS = ("model", "resolved_model")
     _OPAQUE_KEYS = frozenset({"step_update", "tool_call", "tool_result", "output", "content"})
@@ -97,15 +103,22 @@ class AgyUsageCodec:
                 self._turns = int(turns)
 
     def result(self) -> Optional[CompletionUsage]:
-        """Terminal usage, or None when the stream reported none."""
+        """Terminal usage, or None unless the stream reported both input and output token counts.
+
+        ``CompletionUsage`` defaults absent counts to ``0``, so a usage block with only one side, or with key
+        names this codec does not know, is reported as unknown. Optional counters the stream did not name stay
+        out of ``model_fields_set``.
+        """
         if self._usage is None:
             return None
 
-        usage = dict(self._usage)
-        if "prompt_tokens" not in usage and "input_tokens" in usage:
-            usage["prompt_tokens"] = usage["input_tokens"]
-        if "completion_tokens" not in usage and "output_tokens" in usage:
-            usage["completion_tokens"] = usage["output_tokens"]
+        usage = {key: value for key, value in self._usage.items() if value is not None}
+        for field, spellings in self._TOKEN_SPELLINGS.items():
+            for spelling in spellings:
+                if field not in usage and spelling in usage:
+                    usage[field] = usage[spelling]
+        if "prompt_tokens" not in usage or "completion_tokens" not in usage:
+            return None
         try:
             return CompletionUsage.model_validate(usage)
         except ValidationError:

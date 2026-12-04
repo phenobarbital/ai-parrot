@@ -739,6 +739,7 @@ class GoogleCodingDispatcher:
                 return
             usage = codec.result()
             cost = self._reported_cost(codec)
+            reported = usage.model_fields_set if usage is not None else set()
             with usage_attribution(run_id, seat=node_id):
                 event = AfterClientCallEvent(
                     trace_context=TraceContext.new_root(),
@@ -749,9 +750,11 @@ class GoogleCodingDispatcher:
                     output_tokens=usage.output_tokens if usage is not None else None,
                     source_type="dispatcher",
                     source_name="agy",
-                    cache_read_tokens=usage.cache_read_tokens if usage is not None else None,
-                    cache_creation_tokens=usage.cache_creation_tokens if usage is not None else None,
-                    reasoning_output_tokens=usage.reasoning_output_tokens if usage is not None else None,
+                    cache_read_tokens=usage.cache_read_tokens if "cache_read_tokens" in reported else None,
+                    cache_creation_tokens=usage.cache_creation_tokens if "cache_creation_tokens" in reported else None,
+                    reasoning_output_tokens=(
+                        usage.reasoning_output_tokens if "reasoning_output_tokens" in reported else None
+                    ),
                     source_cost_usd=cost,
                     pricing_policy="billed" if cost is not None else "subscription",
                 )
