@@ -212,8 +212,12 @@ async def test_sse_auth_required_frame() -> None:
 
 async def test_sse_suggestions_frame(monkeypatch: pytest.MonkeyPatch) -> None:
     """Suggestions move from the message envelope into an opt-in trailer frame."""
-    trailer_recorder = await _stream(monkeypatch, _Bot(_message(), suggestions=True), sse=True, suggestions_trailer=True)
-    inline_recorder = await _stream(monkeypatch, _Bot(_message(), suggestions=True), sse=True, suggestions_trailer=False)
+    trailer_recorder = await _stream(
+        monkeypatch, _Bot(_message(), suggestions=True), sse=True, suggestions_trailer=True
+    )
+    inline_recorder = await _stream(
+        monkeypatch, _Bot(_message(), suggestions=True), sse=True, suggestions_trailer=False
+    )
 
     trailer_frames = _frames(trailer_recorder)
     inline_frames = _frames(inline_recorder)
