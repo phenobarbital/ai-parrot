@@ -3,11 +3,16 @@
 import logging
 import math
 import re
-from typing import Any, Dict, MutableMapping, Optional
+from typing import Any, Dict, Mapping, MutableMapping, Optional
 
 from aiohttp import web
 
+from .scope import get_scope_resolver
+
 logger = logging.getLogger(__name__)
+
+# Client arguments that redirect a bot to another provider, model or client configuration.
+LLM_OVERRIDE_KEYS = ("llm", "model", "llm_config")
 
 _MAX_K = 100
 _MAX_FETCH_K = 500
@@ -139,3 +144,58 @@ def sanitize_search_params(data: MutableMapping[str, Any]) -> None:
             del data[key]
         else:
             data[key] = value
+
+
+def has_llm_override(data: Mapping[str, Any]) -> bool:
+    """Tell whether a client payload asks for another provider, model or client configuration."""
+    return any(data.get(key) is not None for key in LLM_OVERRIDE_KEYS)
+
+
+async def llm_override_allowed(request: web.Request, bot: Any) -> bool:
+    """Tell whether this request may choose the provider or model a bot answers with.
+
+    The override is allowed when the bot opts in (``allow_custom_llm`` is exactly ``True``)
+    or when the caller is a superuser. A scope resolver that fails never grants it.
+
+    Args:
+        request: The current HTTP request.
+        bot: The bot the request is addressed to.
+
+    Returns:
+        ``True`` when a client-supplied ``llm``/``model``/``llm_config`` may be honoured.
+
+    Raises:
+        web.HTTPException: When the scope resolver itself answers with an HTTP error.
+    """
+    if getattr(bot, "allow_custom_llm", False) is True:
+        return True
+    try:
+        scope = await get_scope_resolver(request.app).resolve(request)
+    except web.HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed on any resolver failure
+        logger.debug("Scope resolution failed; LLM override not granted", exc_info=True)
+        return False
+    return getattr(scope, "is_superuser", False) is True
+
+
+def drop_llm_override(data: MutableMapping[str, Any], bot_name: Any) -> None:
+    """Remove every LLM override argument from ``data`` in place, logging the ones that were set.
+
+    The warning names the dropped keys and the bot, never the client-supplied values.
+    """
+    dropped = [key for key in LLM_OVERRIDE_KEYS if data.pop(key, None) is not None]
+    if dropped:
+        logger.warning("Ignoring client-supplied %s for bot %s", ", ".join(dropped), bot_name)
+
+
+async def restrict_llm_override(request: web.Request, bot: Any, data: MutableMapping[str, Any]) -> None:
+    """Drop a client LLM override from ``data`` unless the bot opts in or the caller is a superuser.
+
+    A payload without any override argument is left untouched and costs no scope resolution.
+
+    Raises:
+        web.HTTPException: When the scope resolver itself answers with an HTTP error.
+    """
+    if has_llm_override(data) and not await llm_override_allowed(request, bot):
+        drop_llm_override(data, getattr(bot, "name", None))
