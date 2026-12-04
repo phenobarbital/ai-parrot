@@ -74,7 +74,7 @@
     {
       "id": "TASK-6000",
       "slug": "agenttalk-sse-tool-events",
-      "title": "Real-time tool_event frames on the AgentTalk SSE stream (M3)",
+      "title": "Real-time tool_event frames and keep-alive on the AgentTalk SSE stream (M3)",
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",

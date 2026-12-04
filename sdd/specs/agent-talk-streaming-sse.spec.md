@@ -41,7 +41,8 @@ The request: give AgentTalk's HTTP streaming mode Server-Sent Events support.
   the body field wins.
 - **G2** — The SSE stream carries every payload the chunked stream carries today (text, final
   envelope, `auth_required`, `suggestions`, error) as named events.
-- **G3** — The SSE stream carries tool lifecycle events (`tool_event`) in real time.
+- **G3** — The SSE stream carries tool lifecycle events (`tool_event`) in real time, and sends a
+  keep-alive comment while the agent works and nothing else is written.
 - **G4** — The default stream (`chunked-aimessage`) stays byte-identical, and the bot contract
   (`ask_stream`) does not change.
 - **G5** — The stream contract, including SSE, is documented.
@@ -61,7 +62,6 @@ The request: give AgentTalk's HTTP streaming mode Server-Sent Events support.
 - Deferred: shared SSE helper module consolidating the eight hand-rolled producers — a second feature needing the same frame grammar.
 - Deferred: GET endpoint consumable by browser `EventSource` — a consumer that cannot send POST + Authorization header.
 - Deferred: `Last-Event-ID` resume, `id:` and `retry:` fields — a requirement to resume interrupted turns.
-- Deferred: keep-alive comment frames — evidence that a proxy drops idle AgentTalk streams (the chunked mode sends none today).
 - Deferred: `paused` event for HITL suspend in stream mode — confirmation by test that the interrupt is swallowed in stream mode, tracked as its own fix.
 
 ---
@@ -107,6 +107,8 @@ line, written with a single `write()` call.
 | `error` | `{"error": "Internal streaming error", "turn_id": "<turn id>"}` | last frame of a failed stream; no `done` follows |
 
 A stream ends with exactly one of `done` or `error`, except when the client disconnects.
+The only bytes outside this grammar are keep-alive comments (`: keep-alive\n\n`), which SSE
+parsers ignore.
 
 **Turn id.** In SSE mode the handler computes `turn_id = client_message_id or str(uuid.uuid4())`
 (`client_message_id` is the body's `message_id`), passes it to `ask_stream` as `turn_id`, and
@@ -125,6 +127,13 @@ still running. Before the `message` frame the handler lets pending dispatch task
 `asyncio.sleep(0)` turns, the race documented at `stream.py:160-170`), waits for the queue to
 empty, and stops the task. Subscriptions are removed and the task cancelled on every exit
 path.
+
+**Keep-alive.** While the `ask_stream` loop runs, the same background task writes the SSE
+comment `: keep-alive\n\n` each time `KEEPALIVE_SECONDS` (25 s, the constant of
+`handlers/connection_events.py`) pass with no tool event to write, so a long tool run or a slow
+model does not leave the connection silent for a proxy to cut. The timer is reset by tool events
+only, not by text chunks: a comment can be written while text is flowing, which is harmless. No
+keep-alive is written after the flush that precedes `message`, and none in chunked mode.
 
 **Errors.** The SSE `error` event carries a fixed message and the turn id; the exception goes
 to the server log only. The chunked error frame keeps its current content.
@@ -195,10 +204,10 @@ No new public Python symbol. The public surface is the wire contract in the Over
 |---|---|---|---|---|---|
 | M1: SSE framing of the stream path | R7 | `AgentTalk._handle_stream_response` loop, envelope and side effects — verified: `handlers/agent.py:2856`; trailer dicts — verified: `handlers/agent.py:2812`, `:2831`; `json_encoder` — verified: `handlers/agent.py:21`. Nothing builds a named SSE frame: Does NOT Exist `_sse_frame`, no server-side SSE library (queries: `grep -rnE '_sse_frame\|stream_format' packages/*/src`, `grep -rnE 'aiohttp_sse\b' packages/*/src packages/*/pyproject.toml`) | G2, G4, AC1, AC6–AC10, AC12 | 1 module-level function, one keyword parameter on 3 methods, an `if sse` branch at each write site | ~45 |
 | M2: SSE selector in `post` | R7 | `data.pop` flag pattern — verified: `handlers/agent.py:1810`, `:1847`; Accept parsing — verified: `handlers/agent.py:541`; `self.error(..., status=400)` — verified: `handlers/agent.py:1066`. Nothing resolves a stream framing: Does NOT Exist `stream_format`, `_resolve_stream_format` (query: `grep -rnE 'stream_format\|_resolve_stream_format' packages/*/src`) | G1, AC2–AC5, AC13 | 1 method, 3 call-site lines, docstring | ~25 |
-| M3: real-time `tool_event` frames | R7 | `_tool_event_frame` — verified: `handlers/stream.py:21`; registry subscription with `in_turn_scope` / `turn_scope` — verified: `handlers/stream.py:143-151`, `core/events/lifecycle/turn_scope.py:21`, `:30`; late-event race handling — verified: `handlers/stream.py:160-172`. Nothing delivers tool events to an AgentTalk stream: Does NOT Exist `get_global_registry` / `tool_event` in `handlers/agent.py`, `_sse_tool_events` (queries: `grep -nw 'get_global_registry' handlers/agent.py`, `grep -nw 'tool_event' handlers/agent.py`) | G3, AC11, AC14 | 1 module-level async context manager, 3 imports, one `async with` at the loop | ~45 |
+| M3: real-time `tool_event` frames | R7 | `_tool_event_frame` — verified: `handlers/stream.py:21`; registry subscription with `in_turn_scope` / `turn_scope` — verified: `handlers/stream.py:143-151`, `core/events/lifecycle/turn_scope.py:21`, `:30`; late-event race handling — verified: `handlers/stream.py:160-172`; keep-alive interval and comment pattern — verified: `handlers/connection_events.py:15`, `:101-105`. Nothing delivers tool events to an AgentTalk stream: Does NOT Exist `get_global_registry` / `tool_event` in `handlers/agent.py`, `_sse_tool_events` (queries: `grep -nw 'get_global_registry' handlers/agent.py`, `grep -nw 'tool_event' handlers/agent.py`) | G3, AC11, AC14, AC18 | 1 module-level async context manager, 4 imports, one `async with` at the loop | ~50 |
 | M4: stream contract documentation | R7 | wiki page template — verified: `sdd/templates/techwiki-page.md:1`. No page documents the stream: `wiki/bots/agent.md` has no streaming section, `wiki/server/API_ENDPOINTS.md` has no `agents/chat` entry (queries: scan of `wiki/bots/agent.md` for stream/sse/chunk, `grep -n 'agents/chat' wiki/server/API_ENDPOINTS.md`) | G5, AC15 | 1 wiki page | ~0 (docs) |
 
-Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 5 · est. new LOC ~115
+Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 4 · est. new LOC ~120
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -330,7 +339,8 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Path**: `packages/ai-parrot-server/src/parrot/handlers/agent.py`;
   tests in `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py`
 - **Responsibility**: deliver tool lifecycle events of the current turn as `tool_event` frames
-  while the stream is open, and guarantee they all precede `message`.
+  while the stream is open, guarantee they all precede `message`, and write a keep-alive comment
+  when the stream is idle.
 - **Depends on**: Module 1 (uses `_sse_frame` and the `sse` branch of `_handle_stream_response`)
 - **Interface Skeleton**:
   ```python
@@ -346,11 +356,12 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       on ``get_global_registry()`` with ``where=in_turn_scope(turn_id)``, sets the lifecycle
       ``turn_scope(turn_id)`` for the body, and starts one background task that writes
       ``_sse_frame("tool_event", _tool_event_frame(event, turn_id=turn_id, seq=n)["data"])`` for
-      each event as it arrives (``seq`` starts at 1 and increases by 1 per event).
+      each event as it arrives (``seq`` starts at 1 and increases by 1 per event). When no event
+      arrives for ``KEEPALIVE_SECONDS`` the task writes the comment ``b": keep-alive\\n\\n"`` instead.
 
       Yields ``flush``: an awaitable callable that lets pending dispatch tasks run (three
       ``asyncio.sleep(0)`` turns), waits until every queued event has been written, and stops
-      the task. After ``flush()`` returns no further ``tool_event`` frame is written.
+      the task. After ``flush()`` returns no further ``tool_event`` frame or keep-alive is written.
 
       On exit — normal, error or cancellation: cancels the task if still running and removes
       the three subscriptions. A failed frame write is logged and ends the task; it never
@@ -393,6 +404,7 @@ All in `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py`.
 | `test_tool_event_is_real_time` | M3 | a `started` frame is recorded while the tool is still blocked on an `asyncio.Event`, before the next `chunk` |
 | `test_tool_events_precede_message` | M3 | `started` and `finished` both appear before `message`; `seq` is 1, 2; `turn_id` equals the request's |
 | `test_tool_events_isolated_per_turn` | M3 | two concurrent streams with different turn ids never see each other's events |
+| `test_sse_keepalive_when_idle` | M3 | with the interval patched to a few milliseconds and a tool blocked on an `asyncio.Event`, at least one `: keep-alive` comment is written before the tool's `finished` frame; none after `message`; none with `sse=False` |
 | `test_tool_event_subscriptions_released` | M3 | after success, after a bot error and after cancellation the registry holds no subscription from the stream and the pump task is done |
 
 ### Integration Tests
@@ -438,7 +450,7 @@ class _OkTool(AbstractTool):
 - [ ] **AC4** — `stream_format: "chunked"` + `Accept: text/event-stream` → chunked (body wins).
 - [ ] **AC5** — A `stream_format` that is not `"chunked"` or `"sse"` → HTTP 400; the agent is not invoked.
 - [ ] **AC6** — `stream` false or absent, INFOGRAPHIC / INTERACTIVE output modes and the HITL resume branch answer as they do today, whatever the selector says.
-- [ ] **AC7** — Every SSE frame is `event: <name>\ndata: <single-line JSON>\n\n`; a text chunk containing newlines yields one `chunk` frame.
+- [ ] **AC7** — Every SSE frame is `event: <name>\ndata: <single-line JSON>\n\n` (keep-alive comments aside); a text chunk containing newlines yields one `chunk` frame.
 - [ ] **AC8** — Frame order on success: `chunk` / `tool_event` (interleaved) → `message` → [`auth_required`] → [`suggestions`] → `done`.
 - [ ] **AC9** — `message` data equals the chunked envelope for the same turn; `auth_required` and `suggestions` data equal the chunked trailer dicts.
 - [ ] **AC10** — With `suggestions_trailer: false` chips travel inside `message`; with `true` they travel in the `suggestions` event.
@@ -448,6 +460,7 @@ class _OkTool(AbstractTool):
 - [ ] **AC14** — After success, failure and client cancellation the stream leaves no lifecycle subscription and no running task.
 - [ ] **AC15** — Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
 - [ ] **AC16** — `ruff check` passes on the changed files.
+- [ ] **AC18** — In SSE mode, while the agent runs and no tool event is written for `KEEPALIVE_SECONDS`, the stream writes `: keep-alive\n\n`; no keep-alive follows `message`; the chunked mode writes none.
 - [ ] **AC17** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies (the §3 Necessity Ladder holds).
 
 ---
@@ -483,6 +496,8 @@ from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope as
 #   verified: packages/ai-parrot/src/parrot/core/events/lifecycle/turn_scope.py:21 (turn_scope), :30 (in_turn_scope)
 #   The alias is REQUIRED: AgentTalk.post has a local ExitStack named `turn_scope` (handlers/agent.py:1897).
 from .stream import _tool_event_frame                             # verified: handlers/stream.py:21 (import checked: resolves, no cycle — stream.py does not import agent.py)
+
+from .connection_events import KEEPALIVE_SECONDS                  # verified: handlers/connection_events.py:15 (= 25; connection_events.py does not import agent.py)
 
 # typing names Module 3 needs, to append to the line at handlers/agent.py:11
 # AsyncIterator, Awaitable, Callable
@@ -634,6 +649,9 @@ Verified against: `34cc8ecb4d` (origin/dev; `packages/` identical to the checkou
 - **Cancellation.** `_handle_stream_response` swallows `CancelledError` and still runs `finally`
   (`handlers/agent.py:3009-3020`). The `_sse_tool_events` exit must run on that path too, and a
   cancelled pump task must not leave a pending `queue.join()`-style wait behind.
+- **Keep-alive and the frame parser.** A keep-alive is a comment line, not an `event:`/`data:`
+  frame. Test helpers and clients that split the body on blank lines must skip blocks starting
+  with `:`. The pump reads `KEEPALIVE_SECONDS` at call time so a test can patch it on the module.
 - **Active file.** `handlers/agent.py` had 25 commits in 90 days and its cancellation handling
   changed on 2026-12-01 (TASK-5832). `/sdd-task` re-verifies every Edit Site anchor; rebase
   before merging.
@@ -816,6 +834,7 @@ Coverage:
 - [x] Content of the SSE `error` event — *Resolved in proposal (U9)*: a generic message plus the `turn_id`; exception detail stays in the server log.
 - [x] When do `tool_event` frames reach the client? — *Resolved during spec (Jesus Lara, 2026-12-04)*: in real time, written by a background task as each event happens, not batched with the next text chunk as `stream.py` does.
 - [x] When the request has no `message_id`, is the generated turn id also passed to `ask_stream`? — *Resolved during spec (code check)*: yes; `ask_stream` mints a uuid itself when given none (`bots/base.py:1491`), so passing one changes nothing for the bot and makes `tool_event.turn_id` equal `message.metadata.turn_id`.
+- [x] Does the SSE mode send keep-alives? — *Resolved after task decomposition (Jesus Lara, 2026-12-04)*: yes, for the period the agent is working: the tool-event task writes `: keep-alive` when `KEEPALIVE_SECONDS` pass with no tool event. Previously deferred.
 
 ---
 
@@ -837,7 +856,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - `wiki/server/agenttalk-streaming.md` — create: the AgentTalk stream contract. How to turn
     streaming on; the two framings and how to select one (`stream_format`, `Accept`, precedence,
     the 400 case); the `chunked-aimessage` grammar (text, `\n\x00` envelope, trailers, header
-    values); the SSE grammar (headers, the seven events with their `data`, order, terminators);
+    values); the SSE grammar (headers, the seven events with their `data`, order, terminators,
+    keep-alive comments);
     turn id rules; what is not streamed (INFOGRAPHIC / INTERACTIVE, HITL resume); a fetch +
     `ReadableStream` client example (POST with Authorization header — browser `EventSource` is
     GET-only and cannot be used).
@@ -870,3 +890,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from the FEAT-952 proposal |
+| 0.2 | 2026-12-04 | Jesus Lara | Keep-alive comments moved from Deferred into Module 3 (G3, AC18) |
