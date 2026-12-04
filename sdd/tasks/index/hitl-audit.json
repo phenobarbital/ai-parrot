@@ -179,7 +179,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -189,8 +189,9 @@
       "parallelism_notes": "TASK-5986: manager journal setup and dispatch mapping; overlapping manager/integration/legacy test files. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5987-hitl-audit-response-decisions.md"
+      "completed_at": "2026-12-04T02:51:52+00:00",
+      "file": "sdd/tasks/completed/TASK-5987-hitl-audit-response-decisions.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5988",
@@ -219,7 +220,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -229,8 +230,9 @@
       "parallelism_notes": "TASK-5984: hitl_message_scope and current_hitl_message; overlapping ingress test file. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5989-hitl-audit-basebot-ingress.md"
+      "completed_at": "2026-12-04T02:51:53+00:00",
+      "file": "sdd/tasks/completed/TASK-5989-hitl-audit-basebot-ingress.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-5990",

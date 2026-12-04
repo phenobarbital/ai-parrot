@@ -122,6 +122,14 @@ def _mock_redis():
 
 ## Implementation Notes
 
+**Amendment (2026-12-04, after TASK-5987)**: `_escalate_to_next_tier` now commits through the journal and returns
+without effects when the interaction was never stored. Four listed test files therefore fail or HANG today:
+`test_advance_chain_failure.py` (3 failures; its fake escalate lacks `actor_id`/`response`),
+`test_tier_callbacks.py` (hangs in `test_slow_callback_does_not_block_result`), `test_tier_events.py` (hangs in
+`test_emits_tier_entered_on_escalation`) and `test_user_notifications.py` (3 failures). Persist the interaction in
+those tests' fake Redis/journal before escalating, never await an unbounded event (use `asyncio.wait_for`), and run
+each file with a shell `timeout`. Keep their legacy assertions.
+
 Async I/O only; Pydantic v2, explicit types and Google-style docstrings. Preserve authenticated identities and existing API signatures unless this task explicitly extends them. No broad refactors. Runtime files must contain no planning stubs.
 
 Activate the shared environment; in the feature worktree use `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-integrations/src:packages/ai-parrot-server/src`. Do not run uv sync in a worktree. Save validation evidence under `artifacts/logs/FEAT-951/`.
