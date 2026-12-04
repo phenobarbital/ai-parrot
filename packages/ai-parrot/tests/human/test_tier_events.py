@@ -25,6 +25,7 @@ from parrot.human.models import (
     EscalationTier,
     HumanInteraction,
 )
+from .conftest import _RecordingHitlJournal
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -69,7 +70,10 @@ def mgr_with_events(on_event_fn):
     redis.publish = AsyncMock()
     redis.close = AsyncMock()
 
-    mgr = HumanInteractionManager(on_event=on_event_fn)
+    mgr = HumanInteractionManager(
+        on_event=on_event_fn,
+        event_journal=_RecordingHitlJournal(redis),
+    )
     mgr._redis = redis
     return mgr
 
@@ -230,8 +234,12 @@ class TestEventEmission:
             bad_events.append(name)
             raise RuntimeError("subscriber crashed")
 
-        mgr = HumanInteractionManager(on_event=bad_subscriber)
-        mgr._redis = AsyncMock()
+        redis = AsyncMock()
+        mgr = HumanInteractionManager(
+            on_event=bad_subscriber,
+            event_journal=_RecordingHitlJournal(redis),
+        )
+        mgr._redis = redis
 
         policy = _make_policy(_notify_tier(1))
         interaction = HumanInteraction(
@@ -251,14 +259,15 @@ class TestEventEmission:
     @pytest.mark.asyncio
     async def test_no_emission_when_on_event_is_none(self):
         """When on_event is None, emit() is a no-op — no exceptions raised."""
-        mgr = HumanInteractionManager()  # no on_event
+        redis = AsyncMock()
+        mgr = HumanInteractionManager(event_journal=_RecordingHitlJournal(redis))  # no on_event
         assert mgr._on_event is None
 
         policy = _make_policy(_notify_tier(1))
         interaction = HumanInteraction(
             question="?", policy=policy, current_tier_level=0, policy_id="p1"
         )
-        mgr._redis = AsyncMock()
+        mgr._redis = redis
         _wire_escalate(mgr, interaction, action_result={"message": "ok", "status": "sent"})
 
         # Should complete without raising

@@ -37,6 +37,7 @@ from parrot.human.models import (
     InteractionType,
     TimeoutAction,
 )
+from .conftest import InMemoryRedis, _RecordingHitlJournal
 
 def test_tier_event_defaults() -> None:
     """Only kind + interaction_id are required; an unknown kind is rejected."""
@@ -489,7 +490,12 @@ async def test_on_event_still_receives_legacy_events() -> None:
     async def on_event(event_name: str, payload: object) -> None:
         received.append((event_name, payload))
 
-    manager = HumanInteractionManager(on_event=on_event)
+    redis = InMemoryRedis()
+    manager = HumanInteractionManager(
+        on_event=on_event,
+        event_journal=_RecordingHitlJournal(redis),
+    )
+    manager._redis = redis
     policy = _policy("legacy")
     interaction = _interaction(policy)
     payload = HitlTierEnteredEvent(
