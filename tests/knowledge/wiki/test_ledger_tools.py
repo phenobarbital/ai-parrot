@@ -153,7 +153,7 @@ class TestLedgerTools:
         from parrot.knowledge.wiki.tools import LedgerOpenInput
 
         props = LedgerOpenInput.model_json_schema()["properties"]
-        assert props["kind"]["enum"] == ["bug", "tech_debt", "feature_gap", "vulnerability"]
+        assert props["kind"]["enum"] == ["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]
         assert props["severity"]["enum"] == ["critical", "major", "minor", "low"]
 
     @pytest.mark.asyncio
@@ -290,3 +290,18 @@ def test_read_only_tools_include_list_show():
     from parrot.knowledge.wiki.remote import READ_ONLY_TOOLS
 
     assert {"ledger_list", "ledger_show"} <= READ_ONLY_TOOLS
+
+
+def test_ledger_open_accepts_lint_kind() -> None:
+    """AC1: the MCP input model and the CLI both accept the `lint` kind."""
+    from click.testing import CliRunner
+
+    from parrot.knowledge.wiki.cli import ledger
+    from parrot.knowledge.wiki.tools import LedgerOpenInput
+
+    model = LedgerOpenInput(title="t", body="b", kind="lint", discovered_from="task:TASK-1")
+    assert model.kind == "lint"
+    for verb in ("open", "ready", "list", "plan-fix"):
+        result = CliRunner().invoke(ledger, [verb, "--help"])
+        assert result.exit_code == 0, result.output
+        assert "lint" in result.output
