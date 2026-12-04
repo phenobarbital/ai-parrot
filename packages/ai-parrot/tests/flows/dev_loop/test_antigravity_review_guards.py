@@ -1,8 +1,14 @@
-"""FEAT-966 guards: agy preflight (this task); live opt-in guards are appended by TASK-6062."""
+"""FEAT-966 guards: agy preflight and live opt-in gate."""
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import json
+import os
+import socket
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -122,3 +128,69 @@ def test_preflight_refuses_snap(tmp_path: Path) -> None:
 
     with pytest.raises(DispatchExecutionError, match="official agy"):
         dispatcher._preflight_agy(str(tmp_path), GoogleCodingDispatchProfile())
+
+
+LIVE_MODULE = Path(__file__).parent / "test_antigravity_live.py"
+
+
+@pytest.mark.parametrize("flag", [None, "0"])
+@pytest.mark.parametrize("extra", [[], ["-m", "live"]])
+def test_live_gate_skips_without_flag(flag, extra, tmp_path: Path) -> None:
+    """Flag unset or 0: plain pytest and `pytest -m live` skip the live module; nothing runs."""
+    # Credentials and an `agy` are discoverable, so only the flag keeps the probes inert.
+    marker = tmp_path / "agy-started"
+    agy = tmp_path / "agy"
+    agy.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    agy.chmod(0o755)
+    report = tmp_path / "verdict.json"
+    env = dict(os.environ)
+    env.pop("PARROT_TEST_LIVE_ANTIGRAVITY", None)
+    if flag is not None:
+        env["PARROT_TEST_LIVE_ANTIGRAVITY"] = flag
+    env.update(
+        PATH=f"{tmp_path}{os.pathsep}{env.get('PATH', '')}",
+        GEMINI_API_KEY="not-a-real-key",
+        GOOGLE_API_KEY="not-a-real-key",
+        PARROT_LIVE_ANTIGRAVITY_REPORT=str(report),
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", str(LIVE_MODULE), "-q", "-p", "no:cacheprovider", *extra],
+        env=env,
+        cwd=Path(__file__).resolve().parents[5],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    summary = completed.stdout.strip().splitlines()[-1]
+    assert "skipped" in summary, completed.stdout
+    assert "passed" not in summary and "failed" not in summary, completed.stdout
+    assert not marker.exists()
+    assert not report.exists()
+
+
+def test_live_collection_is_offline(monkeypatch) -> None:
+    """Importing the live module with the flag set performs no network or subprocess activity."""
+    attempts: list[str] = []
+
+    def _forbidden(name: str):
+        def _raise(*args, **kwargs):
+            attempts.append(name)
+            raise AssertionError(f"{name} called while importing the live module")
+
+        return _raise
+
+    monkeypatch.setenv("PARROT_TEST_LIVE_ANTIGRAVITY", "1")
+    monkeypatch.setattr(socket.socket, "connect", _forbidden("socket.connect"))
+    monkeypatch.setattr(subprocess, "Popen", _forbidden("subprocess.Popen"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _forbidden("asyncio.create_subprocess_exec"))
+    spec = importlib.util.spec_from_file_location("_antigravity_live_offline_probe", LIVE_MODULE)
+    module = importlib.util.module_from_spec(spec)
+
+    spec.loader.exec_module(module)
+
+    assert attempts == []
+    assert module.pytestmark
