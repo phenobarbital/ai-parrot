@@ -1,0 +1,116 @@
+{
+  "feature": "agent-talk-streaming-sse",
+  "feature_id": "FEAT-952",
+  "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T00:07:36+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_a2ui_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_suggestions_trailer.py",
+          "packages/ai-parrot-server/tests/unit/test_agenttalk_auth_required_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_stream_tool_events.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:396ffc1d4f9fd5416cf83473c11fbfbed574df466a8193a998a0ae30963665f8"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5998",
+      "slug": "agenttalk-sse-framing",
+      "title": "SSE framing of the AgentTalk stream path (M1)",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency. Creates _sse_frame, the `sse` keyword on _handle_stream_response and the two trailer writers, and tests/handlers/test_agenttalk_sse_stream.py (_Recorder/_frames/_stream helpers) — TASK-5999 and TASK-6000 build on all of them.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5998-agenttalk-sse-framing.md"
+    },
+    {
+      "id": "TASK-5999",
+      "slug": "agenttalk-sse-selector",
+      "title": "SSE selector in AgentTalk.post — stream_format and Accept (M2)",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5998"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs the `sse` parameter TASK-5998 adds to AgentTalk._handle_stream_response (handlers/agent.py) and appends to test_agenttalk_sse_stream.py, which TASK-5998 creates; both files are shared with TASK-5998.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-5999-agenttalk-sse-selector.md"
+    },
+    {
+      "id": "TASK-6000",
+      "slug": "agenttalk-sse-tool-events",
+      "title": "Real-time tool_event frames on the AgentTalk SSE stream (M3)",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5998",
+        "TASK-5999"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses _sse_frame and stream_turn_id from TASK-5998 (handlers/agent.py). Serialized after TASK-5999 only because both modify handlers/agent.py and test_agenttalk_sse_stream.py (file overlap, lower id first) — no symbol dependency on TASK-5999.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6000-agenttalk-sse-tool-events.md"
+    },
+    {
+      "id": "TASK-6001",
+      "slug": "agenttalk-streaming-docs",
+      "title": "Documentation — wiki/server/agenttalk-streaming.md (M4)",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6000"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the wire contract finished by TASK-6000 (real-time tool_event frames), which itself follows TASK-5999 (stream_format selector) and TASK-5998 (SSE frames); last in the graph per the documentation-task rule. Touches only wiki/.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6001-agenttalk-streaming-docs.md"
+    }
+  ]
+}
