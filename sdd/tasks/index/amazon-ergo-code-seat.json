@@ -119,7 +119,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "L",
       "depends_on": [
@@ -130,8 +130,9 @@
       "parallelism_notes": "TASK-6049: imports ArmRun/Score/Verdict/CompareReport (benchmarks/coder_seat_compare/models.py), materialize/_TASK_TEXT (task.py), score_candidate (score.py), and appends to tests/benchmarks/test_coder_seat_compare.py which TASK-6049 creates; TASK-6048: run_ergo_arm dispatches global.amazon.ergo-1.0 through NovaCodeDispatcher, which reaches bedrock-runtime only via _resolve_base_url (dispatchers/nova.py)",
       "assigned_to": null,
       "started_at": "2026-12-04T20:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6051-coder-compare-arms-judge-cli.md"
+      "completed_at": "2026-12-04T20:57:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6051-coder-compare-arms-judge-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6052",
