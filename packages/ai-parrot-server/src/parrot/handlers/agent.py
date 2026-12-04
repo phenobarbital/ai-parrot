@@ -1224,45 +1224,37 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return None
         return active
 
-    def _turn_dataset_context(
-        self,
-        agent: AbstractBot,
-        dataset_context: Optional[str],
-        request_session: Any,
-        session_id: Optional[str],
-        *,
-        resume: bool,
-        explicit: bool,
+    async def _suspended_dataset_context(
+        self, agent: AbstractBot, hitl_response: Any, fallback: Optional[str]
     ) -> Optional[str]:
-        """Record the context of a turn, or recover it for the resume of a suspended turn.
+        """Return the dataset context of the suspended turn a resume answers.
 
         Args:
-            agent: Agent receiving the turn.
-            dataset_context: Context resolved from this request.
-            request_session: Request-scoped session storage.
-            session_id: Conversation the turn belongs to.
-            resume: Whether this request resumes a suspended turn.
-            explicit: Whether the request body named the context.
+            agent: Agent receiving the resume.
+            hitl_response: The ``hitl_response`` body; its ``turn_id`` is the interaction id.
+            fallback: Context to use when no suspended state of this agent is found.
 
         Returns:
-            The context the turn must use.
+            The recorded context, or ``None`` for the default catalog.
         """
         declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None)
-        if request_session is None or not isinstance(declared, dict) or not declared:
-            return dataset_context
-        key = f"{agent.name}_dataset_turn_contexts"
-        records = dict(request_session.get(key) or {})
-        conversation = str(session_id)
-        if resume:
-            if explicit or conversation not in records:
-                return dataset_context
-            recorded = records[conversation]
-            return recorded if recorded in declared else None
-        records.pop(conversation, None)
-        records[conversation] = dataset_context
-        # Bounded: only the most recent conversations can still have a suspended turn.
-        request_session[key] = dict(list(records.items())[-50:])
-        return dataset_context
+        interaction_id = hitl_response.get("turn_id") if isinstance(hitl_response, dict) else None
+        if not isinstance(declared, dict) or not declared or not interaction_id:
+            return fallback
+        try:
+            from parrot.human import get_default_human_manager  # noqa: PLC0415
+            from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
+
+            manager = get_default_human_manager()
+            if manager is None:
+                return fallback
+            suspended = await SuspendedExecutionStore(await manager._get_redis()).load(str(interaction_id))
+        except Exception as exc:  # noqa: BLE001 - the resume itself reports an unreachable store.
+            self.logger.warning("Could not read the dataset context of interaction %s: %s", interaction_id, exc)
+            return fallback
+        if suspended is None or suspended.agent_name != agent.name:
+            return fallback
+        return suspended.dataset_context if suspended.dataset_context in declared else None
 
     async def _bind_session_datasets(
         self,
@@ -2044,14 +2036,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return self.error(str(exc), status=404)
         except ValueError as exc:
             return self.error(str(exc), status=400)
-        dataset_context = self._turn_dataset_context(
-            agent,
-            dataset_context,
-            request_session,
-            session_id,
-            resume=data.get("hitl_response") is not None,
-            explicit=explicit_context,
-        )
         tenant = await resolve_request_tenant(app, self.request)
 
         # Load user's tool_manager from session (configured via PATCH).
@@ -2139,6 +2123,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         hitl_response = data.pop("hitl_response", None)
         if hitl_response is not None:
             # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
+            if not explicit_context:
+                dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
             with contextlib.ExitStack() as resume_scope:
                 await self._bind_session_datasets(
                     agent, request_session, dataset_context, resume_scope, evict_tables=False
@@ -2354,6 +2340,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         agent_name=_agent_name,
                         tool_call_id=exc.tool_call_id or "",
                         messages=exc.messages or [],
+                        dataset_context=dataset_context,
                     )
                     # 2. Rehydrate the HumanInteraction for type/options/schema.
                     interaction_obj = await hitl_manager._load_interaction(interaction_id)

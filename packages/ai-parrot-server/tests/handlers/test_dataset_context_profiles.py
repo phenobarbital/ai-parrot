@@ -21,6 +21,7 @@ from parrot.bots.data import PandasAgent
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.datasets import DatasetManagerHandler
 from parrot.handlers.user_objects import UnknownDatasetContextError, UserObjectsHandler
+from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionStore
 from parrot.models.datasets import ExtraQuerySlug
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.filtering.contracts import FilterDefinition
@@ -746,36 +747,83 @@ async def test_datasets_handler_denied_agent_403(monkeypatch: pytest.MonkeyPatch
 
 @pytest.mark.asyncio
 async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A resume that does not repeat the context reads the catalog of the suspended turn."""
+    """A resume that does not repeat the context reads the catalog recorded with the suspended turn."""
     agent = _pandas_agent()
     seen: list[set[str]] = []
 
-    async def record(**_: Any) -> Any:
+    async def resume(**_: Any) -> str:
         seen.append(set(agent._dataset_manager._datasets))
-        return SimpleNamespace(response="done")
+        return "resumed"
 
-    agent.ask = AsyncMock(side_effect=record)
+    suspended = SuspendedExecution(
+        interaction_id="t1",
+        session_id="session-1",
+        user_id="user-1",
+        agent_name="sales_agent",
+        tool_call_id="call-1",
+        messages=[],
+        dataset_context="verizon",
+    )
+    manager = SimpleNamespace(_get_redis=AsyncMock(return_value=object()))
+    monkeypatch.setattr("parrot.human.get_default_human_manager", lambda: manager)
+    monkeypatch.setattr(SuspendedExecutionStore, "load", AsyncMock(return_value=suspended))
     talk = _post_talk(monkeypatch)
-    talk._handle_hitl_resume = AsyncMock(side_effect=record)
+    talk._handle_hitl_resume = AsyncMock(side_effect=resume)
     session = _Session()
+    UserObjectsHandler().set_active_dataset_context(session, "sales_agent", "pokemon")
 
-    for body in (
-        {"query": "total", "dataset_context": "verizon"},
-        {"hitl_response": {"turn_id": "t1", "value": "yes"}},
-    ):
-        await talk._post_with_agent(
-            agent,
-            data=body,
-            attachments={},
-            qs={},
-            method_name=None,
-            user_id="user-1",
-            user_session="session-1",
-            request_session=session,
-            is_user_bot=True,
-        )
+    await talk._post_with_agent(
+        agent,
+        data={"hitl_response": {"turn_id": "t1", "value": "yes"}},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=True,
+    )
 
-    assert seen == [{"vz_sales"}, {"vz_sales"}]
+    assert seen == [{"vz_sales"}]
+
+
+@pytest.mark.asyncio
+async def test_ordinary_turn_does_not_write_turn_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plain turn must not dirty the session, which would overwrite changes made while it ran."""
+    session = SessionData(data={"user_id": "user-1"}, new=False)
+    before = dict(session.session_data())
+
+    await _post_talk(monkeypatch)._post_with_agent(
+        _pandas_agent(),
+        data={"query": "total", "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=True,
+    )
+
+    assert dict(session.session_data()) == before
+
+
+@pytest.mark.asyncio
+async def test_rest_reused_catalog_gets_later_datasets_and_stays_emptied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dataset endpoints offer later agent datasets without restoring removed ones."""
+    agent = _agent()
+    handler = _datasets_handler(SimpleNamespace(_bots={"sales_agent": agent}), monkeypatch, query={})
+    first = await handler._get_dataset_manager("sales_agent")
+    agent._dataset_manager.add_query("later", "later_slug")
+
+    second = await handler._get_dataset_manager("sales_agent")
+    assert second is first and set(second._datasets) == {"base_orders", "later"}
+
+    second.remove("base_orders")
+    second.remove("later")
+    third = await handler._get_dataset_manager("sales_agent")
+
+    assert third is first and not third._datasets
 
 
 @pytest.mark.asyncio

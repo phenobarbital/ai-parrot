@@ -265,7 +265,7 @@ uses the active context of the session, if there is one, and otherwise the defau
   or not, and removes the denied ones from the session catalog.
 - **Dataset tools follow the bound catalog.** During a turn, including a human-in-the-loop resume, the
   agent's `dataset_*` tools and the Python REPL read the session catalog, for the default catalog as well
-  as for a context. A resume reads the context of the suspended turn of the same `session_id`, unless the
+  as for a context. A resume reads the context recorded with the suspended turn it answers, unless the
   body names `dataset_context`.
 - **Default catalog.** It receives the agent's datasets, filter definitions and loaded files. A context
   catalog receives none of them.

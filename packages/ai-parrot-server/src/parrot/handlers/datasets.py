@@ -48,6 +48,29 @@ MAX_FILE_SIZE = 50 * 1024 * 1024
 # Module-level helpers shared by both handlers
 # ---------------------------------------------------------------------------
 
+def _clone_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
+    """Copy one agent dataset into a user-owned entry, never sharing its source or frame."""
+    cloned_entry = DatasetEntry(
+        name=name,
+        description=entry.description,
+        source=request_scoped_copy(entry.source) if entry.source else None,
+        metadata=dict(entry.metadata or {}),
+        is_active=entry.is_active,
+        auto_detect_types=entry.auto_detect_types,
+        cache_ttl=entry.cache_ttl,
+        no_cache=entry.no_cache,
+        computed_columns=list(entry._computed_columns),
+        usage_guidance={k: list(v) for k, v in (entry.usage_guidance or {}).items()},
+        protected=entry.protected,
+    )
+    governed = bool(entry.source is not None and getattr(entry.source, "self_governed", False))
+    if not governed and entry.loaded and entry.df is not None:
+        cloned_entry._df = entry.df.copy(deep=True)
+    if not governed and entry.column_types:
+        cloned_entry._column_types = dict(entry.column_types)
+    return cloned_entry
+
+
 def _clone_agent_dm(agent: object, logger: object) -> DatasetManager | None:
     """Clone an agent's DatasetManager into a fresh user-scoped instance.
 
@@ -66,29 +89,8 @@ def _clone_agent_dm(agent: object, logger: object) -> DatasetManager | None:
     if not agent_dm or not agent_dm._datasets:
         return None
 
-    def clone_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
-        cloned_entry = DatasetEntry(
-            name=name,
-            description=entry.description,
-            source=request_scoped_copy(entry.source) if entry.source else None,
-            metadata=dict(entry.metadata or {}),
-            is_active=entry.is_active,
-            auto_detect_types=entry.auto_detect_types,
-            cache_ttl=entry.cache_ttl,
-            no_cache=entry.no_cache,
-            computed_columns=list(entry._computed_columns),
-            usage_guidance={k: list(v) for k, v in (entry.usage_guidance or {}).items()},
-            protected=entry.protected,
-        )
-        governed = bool(entry.source is not None and getattr(entry.source, "self_governed", False))
-        if not governed and entry.loaded and entry.df is not None:
-            cloned_entry._df = entry.df.copy(deep=True)
-        if not governed and entry.column_types:
-            cloned_entry._column_types = dict(entry.column_types)
-        return cloned_entry
-
     user_dm = UserObjectsHandler.new_session_dataset_manager(agent_dm)
-    UserObjectsHandler(logger=logger).inherit_agent_state(user_dm, agent_dm, clone_entry)
+    UserObjectsHandler(logger=logger).inherit_agent_state(user_dm, agent_dm, _clone_entry)
 
     logger.debug(
         "Cloned %d datasets from agent into user DatasetManager",
@@ -103,10 +105,10 @@ async def _resolve_dataset_manager(
     session_key: str,
     logger: object,
 ) -> DatasetManager:
-    """Get or create a session-scoped DatasetManager, seeding from the agent if empty.
+    """Get or create a session-scoped DatasetManager, seeding it from the agent.
 
-    Returns the existing user DM when it already has datasets (preserves any
-    customisations the user made).  When absent or empty, looks up the agent in
+    Returns the existing user DM (preserving the user's customisations) after
+    adding datasets the agent gained since.  When absent, looks up the agent in
     BotManager and clones its catalog.
 
     Args:
@@ -124,14 +126,18 @@ async def _resolve_dataset_manager(
     """
     request_session = await get_session(request)
 
-    # Return existing non-empty user DM — user may have uploaded their own data.
-    dm = request_session.get(session_key)
-    if dm is not None and isinstance(dm, DatasetManager) and dm._datasets:
-        return dm
-
-    # No usable session DM — the agent must exist to seed from.
     bot_manager = request.app.get("bot_manager")
     agent = bot_manager._bots.get(agent_id) if bot_manager else None
+
+    # Reuse the user's catalog, even an emptied one: what the user removed stays removed.
+    dm = request_session.get(session_key)
+    if isinstance(dm, DatasetManager):
+        UserObjectsHandler(logger=logger).inherit_agent_state(
+            dm, getattr(agent, "_dataset_manager", None), _clone_entry
+        )
+        return dm
+
+    # No session DM — the agent must exist to seed from.
     if agent is None:
         raise KeyError(agent_id)
 
