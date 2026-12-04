@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5982
@@ -207,7 +207,16 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5983
+- Feature: hitl-audit
+- Implementation SHA: 8b4bbd3a44f61dd2d8488db35dc19a0578d1e859
+- Closed at (UTC): 2026-12-04T00:52:58+00:00
+- Fix commits: 8b4bbd3a44f61dd2d8488db35dc19a0578d1e859
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 2 · Duration: 807.036s · Tokens: n/a |
+| validation | Merge tier: the 16 journal/ingress tests pass on real services and other targets are cached green. Overall RED (exit 2) only for the pre-existing fakeredis import error in test_hitl_web_suspend_resume.py (issue:8f7e3a3249d0), which was NOT run. |
