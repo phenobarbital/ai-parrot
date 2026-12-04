@@ -62,7 +62,7 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -70,8 +70,9 @@
       "parallelism_notes": "No dependencies: new module manager/scoped.py with its own test file; runs concurrently with TASK-6083.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6084-scoped-bot-cache.md"
+      "completed_at": "2026-12-04T16:55:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6084-scoped-bot-cache.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6085",
