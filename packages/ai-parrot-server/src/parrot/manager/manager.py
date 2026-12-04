@@ -254,6 +254,10 @@ class _ScopedUnbuildable(Exception):
     """Internal sentinel: the agent has no scoped construction path; waiters fall back to the shared bot."""
 
 
+class _ScopedBuildCancelled(Exception):
+    """Internal sentinel: the building request was cancelled; waiters retry the build instead of failing."""
+
+
 class BotManager:
     """BotManager.
 
@@ -756,6 +760,7 @@ class BotManager:
                 try:
                     bot_instance = await self._build_database_bot(bot_model, app)
                     self.add_bot(bot_instance)
+                    self._database_origin.add(bot_instance.name)
                     self.logger.info(
                         f"Successfully loaded bot '{bot_model.name}' "
                         f"with {len(bot_model.tools) if bot_model.tools else 0} tools"
@@ -1051,6 +1056,7 @@ class BotManager:
     def remove_bot(self, name: str) -> None:
         """Remove a Bot by name."""
         del self._bots[name]
+        self._database_origin.discard(name)
         # Clean up expiration tracking if it exists (but keep class definition)
         self._bot_expiration.pop(name, None)
 
@@ -1105,8 +1111,7 @@ class BotManager:
         self._bots[name] = new_instance
         self._attach_durable_memory(new_instance)
         self._botdef[name] = type(new_instance)
-        for entry in self._scoped.retire_agent(name):
-            await cleanup_bot_instance(entry.bot, label=f"{name}[scoped]")
+        await self._cleanup_scoped_entries(self._scoped.retire_agent(name))
 
         closed = False
         if old_instance is not None:
@@ -1238,12 +1243,15 @@ class BotManager:
             )
 
         db = self.app["database"]
-        async with await db.acquire() as conn:
-            BotModel.Meta.connection = conn
-            try:
-                bot_model = await BotModel.get(name=name)
-            except NoDataFound as exc:
-                raise AgentNotFoundError(f"Agent '{name}' is not registered.") from exc
+        # ``BotModel.Meta.connection`` is class-level state: serialize the set-and-read so concurrent
+        # per-request scoped builds cannot read through each other's connection.
+        async with self._bot_model_lock:
+            async with await db.acquire() as conn:
+                BotModel.Meta.connection = conn
+                try:
+                    bot_model = await BotModel.get(name=name)
+                except NoDataFound as exc:
+                    raise AgentNotFoundError(f"Agent '{name}' is not registered.") from exc
 
         try:
             return await self._build_database_bot(bot_model, self.app)
@@ -1305,6 +1313,47 @@ class BotManager:
     def _scoped(self, cache: ScopedBotCache) -> None:
         self.__dict__["_scoped_cache"] = cache
 
+    @property
+    def _bot_model_lock(self) -> asyncio.Lock:
+        """Serializes the class-level ``BotModel.Meta.connection`` assignment (created lazily)."""
+        lock = self.__dict__.get("_bot_model_lock_obj")
+        if lock is None:
+            lock = self.__dict__["_bot_model_lock_obj"] = asyncio.Lock()
+        return lock
+
+    @property
+    def _database_origin(self) -> set[str]:
+        """Names of agents loaded from the database (they alone can be rebuilt from a ``BotModel`` row)."""
+        return self.__dict__.setdefault("_database_origin_names", set())
+
+    def _scoped_buildable(self, base: AbstractBot) -> bool:
+        """Whether ``base`` has a scoped construction path; decided BEFORE any cache reservation."""
+        if type(base).clone_for_user is not AbstractBot.clone_for_user:
+            return True
+        meta = self.registry.get_metadata(base.name)
+        if meta is not None:
+            return meta.kind == AgentKind.LOCAL
+        return base.name in self._database_origin
+
+    async def _cleanup_scoped_entries(self, entries: list[ScopedBotEntry]) -> None:
+        """Clean every entry of a batch the cache already detached, even if the caller is cancelled.
+
+        The cache marks entries cleaned before this runs, so a cancellation partway through would lose the
+        rest; the shielded task finishes the whole batch.
+        """
+        if not entries:
+            return
+        batch = asyncio.ensure_future(
+            asyncio.gather(*(cleanup_bot_instance(e.bot, label=f"{e.scope.agent}[scoped]") for e in entries))
+        )
+        await asyncio.shield(batch)
+
+    def _apply_dataplane_guard(self, bot: AbstractBot) -> None:
+        """Give ``bot`` the app-level FEAT-598 data-plane guard; a bot's own guard is never overwritten."""
+        guard = self.app.get("dataplane_guard") if self.app is not None else None
+        if guard is not None and getattr(bot, "_dataplane_guard", None) is None:
+            bot._dataplane_guard = guard  # noqa: SLF001
+
     async def lease_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> ScopedBotEntry | None:
         """Lease the scoped instance of ``base`` for ``(tenant, base.name, user_id, session_id)`` (FEAT-969).
 
@@ -1330,16 +1379,21 @@ class BotManager:
                 await asyncio.shield(pending)
             except _ScopedUnbuildable:
                 return None
+            except _ScopedBuildCancelled:
+                return await self.lease_scoped_bot(base, user_context)  # the builder was cancelled: build anew
             # The installer holds a lease for itself; this waiter needs its own (or retries if reclaimed).
             return self._scoped.lease(scope) or await self.lease_scoped_bot(base, user_context)
+        if not self._scoped_buildable(base):
+            # Decided before ``reserve``: a shared-path agent must never hit the cap nor evict an unrelated instance.
+            self._warn_unbuildable(base)
+            return None
         _, evicted = self._scoped.reserve(scope)  # may raise ScopedBotLimitError -> propagates (429)
         try:
-            for old in evicted:
-                await cleanup_bot_instance(old.bot, label=f"{old.scope.agent}[scoped]")
+            await self._cleanup_scoped_entries(evicted)
             bot = await self._build_scoped_bot(base, user_context)
         except BaseException as exc:
             cancelled = isinstance(exc, asyncio.CancelledError)
-            self._scoped.fail(scope, ScopedBotBuildError("scoped build was cancelled") if cancelled else exc)
+            self._scoped.fail(scope, _ScopedBuildCancelled() if cancelled else exc)
             raise
         if bot is None:
             self._scoped.fail(scope, _ScopedUnbuildable())
@@ -1350,7 +1404,9 @@ class BotManager:
         """Release one lease; clean the instance when it was retired and this was its last lease. Never raises."""
         try:
             if self._scoped.release(entry):
-                await cleanup_bot_instance(entry.bot, label=f"{entry.scope.agent}[scoped]")
+                # Shielded: the cache already marked the entry cleaned, so a cancelled caller (CancelledError is
+                # not an ``Exception``) must not abandon the cleanup.
+                await asyncio.shield(cleanup_bot_instance(entry.bot, label=f"{entry.scope.agent}[scoped]"))
         except Exception:  # noqa: BLE001 — release must never raise into a finally block
             self.logger.exception("BotManager: releasing scoped instance of '%s' failed", entry.scope.agent)
 
@@ -1373,8 +1429,11 @@ class BotManager:
         try:
             if bot.name != base.name:
                 raise ScopedBotBuildError(f"scoped instance of '{base.name}' is named '{bot.name}'")
-            if not bot._configured:  # noqa: SLF001 - registry builds may already be configured
-                await bot.configure(self.app)
+            # Always against the app: a ``fresh`` registry build of an ``at_startup=False`` agent was already
+            # configured WITHOUT one; ``configure(app)`` is a no-op for the same app and a genuine
+            # reconfiguration for no-app -> app (it binds the server param source).
+            await bot.configure(self.app)
+            self._apply_dataplane_guard(bot)
             if user_context.tenant is not None:
                 bot._tenant_id = user_context.tenant  # noqa: SLF001 - read via getattr by tenant-aware mixins
             self._attach_durable_memory(bot)
@@ -1401,16 +1460,20 @@ class BotManager:
             meta = self.registry.get_metadata(base.name)
             if meta is not None and meta.kind == AgentKind.LOCAL:
                 return await meta.get_instance(fresh=True)
-            if meta is None and base.name in self._bots:
+            if meta is None and base.name in self._database_origin:
                 return await self._rebuild_database_agent(base.name)
         except Exception as exc:
             raise ScopedBotBuildError(f"scoped construction of '{base.name}' failed") from exc
+        self._warn_unbuildable(base)
+        return None
+
+    def _warn_unbuildable(self, base: AbstractBot) -> None:
+        """Log once per agent that it is served through the shared instance."""
         if base.name not in self._scoped_unbuildable_warned:
             self._scoped_unbuildable_warned.add(base.name)
             self.logger.warning(
                 "BotManager: agent '%s' has no scoped construction path; serving the shared instance", base.name
             )
-        return None
 
     async def get_user_bot(
         self,
@@ -2009,8 +2072,7 @@ class BotManager:
         Logs a summary line at INFO level when done.
         """
         scoped = self._scoped.all_entries()
-        if scoped:
-            await asyncio.gather(*(cleanup_bot_instance(e.bot, label=f"{e.scope.agent}[scoped]") for e in scoped))
+        await self._cleanup_scoped_entries(scoped)
         if not self._bots:
             self.logger.debug("BotManager: no bots to clean up")
             return
@@ -3060,8 +3122,7 @@ Available documentation UIs:
                         f"Tracked expirations: {len(self._bot_expiration)}"
                     )
 
-                for entry in self._scoped.reclaimable():
-                    await cleanup_bot_instance(entry.bot, label=f"{entry.scope.agent}[scoped]")
+                await self._cleanup_scoped_entries(self._scoped.reclaimable())
 
                 # Sweep expired ephemeral bots (FEAT-149).
                 # FIX-8: removed outer bare except — the lazy _ephemeral_registry
@@ -3362,8 +3423,7 @@ Available documentation UIs:
         if guard is None:
             return
         for bot in self._bots.values():
-            if getattr(bot, "_dataplane_guard", None) is None:
-                bot._dataplane_guard = guard  # noqa: SLF001
+            self._apply_dataplane_guard(bot)
 
     def setup_registry_only(
         self,
