@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5981, TASK-5982
@@ -226,7 +226,16 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5985
+- Feature: hitl-audit
+- Implementation SHA: 7d73e6a5526fbf812d7ac23e0256173582e74bf5
+- Closed at (UTC): 2026-12-04T00:55:30+00:00
+- Fix commits: 7d73e6a5526fbf812d7ac23e0256173582e74bf5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 (rejected, fidelity violation) + orchestrator reimplementation · Duration: 415.754s · Tokens: in 2973869 / out 15493 |
+| validation | Merge tier: the 4 subscriber tests pass on real PostgreSQL and Redis; other targets cached green. Overall RED (exit 2) only for the pre-existing fakeredis import error in test_hitl_web_suspend_resume.py (issue:8f7e3a3249d0), which was NOT run. |
