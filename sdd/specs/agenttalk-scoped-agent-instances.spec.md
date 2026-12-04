@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-969
 **Date**: 2026-12-04
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.3.0
 
 ---
@@ -914,3 +914,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (brainstorm held in navigator-report-builder) |
+| 0.2 | 2026-12-04 | Juan (approval) | Approved; Q1–Q4 run with the spec's stated defaults (still open for Jesus Lara) |
