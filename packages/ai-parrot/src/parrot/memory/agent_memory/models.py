@@ -8,9 +8,10 @@ from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import quote, unquote
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from parrot.memory.episodic.local_embedding import EpisodicEmbeddingConfig
+from parrot.memory.gate import GateConfig
 
 CHAT_STORAGE_REF_PREFIX = "chatstorage/v1/"
 EVENT_REF_PREFIX = "event:"
@@ -65,6 +66,35 @@ class AgentMemoryConfig(BaseModel):
     max_episodic_warnings: int = Field(default=3, ge=0)
     max_episodic_recall: int = Field(default=3, ge=0)
     max_user_records: int = Field(default=20, ge=0, le=100)
+    enable_user_memory_tools: bool = Field(
+        default=False, description="Register confirm/reject/list-pending user-memory tools"
+    )
+    enable_intentions: bool = Field(
+        default=False, description="Enable time-triggered user intentions and their context section"
+    )
+    intention_context_tokens: int = Field(
+        default=200, ge=0, description="Fixed token cap of the pending_intentions section"
+    )
+    intention_horizon_hours: int = Field(
+        default=24, ge=0, description="Upcoming intentions due within this many hours are delivered"
+    )
+    intention_grace_hours: int = Field(
+        default=72, ge=1, description="Hours after due_at before an intention expires into a fact"
+    )
+    enable_user_consolidation: bool = Field(
+        default=False, description="Run the deterministic gate over user atoms after extraction"
+    )
+    user_consolidation: GateConfig = Field(
+        default_factory=GateConfig, description="Gate thresholds (provisional v1 defaults)"
+    )
+    user_embedding: EpisodicEmbeddingConfig | None = Field(
+        default=None, description="Opt-in vectors for the gate only, never recall"
+    )
+    enable_user_schemas: bool = Field(default=False, description="Enable user schemas (Phase 3)")
+    schema_context_tokens: int = Field(default=200, ge=0, description="Fixed token cap of the user_schemas section")
+    max_schema_llm_calls_per_day: int = Field(
+        default=20, ge=0, description="Per-tenant daily induction call budget (Phase 3)"
+    )
     suppress_trivial_tools: bool = Field(
         default=True, description="Unsupported compatibility setting; non-default values warn and have no effect"
     )
@@ -79,6 +109,23 @@ class AgentMemoryConfig(BaseModel):
                 "enable_long_term_memory is removed; use enable_episodic_memory and/or enable_user_memory instead"
             )
         super().__init__(**data)
+
+    @model_validator(mode="after")
+    def _validate_user_memory_dependencies(self) -> AgentMemoryConfig:
+        """Require user memory before enabling its derived capabilities."""
+        for field_name in (
+            "enable_user_memory_tools",
+            "enable_intentions",
+            "enable_user_consolidation",
+            "enable_user_schemas",
+        ):
+            if getattr(self, field_name) and not self.enable_user_memory:
+                raise ValueError(f"{field_name} requires enable_user_memory")
+        if self.enable_user_schemas and not self.enable_user_consolidation:
+            raise ValueError("enable_user_schemas requires enable_user_consolidation")
+        if self.user_embedding is not None and not self.enable_user_consolidation:
+            raise ValueError("user_embedding requires enable_user_consolidation")
+        return self
 
     @property
     def effective_episodic_memory(self) -> bool:

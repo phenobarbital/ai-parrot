@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-942 — Evolving user memory — confirmation, prospective intentions, deterministic gate and Schema Ledger
 **Spec**: `sdd/specs/memory-overlay.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5958, TASK-5959, TASK-5960
@@ -239,10 +239,11 @@ It is not a registered test runner, so run it by hand.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (attempt 3, implemented in the feature worktree)
+**Date**: 2026-12-03
+**Notes**: Commit ce4a201b85. Seat minimax (nova, minimax.minimax-m2.5, attempt 8ce76cc7af2f4e768cafff906b25711f, 637.5s,
+tokens 2785378 in / 16527 out) was rejected with `fidelity_violation`: it left the undeclared file `test_refs.py`.
+Its branch was not merged. `test_documentation.py` 11 passed; `parrot sdd techwiki check` reported ok; every `ref:`
+link in the five pages resolves. Closed with `scripts/sdd/close_task.sh`.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

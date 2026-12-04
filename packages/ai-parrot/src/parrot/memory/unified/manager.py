@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import AsyncExitStack
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -34,7 +35,9 @@ from parrot.memory.episodic.models import EpisodeCategory, EpisodeOutcome, Memor
 from parrot.memory.episodic.store import EpisodicMemoryStore
 from parrot.memory.episodic.visibility import recall_scopes, visible_to_scope
 from parrot.memory.unified.models import MemoryCandidate
+from parrot.memory.user.consolidation import UserConsolidator
 from parrot.memory.user.extraction import extract_user_knowledge
+from parrot.memory.user.intentions import IntentionStore
 from parrot.memory.user.models import UserKnowledge, UserKnowledgeCommand, UserMemoryReceipt
 from parrot.memory.user.store import MAX_QUERY_CHARS, ForgetPrincipal, UserMemoryStore
 from parrot.tools.abstract import ToolResult
@@ -121,6 +124,7 @@ class UnifiedMemoryManager:
         extraction_client: Any | None = None,
         brain_service: Any | None = None,
         extraction_client_factory: Callable[[], Any] | None = None,
+        user_embedding_provider: Any | None = None,
     ) -> None:
         self.namespace = namespace
         self.conversation = conversation_memory
@@ -134,6 +138,21 @@ class UnifiedMemoryManager:
         self.extraction_client_factory = extraction_client_factory
         self._extraction_lock = asyncio.Lock()
         self.brain_service = brain_service
+        self.intentions: IntentionStore | None = (
+            IntentionStore(user_memory_store, grace=timedelta(hours=self.config.intention_grace_hours))
+            if self.config.enable_intentions and user_memory_store is not None
+            else None
+        )
+        self._user_embedding_provider = user_embedding_provider
+        self.consolidator: UserConsolidator | None = (
+            UserConsolidator(
+                user_memory_store,
+                config=self.config.user_consolidation,
+                embedding_provider=user_embedding_provider,
+            )
+            if self.config.enable_user_consolidation and user_memory_store is not None
+            else None
+        )
         self._memory_exposures: dict[str, MemoryExposure] = {}
         self._active_memory_exposures: set[str] = set()
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
@@ -178,6 +197,14 @@ class UnifiedMemoryManager:
                     self.logger.warning("Cleanup of subsystem %s failed: %s", name, type(exc).__name__)
                     if first_error is None:
                         first_error = exc
+        provider, self._user_embedding_provider = self._user_embedding_provider, None
+        if provider is not None:
+            try:
+                await provider.close()
+            except Exception as exc:  # noqa: BLE001 - release failures must not hide an earlier cleanup failure
+                self.logger.warning("Cleanup of user embedding provider failed: %s", type(exc).__name__)
+                if first_error is None:
+                    first_error = exc
         if first_error is not None:
             raise first_error
 
@@ -245,7 +272,8 @@ class UnifiedMemoryManager:
         skills_task = self._get_skill_candidates(query, scope)
         user_task = self._get_user_candidates(query, scope)
         brain_task = self._get_brain_candidates(query, scope)
-        candidate_groups = await asyncio.gather(episodic_task, skills_task, user_task, brain_task)
+        intention_task = self._get_intention_candidates(scope)
+        candidate_groups = await asyncio.gather(episodic_task, skills_task, user_task, brain_task, intention_task)
         candidates = [candidate for group in candidate_groups for candidate in group]
         context = self._assembler.assemble_candidates(candidates, scope=scope)
 
@@ -999,6 +1027,37 @@ class UnifiedMemoryManager:
             for index, item in enumerate(knowledge)
         ]
 
+    async def _get_intention_candidates(self, scope: MemoryRequestScope) -> list[MemoryCandidate]:
+        """Sweep expired intentions, then return due and upcoming ones as candidates."""
+        if self.intentions is None or scope.user_id is None:
+            return []
+        try:
+            now = datetime.now(timezone.utc)
+            await self.intentions.sweep_expired(scope=scope, now=now)
+            intentions = await self.intentions.open(
+                scope=scope,
+                now=now,
+                horizon=timedelta(hours=self.config.intention_horizon_hours),
+            )
+        except Exception as exc:  # noqa: BLE001 - retrieval failures must not break a request
+            self.logger.warning("Intention candidate retrieval failed: %s", type(exc).__name__)
+            return []
+        return [
+            MemoryCandidate(
+                scope=scope,
+                memory_id=intention.intention_id,
+                content_version=str(intention.revision),
+                source="user_intention",
+                text=(
+                    f"[{'due' if intention.due_at <= now else 'upcoming'}] {intention.statement} "
+                    f"(due {intention.due_at.isoformat()}, id={intention.intention_id}, rev={intention.revision})"
+                ),
+                relevance=1.0 - index / len(intentions),
+                candidate_type="user",
+            )
+            for index, intention in enumerate(intentions)
+        ]
+
     async def _get_brain_candidates(self, query: str, scope: MemoryRequestScope) -> list[MemoryCandidate]:
         """Retrieve tenant-bound plain-text brain context without a page reference."""
         if not self.config.enable_brain or self.brain_service is None:
@@ -1088,7 +1147,18 @@ class UnifiedMemoryManager:
             statuses.append(receipt.status)
             if receipt.knowledge_id is not None:
                 knowledge_ids.append(receipt.knowledge_id)
+        if "applied" in statuses:
+            await self._run_user_consolidation(event.scope)
         return statuses, knowledge_ids, failures
+
+    async def _run_user_consolidation(self, scope: MemoryRequestScope) -> None:
+        """Run the consolidator after extraction applied at least one record; never raise."""
+        if self.consolidator is None or scope.user_id is None:
+            return
+        try:
+            await self.consolidator.run(scope=scope, now=datetime.now(timezone.utc))
+        except Exception as exc:  # noqa: BLE001 - consolidation must never fail the write path
+            self.logger.warning("User consolidation failed: %s", type(exc).__name__)
 
     @staticmethod
     def _namespace_for_scope(scope: MemoryRequestScope) -> MemoryNamespace:

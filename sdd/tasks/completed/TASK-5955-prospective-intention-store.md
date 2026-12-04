@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-942 — Evolving user memory — confirmation, prospective intentions, deterministic gate and Schema Ledger
 **Spec**: `sdd/specs/memory-overlay.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-5952
@@ -367,10 +367,17 @@ async def test_virtual_week_scenario(tmp_path: Path) -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-5955
+- Feature: memory-overlay
+- Implementation SHA: 4d5ebdf5e105eb56029b2941238bee8e8994a0de
+- Closed at (UTC): 2026-12-03T18:32:08+00:00
+- Fix commits: 4d5ebdf5e105eb56029b2941238bee8e8994a0de
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 471.5s · Tokens: n/a |
+
+Feature review follow-up: fix commit 4a81e3b868 (atomic per-row demotion, create-time check); feedback coder-feedback:dcdc14f0d3751af085d70999; memory tests 682 passed, 7 skipped.

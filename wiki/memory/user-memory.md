@@ -25,6 +25,9 @@ Key features:
 - [`UserKnowledgeCandidate`](ref:parrot.memory.user.models) — Extracted knowledge candidate
 - [`UserKnowledgeCommand`](ref:parrot.memory.user.models) — Knowledge operation command
 - [`UserMemoryReceipt`](ref:parrot.memory.user.models) — Operation receipt
+- [`UserMemoryStore.resolve_pending`](ref:parrot.memory.user.store.UserMemoryStore) — Confirms or rejects a pending record
+- [`UserMemoryStore.transaction`](ref:parrot.memory.user.store.UserMemoryStore) — Immediate transaction shared with sibling stores; not re-entrant
+- [`UserMemoryToolkit`](ref:parrot.memory.user.tools.UserMemoryToolkit) — Request scoped agent tools (FEAT 942)
 
 ### Models
 
@@ -88,7 +91,7 @@ The `UserKnowledgeCandidate` model includes:
 | `knowledge_id` | `str | None` | Existing knowledge to act on |
 | `expected_revision` | `int | None` | Revision the caller saw (compare-and-swap) |
 | `candidate` | `UserKnowledgeCandidate | None` | The claim for `upsert` / `correct` |
-| `operation` | `Literal["upsert", "correct", "forget"]` | Defaults to `upsert` |
+| `operation` | `Literal["upsert", "correct", "forget", "confirm", "reject"]` | Defaults to `upsert`; `confirm` and `reject` need `knowledge_id` and `expected_revision` and take no candidate |
 | `evidence_refs` | `tuple[str, ...]` | Evidence references |
 
 `UserMemoryReceipt` reports `knowledge_id`, `revision` and a `status` of `applied`, `duplicate`, `conflict`, `ignored` or `storage_unavailable`.
@@ -101,6 +104,20 @@ The `UserMemoryStore` is configured with:
 |---|---|---|
 | `path` | `Path` | Path to SQLite database |
 | `evidence_tenant_resolver` | `Callable | None` | Optional metadata-only ChatStorage tenant resolver; required for `chatstorage/...` evidence to be accepted |
+
+### Confirmation and rejection (FEAT 942)
+
+`resolve_pending()` acts only on a `pending` record and is idempotent by `event_id`. A target that is not pending or a
+stale revision returns `conflict`; an unknown target returns `ignored`.
+
+- `confirm` makes the same record `active`, stamps `confirmed_at`, and supersedes an active record with the same kind,
+  key and context.
+- `reject` deletes the record and its events and writes a suppression marker, so the same inferred claim is ignored
+  when extraction proposes it again. It queues no derivative forget.
+
+`enable_user_memory_tools` (default `False`, requires `enable_user_memory`) registers `um_list_pending_memories`,
+`um_confirm_memory` and `um_reject_memory`. The intention tools of the same toolkit are described in
+[Prospective Intentions](prospective-intentions.md).
 
 ### Automatic Profile Delivery
 
@@ -247,6 +264,18 @@ forget_receipt = await store.forget(forget_command, scope=scope)
 - Status can be `active`, `pending`, `superseded`, or `invalidated`
 - An `explicit` candidate is admitted `active`; an `inferred` one is admitted `pending`, and `recall` returns only active, currently valid facts
 
+### Confirmation Rule
+
+- Code cannot verify that the user agreed before `confirm_memory` is called. The tool description tells the model to
+  call it only after explicit agreement in the conversation; rejection is always available
+- `um_list_pending_memories` looks only at the 100 most recently updated records of the user
+
+### Schema Version 4
+
+- Version 4 adds the `embedding` and `embedding_model` columns to `user_knowledge` and the tables `user_intentions`,
+  `user_schemas`, `user_schema_evidence` and `memory_gate_receipts`. An older file is migrated on first use
+- The schema tables are reserved for Phase 3 (not shipped); nothing writes them yet
+
 ### Conflict Resolution
 
 - Most recent explicit declaration wins on conflict
@@ -271,6 +300,8 @@ forget_receipt = await store.forget(forget_command, scope=scope)
 ### Wiki Pages
 
 - [Agent Memory](agent-memory.md) — Architecture, flags, lifecycle, scope and hard-cut migration
+- [Prospective Intentions](prospective-intentions.md) — Time triggered intentions and their tools
+- [Consolidation Gate](consolidation-gate.md) — Deterministic gate over active records
 - [Memory Dynamics](memory-dynamics.md) — Accepted gates, evidence, backends, CLI/MCP/export and measured limits
 - [Conversation Memory](conversation-memory.md) — How conversation history is stored and managed
 

@@ -200,17 +200,33 @@ class AgentMemoryMixin:
             raise first_error
 
     def _register_memory_tools(self, manager: UnifiedMemoryManager) -> None:
-        """Register the agent-facing episodic tools once, only when this host has a tool manager and an episodic store."""
+        """Register the agent-facing memory tools once for each available capability."""
         tool_manager = getattr(self, "tool_manager", None)
-        if self._memory_tool_names or tool_manager is None or getattr(manager, "episodic", None) is None:
+        if self._memory_tool_names or tool_manager is None:
             return
-        from parrot.memory.episodic.tools import EpisodicMemoryToolkit
+        toolkits: list[Any] = []
+        if getattr(manager, "episodic", None) is not None:
+            from parrot.memory.episodic.tools import EpisodicMemoryToolkit
 
-        toolkit = EpisodicMemoryToolkit(store=manager.episodic, namespace=manager.namespace)
+            toolkits.append(EpisodicMemoryToolkit(store=manager.episodic, namespace=manager.namespace))
+        config = getattr(manager, "config", None)
+        if getattr(manager, "user_memory_store", None) is not None and (
+            getattr(config, "enable_user_memory_tools", False) or getattr(config, "enable_intentions", False)
+        ):
+            from parrot.memory.user.tools import UserMemoryToolkit
+
+            toolkits.append(
+                UserMemoryToolkit(
+                    manager.user_memory_store,
+                    intentions=getattr(manager, "intentions", None),
+                    include_confirmation=getattr(config, "enable_user_memory_tools", False),
+                )
+            )
         names: list[str] = []
-        for tool in toolkit.get_tools():
-            tool_manager.register_tool(tool)
-            names.append(tool.name)
+        for toolkit in toolkits:
+            for tool in toolkit.get_tools():
+                tool_manager.register_tool(tool)
+                names.append(tool.name)
         self._memory_tool_names = tuple(names)
 
     def _unregister_memory_tools(self) -> None:

@@ -10,9 +10,10 @@ consolidation pipeline (FEAT-390):
 - ``DreamCycleReport``: structured result of one cycle run.
 
 This module is intentionally import-light: it only depends on
-``parrot.memory.episodic.models.MemoryNamespace`` and the standard library.
+``parrot.memory.gate`` (pure data models), Pydantic and the standard library.
 No wiki or episodic-store imports belong here.
 """
+
 from __future__ import annotations
 
 import json
@@ -23,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, Field
+
+from parrot.memory.gate import GateReceipt
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +90,9 @@ class DreamConfig(BaseModel):
             lessons into pages with the deterministic heuristic. When False,
             such a runner consolidates nothing: only the LLM distill checks a
             group for personal data.
+        deterministic_clustering: Whether embedding clustering uses connected
+            components at ``similarity_threshold`` instead of the greedy
+            single pass.
     """
 
     importance_threshold: int = 5
@@ -100,6 +106,8 @@ class DreamConfig(BaseModel):
     include_unverified_turns: bool = False
     lease_retry_seconds: int = Field(default=300, ge=1)
     heuristic_distill: bool = True
+    deterministic_clustering: bool = False
+    """When True, cluster by connected components at ``similarity_threshold`` instead of the greedy single pass."""
 
 
 class DistilledKnowledge(BaseModel):
@@ -138,6 +146,8 @@ class DreamCycleReport(BaseModel):
         tenant_id: Tenant scope the cycle ran for.
         groups_rejected_privacy: Groups not archived because they reported
             personal data.
+        gate_receipts: Receipts of the gate stages run this cycle; empty
+            unless ``DreamConfig.deterministic_clustering`` is enabled.
     """
 
     started_at: datetime
@@ -152,6 +162,7 @@ class DreamCycleReport(BaseModel):
     abort_reason: str | None = None
     tenant_id: str | None = None
     groups_rejected_privacy: int = 0
+    gate_receipts: list[GateReceipt] = Field(default_factory=list)
 
 
 def save_state(state: DreamState, path: Path | str) -> None:

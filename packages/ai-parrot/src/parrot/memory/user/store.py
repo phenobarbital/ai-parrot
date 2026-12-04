@@ -6,7 +6,8 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -35,7 +36,7 @@ _ACTIVE_VALID_SELECT = (
     "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND status = 'active' "
     "AND (valid_from IS NULL OR valid_from <= ?) AND (expires_at IS NULL OR expires_at > ?)"
 )
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _EPISODE_REF_PREFIXES = ("episode:", "episode/v1/")
 _ID_BATCH = 500
 EvidenceTenantResolver = Callable[[ChatStorageEvidenceRef], Awaitable[str | None]]
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS user_knowledge (
     valid_from TEXT,
     expires_at TEXT,
     searchable_text TEXT NOT NULL,
+    embedding TEXT,
+    embedding_model TEXT,
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_user_knowledge_scope_updated
@@ -98,6 +101,34 @@ CREATE TABLE IF NOT EXISTS user_knowledge_suppressions (
     PRIMARY KEY (tenant_id, agent_id, user_id, claim_key)
 );
 CREATE TABLE IF NOT EXISTS user_derivative_forgets {_DERIVATIVE_FORGETS_COLUMNS};
+CREATE TABLE IF NOT EXISTS user_intentions (
+    intention_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL, agent_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    due_at TEXT NOT NULL, expires_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_intentions_scope_due
+    ON user_intentions (tenant_id, agent_id, user_id, due_at);
+CREATE TABLE IF NOT EXISTS user_schemas (
+    schema_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL, agent_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    status TEXT NOT NULL, context_key TEXT NOT NULL, updated_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_schemas_scope_status
+    ON user_schemas (tenant_id, agent_id, user_id, status);
+CREATE TABLE IF NOT EXISTS user_schema_evidence (
+    schema_id TEXT NOT NULL, knowledge_id TEXT NOT NULL,
+    PRIMARY KEY (schema_id, knowledge_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_schema_evidence_knowledge
+    ON user_schema_evidence (knowledge_id);
+CREATE TABLE IF NOT EXISTS memory_gate_receipts (
+    tenant_id TEXT NOT NULL, agent_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    run_id TEXT NOT NULL, stage TEXT NOT NULL, reason TEXT NOT NULL,
+    counts TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, user_id, run_id, stage)
+);
 """
 
 
@@ -432,79 +463,93 @@ class UserMemoryStore:
         Raises:
             ValueError: If identity is missing or the command is not an upsert.
         """
+        # Fail closed before the database file is even created.
+        self._require_identity(scope)
+        if command.operation != "upsert" or command.candidate is None:
+            raise ValueError("invalid_parameters: upsert requires an upsert command")
+        async with self.transaction() as database:
+            return await self._upsert_locked(database, command, scope=scope)
+
+    async def _upsert_locked(
+        self,
+        database: aiosqlite.Connection,
+        command: UserKnowledgeCommand,
+        *,
+        scope: MemoryRequestScope,
+    ) -> UserMemoryReceipt:
+        """Apply ``upsert`` inside a transaction the caller already holds; never commits.
+
+        Args:
+            database: Connection yielded by ``transaction()``.
+            command: Validated upsert command and retry-stable event identity.
+            scope: Trusted principal; candidate data cannot override it.
+
+        Returns:
+            The same receipt ``upsert`` returns.
+
+        Raises:
+            ValueError: If identity is missing or the command is not an upsert.
+        """
         identity = self._require_identity(scope)
         if command.operation != "upsert" or command.candidate is None:
             raise ValueError("invalid_parameters: upsert requires an upsert command")
         command_payload = self._command_payload(command)
-        async with self._lock:
-            database = await self._configure_locked()
-            await database.execute("BEGIN IMMEDIATE")
-            try:
-                replay = await self._event_replay(database, identity, command.event_id, command_payload)
-                if replay is not None:
-                    await database.execute("COMMIT")
-                    return replay
+        replay = await self._event_replay(database, identity, command.event_id, command_payload)
+        if replay is not None:
+            return replay
 
-                # Checked inside BEGIN IMMEDIATE so a tombstone landing after the transaction opened is seen.
-                if not await self._evidence_available(command, scope):
-                    receipt = UserMemoryReceipt(status="ignored")
-                    await self._record_event(database, identity, command, command_payload, receipt)
-                    await database.execute("COMMIT")
-                    return receipt
+        # Checked inside BEGIN IMMEDIATE so a tombstone landing after the transaction opened is seen.
+        if not await self._evidence_available(command, scope):
+            receipt = UserMemoryReceipt(status="ignored")
+            await self._record_event(database, identity, command, command_payload, receipt)
+            return receipt
 
-                candidate = command.candidate
-                suppression = await self._suppression(database, identity, self._candidate_claim_key(candidate))
-                if suppression is not None:
-                    if candidate.provenance != "explicit" or not self._has_new_evidence(command, suppression):
-                        receipt = UserMemoryReceipt(status="ignored")
-                        await self._record_event(database, identity, command, command_payload, receipt)
-                        await database.execute("COMMIT")
-                        return receipt
-                    await database.execute(
-                        "DELETE FROM user_knowledge_suppressions "
-                        "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND claim_key = ?",
-                        (*identity, self._candidate_claim_key(candidate)),
-                    )
-                current = await self._matching_active(database, identity, candidate)
-                if candidate.provenance == "inferred" and command.expected_revision is not None:
-                    receipt = UserMemoryReceipt(status="conflict")
-                    await self._record_event(database, identity, command, command_payload, receipt)
-                    await database.execute("COMMIT")
-                    return receipt
-                if command.expected_revision is not None:
-                    current_revision = current.revision if current is not None else 0
-                    if current_revision != command.expected_revision:
-                        receipt = UserMemoryReceipt(
-                            knowledge_id=current.knowledge_id if current is not None else None,
-                            revision=current.revision if current is not None else None,
-                            status="conflict",
-                        )
-                        await self._record_event(database, identity, command, command_payload, receipt)
-                        await database.execute("COMMIT")
-                        return receipt
-
-                now = datetime.now(timezone.utc)
-                knowledge = self._make_knowledge(
-                    command,
-                    scope,
-                    revision=current.revision + 1 if current is not None else 0,
-                    supersedes_id=current.knowledge_id if current is not None else None,
-                    now=now,
-                )
-                if current is not None:
-                    await self._supersede(database, current, now)
-                await self._insert_knowledge(database, knowledge)
+        candidate = command.candidate
+        suppression = await self._suppression(database, identity, self._candidate_claim_key(candidate))
+        if suppression is not None:
+            if candidate.provenance != "explicit" or not self._has_new_evidence(command, suppression):
+                receipt = UserMemoryReceipt(status="ignored")
+                await self._record_event(database, identity, command, command_payload, receipt)
+                return receipt
+            await database.execute(
+                "DELETE FROM user_knowledge_suppressions "
+                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND claim_key = ?",
+                (*identity, self._candidate_claim_key(candidate)),
+            )
+        current = await self._matching_active(database, identity, candidate)
+        if candidate.provenance == "inferred" and command.expected_revision is not None:
+            receipt = UserMemoryReceipt(status="conflict")
+            await self._record_event(database, identity, command, command_payload, receipt)
+            return receipt
+        if command.expected_revision is not None:
+            current_revision = current.revision if current is not None else 0
+            if current_revision != command.expected_revision:
                 receipt = UserMemoryReceipt(
-                    knowledge_id=knowledge.knowledge_id,
-                    revision=knowledge.revision,
-                    status="applied",
+                    knowledge_id=current.knowledge_id if current is not None else None,
+                    revision=current.revision if current is not None else None,
+                    status="conflict",
                 )
                 await self._record_event(database, identity, command, command_payload, receipt)
-                await database.execute("COMMIT")
                 return receipt
-            except BaseException:
-                await self._rollback(database)
-                raise
+
+        now = datetime.now(timezone.utc)
+        knowledge = self._make_knowledge(
+            command,
+            scope,
+            revision=current.revision + 1 if current is not None else 0,
+            supersedes_id=current.knowledge_id if current is not None else None,
+            now=now,
+        )
+        if current is not None:
+            await self._supersede(database, current, now)
+        await self._insert_knowledge(database, knowledge)
+        receipt = UserMemoryReceipt(
+            knowledge_id=knowledge.knowledge_id,
+            revision=knowledge.revision,
+            status="applied",
+        )
+        await self._record_event(database, identity, command, command_payload, receipt)
+        return receipt
 
     async def correct(
         self,
@@ -671,6 +716,147 @@ class UserMemoryStore:
                 await self._rollback(database)
                 raise
 
+    async def resolve_pending(
+        self,
+        command: UserKnowledgeCommand,
+        *,
+        scope: MemoryRequestScope,
+    ) -> UserMemoryReceipt:
+        """Confirm or reject one ``pending`` record, idempotently by ``event_id``.
+
+        Same transaction shape as ``correct``: ``BEGIN IMMEDIATE``, ``_event_replay``,
+        ``_record_event``. Unknown target or unavailable evidence -> ``ignored``. Target not
+        ``pending`` or revision mismatch -> ``conflict``.
+
+        confirm: status -> ``active`` and ``confirmed_at`` = now, in place (same knowledge_id,
+        same revision, provenance unchanged). An ``active`` record with the same kind,
+        non-null normalized_key and context is superseded first and becomes ``supersedes_id``.
+        reject: the record and its events are deleted and a suppression marker for its claim
+        is written with the record's evidence hashes; no derivative forget is queued.
+
+        Args:
+            command: A ``confirm`` or ``reject`` command with target ID and expected revision.
+            scope: Trusted principal used before any lookup or mutation.
+
+        Returns:
+            A receipt for the committed change, duplicate, conflict, or ignored target.
+
+        Raises:
+            ValueError: missing identity, or an operation other than confirm/reject.
+        """
+        identity = self._require_identity(scope)
+        if command.operation not in ("confirm", "reject"):
+            raise ValueError("invalid_parameters: resolve_pending requires a confirm or reject command")
+        command_payload = self._command_payload(command)
+        async with self._lock:
+            database = await self._configure_locked()
+            await database.execute("BEGIN IMMEDIATE")
+            try:
+                replay = await self._event_replay(database, identity, command.event_id, command_payload)
+                if replay is not None:
+                    await database.execute("COMMIT")
+                    return replay
+
+                current = await self._knowledge_by_id(database, identity, command.knowledge_id or "")
+                if not await self._evidence_available(command, scope) or current is None:
+                    receipt = UserMemoryReceipt(status="ignored")
+                elif current.status != "pending" or current.revision != command.expected_revision:
+                    receipt = UserMemoryReceipt(
+                        knowledge_id=current.knowledge_id,
+                        revision=current.revision,
+                        status="conflict",
+                    )
+                else:
+                    now = datetime.now(timezone.utc)
+                    if command.operation == "confirm":
+                        supersedes_id: str | None = None
+                        if current.normalized_key is not None:
+                            cursor = await database.execute(
+                                "SELECT payload FROM user_knowledge "
+                                "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
+                                "AND kind = ? AND normalized_key = ? AND context_key = ? AND status = 'active' "
+                                "ORDER BY updated_at DESC, knowledge_id DESC LIMIT 1",
+                                (
+                                    *identity,
+                                    current.kind,
+                                    current.normalized_key,
+                                    self._context_key(current.context),
+                                ),
+                            )
+                            row = await cursor.fetchone()
+                            if row is not None:
+                                active = UserKnowledge.model_validate_json(row[0])
+                                await self._supersede(database, active, now)
+                                supersedes_id = active.knowledge_id
+                        confirmed = current.model_copy(
+                            update={
+                                "status": "active",
+                                "updated_at": now,
+                                "confirmed_at": now,
+                                "supersedes_id": supersedes_id,
+                            }
+                        )
+                        await database.execute(
+                            "UPDATE user_knowledge SET status = 'active', updated_at = ?, payload = ? "
+                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
+                            (now.isoformat(), confirmed.model_dump_json(), *identity, current.knowledge_id),
+                        )
+                    else:
+                        blocked_hashes = json.dumps(
+                            sorted(self._evidence_hash(reference) for reference in current.evidence_refs),
+                            separators=(",", ":"),
+                        )
+                        await database.execute(
+                            "INSERT INTO user_knowledge_suppressions "
+                            "(tenant_id, agent_id, user_id, claim_key, forgotten_at, blocked_evidence_hashes) "
+                            "VALUES (?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(tenant_id, agent_id, user_id, claim_key) DO UPDATE SET "
+                            "forgotten_at = excluded.forgotten_at, blocked_evidence_hashes = excluded.blocked_evidence_hashes",
+                            (*identity, self._knowledge_claim_key(current), now.isoformat(), blocked_hashes),
+                        )
+                        await database.execute(
+                            "DELETE FROM user_knowledge_events "
+                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
+                            (*identity, current.knowledge_id),
+                        )
+                        await database.execute(
+                            "DELETE FROM user_knowledge "
+                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
+                            (*identity, current.knowledge_id),
+                        )
+                    receipt = UserMemoryReceipt(
+                        knowledge_id=current.knowledge_id,
+                        revision=current.revision,
+                        status="applied",
+                    )
+                await self._record_event(database, identity, command, command_payload, receipt)
+                await database.execute("COMMIT")
+                return receipt
+            except BaseException:
+                await self._rollback(database)
+                raise
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Yield the configured connection inside ``BEGIN IMMEDIATE`` under the lifecycle lock.
+
+        Commits on normal exit and rolls back (via ``_rollback``) on any ``BaseException``.
+        The lock is not re-entrant: a caller must never invoke another public method of this
+        store inside the block.
+
+        Yields:
+            The store's open connection, inside an immediate transaction.
+        """
+        async with self._lock:
+            database = await self._configure_locked()
+            await database.execute("BEGIN IMMEDIATE")
+            try:
+                yield database
+                await database.execute("COMMIT")
+            except BaseException:
+                await self._rollback(database)
+                raise
+
     async def derivative_forget_principals(self) -> tuple[ForgetPrincipal, ...]:
         """Return every principal with derived-page invalidations still queued.
 
@@ -775,6 +961,7 @@ class UserMemoryStore:
             await database.execute("BEGIN IMMEDIATE")
             try:
                 await self._migrate_derivative_forgets(database)
+                await self._migrate_embedding_columns(database)
                 await database.execute(
                     "INSERT INTO user_memory_schema (component, version) VALUES ('user_knowledge', ?) "
                     "ON CONFLICT(component) DO UPDATE SET version = excluded.version "
@@ -843,6 +1030,24 @@ class UserMemoryStore:
                 "user memory schema 3: dropped %d queued derived-page invalidation(s) no forget suppression cites",
                 unproven,
             )
+
+    async def _migrate_embedding_columns(self, database: aiosqlite.Connection) -> None:
+        """Add missing embedding columns to a schema-3 ``user_knowledge`` table.
+
+        Runs inside the caller's migration transaction and checks the current columns first,
+        making an already-migrated database a no-op.
+
+        Args:
+            database: Connection holding an immediate transaction.
+        """
+        cursor = await database.execute("PRAGMA table_info(user_knowledge)")
+        try:
+            columns = {str(row[1]) for row in await cursor.fetchall()}
+        finally:
+            await self._close_cursor(cursor)
+        for column in ("embedding", "embedding_model"):
+            if column not in columns:
+                await database.execute(f"ALTER TABLE user_knowledge ADD COLUMN {column} TEXT")
 
     @staticmethod
     async def _evidence_citers(database: aiosqlite.Connection) -> dict[tuple[str, str], set[tuple[str, str]]]:

@@ -7,6 +7,7 @@ collect -> cluster -> distill -> archive -> mark -> promote.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -17,6 +18,7 @@ from parrot.security.redaction import redact_text
 
 from ..episodic.models import EpisodicMemory, MemoryNamespace
 from ..episodic.store import EpisodicMemoryStore
+from ..gate import GateReceipt, connected_components
 from .brain import BrainStore
 from .eligibility import is_eligible
 from .models import DistilledKnowledge, DreamConfig, DreamCycleReport, DreamState
@@ -141,6 +143,12 @@ class DreamCycleRunner:
             report.episodes_collected = len(episodes)
 
             groups = await self._cluster(episodes)
+            if self._config.deterministic_clustering:
+                report.gate_receipts.append(
+                    GateReceipt(
+                        stage="cluster", reason="clustered", counts={"items": len(episodes), "clusters": len(groups)}
+                    )
+                )
             report.groups_formed = len(groups)
             lessonless: list[list[EpisodicMemory]] = []
             if self._llm_client is None:
@@ -359,6 +367,9 @@ class DreamCycleRunner:
             except Exception as e:  # noqa: BLE001 - degrade to fallback grouping
                 self.logger.warning("Embedding failed; falling back to category grouping: %s", e)
                 return self._cluster_by_category(episodes)
+            if self._config.deterministic_clustering:
+                # Pairwise comparison is O(n^2) pure Python; keep it off the event loop.
+                return await asyncio.to_thread(self._cluster_by_embedding, episodes, vectors)
             return self._cluster_by_embedding(episodes, vectors)
 
         return self._cluster_by_category(episodes)
@@ -379,6 +390,9 @@ class DreamCycleRunner:
         Returns:
             List of episode groups.
         """
+        if self._config.deterministic_clustering:
+            components = connected_components(vectors, self._config.similarity_threshold)
+            return [[episodes[index] for index in component] for component in components]
         groups: list[list[EpisodicMemory]] = []
         centroids: list[list[float]] = []
         for episode, vector in zip(episodes, vectors, strict=False):
