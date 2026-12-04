@@ -259,4 +259,9 @@ See the blueprint test blocks.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+NOT MERGED (sdd-worker run, 2026-12-04). A reviewed delivery is kept on branch `rescue/FEAT-965-TASK-6040` (commit
+684f414b5e, gpt-5.6-terra, attempt 3). In the sandbox: `test_config.py` 45 passed, 1 skipped; `test_sdd_launch.py` 117
+passed; `test_launch_worker.py` 32 passed, 1 failed. The failure is environmental (`issue:2baf30373588`) and fails the
+engine's task validation gate. The task is classified `complex`, so the orchestrator did not take it over. From a host
+session: merge that branch, run the three validation commands, then close the task. One residual lint finding:
+`test_sdd_launch.py:63` ASYNC221.

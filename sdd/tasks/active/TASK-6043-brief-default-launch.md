@@ -229,4 +229,6 @@ See the blueprint test blocks.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+NOT DONE (sdd-worker run, 2026-12-04). Needs a host session: `.claude/commands/` is read-only in the worker sandbox. Attempt 1 (gpt-5.6-sol) delivered nothing (`.agents/` denied). Attempt 2 (glm-4.7-flash,
+commit f51e3b0d05) was rejected: it deleted the step 11 push block, the hotfix-base rule and the `## Output` heading,
+and left an unclosed code fence. Do not merge it.

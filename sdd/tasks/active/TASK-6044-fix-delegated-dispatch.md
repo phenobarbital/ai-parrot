@@ -230,4 +230,4 @@ See the blueprint test block.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+NOT DONE (sdd-worker run, 2026-12-04). Needs a host session: `.claude/commands/` is read-only in the worker sandbox. Not dispatched; it also depends on TASK-6040.
