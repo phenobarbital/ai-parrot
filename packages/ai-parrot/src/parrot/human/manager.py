@@ -7,7 +7,7 @@ import json
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Coroutine, Dict, List, Literal, Optional, Set, Tuple
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from navconfig.logging import logging
 
@@ -408,18 +408,356 @@ class HumanInteractionManager:
             self.logger.exception("Failed to deserialize responses for %s", interaction_id)
             return []
 
-    async def _persist_result(self, result: InteractionResult) -> bool:
-        """Atomically create a terminal result with a 24-hour retention period.
+    async def _persist_result(
+        self,
+        result: InteractionResult,
+        *,
+        interaction: HumanInteraction,
+        events: list[HitlLifecycleEvent],
+    ) -> bool:
+        """Claim a terminal result and its evidence before terminal effects.
+
+        Args:
+            result: Immutable terminal result to persist.
+            interaction: Current server-owned interaction snapshot.
+            events: Terminal lifecycle evidence committed with the result.
 
         Returns:
-            ``True`` only when this caller created the result key. ``False``
-            means another terminal path already owns the outcome.
+            ``True`` only when this caller owns the terminal outcome.
         """
         self._detach_current_timer(result.interaction_id)
+        journal = await self.get_event_journal()
+        return await journal.commit_terminal(interaction=interaction, result=result, events=events)
+
+    @staticmethod
+    def _response_event_id(response: HumanResponse, event_name: str) -> str:
+        """Return a stable event UUID for one transport response and topic."""
+        return str(uuid5(NAMESPACE_URL, f"parrot:hitl:{response.interaction_id}:{response.response_id}:{event_name}"))
+
+    def _response_event(
+        self,
+        *,
+        interaction: HumanInteraction,
+        response: HumanResponse,
+        event_name: Literal[
+            "hitl.response.received",
+            "hitl.response.ignored",
+            "hitl.response.approved",
+            "hitl.response.rejected",
+            "hitl.response.escalated",
+        ],
+        tier_level: int,
+        channel: str | None,
+        recipient: str | None,
+        causation_id: str | None = None,
+        cause: str | None = None,
+    ) -> HitlLifecycleEvent:
+        """Build immutable response evidence from trusted server context."""
+        response_time = response.timestamp
+        if response_time.tzinfo is None or response_time.utcoffset() != timezone.utc.utcoffset(response_time):
+            response_time = datetime.now(timezone.utc)
+            response.timestamp = response_time
+        return HitlLifecycleEvent(
+            event_id=self._response_event_id(response, event_name),
+            event_name=event_name,
+            occurred_at=response_time,
+            captured_at=response_time,
+            correlation_id=interaction.correlation_id or interaction.interaction_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            causation_id=causation_id,
+            policy_id=interaction.policy_id,
+            tier_level=tier_level,
+            tier_name=self._tier_name(interaction, tier_level),
+            actor_kind="human",
+            actor_id=response.respondent,
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            channel=channel,
+            recipient=recipient,
+            response_id=response.response_id,
+            delivery_id=response.delivery_id,
+            cause=cause,
+            value=response.value,
+            details={"response_type": response.response_type.value},
+        )
+
+    def _terminal_event(
+        self,
+        *,
+        interaction: HumanInteraction,
+        result: InteractionResult,
+        causation_id: str | None = None,
+        actor_kind: Literal["human", "system", "agent", "unknown"] = "system",
+        actor_id: str | None = "human_interaction_manager",
+        cause: str | None = None,
+    ) -> HitlLifecycleEvent:
+        """Build the terminal event committed atomically with ``result``."""
+        if result.status == InteractionStatus.CANCELLED:
+            event_name = "hitl.interaction.cancelled"
+        elif result.timed_out or result.status == InteractionStatus.TIMEOUT:
+            event_name = "hitl.interaction.timed_out"
+        elif interaction.interaction_type == InteractionType.APPROVAL and result.consolidated_value is True:
+            event_name = "hitl.interaction.approved"
+        elif interaction.interaction_type == InteractionType.APPROVAL and result.consolidated_value is False:
+            event_name = "hitl.interaction.rejected"
+        else:
+            event_name = "hitl.interaction.completed"
+        return HitlLifecycleEvent(
+            event_id=str(uuid5(NAMESPACE_URL, f"parrot:hitl:{interaction.interaction_id}:{event_name}")),
+            event_name=event_name,
+            occurred_at=datetime.now(timezone.utc),
+            correlation_id=interaction.correlation_id or interaction.interaction_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            causation_id=causation_id,
+            policy_id=interaction.policy_id,
+            tier_level=interaction.current_tier_level,
+            tier_name=self._tier_name(interaction, interaction.current_tier_level),
+            actor_kind=actor_kind,
+            actor_id=actor_id,
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            channel=interaction.channel,
+            cause=cause,
+            value=result.consolidated_value,
+            details={
+                "result_status": result.status.value,
+                **({"reason": cause} if cause is not None else {}),
+            },
+        )
+
+    async def _delivery_records(self, interaction_id: str) -> list[dict[str, Any]]:
+        """Load immutable server delivery mappings for one interaction."""
+        records: dict[str, dict[str, Any]] = {}
         redis = await self._get_redis()
-        key = f"hitl:result:{result.interaction_id}"
-        written = await redis.set(key, result.model_dump_json(), nx=True, ex=86400)
-        return bool(written)
+        try:
+            iterator = redis.scan_iter(match="hitl:audit:delivery:*")
+            if hasattr(iterator, "__aiter__"):
+                async for key in iterator:
+                    raw = await redis.get(key)
+                    if raw is None:
+                        continue
+                    mapping = json.loads(raw)
+                    if mapping.get("interaction_id") == interaction_id and mapping.get("attempt"):
+                        records[mapping["attempt"]] = mapping
+            elif asyncio.iscoroutine(iterator):
+                iterator.close()
+        except (AttributeError, TypeError):
+            # Minimal Redis doubles do not implement async key scanning. Their
+            # recording journal still exposes the same dispatch evidence.
+            pass
+
+        journal = await self.get_event_journal()
+        for event in getattr(journal, "events", []):
+            if (
+                event.event_name == "hitl.dispatch.before"
+                and event.interaction_id == interaction_id
+                and event.delivery_id
+            ):
+                records[event.delivery_id] = {
+                    "attempt": event.delivery_id,
+                    "channel": event.channel,
+                    "interaction_id": event.interaction_id,
+                    "recipient": event.recipient,
+                    "tier_level": event.tier_level,
+                }
+        return list(records.values())
+
+    async def _resolve_response_delivery(
+        self,
+        interaction: HumanInteraction,
+        response: HumanResponse,
+    ) -> tuple[int, str | None, str | None, str | None]:
+        """Resolve response provenance and return an ignore reason when unsafe."""
+        mappings = await self._delivery_records(interaction.interaction_id)
+        if response.delivery_id is not None:
+            matches = [mapping for mapping in mappings if mapping["attempt"] == response.delivery_id]
+            if len(matches) != 1:
+                return interaction.current_tier_level, interaction.channel, None, "unknown_delivery"
+            mapping = matches[0]
+        else:
+            matches = [
+                mapping
+                for mapping in mappings
+                if mapping.get("recipient") == response.respondent
+                and mapping.get("tier_level") == (interaction.current_tier_level or None)
+            ]
+            if len(matches) != 1:
+                reason = "ambiguous_delivery" if len(matches) > 1 else "missing_delivery"
+                return interaction.current_tier_level, interaction.channel, None, reason
+            mapping = matches[0]
+            response.delivery_id = mapping["attempt"]
+
+        tier_level = mapping.get("tier_level")
+        resolved_level = int(tier_level) if tier_level is not None else 0
+        channel = mapping.get("channel")
+        recipient = mapping.get("recipient")
+        if recipient != response.respondent:
+            return resolved_level, channel, recipient, "respondent_mismatch"
+        if resolved_level != interaction.current_tier_level:
+            return resolved_level, channel, recipient, "stale_tier"
+        return resolved_level, channel, recipient, None
+
+    async def _append_ignored_response(
+        self,
+        *,
+        interaction: HumanInteraction,
+        response: HumanResponse,
+        receipt: HitlLifecycleEvent,
+        tier_level: int,
+        channel: str | None,
+        recipient: str | None,
+        reason: str,
+    ) -> None:
+        """Append one ignored classification without changing interaction state."""
+        ignored = self._response_event(
+            interaction=interaction,
+            response=response,
+            event_name="hitl.response.ignored",
+            tier_level=tier_level,
+            channel=channel,
+            recipient=recipient,
+            causation_id=receipt.event_id,
+            cause=reason,
+        )
+        journal = await self.get_event_journal()
+        await journal.append(ignored)
+
+    def _tier_advance_event(
+        self,
+        *,
+        interaction: HumanInteraction,
+        from_level: int,
+        to_level: int,
+        cause: str,
+        actor_id: str | None,
+        causation_id: str | None = None,
+    ) -> HitlLifecycleEvent:
+        """Build durable evidence for one committed tier cursor change."""
+        automatic = cause != "reject"
+        return HitlLifecycleEvent(
+            event_id=str(
+                uuid5(
+                    NAMESPACE_URL,
+                    f"parrot:hitl:{interaction.interaction_id}:{interaction.revision}:{from_level}:{to_level}:{cause}",
+                )
+            ),
+            event_name="hitl.tier.advanced",
+            occurred_at=datetime.now(timezone.utc),
+            correlation_id=interaction.correlation_id or interaction.interaction_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            causation_id=causation_id,
+            policy_id=interaction.policy_id,
+            tier_level=from_level,
+            tier_name=self._tier_name(interaction, from_level),
+            actor_kind="system" if automatic else ("human" if actor_id else "unknown"),
+            actor_id=(cause if automatic else actor_id),
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            channel=interaction.channel,
+            from_level=from_level,
+            to_level=to_level,
+            cause="manual_escalation" if cause == "reject" else cause,
+        )
+
+    def _tier_entered_event(
+        self,
+        *,
+        interaction: HumanInteraction,
+        tier_level: int,
+        cause: str,
+        causation_id: str,
+    ) -> HitlLifecycleEvent:
+        """Build durable evidence for the tier selected by a cursor change."""
+        return HitlLifecycleEvent(
+            event_id=str(uuid5(NAMESPACE_URL, f"{causation_id}:hitl.tier.entered:{tier_level}")),
+            event_name="hitl.tier.entered",
+            occurred_at=datetime.now(timezone.utc),
+            correlation_id=interaction.correlation_id or interaction.interaction_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            causation_id=causation_id,
+            policy_id=interaction.policy_id,
+            tier_level=tier_level,
+            tier_name=self._tier_name(interaction, tier_level),
+            actor_kind="system",
+            actor_id="human_interaction_manager",
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            channel=interaction.channel,
+            cause=cause,
+        )
+
+    def _tier_timed_out_event(self, interaction: HumanInteraction) -> HitlLifecycleEvent:
+        """Build durable evidence for a timeout observed at the active tier."""
+        return HitlLifecycleEvent(
+            event_id=str(
+                uuid5(
+                    NAMESPACE_URL,
+                    f"parrot:hitl:{interaction.interaction_id}:{interaction.revision}:tier-timeout:{interaction.current_tier_level}",
+                )
+            ),
+            event_name="hitl.tier.timed_out",
+            occurred_at=datetime.now(timezone.utc),
+            correlation_id=interaction.correlation_id or interaction.interaction_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            policy_id=interaction.policy_id,
+            tier_level=interaction.current_tier_level,
+            tier_name=self._tier_name(interaction, interaction.current_tier_level),
+            actor_kind="system",
+            actor_id="timeout",
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            channel=interaction.channel,
+            cause="timeout",
+        )
+
+    def _chain_exhausted_event(
+        self,
+        interaction: HumanInteraction,
+        *,
+        causation_id: str | None = None,
+    ) -> HitlLifecycleEvent:
+        """Build durable evidence that no further policy tier is applicable."""
+        return HitlLifecycleEvent(
+            event_id=str(uuid5(NAMESPACE_URL, f"parrot:hitl:{interaction.interaction_id}:chain-exhausted")),
+            event_name="hitl.chain.exhausted",
+            occurred_at=datetime.now(timezone.utc),
+            correlation_id=interaction.correlation_id or interaction.interaction_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            causation_id=causation_id,
+            policy_id=interaction.policy_id,
+            tier_level=interaction.current_tier_level,
+            tier_name=self._tier_name(interaction, interaction.current_tier_level),
+            actor_kind="system",
+            actor_id="human_interaction_manager",
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            channel=interaction.channel,
+            cause="chain_exhausted",
+        )
 
     def _detach_current_timer(self, interaction_id: str) -> None:
         """Stop other terminal paths from cancelling this task when it is the timer making a claim.
@@ -643,8 +981,21 @@ class HumanInteractionManager:
             interaction_id=interaction.interaction_id,
             status=InteractionStatus.TIMEOUT,
             timed_out=True,
+            tier_level=interaction.current_tier_level,
         )
-        if await self._persist_result(result):
+        exhausted_event = self._chain_exhausted_event(interaction)
+        terminal_event = self._terminal_event(
+            interaction=interaction,
+            result=result,
+            causation_id=exhausted_event.event_id,
+            actor_id="human_interaction_manager",
+            cause="no_applicable_tier",
+        )
+        if await self._persist_result(
+            result,
+            interaction=interaction,
+            events=[exhausted_event, terminal_event],
+        ):
             # Emit hitl.chain.exhausted when no applicable starting tier is found
             # (Issue 6), but only after winning the terminal claim.
             await self._emit(
@@ -988,6 +1339,9 @@ class HumanInteractionManager:
         self,
         interaction_id: str,
         cause: Literal["timeout", "reject", "business_hours_off", "action_failed"] = "timeout",
+        *,
+        actor_id: str | None = None,
+        response: HumanResponse | None = None,
     ) -> None:
         """Public entry point for advancing a tiered escalation chain.
 
@@ -1003,6 +1357,8 @@ class HumanInteractionManager:
             cause: Reason for advancing — used for logging and future event
                 emission.  One of ``"timeout"``, ``"reject"``,
                 ``"business_hours_off"``, ``"action_failed"``.
+            actor_id: Authenticated human actor for a manual transition.
+            response: Accepted response that requested manual escalation.
         """
         interaction = await self._load_interaction(interaction_id)
         if interaction is None:
@@ -1023,11 +1379,6 @@ class HumanInteractionManager:
         if not interaction.channel and self.channels:
             channel = next(iter(self.channels))
 
-        # Cancel any existing timeout task so it doesn't race us.
-        timeout_task = self._timeout_tasks.pop(interaction_id, None)
-        if timeout_task and not timeout_task.done():
-            timeout_task.cancel()
-
         self.logger.info(
             "advance_chain: advancing interaction %s (cause=%s)",
             interaction_id,
@@ -1036,20 +1387,20 @@ class HumanInteractionManager:
         # NOTE: hitl.tier.advanced is emitted inside _escalate_to_next_tier
         # after confirming the tier is applicable (not skipped). Emitting here
         # would produce a duplicate event (Issue 8).
-        await self._escalate_to_next_tier(interaction, channel, cause=cause)
+        await self._escalate_to_next_tier(
+            interaction,
+            channel,
+            cause=cause,
+            actor_id=actor_id,
+            response=response,
+        )
 
     # ------------------------------------------------------------------
     # Response ingestion (called by channels)
     # ------------------------------------------------------------------
 
     async def receive_response(self, response: HumanResponse) -> None:
-        """Process an incoming human response.
-
-        1. Validate against interaction schema
-        2. Accumulate (load from Redis for crash safety)
-        3. Evaluate consensus
-        4. Resolve future or persist result for rehydration
-        """
+        """Record an authenticated submission before classification and consensus."""
         interaction = await self._load_interaction(response.interaction_id)
         if interaction is None:
             self.logger.debug(
@@ -1058,8 +1409,43 @@ class HumanInteractionManager:
             )
             return
 
+        if response.response_id is None:
+            response.response_id = str(uuid4())
+        tier_level, channel, recipient, delivery_error = await self._resolve_response_delivery(interaction, response)
+        receipt = self._response_event(
+            interaction=interaction,
+            response=response,
+            event_name="hitl.response.received",
+            tier_level=tier_level,
+            channel=channel,
+            recipient=recipient,
+        )
+        journal = await self.get_event_journal()
+        receipt = await journal.append(receipt)
+
         if await self.get_result(interaction.interaction_id) is not None:
+            await self._append_ignored_response(
+                interaction=interaction,
+                response=response,
+                receipt=receipt,
+                tier_level=tier_level,
+                channel=channel,
+                recipient=recipient,
+                reason="late",
+            )
             await self._reconcile_local_waiter(interaction.interaction_id)
+            return
+
+        if delivery_error is not None:
+            await self._append_ignored_response(
+                interaction=interaction,
+                response=response,
+                receipt=receipt,
+                tier_level=tier_level,
+                channel=channel,
+                recipient=recipient,
+                reason=delivery_error,
+            )
             return
 
         # --- Escalate-sentinel interception (TASK-1279) ---
@@ -1072,7 +1458,12 @@ class HumanInteractionManager:
                 "Escalate button pressed for interaction %s; " "advancing chain (cause=reject).",
                 response.interaction_id,
             )
-            await self.advance_chain(response.interaction_id, cause="reject")
+            await self.advance_chain(
+                response.interaction_id,
+                cause="reject",
+                actor_id=response.respondent,
+                response=response,
+            )
             return
 
         # Validate response type is compatible
@@ -1082,6 +1473,15 @@ class HumanInteractionManager:
                 response.interaction_id,
                 interaction.interaction_type,
                 response.response_type,
+            )
+            await self._append_ignored_response(
+                interaction=interaction,
+                response=response,
+                receipt=receipt,
+                tier_level=tier_level,
+                channel=channel,
+                recipient=recipient,
+                reason="incompatible",
             )
             return
 
@@ -1100,44 +1500,120 @@ class HumanInteractionManager:
                 "Escalation intent detected in response for interaction %s; " "advancing chain (cause=reject).",
                 response.interaction_id,
             )
-            await self.advance_chain(response.interaction_id, cause="reject")
-            return
-
-        # Accumulate: load from Redis (crash-safe), then append
-        acc = await self._load_responses(interaction.interaction_id)
-
-        # Deduplicate: reject if this respondent already submitted
-        existing_respondents = {r.respondent for r in acc}
-        if response.respondent in existing_respondents:
-            self.logger.warning(
-                "Duplicate response from '%s' for interaction %s — ignored.",
-                response.respondent,
+            await self.advance_chain(
                 response.interaction_id,
+                cause="reject",
+                actor_id=response.respondent,
+                response=response,
             )
             return
 
-        acc.append(response)
-        await self._persist_responses(interaction.interaction_id, acc)
+        for attempt in range(3):
+            if attempt:
+                reloaded = await self._load_interaction(response.interaction_id)
+                if reloaded is None:
+                    return
+                interaction = reloaded
+                if interaction.current_tier_level != tier_level:
+                    await self._append_ignored_response(
+                        interaction=interaction,
+                        response=response,
+                        receipt=receipt,
+                        tier_level=tier_level,
+                        channel=channel,
+                        recipient=recipient,
+                        reason="stale_tier",
+                    )
+                    return
 
-        # Evaluate consensus
-        reached, consolidated = self._evaluate_consensus(interaction, acc)
+            acc = await self._load_responses(interaction.interaction_id)
+            duplicate = any(
+                (item.delivery_id == response.delivery_id if response.delivery_id else item.respondent == response.respondent)
+                for item in acc
+            )
+            if duplicate:
+                self.logger.warning(
+                    "Duplicate response from '%s' for interaction %s — ignored.",
+                    response.respondent,
+                    response.interaction_id,
+                )
+                await self._append_ignored_response(
+                    interaction=interaction,
+                    response=response,
+                    receipt=receipt,
+                    tier_level=tier_level,
+                    channel=channel,
+                    recipient=recipient,
+                    reason="duplicate",
+                )
+                return
 
-        if not reached:
-            interaction.status = InteractionStatus.PARTIAL
-            await self._update_status(interaction)
-            return
+            acc.append(response)
+            reached, consolidated = self._evaluate_consensus(interaction, acc)
+            accepted_event = receipt
+            if interaction.interaction_type == InteractionType.APPROVAL:
+                accepted_event = self._response_event(
+                    interaction=interaction,
+                    response=response,
+                    event_name="hitl.response.approved" if response.value is True else "hitl.response.rejected",
+                    tier_level=tier_level,
+                    channel=channel,
+                    recipient=recipient,
+                    causation_id=receipt.event_id,
+                )
 
-        # Build result
-        result = InteractionResult(
-            interaction_id=interaction.interaction_id,
-            status=InteractionStatus.COMPLETED,
-            responses=acc,
-            consolidated_value=consolidated,
-        )
+            if not reached:
+                before = interaction.model_copy(deep=True)
+                after = interaction.model_copy(deep=True, update={"status": InteractionStatus.PARTIAL})
+                try:
+                    await journal.commit_progress(
+                        before=before,
+                        after=after,
+                        responses=acc,
+                        events=[accepted_event],
+                        ttl=self._compute_ttl(after),
+                    )
+                except HitlTransitionConflict:
+                    continue
+                return
 
-        if not await self._persist_result(result):
-            await self._reconcile_local_waiter(interaction.interaction_id)
-            return
+            result = InteractionResult(
+                interaction_id=interaction.interaction_id,
+                status=InteractionStatus.COMPLETED,
+                responses=acc,
+                consolidated_value=consolidated,
+                tier_level=interaction.current_tier_level,
+            )
+            terminal_event = self._terminal_event(
+                interaction=interaction,
+                result=result,
+                causation_id=accepted_event.event_id,
+                actor_kind="human",
+                actor_id=response.respondent,
+            )
+            try:
+                won = await self._persist_result(
+                    result,
+                    interaction=interaction,
+                    events=[accepted_event, terminal_event],
+                )
+            except HitlTransitionConflict:
+                continue
+            if not won:
+                await self._append_ignored_response(
+                    interaction=interaction,
+                    response=response,
+                    receipt=receipt,
+                    tier_level=tier_level,
+                    channel=channel,
+                    recipient=recipient,
+                    reason="late",
+                )
+                await self._reconcile_local_waiter(interaction.interaction_id)
+                return
+            break
+        else:
+            raise HitlTransitionConflict("response transition remained stale after three reloads")
 
         # Cancel timeout task in both modes — suspend/resume also schedules one.
         timeout_task = self._timeout_tasks.pop(interaction.interaction_id, None)
@@ -1212,12 +1688,23 @@ class HumanInteractionManager:
             return False
         if interaction is None and interaction_id not in self._pending_futures:
             return False
+        if interaction is None:
+            self.logger.error("Cannot atomically cancel %s without persisted interaction state", interaction_id)
+            return False
 
         result = InteractionResult(
             interaction_id=interaction_id,
             status=InteractionStatus.CANCELLED,
+            tier_level=interaction.current_tier_level,
         )
-        if not await self._persist_result(result):
+        terminal_event = self._terminal_event(
+            interaction=interaction,
+            result=result,
+            actor_kind="unknown",
+            actor_id=None,
+            cause=reason,
+        )
+        if not await self._persist_result(result, interaction=interaction, events=[terminal_event]):
             await self._reconcile_local_waiter(interaction_id)
             return False
 
@@ -1384,18 +1871,7 @@ class HumanInteractionManager:
 
         if action == TimeoutAction.ESCALATE:
             if interaction.policy:
-                await self._emit(
-                    "hitl.tier.advanced",
-                    HitlTierAdvancedEvent(
-                        interaction_id=interaction.interaction_id,
-                        policy_id=interaction.policy_id,
-                        from_level=interaction.current_tier_level,
-                        to_level=interaction.current_tier_level + 1,
-                        cause="timeout",
-                    ),
-                    interaction=interaction,
-                )
-                await self._escalate_to_next_tier(interaction, channel, source_advance_emitted=True)
+                await self._escalate_to_next_tier(interaction, channel, cause="timeout")
             else:
                 await self._escalate(interaction, channel)
             return
@@ -1406,7 +1882,22 @@ class HumanInteractionManager:
 
         # CANCEL or DEFAULT — resolve future if present, else publish event.
         result = self._build_timeout_result(interaction)
-        if not await self._persist_result(result):
+        result.tier_level = interaction.current_tier_level
+        terminal_events: list[HitlLifecycleEvent] = []
+        causation_id: str | None = None
+        if self._tier_name(interaction, interaction.current_tier_level) is not None:
+            timed_out = self._tier_timed_out_event(interaction)
+            terminal_events.append(timed_out)
+            causation_id = timed_out.event_id
+        terminal_event = self._terminal_event(
+            interaction=interaction,
+            result=result,
+            causation_id=causation_id,
+            actor_id="timeout",
+            cause="timeout",
+        )
+        terminal_events.append(terminal_event)
+        if not await self._persist_result(result, interaction=interaction, events=terminal_events):
             await self._reconcile_local_waiter(interaction.interaction_id)
             return
 
@@ -1423,6 +1914,8 @@ class HumanInteractionManager:
         cause: str = "timeout",
         _depth: int = 0,
         source_advance_emitted: bool = False,
+        actor_id: str | None = None,
+        response: HumanResponse | None = None,
     ) -> None:
         """Move the interaction to the next applicable tier in its policy.
 
@@ -1442,13 +1935,15 @@ class HumanInteractionManager:
             source_advance_emitted: The caller already reported this departure
                 from the source tier, so an off-hours skip must not deliver a
                 second tier callback for it.
+            actor_id: Authenticated actor for a manual transition.
+            response: Accepted response that requested manual escalation.
         """
         if not interaction.policy or not interaction.policy.tiers:
             self.logger.warning(
                 "Cannot escalate interaction %s: no policy tiers defined.",
                 interaction.interaction_id,
             )
-            await self._finish_with_timeout(interaction)
+            await self._finish_with_timeout(interaction, response=response, actor_id=actor_id)
             return
 
         max_depth = len(interaction.policy.tiers)
@@ -1458,23 +1953,11 @@ class HumanInteractionManager:
                 max_depth,
                 interaction.interaction_id,
             )
-            await self._finish_with_timeout(interaction)
+            await self._finish_with_timeout(interaction, response=response, actor_id=actor_id)
             return
 
         source_level = interaction.current_tier_level
         manual_step = cause == "reject" and _depth == 0
-        if manual_step:
-            await self._emit(
-                "hitl.tier.advanced",
-                HitlTierAdvancedEvent(
-                    interaction_id=interaction.interaction_id,
-                    policy_id=interaction.policy_id,
-                    from_level=source_level,
-                    to_level=source_level + 1,
-                    cause="reject",
-                ),
-                interaction=interaction,
-            )
 
         next_level = interaction.current_tier_level + 1
         next_tier = next((t for t in interaction.policy.tiers if t.level == next_level), None)
@@ -1485,7 +1968,12 @@ class HumanInteractionManager:
                 interaction.current_tier_level,
                 interaction.interaction_id,
             )
-            await self._finish_with_timeout(interaction, emit_exhausted=True)
+            await self._finish_with_timeout(
+                interaction,
+                emit_exhausted=True,
+                response=response,
+                actor_id=actor_id,
+            )
             return
 
         # Check business hours at tier-entry time
@@ -1497,23 +1985,75 @@ class HumanInteractionManager:
                 next_tier.name,
                 interaction.interaction_id,
             )
-            # Advance the cursor and recurse to skip this tier
-            interaction.current_tier_level = next_level
-            await self._update_status(interaction)
-            if not manual_step:
-                await self._emit(
-                    "hitl.tier.advanced",
-                    HitlTierAdvancedEvent(
-                        interaction_id=interaction.interaction_id,
-                        policy_id=interaction.policy_id,
-                        from_level=next_level - 1,
-                        to_level=next_level,
-                        cause=cause,
-                    ),
-                    # The manager-wide subscriber still gets the skip; the source
-                    # tier callback was already served by the caller's event.
-                    interaction=None if source_advance_emitted else interaction,
+            before = interaction.model_copy(deep=True)
+            events: list[HitlLifecycleEvent] = []
+            causation_id: str | None = None
+            if cause == "timeout" and self._tier_name(interaction, source_level) is not None:
+                timed_out = self._tier_timed_out_event(interaction)
+                events.append(timed_out)
+                causation_id = timed_out.event_id
+            if manual_step and response is not None:
+                receipt_id = self._response_event_id(response, "hitl.response.received")
+                escalated = self._response_event(
+                    interaction=interaction,
+                    response=response,
+                    event_name="hitl.response.escalated",
+                    tier_level=source_level,
+                    channel=channel,
+                    recipient=response.respondent,
+                    causation_id=receipt_id,
                 )
+                events.append(escalated)
+                causation_id = escalated.event_id
+            advanced = self._tier_advance_event(
+                interaction=interaction,
+                from_level=source_level,
+                to_level=next_level,
+                cause=cause,
+                actor_id=actor_id,
+                causation_id=causation_id,
+            )
+            events.append(advanced)
+            after = interaction.model_copy(
+                deep=True,
+                update={"current_tier_level": next_level, "status": InteractionStatus.ESCALATED},
+            )
+            journal = await self.get_event_journal()
+            try:
+                await journal.commit_progress(
+                    before=before,
+                    after=after,
+                    responses=[],
+                    events=events,
+                    ttl=self._compute_ttl(after),
+                )
+            except HitlTransitionConflict:
+                latest = await self._load_interaction(interaction.interaction_id)
+                if latest is None or latest.current_tier_level != source_level:
+                    await self._reconcile_local_waiter(interaction.interaction_id)
+                    return
+                await self._escalate_to_next_tier(
+                    latest,
+                    channel,
+                    cause=cause,
+                    _depth=_depth,
+                    source_advance_emitted=source_advance_emitted,
+                    actor_id=actor_id,
+                    response=response,
+                )
+                return
+            interaction = after
+            await self._emit(
+                "hitl.tier.advanced",
+                HitlTierAdvancedEvent(
+                    interaction_id=interaction.interaction_id,
+                    policy_id=interaction.policy_id,
+                    from_level=source_level,
+                    to_level=next_level,
+                    cause=cause,
+                ),
+                interaction=None if source_advance_emitted else interaction,
+            )
             await self._escalate_to_next_tier(
                 interaction,
                 channel,
@@ -1522,11 +2062,96 @@ class HumanInteractionManager:
             )
             return
 
-        # 1. Update state — persist BEFORE action so a crash mid-action
-        #    doesn't lose the cursor position.
-        interaction.current_tier_level = next_level
-        interaction.status = InteractionStatus.ESCALATED
-        await self._update_status(interaction)
+        # 1. Commit state and evidence before actions or dispatch.
+        before = interaction.model_copy(deep=True)
+        transition_events: list[HitlLifecycleEvent] = []
+        causation_id = None
+        if cause == "timeout" and self._tier_name(interaction, source_level) is not None:
+            timed_out = self._tier_timed_out_event(interaction)
+            transition_events.append(timed_out)
+            causation_id = timed_out.event_id
+        if manual_step and response is not None:
+            receipt_id = self._response_event_id(response, "hitl.response.received")
+            escalated = self._response_event(
+                interaction=interaction,
+                response=response,
+                event_name="hitl.response.escalated",
+                tier_level=source_level,
+                channel=channel,
+                recipient=response.respondent,
+                causation_id=receipt_id,
+            )
+            transition_events.append(escalated)
+            causation_id = escalated.event_id
+        advanced = self._tier_advance_event(
+            interaction=interaction,
+            from_level=source_level,
+            to_level=next_level,
+            cause=cause,
+            actor_id=actor_id,
+            causation_id=causation_id,
+        )
+        transition_events.append(advanced)
+        transition_events.append(
+            self._tier_entered_event(
+                interaction=interaction,
+                tier_level=next_level,
+                cause=cause,
+                causation_id=advanced.event_id,
+            )
+        )
+        after_updates: dict[str, Any] = {
+            "current_tier_level": next_level,
+            "status": InteractionStatus.ESCALATED,
+        }
+        if next_tier.action_type == EscalationActionType.INTERACT:
+            after_updates.update(
+                target_humans=next_tier.target_humans,
+                timeout=next_tier.timeout,
+                channel=next_tier.channel_type or channel,
+            )
+        after = interaction.model_copy(deep=True, update=after_updates)
+        journal = await self.get_event_journal()
+        try:
+            await journal.commit_progress(
+                before=before,
+                after=after,
+                responses=[],
+                events=transition_events,
+                ttl=self._compute_ttl(after),
+            )
+        except HitlTransitionConflict:
+            latest = await self._load_interaction(interaction.interaction_id)
+            if latest is None or latest.current_tier_level != source_level:
+                await self._reconcile_local_waiter(interaction.interaction_id)
+                return
+            await self._escalate_to_next_tier(
+                latest,
+                channel,
+                cause=cause,
+                _depth=_depth,
+                source_advance_emitted=source_advance_emitted,
+                actor_id=actor_id,
+                response=response,
+            )
+            return
+        interaction = after
+
+        timeout_task = self._timeout_tasks.pop(interaction.interaction_id, None)
+        if timeout_task and not timeout_task.done() and timeout_task is not asyncio.current_task():
+            timeout_task.cancel()
+
+        await self._emit(
+            "hitl.tier.advanced",
+            HitlTierAdvancedEvent(
+                interaction_id=interaction.interaction_id,
+                policy_id=interaction.policy_id,
+                from_level=source_level,
+                to_level=next_level,
+                cause=cause,
+            ),
+            interaction=None if source_advance_emitted else interaction,
+        )
 
         await self._emit(
             "hitl.tier.entered",
@@ -1608,23 +2233,11 @@ class HumanInteractionManager:
 
         # 3a. Action failed → advance to next tier instead of resolving with empty metadata
         if action_failed:
-            await self._emit(
-                "hitl.tier.advanced",
-                HitlTierAdvancedEvent(
-                    interaction_id=interaction.interaction_id,
-                    policy_id=interaction.policy_id,
-                    from_level=next_level,
-                    to_level=next_level + 1,
-                    cause="action_failed",
-                ),
-                interaction=interaction,
-            )
             await self._escalate_to_next_tier(
                 interaction,
                 channel,
                 cause="action_failed",
                 _depth=_depth + 1,
-                source_advance_emitted=True,
             )
             return
 
@@ -1632,9 +2245,6 @@ class HumanInteractionManager:
         if next_tier.action_type == EscalationActionType.INTERACT:
             # Apply new timeout BEFORE dispatch so the persisted blob is
             # consistent if we crash between dispatch and task scheduling.
-            interaction.target_humans = next_tier.target_humans
-            interaction.timeout = next_tier.timeout
-
             # Register the timeout task BEFORE dispatch to close the race
             # window where a human responds before the task is registered.
             self._timeout_tasks[interaction.interaction_id] = asyncio.create_task(
@@ -1644,8 +2254,6 @@ class HumanInteractionManager:
             # Persist the new routing first: dispatch only stores state after a
             # delivery is accepted, and a failed tier must still be visible.
             tier_channel = next_tier.channel_type or channel
-            interaction.channel = tier_channel
-            await self._persist_interaction(interaction)
             await self._dispatch_to_channel(interaction, tier_channel)
 
             # Keep the requesting user informed that their case moved to the
@@ -1673,7 +2281,13 @@ class HumanInteractionManager:
                 escalated=True,
                 action_metadata=action_metadata,
             )
-            if not await self._persist_result(result):
+            terminal_event = self._terminal_event(
+                interaction=interaction,
+                result=result,
+                actor_id="human_interaction_manager",
+                cause="action_completed",
+            )
+            if not await self._persist_result(result, interaction=interaction, events=[terminal_event]):
                 await self._reconcile_local_waiter(interaction.interaction_id)
                 return
 
@@ -1824,14 +2438,53 @@ class HumanInteractionManager:
         async with sender as conn:
             await conn.send(recipient=recipients, message=message)
 
-    async def _finish_with_timeout(self, interaction: HumanInteraction, *, emit_exhausted: bool = False) -> None:
+    async def _finish_with_timeout(
+        self,
+        interaction: HumanInteraction,
+        *,
+        emit_exhausted: bool = False,
+        response: HumanResponse | None = None,
+        actor_id: str | None = None,
+    ) -> None:
         """Claim and resolve a timeout, optionally emitting chain exhaustion.
 
         Losing attempts reconcile their local waiter and leave terminal side
         effects to the worker that successfully persisted the result.
         """
         result = self._build_timeout_result(interaction)
-        if not await self._persist_result(result):
+        result.tier_level = interaction.current_tier_level
+        terminal_events: list[HitlLifecycleEvent] = []
+        causation_id: str | None = None
+        if response is not None:
+            escalated = self._response_event(
+                interaction=interaction,
+                response=response,
+                event_name="hitl.response.escalated",
+                tier_level=interaction.current_tier_level,
+                channel=interaction.channel,
+                recipient=response.respondent,
+                causation_id=self._response_event_id(response, "hitl.response.received"),
+            )
+            terminal_events.append(escalated)
+            causation_id = escalated.event_id
+        elif self._tier_name(interaction, interaction.current_tier_level) is not None:
+            timed_out = self._tier_timed_out_event(interaction)
+            terminal_events.append(timed_out)
+            causation_id = timed_out.event_id
+        if emit_exhausted:
+            exhausted = self._chain_exhausted_event(interaction, causation_id=causation_id)
+            terminal_events.append(exhausted)
+            causation_id = exhausted.event_id
+        terminal_event = self._terminal_event(
+            interaction=interaction,
+            result=result,
+            causation_id=causation_id,
+            actor_kind="human" if actor_id else "system",
+            actor_id=actor_id or "timeout",
+            cause="chain_exhausted" if emit_exhausted else "timeout",
+        )
+        terminal_events.append(terminal_event)
+        if not await self._persist_result(result, interaction=interaction, events=terminal_events):
             await self._reconcile_local_waiter(interaction.interaction_id)
             return
 
@@ -1874,7 +2527,22 @@ class HumanInteractionManager:
         if not interaction.escalation_targets:
             # No escalation targets — treat as timeout/cancel
             result = self._build_timeout_result(interaction)
-            if not await self._persist_result(result):
+            result.tier_level = interaction.current_tier_level
+            terminal_events: list[HitlLifecycleEvent] = []
+            causation_id: str | None = None
+            if self._tier_name(interaction, interaction.current_tier_level) is not None:
+                timed_out = self._tier_timed_out_event(interaction)
+                terminal_events.append(timed_out)
+                causation_id = timed_out.event_id
+            terminal_event = self._terminal_event(
+                interaction=interaction,
+                result=result,
+                causation_id=causation_id,
+                actor_id="timeout",
+                cause="timeout",
+            )
+            terminal_events.append(terminal_event)
+            if not await self._persist_result(result, interaction=interaction, events=terminal_events):
                 await self._reconcile_local_waiter(interaction.interaction_id)
                 return
             future = self._pending_futures.pop(interaction.interaction_id, None)
@@ -1926,8 +2594,15 @@ class HumanInteractionManager:
             consolidated_value=escalated_result.consolidated_value,
             timed_out=escalated_result.timed_out,
             escalated=True,
+            tier_level=interaction.current_tier_level,
         )
-        if not await self._persist_result(parent_result):
+        terminal_event = self._terminal_event(
+            interaction=interaction,
+            result=parent_result,
+            actor_id="human_interaction_manager",
+            cause="legacy_escalation",
+        )
+        if not await self._persist_result(parent_result, interaction=interaction, events=[terminal_event]):
             stored_result = await self.get_result(interaction.interaction_id)
             if original_future is not None and not original_future.done():
                 if stored_result is not None:
