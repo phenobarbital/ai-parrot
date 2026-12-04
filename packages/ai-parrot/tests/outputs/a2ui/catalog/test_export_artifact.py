@@ -320,3 +320,31 @@ def test_revendor_rendered_fixtures_win_over_stale_repo_copies(tmp_path: Path, m
     expected = json.loads((d / "expected.json").read_text(encoding="utf-8"))
     assert expected["valid"]["cross_filter"]["requires"] == sorted(EXAMPLES["cross_filter"]["requires"])
     assert "hand_written" in expected["valid"]
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_revendor_filterbar_golden(tmp_path: Path):
+    mod = _revendor()
+    golden_path = tmp_path / mod.SVELTE_FILTERBAR_GOLDEN[1]
+    # (1) written, equal to the golden
+    mod.revendor("svelte", tmp_path)
+    assert json.loads(golden_path.read_text(encoding="utf-8")) == mod.filterbar_golden()
+    # (2) an existing equal file is accepted
+    mod.revendor("svelte", tmp_path)
+    assert json.loads(golden_path.read_text(encoding="utf-8")) == mod.filterbar_golden()
+    # (3) a different existing file is refused and nothing in the tree changes
+    golden_path.write_text(json.dumps({"id": "fb", "component": "FilterBar", "filters": []}), encoding="utf-8")
+    before = _snapshot(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        mod.revendor("svelte", tmp_path)
+    assert exc_info.value.code == 1
+    assert _snapshot(tmp_path) == before
+    # (4) report-builder vendors the example with the other fixtures and writes no svelte golden
+    rb = tmp_path / "rbroot"
+    rb.mkdir()
+    mod.revendor("report-builder", rb, "rb")
+    assert (rb / "rb" / "__fixtures__" / "agent-output" / "valid" / "filterbar_derived.json").is_file()
+    assert not list(rb.rglob("filterbar-derived.json"))

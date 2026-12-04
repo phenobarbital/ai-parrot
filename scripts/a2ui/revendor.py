@@ -40,6 +40,16 @@ TARGETS: dict[str, dict[str, str]] = {
     "report-builder": {},
 }
 SHARED_GOLDEN = ("cross_filter", "interactions-agent-authored.json")
+#: FEAT-967: the FilterBar shared with navigator-svelte FEAT-1078 (example name, path under the svelte checkout).
+SVELTE_FILTERBAR_GOLDEN = ("filterbar_derived", f"{_SVELTE_A2UI}/__fixtures__/filterbar-derived.json")
+
+
+def filterbar_golden() -> dict[str, Any]:
+    """The FilterBar component of ``EXAMPLES['filterbar_derived']`` (the svelte golden)."""
+    components = EXAMPLES[SVELTE_FILTERBAR_GOLDEN[0]]["surface"]["createSurface"]["components"]
+    return next(c for c in components if c.get("component") == "FilterBar")
+
+
 BEGIN = "<!-- BEGIN ai-parrot parrot-catalog -->"
 END = "<!-- END ai-parrot parrot-catalog -->"
 PHASE1_FEATURES = frozenset({"cross-filter"})
@@ -134,6 +144,22 @@ def _source_block(schema_dir: Path, files: list[Path]) -> str:
 
 def revendor(target: str, root: Path, subdir: str | None = None) -> None:
     """Vendor the artifact, lock, valid fixtures and lowered goldens into ``root`` and merge ``SOURCE.md``."""
+    if target == "svelte":
+        # The two repositories share ONE FilterBar golden: a different file already there means they disagree on
+        # the contract. Checked before any write so a refused run leaves the target tree untouched.
+        golden_path = root / SVELTE_FILTERBAR_GOLDEN[1]
+        if golden_path.is_file():
+            try:
+                existing_golden = json.loads(golden_path.read_text(encoding="utf-8"))
+            except ValueError:
+                existing_golden = None
+            if existing_golden != filterbar_golden():
+                print(
+                    f"revendor: {golden_path} differs from ai-parrot's filterbar_derived golden (guide_examples.py); "
+                    "nothing was written",
+                    file=sys.stderr,
+                )
+                raise SystemExit(1)
     schema_dir, fixtures_dir = _layout(target, root, subdir)
     schema_dir.mkdir(parents=True, exist_ok=True)
     vendored: list[Path] = []
@@ -161,6 +187,9 @@ def revendor(target: str, root: Path, subdir: str | None = None) -> None:
     if target == "svelte":
         shared = fixtures_dir / SHARED_GOLDEN[1]
         shared.write_bytes((fixtures_dir / "valid" / f"{SHARED_GOLDEN[0]}.json").read_bytes())
+        golden_path = root / SVELTE_FILTERBAR_GOLDEN[1]
+        golden_path.parent.mkdir(parents=True, exist_ok=True)
+        golden_path.write_text(json.dumps(filterbar_golden(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     source_md = schema_dir / "SOURCE.md"
     existing = source_md.read_text(encoding="utf-8") if source_md.is_file() else None
     source_md.write_text(merge_source_md(existing, _source_block(schema_dir, vendored)), encoding="utf-8")
