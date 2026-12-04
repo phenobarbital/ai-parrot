@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from botbuilder.schema import Activity, ActivityTypes, ChannelAccount, ConversationAccount
 
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
+from parrot.human.channels.telegram import TelegramHumanChannel
 from parrot.human.channels.teams import TeamsHumanChannel
 from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import (
@@ -231,3 +233,219 @@ class TestTeamsProvenance:
         turn_context.send_activity.assert_awaited_once_with("Respuesta registrada.")
         assert [response.response_id for response in attempts] == ["activity-retry", "activity-retry"]
         assert [response.delivery_id for response in attempts] == ["delivery-retry", "delivery-retry"]
+
+
+class _TelegramRedis:
+    """Small Redis double retaining the channel's durable metadata values."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def get(self, key: str) -> str | None:
+        """Return a stored value for the requested key."""
+        return self.values.get(key)
+
+    async def set(self, key: str, value: str, **_: Any) -> None:
+        """Store a value without modelling expiry."""
+        self.values[key] = value
+
+    async def delete(self, key: str) -> None:
+        """Delete a stored value."""
+        self.values.pop(key, None)
+
+
+def _telegram_channel(redis: _TelegramRedis) -> TelegramHumanChannel:
+    """Build a Telegram channel without platform transport setup."""
+    channel = TelegramHumanChannel.__new__(TelegramHumanChannel)
+    channel.redis = redis
+    channel.logger = MagicMock()
+    channel.parse_mode = "Markdown"
+    channel.token_ttl = 60
+    channel._response_callback = None
+    channel._cancel_callback = None
+    channel._multi_selections = {}
+    channel._awaiting_text = {}
+    channel._awaiting_delivery = {}
+    channel._delivery_ids = {}
+    channel._pending_by_chat = {}
+    return channel
+
+
+def _telegram_callback(*, token: str, user_id: int, callback_id: str) -> MagicMock:
+    """Build an authenticated callback-query double."""
+    callback = MagicMock()
+    callback.data = f"hitl:{token}"
+    callback.id = callback_id
+    callback.from_user.id = user_id
+    callback.message.chat.id = user_id
+    callback.message.message_id = 500
+    callback.message.text = "Approval request"
+    callback.answer = AsyncMock()
+    callback.message.edit_reply_markup = AsyncMock()
+    callback.message.edit_text = AsyncMock()
+    return callback
+
+
+def _telegram_message(*, chat_id: int, user_id: int, message_id: int) -> MagicMock:
+    """Build an authenticated Telegram message double."""
+    message = MagicMock()
+    message.chat.id = chat_id
+    message.from_user.id = user_id
+    message.message_id = message_id
+    message.reply = AsyncMock()
+    return message
+
+
+class TestTelegramProvenance:
+    """Verify Telegram provenance and retry-safe receipt handling."""
+
+    @pytest.mark.asyncio
+    async def test_callback_and_message_ids(self) -> None:
+        """Forward authenticated callback and message identities unchanged."""
+        redis = _TelegramRedis()
+        redis.values["hitl:token:callback-token"] = (
+            '{"interaction_id":"approval-1","human_id":"42","action":"yes",' '"delivery_id":"delivery-callback"}'
+        )
+        channel = _telegram_channel(redis)
+        received: list[HumanResponse] = []
+
+        interaction = HumanInteraction(
+            interaction_id="snapshot-1",
+            delivery_id="delivery-snapshot",
+            question="Approve the request?",
+            interaction_type=InteractionType.APPROVAL,
+        )
+        await channel._store_interaction_meta(interaction, "42")
+        snapshot_token = await channel._create_token("snapshot-1", "42", "yes")
+        await channel._store_message_id("snapshot-1", 42, 501, "delivery-snapshot")
+
+        assert json.loads(redis.values[f"hitl:token:{snapshot_token}"])["delivery_id"] == "delivery-snapshot"
+        assert json.loads(redis.values["hitl:msgmeta:snapshot-1:42"]) == {
+            "message_id": 501,
+            "delivery_id": "delivery-snapshot",
+        }
+
+        async def record(response: HumanResponse) -> None:
+            received.append(response)
+
+        channel._response_callback = record
+        callback = _telegram_callback(token="callback-token", user_id=42, callback_id="callback-001")
+        await channel._handle_callback(callback)
+
+        channel._awaiting_text[42] = "text-1"
+        channel._awaiting_delivery[42] = "delivery-message"
+        message = _telegram_message(chat_id=42, user_id=42, message_id=701)
+        await channel._finalize_text_response(message, "received text")
+
+        assert [(response.respondent, response.response_id, response.delivery_id) for response in received] == [
+            ("42", "callback-001", "delivery-callback"),
+            ("42", "701", "delivery-message"),
+        ]
+        callback.answer.assert_awaited_once_with("✅ Response recorded.")
+        message.reply.assert_awaited_once_with("✅ Got it, response recorded.")
+
+    @pytest.mark.asyncio
+    async def test_form_poll_and_multi_choice_ids(self) -> None:
+        """Forward delivery and source identities for every native answer form."""
+        redis = _TelegramRedis()
+        redis.values["hitl:meta:form-1"] = '{"type":"form"}'
+        redis.values["hitl:token:multi-token"] = (
+            '{"interaction_id":"multi-1","human_id":"42","action":"multi_master",' '"delivery_id":"delivery-multi"}'
+        )
+        redis.values["hitl:poll:poll-1"] = (
+            '{"interaction_id":"poll-1","human_id":"42","delivery_id":"delivery-poll",'
+            '"message_id":900,"options":{"0":"approve"}}'
+        )
+        channel = _telegram_channel(redis)
+        responses: list[HumanResponse] = []
+
+        async def record(response: HumanResponse) -> None:
+            responses.append(response)
+
+        channel._response_callback = record
+        channel._awaiting_text[42] = "form-1"
+        channel._awaiting_delivery[42] = "delivery-form"
+        await channel._finalize_text_response(
+            _telegram_message(chat_id=42, user_id=42, message_id=702), "reason: release"
+        )
+
+        channel._multi_selections["multi-token"] = {"one", "two"}
+        multi_callback = _telegram_callback(token="multi-token", user_id=42, callback_id="callback-multi")
+        await channel._handle_multi_done(multi_callback, "multi-token")
+
+        poll_answer = MagicMock()
+        poll_answer.poll_id = "poll-1"
+        poll_answer.user.id = 42
+        poll_answer.option_ids = [0]
+        await channel._handle_poll_answer(poll_answer)
+
+        assert [(response.response_type, response.response_id, response.delivery_id) for response in responses] == [
+            (InteractionType.FORM, "702", "delivery-form"),
+            (InteractionType.MULTI_CHOICE, "callback-multi", "delivery-multi"),
+            (InteractionType.POLL, "poll-1:42:0", "delivery-poll"),
+        ]
+        assert responses[0].value == {"reason": "release"}
+        assert sorted(responses[1].value) == ["one", "two"]
+        assert responses[2].value == "approve"
+
+    @pytest.mark.asyncio
+    async def test_retry_does_not_consume_token(self) -> None:
+        """Keep a callback token and acknowledgement retryable on journal failure."""
+        redis = _TelegramRedis()
+        redis.values["hitl:token:retry-token"] = (
+            '{"interaction_id":"retry-1","human_id":"42","action":"no",' '"delivery_id":"delivery-retry"}'
+        )
+        channel = _telegram_channel(redis)
+        callback = _telegram_callback(token="retry-token", user_id=42, callback_id="callback-retry")
+        attempts: list[HumanResponse] = []
+
+        async def fail_once(response: HumanResponse) -> None:
+            attempts.append(response)
+            if len(attempts) == 1:
+                raise HitlAuditUnavailable("journal unavailable")
+
+        channel._response_callback = fail_once
+        with pytest.raises(HitlAuditUnavailable, match="journal unavailable"):
+            await channel._handle_callback(callback)
+
+        assert '"consumed"' not in redis.values["hitl:token:retry-token"]
+        callback.answer.assert_not_awaited()
+
+        await channel._handle_callback(callback)
+
+        assert '"consumed": true' in redis.values["hitl:token:retry-token"]
+        assert [response.response_id for response in attempts] == ["callback-retry", "callback-retry"]
+        callback.answer.assert_awaited_once_with("✅ Response recorded.")
+
+    @pytest.mark.asyncio
+    async def test_late_and_stale_delivery(self) -> None:
+        """Retain authenticated late-token provenance while rejecting another actor."""
+        redis = _TelegramRedis()
+        redis.values["hitl:token:late-token"] = (
+            '{"interaction_id":"late-1","human_id":"42","action":"yes",' '"delivery_id":"delivery-original"}'
+        )
+        channel = _telegram_channel(redis)
+        received: list[HumanResponse] = []
+
+        async def record(response: HumanResponse) -> None:
+            received.append(response)
+
+        channel._response_callback = record
+        accepted = _telegram_callback(token="late-token", user_id=42, callback_id="callback-late")
+        await channel._handle_callback(accepted)
+        await channel._handle_callback(accepted)
+
+        forged = _telegram_callback(token="late-token", user_id=99, callback_id="callback-forged")
+        await channel._handle_callback(forged)
+
+        assert [(response.response_id, response.delivery_id) for response in received] == [
+            ("callback-late", "delivery-original"),
+            ("callback-late", "delivery-original"),
+        ]
+        accepted.answer.assert_has_awaits(
+            [
+                call("✅ Response recorded."),
+                call("Response already recorded."),
+            ]
+        )
+        forged.answer.assert_awaited_once_with("⛔ Not authorized or link expired", show_alert=True)
