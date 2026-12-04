@@ -70,6 +70,7 @@ from parrot.auth.eval_context import build_eval_context as _core_build_eval_cont
 
 # Backend-independent session identity resolution (see module docstring).
 from parrot.auth.session_identity import resolve_user_id
+from parrot.auth.context import UserContext
 
 # FEAT-204: HumanInteractionInterrupt lives in core.exceptions (no parrot.human dependency)
 from parrot.core.exceptions import HumanInteractionInterrupt
@@ -85,6 +86,7 @@ from .connection_events import KEEPALIVE_SECONDS
 
 if TYPE_CHECKING:
     from ..manager import BotManager
+    from ..manager.scoped import ScopedBotEntry
 
 # FEAT-146: Web HITL ContextVar helpers
 from .web_hitl import set_current_web_session, reset_current_web_session
@@ -2313,7 +2315,46 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("Background agent request returned HTTP %s", response.status)
 
     async def _run_agent_request(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
-        """Serialize HTTP users of a bot and restore exact tool/client bindings."""
+        """Run one request on the caller's scoped instance of ``agent`` (FEAT-969).
+
+        Leases the instance of ``(tenant, agent, user, session)`` from the ``BotManager``, runs the request
+        against it under that instance's own lock and releases the lease in ``finally`` — so streaming,
+        background tasks, cancellation and HITL pauses all release. Falls back to the shared ``agent`` when no
+        scoped instance applies (user bot, opt-out, anonymous caller, no manager). A per-user cap answers 429
+        and a failed scoped build 503; neither falls back to the shared bot.
+        """
+        from ..manager.manager import ScopedBotBuildError
+        from ..manager.scoped import ScopedBotLimitError
+
+        try:
+            entry = await self._lease_scoped_agent(
+                agent,
+                user_id=kwargs.get("user_id"),
+                user_session=kwargs.get("user_session"),
+                is_user_bot=bool(kwargs.get("is_user_bot")),
+            )
+        except ScopedBotLimitError as exc:
+            return web.json_response(
+                {"error": "Too many active conversations for this agent. Retry later."},
+                status=429,
+                headers={"Retry-After": str(exc.retry_after), "Cache-Control": "no-store"},
+            )
+        except ScopedBotBuildError:
+            self.logger.exception("Scoped instance of agent '%s' could not be built", agent.name)
+            return web.json_response(
+                {"error": "The agent is temporarily unavailable."},
+                status=503,
+                headers={"Cache-Control": "no-store"},
+            )
+        target = entry.bot if entry is not None else agent
+        try:
+            return await self._run_locked(target, **kwargs)
+        finally:
+            if entry is not None:
+                await self.request.app.get("bot_manager").release_scoped_bot(entry)
+
+    async def _run_locked(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
+        """Serialize HTTP users of a bot instance and restore exact tool/client bindings."""
         lock = getattr(agent, "_http_request_lock", None)
         if lock is None:
             # No await between lookup and assignment: all handlers for this bot
@@ -2328,6 +2369,25 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 except DatasetPolicyError as exc:
                     self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
                     return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
+
+    async def _lease_scoped_agent(
+        self, agent: AbstractBot, *, user_id: Optional[str], user_session: Optional[str], is_user_bot: bool
+    ) -> "ScopedBotEntry | None":
+        """Build the HTTP ``UserContext`` (channel ``"http"``, server-resolved tenant) and lease the scope.
+
+        Returns None for a user bot or when no BotManager is installed. The tenant comes only from
+        ``resolve_request_tenant(app, request)``; a denying resolver's ``HTTPException`` propagates.
+        """
+        if is_user_bot:
+            return None
+        manager = self.request.app.get("bot_manager")
+        if manager is None:
+            return None
+        tenant = await resolve_request_tenant(self.request.app, self.request)
+        user_context = UserContext(
+            channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant
+        )
+        return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(
         self,
