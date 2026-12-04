@@ -42,7 +42,7 @@ from ..models.responses import AIMessage, AgentResponse
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
-from .client_input import sanitize_search_params
+from .client_input import restrict_llm_override, sanitize_search_params
 from .user_objects import UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -1877,10 +1877,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         format_kwargs = data.pop("format_kwargs", {})
         response = None
 
-        # Extract Custom LLM
-        if llm := data.pop("llm", None):
-            # TODO: check if is a supported LLM and configure it for the agent
-            pass
+        # Custom LLM: honoured only for a superuser or an agent that opts in (FEAT-956).
+        await restrict_llm_override(self.request, agent, data)
+        llm = data.pop("llm", None)
 
         # Extract ws_channel_id for notification
         ws_channel_id = data.pop("ws_channel_id", None)

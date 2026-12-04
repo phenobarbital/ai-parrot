@@ -30,7 +30,7 @@ try:
 except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
-from .client_input import sanitize_search_params
+from .client_input import restrict_llm_override, sanitize_search_params
 from .models import BotModel
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -399,13 +399,6 @@ class ChatHandler(SafeUploadMixin, BaseView):
             # if no file is provided, then is a JSON request:
             data = await self.request.json()
             attachments = {}
-        if 'llm' in qs:
-            # passing another LLM to the Chatbot:
-            llm = data.pop('llm')
-            model = data.pop('model', None)
-        else:
-            llm = None
-            model = None
         try:
             manager = app['bot_manager']
         except KeyError:
@@ -431,6 +424,16 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     {"message": f"Chatbot {name} not found."},
                     status=404,
                 )
+        # Only a superuser, or a bot that opts in, may switch provider or model (FEAT-956).
+        # Runs before the method-invocation branch: `ask` itself is callable through it.
+        await restrict_llm_override(self.request, chatbot, data)
+        if 'llm' in qs:
+            # passing another LLM to the Chatbot:
+            llm = data.pop('llm', None)
+            model = data.pop('model', None)
+        else:
+            llm = None
+            model = None
         # getting the question:
         question = data.pop('query', None)
         search_type = data.pop('search_type', 'similarity')
