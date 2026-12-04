@@ -195,9 +195,7 @@ def test_resolve_issues_dry_run_on_brief_worktree(tmp_path: Path) -> None:
     task_file = "sdd/briefs/demo/tasks/HOTFIX-demo-1-fix.md"
     _write(
         tmp_path / task_file,
-        "# Brief task\n"
-        f"\n**Discovered-from**: `{ISSUE_A}`\n"
-        f"**Discovered-from**: `{ISSUE_B}`\n",
+        "# Brief task\n" f"\n**Discovered-from**: `{ISSUE_A}`\n" f"**Discovered-from**: `{ISSUE_B}`\n",
     )
     index_path = tmp_path / "sdd" / "briefs" / "demo.index.json"
     _write(
