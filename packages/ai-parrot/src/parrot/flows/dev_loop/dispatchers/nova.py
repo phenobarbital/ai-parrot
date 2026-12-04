@@ -53,7 +53,12 @@ from parrot.flows.dev_loop.models import (
     NovaCodeDispatchProfile,
     NovaMechanicalProfile,
 )
-from parrot.flows.dev_loop.models.nova import effective_max_tokens
+from parrot.flows.dev_loop.models.nova import (
+    FIXED_TEMPERATURE_MODELS,
+    RUNTIME_OPENAI_MODELS,
+    bare_model_id,
+    effective_max_tokens,
+)
 from parrot.flows.dev_loop.session_state import SessionHost
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -135,9 +140,12 @@ class NovaCodeDispatcher(LLMCodeDispatcher):
                 if value is not None:
                     init_params[key] = value
         init_params.update(kwargs)
+        if model and bare_model_id(model) in FIXED_TEMPERATURE_MODELS:
+            # Ergo rejects any temperature but its default (HTTP 400) — never forward one.
+            init_params.pop("temperature", None)
         return BedrockMantleClient(
             api_key=self._resolve_bedrock_api_key(),
-            base_url=self._resolve_mantle_base_url(),
+            base_url=self._resolve_base_url(model),
             **init_params,
         )
 
@@ -173,6 +181,30 @@ class NovaCodeDispatcher(LLMCodeDispatcher):
             )
         return f"https://bedrock-mantle.{region}.api.aws/v1"
 
+    @staticmethod
+    def _resolve_base_url(model: Optional[str]) -> str:
+        """Resolve the OpenAI-compatible base URL for *model*.
+
+        Models in ``RUNTIME_OPENAI_MODELS`` (Amazon Ergo) are not served on bedrock-mantle; they go
+        to ``https://bedrock-runtime.<DEV_LOOP_NOVA_MANTLE_REGION>.amazonaws.com/openai/v1``. Every
+        other model keeps :meth:`_resolve_mantle_base_url` — including its
+        ``DEV_LOOP_NOVA_MANTLE_BASE_URL`` override, which never applies to the runtime route.
+
+        Raises:
+            DispatchExecutionError: When the region (or, for Mantle models, the base URL) cannot be
+                resolved — the message names the missing config key.
+        """
+        if model and bare_model_id(model) in RUNTIME_OPENAI_MODELS:
+            region = conf.DEV_LOOP_NOVA_MANTLE_REGION
+            if not region:
+                raise DispatchExecutionError(
+                    "DEV_LOOP_NOVA_MANTLE_REGION is required to resolve the bedrock-runtime "
+                    f"endpoint for {model} on the nova dev seat."
+                )
+            # shortcut: the runtime route reuses the Mantle region, split when an operator needs two regions
+            return f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1"
+        return NovaCodeDispatcher._resolve_mantle_base_url()
+
     def _completion_args(
         self,
         profile: NovaCodeDispatchProfile,
@@ -184,7 +216,7 @@ class NovaCodeDispatcher(LLMCodeDispatcher):
         concept the base class's ``_completion_args`` also emits, but which
         the bedrock-mantle models do not use. Applies the per-model output
         clamp (TASK-2085's :func:`effective_max_tokens`) to the effective
-        ``max_tokens``.
+        ``max_tokens``. Temperature is omitted for ``FIXED_TEMPERATURE_MODELS``.
         """
         _provider, model = LLMFactory.parse_llm_string(profile.llm)
         args: Dict[str, Any] = {
@@ -195,7 +227,7 @@ class NovaCodeDispatcher(LLMCodeDispatcher):
             "parallel_tool_calls": getattr(profile, "parallel_tool_calls", True),
             "max_tokens": effective_max_tokens(model or profile.model, profile.max_tokens, self.logger),
         }
-        if profile.temperature is not None:
+        if profile.temperature is not None and bare_model_id(model or profile.model) not in FIXED_TEMPERATURE_MODELS:
             args["temperature"] = profile.temperature
         return args
 
