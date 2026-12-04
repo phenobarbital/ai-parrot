@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-957 — AbstractBot fixes: terminal invalid-index hydration and a visible wrapper BLOCK
 **Spec**: `sdd/specs/bots-abstract-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6010
@@ -201,4 +201,6 @@ See the blueprint block for the test file.
 
 ## Completion Note
 
-*(filled in when the task is closed)*
+Done in `cc90c75873`. The wrapper run's `flag_reports` are merged into `metadata['guardrails']`; a wrapper BLOCK sets `output_wrapper_blocked` and `block_reason`, logs a WARNING, and still serves the passing answer without `metadata['error']`. Tests: `test_finalize_persist_turn.py`, one extended and one new (`test_wrapper_flag_reports_reach_metadata`). No deviation.
+
+Validation contract run in the worktree (2026-12-04): 88 passed, 12 skipped.

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T01:20:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T00:56:40+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -41,7 +41,7 @@
       "feature_id": "FEAT-957",
       "feature": "bots-abstract-fixes-2",
       "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "No dependency: creates HydrationInvalidError in parrot/memory/hydration.py and raises it in parrot/storage/hydration.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6009-hydration-invalid-error.md"
+      "completed_at": "2026-12-04T00:56:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6009-hydration-invalid-error.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6010",
@@ -59,7 +60,7 @@
       "feature_id": "FEAT-957",
       "feature": "bots-abstract-fixes-2",
       "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -69,8 +70,9 @@
       "parallelism_notes": "Imports HydrationInvalidError created by TASK-6009 (parrot/memory/hydration.py) into parrot/bots/abstract.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6010-bot-invalid-index-terminal.md"
+      "completed_at": "2026-12-04T00:56:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6010-bot-invalid-index-terminal.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6011",
@@ -79,7 +81,7 @@
       "feature_id": "FEAT-957",
       "feature": "bots-abstract-fixes-2",
       "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -89,8 +91,9 @@
       "parallelism_notes": "Serialized after TASK-6010: both modify packages/ai-parrot/src/parrot/bots/abstract.py (no symbol dependency).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6011-visible-wrapper-block.md"
+      "completed_at": "2026-12-04T00:56:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6011-visible-wrapper-block.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6012",
@@ -99,7 +102,7 @@
       "feature_id": "FEAT-957",
       "feature": "bots-abstract-fixes-2",
       "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -109,8 +112,9 @@
       "parallelism_notes": "Documents HydrationInvalidError, the only symbol the page names, created by TASK-6009.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6012-docs-hydration-invalid-outcome.md"
+      "completed_at": "2026-12-04T00:56:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6012-docs-hydration-invalid-outcome.md",
+      "verification": "verified"
     }
   ]
 }

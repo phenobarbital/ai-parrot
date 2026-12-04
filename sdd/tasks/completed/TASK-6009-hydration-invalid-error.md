@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-957 — AbstractBot fixes: terminal invalid-index hydration and a visible wrapper BLOCK
 **Spec**: `sdd/specs/bots-abstract-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -214,4 +214,6 @@ See the blueprint block for the test file.
 
 ## Completion Note
 
-*(filled in when the task is closed)*
+Done in `19ef82584e`. `HydrationInvalidError(HydrationNotReadyError)` added; `_require_ready` raises it for an `invalid` index after the deletion check. Tests: `test_chat_storage_hydration_source.py` (10 passed), including the two new ones; the pending case asserts it is not the subclass. No deviation from the blueprint.
+
+Validation contract run in the worktree (2026-12-04): 88 passed, 12 skipped.

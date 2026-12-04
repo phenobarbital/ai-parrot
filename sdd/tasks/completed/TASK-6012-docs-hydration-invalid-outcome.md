@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-957 — AbstractBot fixes: terminal invalid-index hydration and a visible wrapper BLOCK
 **Spec**: `sdd/specs/bots-abstract-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6009
@@ -131,4 +131,6 @@ No new test; the existing docs test must stay green.
 
 ## Completion Note
 
-*(filled in when the task is closed)*
+Done in `60115a9db0`. One table row and one sentence in `wiki/memory/durable-conversation-memory.md`. `test_durable_memory_docs.py` and `parrot sdd techwiki check` pass.
+
+Validation contract run in the worktree (2026-12-04): 88 passed, 12 skipped.
