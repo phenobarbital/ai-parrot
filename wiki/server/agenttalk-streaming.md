@@ -16,9 +16,9 @@ Choose SSE when you want a standard stream with tool events; choose chunked when
 
 ## Public API
 
-- [`parrot.handlers.agent.AgentTalk`](ref:parrot.handlers.agent.AgentTalk) — `post()` selects the framing via `stream_format` or `Accept`, and `_handle_stream_response()` writes it.
-- [`parrot.handlers.stream._tool_event_frame`](ref:parrot.handlers.stream._tool_event_frame) — the shape of each `tool_event` payload.
-- [`parrot.handlers.agent_voice.AgentVoiceTalk`](ref:parrot.handlers.agent_voice.AgentVoiceTalk) — inherits the same stream path; `AgentTranscribeOnly` only transcribes and never streams.
+- [`parrot.handlers.agent`](ref:parrot.handlers.agent) — `AgentTalk.post()` selects the framing from `stream_format` or `Accept`, and `AgentTalk._handle_stream_response()` writes it.
+- [`parrot.handlers.stream`](ref:parrot.handlers.stream) — `_tool_event_frame()` defines the shape of each `tool_event` payload.
+- [`parrot.handlers.agent_voice`](ref:parrot.handlers.agent_voice) — `AgentVoiceTalk` inherits the same stream path; `AgentTranscribeOnly` only transcribes and never streams.
 
 ## Configuration & Parameters
 
@@ -33,8 +33,8 @@ Choose SSE when you want a standard stream with tool events; choose chunked when
 
 ### Accept header negotiation
 
-- `Accept: text/event-stream` → selects SSE when `stream_format` is absent.
-- Any other `Accept` value → chunked framing.
+- An `Accept` header containing `text/event-stream` selects SSE when `stream_format` is absent.
+- Without it, the framing is chunked.
 
 ### Not streamed
 
@@ -68,6 +68,7 @@ X-Parrot-Stream: chunked-aimessage+suggestions
    - `input` (string)
    - `output` (string)
    - `metadata` (object)
+     - `user_id` (string or null)
      - `model` (string)
      - `provider` (string)
      - `session_id` (string)
@@ -76,8 +77,8 @@ X-Parrot-Stream: chunked-aimessage+suggestions
      - `usage` (object)
      - `finish_reason` (string)
      - `stop_reason` (string)
-   - `sources` (array, optional)
-   - `tool_calls` (array, optional)
+   - `sources` (array; empty when sources are excluded)
+   - `tool_calls` (array; empty when tool calls are excluded)
    - `a2ui_envelope` (object, optional)
    - `suggestions` (array, optional, only when `suggestions_trailer: false`)
 4. **Trailer 1** (optional) — `b"\n\x00"` + JSON with keys:
@@ -90,7 +91,7 @@ X-Parrot-Stream: chunked-aimessage+suggestions
 
 #### Error frame
 
-When the stream fails, the final frame is `b"\n\x00"` + JSON with key `error` (string). The exception text is logged only; the client receives only the error message.
+When the stream fails, the final frame is `b"\n\x00"` + JSON with key `error` (string). In chunked mode that string is the exception text, and it is also logged. Only the SSE framing replaces it with a fixed message.
 
 ### Server-Sent Events framing
 
@@ -134,12 +135,13 @@ The JSON is on a single line; `json_encoder` ensures no newline splits the frame
 
 Frames are emitted in this order:
 
-1. Zero or more `chunk` events (text deltas).
-2. Zero or more `tool_event` events (real-time tool activity).
-3. One `message` event (final envelope).
-4. Zero or one `auth_required` event (if auth was required).
-5. Zero or one `suggestions` event (if `suggestions_trailer: true` and suggestions exist).
-6. One `done` event (success) OR one `error` event (failure).
+1. `chunk` events (text deltas) and `tool_event` events (real-time tool activity), interleaved as they happen; either may be absent.
+2. One `message` event (final envelope).
+3. Zero or one `auth_required` event (if auth was required).
+4. Zero or one `suggestions` event (if `suggestions_trailer: true` and suggestions exist).
+5. One `done` event.
+
+A failed stream ends with one `error` event instead, at whatever point the failure happens; tool events not yet written at that point may be missing.
 
 A stream ends with exactly one of `done` or `error`, except when the client disconnects.
 
@@ -156,10 +158,10 @@ The common fields are:
 Additional fields per event type:
 
 - **`started`**:
-  - `args_summary` (string) — short summary of the arguments.
+  - `args_summary` (object) — truncated, JSON-safe summary of the call arguments.
 - **`finished`**:
   - `duration_ms` (integer) — time from `started` to `finished`.
-  - `result_status` (string) — `"success"` or `"failed"`.
+  - `result_status` (string) — `"success"` or `"partial"`, from the tool result.
   - `result_size_bytes` (integer) — size of the result.
 - **`failed`**:
   - `duration_ms` (integer) — time from `started` to `failed`.
@@ -180,161 +182,60 @@ While the `ask_stream` loop runs, a background task writes the SSE comment `: ke
 
 ### JavaScript (fetch + ReadableStream)
 
-```javascript
-async function streamAgentChat(agentId, query, options = {}) {
-  const { streamFormat = 'chunked', message_id = null, suggestions_trailer = false } = options;
+SSE framing, sent as a POST with an `Authorization` header:
 
+```javascript
+async function streamAgentChat(agentId, query, token, onEvent) {
   const response = await fetch(`/api/v1/agents/chat/${agentId}`, {
     method: 'POST',
     headers: {
+      'Authorization': `Bearer ${token}`,
       'Content-Type': 'application/json',
-      'Accept': streamFormat === 'sse' ? 'text/event-stream' : 'application/json',
+      'Accept': 'text/event-stream',
     },
-    body: JSON.stringify({
-      query,
-      stream: true,
-      stream_format: streamFormat,
-      message_id,
-      suggestions_trailer,
-    }),
+    body: JSON.stringify({ query, stream: true, stream_format: 'sse' }),
   });
-
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
   }
 
-  if (streamFormat === 'chunked') {
-    // Parse the chunked-aimessage grammar
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let textDeltas = [];
-    let envelope = null;
-    let authRequired = null;
-    let suggestions = null;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
 
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split('\n\x00');
-      buffer = parts.pop(); // Keep the last incomplete part
+    const frames = buffer.split('\n\n');
+    buffer = frames.pop(); // incomplete frame, if any
 
-      for (const part of parts) {
-        if (part === '') continue; // Skip empty parts
-
-        // Check if this is the envelope
-        if (envelope === null) {
-          try {
-            envelope = JSON.parse(part);
-            console.log('Envelope:', envelope);
-          } catch (e) {
-            // Not an envelope yet, treat as text
-            textDeltas.push(part);
-          }
-        } else {
-          // This is a trailer
-          const trailer = JSON.parse(part);
-          if (trailer.auth_required) authRequired = trailer.auth_required;
-          if (trailer.suggestions) suggestions = trailer.suggestions;
-        }
-      }
+    for (const frame of frames) {
+      if (frame.startsWith(':')) continue; // keep-alive comment
+      const [eventLine, dataLine] = frame.split('\n');
+      const event = eventLine.slice('event: '.length);
+      const data = JSON.parse(dataLine.slice('data: '.length));
+      if (event === 'error') throw new Error(`Streaming error: ${data.error}`);
+      onEvent(event, data);
+      if (event === 'done') return;
     }
-
-    const fullText = textDeltas.join('');
-    return { fullText, envelope, authRequired, suggestions };
-  } else {
-    // Parse SSE events
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let textDeltas = [];
-    let toolEvents = [];
-    let envelope = null;
-    let authRequired = null;
-    let suggestions = null;
-    let done = false;
-    let error = null;
-
-    while (!done) {
-      const { done: readerDone, value } = await reader.read();
-      if (readerDone) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (line.startsWith('event: ')) {
-          const eventName = line.slice(7);
-        } else if (line.startsWith('data: ')) {
-          const data = line.slice(6);
-          if (data === '') continue;
-
-          try {
-            const payload = JSON.parse(data);
-
-            switch (eventName) {
-              case 'chunk':
-                textDeltas.push(payload.text);
-                break;
-              case 'tool_event':
-                toolEvents.push(payload);
-                break;
-              case 'message':
-                envelope = payload;
-                break;
-              case 'auth_required':
-                authRequired = payload;
-                break;
-              case 'suggestions':
-                suggestions = payload;
-                break;
-              case 'done':
-                done = true;
-                break;
-              case 'error':
-                error = payload;
-                done = true;
-                break;
-            }
-          } catch (e) {
-            console.error('Failed to parse SSE data:', e);
-          }
-        } else if (line === '') {
-          // Blank line ends an event
-        }
-      }
-    }
-
-    if (error) {
-      throw new Error(`Streaming error: ${error.error}`);
-    }
-
-    const fullText = textDeltas.join('');
-    return { fullText, envelope, toolEvents, authRequired, suggestions };
   }
+  throw new Error('Stream closed before the done event');
 }
 
 // Example usage
-const result = await streamAgentChat('my-agent', 'What is the weather?', {
-  streamFormat: 'sse',
-  message_id: 'my-turn-id',
-  suggestions_trailer: true,
+await streamAgentChat('my-agent', 'What is the weather?', token, (event, data) => {
+  if (event === 'chunk') appendText(data.text);
+  else console.log(event, data);
 });
-
-console.log('Full text:', result.fullText);
-console.log('Envelope:', result.envelope);
-console.log('Tool events:', result.toolEvents);
-console.log('Auth required:', result.authRequired);
-console.log('Suggestions:', result.suggestions);
 ```
 
 ### curl
 
 ```bash
 curl -N -X POST \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -H "Accept: text/event-stream" \
   -d '{
@@ -361,7 +262,7 @@ Browser `EventSource` cannot be used because it only supports GET requests, and 
 - **`AgentTranscribeOnly`** — never streams; it only transcribes and returns a JSON response.
 - **Error messages** — in SSE mode, the `error` event carries a fixed message `"Internal streaming error"` and the turn ID; the exception text is logged only, never sent to the client.
 - **Tool events** — are real-time and every `tool_event` precedes the `message` event. They are emitted on the global lifecycle registry and filtered by `in_turn_scope(turn_id)`.
-- **Turn ID** — in SSE mode, `message_id` from the request body becomes the turn ID; otherwise the bot generates one. The turn ID is used for tool-event scope and the `error` event.
+- **Turn ID** — in SSE mode, `message_id` from the request body becomes the turn ID; otherwise the handler generates a UUID and passes it to the bot. The turn ID is used for tool-event scope and the `error` event.
 
 ## Related
 
