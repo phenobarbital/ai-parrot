@@ -289,9 +289,28 @@ def parse_junit(
         duration_s=duration_s,
         timed_out=timed_out,
     )
+    return suite_from_run_report(report, argv=argv, report_path=junit_path)
+
+
+def suite_from_run_report(report: RunReport, *, argv: tuple[str, ...], report_path: Path | None) -> SuiteResult:
+    """Convert a runner adapter's normalized report into the recorded suite shape.
+
+    Non-pytest runners (``parrot-techwiki``, ``parrot-e2e``, ...) report through their own adapter's
+    ``parse_report`` -- stdout, exit code or a runner-specific file -- never through a pytest junit file.
+    An adapter signals missing or unusable evidence with ``no_report``: that becomes ``report_parse_error``
+    when a report file exists and ``no_junit`` otherwise, so a run without evidence is never recorded green.
+
+    Args:
+        report: The adapter's normalized outcome for one invocation.
+        argv: The command line that produced it, recorded verbatim.
+        report_path: The report file the runner was told to write, if any.
+
+    Returns:
+        The suite result to record for the invocation.
+    """
     status = report.status
     if status == "no_report":
-        status = "report_parse_error" if junit_path.exists() else "no_junit"
+        status = "report_parse_error" if report_path is not None and report_path.exists() else "no_junit"
     return SuiteResult(
         report.suite,
         report.tests,

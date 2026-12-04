@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from parrot.flows.dev_loop.test_scope import report
-from parrot.flows.dev_loop.test_scope.datatypes import Invocation
+from parrot.flows.dev_loop.test_scope.datatypes import Invocation, RunReport
 
 XUNIT1 = """<testsuites><testsuite tests="2" failures="1" errors="0" skipped="0">
 <testcase file="packages/a/tests/test_x.py" classname="packages.a.tests.test_x.TestC" name="test_ok"/>
@@ -194,6 +194,53 @@ def test_parse_junit_missing_file(tmp_path):
     result = report.parse_junit(tmp_path / "missing.xml", suite="a", argv=("pytest",), exit_code=1, duration_s=1.0)
     assert result.status == "no_junit"
     assert result.tests == 0
+
+
+def _run_report(status: str, *, exit_code: int = 0, passed: int = 1, errors: int = 0) -> RunReport:
+    return RunReport(
+        runner="parrot-techwiki",
+        suite="parrot-techwiki:sdd/specs/x.spec.md",
+        tests=1,
+        passed=passed,
+        failed=0,
+        errors=errors,
+        skipped=0,
+        duration_s=0.5,
+        exit_code=exit_code,
+        status=status,
+        nodes=(("parrot-techwiki:sdd/specs/x.spec.md::techwiki", "passed" if passed else "error"),),
+    )
+
+
+def test_suite_from_run_report_keeps_a_passing_non_pytest_runner_green(tmp_path):
+    """issue:3e39a719b3b2: an exit-code runner writes no junit file, and that alone is not a failure."""
+    argv = ("parrot", "sdd", "techwiki", "check", "--json")
+    result = report.suite_from_run_report(_run_report("ok"), argv=argv, report_path=tmp_path / "never-written.xml")
+    assert (result.status, result.tests, result.passed, result.exit_code, result.argv) == ("ok", 1, 1, 0, argv)
+    assert not report._is_failure(result)
+
+
+def test_suite_from_run_report_maps_missing_evidence_by_file_presence(tmp_path):
+    missing = report.suite_from_run_report(_run_report("no_report", passed=0, errors=1), argv=(), report_path=None)
+    assert missing.status == "no_junit"
+    present = tmp_path / "report.xml"
+    present.write_text("not xml", encoding="utf-8")
+    unparsable = report.suite_from_run_report(_run_report("no_report", passed=0, errors=1), argv=(), report_path=present)
+    assert unparsable.status == "report_parse_error"
+
+
+def test_render_gate_is_green_for_a_passing_non_pytest_runner(tmp_path):
+    """The FEAT-938 closeout shape: green pytest suites plus a passing docs check render a green gate."""
+    techwiki = report.suite_from_run_report(
+        _run_report("ok"), argv=("parrot",), report_path=tmp_path / "never-written.xml"
+    )
+    rerun = report.TaskTestRecord(
+        "FEAT-695", report.RERUN_RECORD, "final", "dev", "feature", "test", "now", 1, (_result("core"), techwiki)
+    )
+    output = report.render_markdown({}, [], final_head="final", rerun=rerun, rerun_skip_reason=None)
+    assert "Gate: ✅ no new reds" in output
+    assert "non-pytest runner failed" not in output
+    assert "parrot-techwiki:sdd/specs/x.spec.md ❌" not in output
 
 
 def test_parse_junit_malformed_and_timed_out(tmp_path):
