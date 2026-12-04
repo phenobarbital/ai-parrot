@@ -62,7 +62,7 @@
       "feature_id": "FEAT-953",
       "feature": "agent-talk-ratelimit",
       "spec": "sdd/specs/agent-talk-ratelimit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -72,8 +72,9 @@
       "parallelism_notes": "TASK-6003 supplies enforce_agent_talk_rate_limit from packages/ai-parrot-server/src/parrot/handlers/agent_rate_limit.py. Owns agent.py and its HTTP test file only; independent of WebSocket edits.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6004-agent-talk-http-rate-limit.md"
+      "completed_at": "2026-12-04T00:57:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6004-agent-talk-http-rate-limit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6005",
