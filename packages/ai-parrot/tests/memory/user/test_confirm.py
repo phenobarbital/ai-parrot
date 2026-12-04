@@ -170,3 +170,50 @@ async def test_resolve_conflicts_and_replay(tmp_path: Path) -> None:
     assert replay.status == "duplicate"
     assert replay.knowledge_id == proposed.knowledge_id
     assert non_pending.status == "conflict"
+
+
+@pytest.mark.asyncio
+async def test_reject_erases_pending_siblings_of_the_claim(tmp_path: Path) -> None:
+    """Rejecting one pending record erases every pending sibling of its claim, so none stays confirmable."""
+    scope = _scope()
+    explicit = UserKnowledgeCandidate(
+        kind="preference",
+        value="Madrid",
+        normalized_key="city",
+        provenance="explicit",
+        evidence_refs=("evidence:Madrid",),
+    )
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        active = await store.upsert(_upsert("explicit-city", explicit), scope=scope)
+        rejected = await store.upsert(_upsert("propose-paris-1", _inferred("Paris", key="city")), scope=scope)
+        sibling = await store.upsert(_upsert("propose-paris-2", _inferred("Paris", key="city")), scope=scope)
+        unrelated = await store.upsert(_upsert("propose-units", _inferred("metric")), scope=scope)
+        assert rejected.knowledge_id is not None and rejected.revision is not None
+        assert sibling.knowledge_id is not None and sibling.revision is not None
+        assert unrelated.knowledge_id is not None and unrelated.revision is not None
+        assert sibling.knowledge_id != rejected.knowledge_id
+
+        receipt = await store.resolve_pending(
+            _resolve("reject", "reject-paris", rejected.knowledge_id, rejected.revision),
+            scope=scope,
+        )
+        sibling_confirm = await store.resolve_pending(
+            _resolve("confirm", "confirm-paris", sibling.knowledge_id, sibling.revision),
+            scope=scope,
+        )
+        unrelated_confirm = await store.resolve_pending(
+            _resolve("confirm", "confirm-units", unrelated.knowledge_id, unrelated.revision),
+            scope=scope,
+        )
+        async with store.transaction() as database:
+            cursor = await database.execute("SELECT event_id FROM user_knowledge_events ORDER BY event_id")
+            event_ids = [str(row[0]) for row in await cursor.fetchall()]
+            await cursor.close()
+        remaining = {item.knowledge_id: item.status for item in await store.list(scope=scope)}
+
+    assert receipt.status == "applied"
+    assert sibling_confirm.status == "ignored"
+    assert unrelated_confirm.status == "applied"
+    assert remaining == {active.knowledge_id: "active", unrelated.knowledge_id: "active"}
+    assert "propose-paris-1" not in event_ids
+    assert "propose-paris-2" not in event_ids

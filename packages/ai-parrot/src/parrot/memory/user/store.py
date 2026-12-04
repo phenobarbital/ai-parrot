@@ -731,8 +731,10 @@ class UserMemoryStore:
         confirm: status -> ``active`` and ``confirmed_at`` = now, in place (same knowledge_id,
         same revision, provenance unchanged). An ``active`` record with the same kind,
         non-null normalized_key and context is superseded first and becomes ``supersedes_id``.
-        reject: the record and its events are deleted and a suppression marker for its claim
-        is written with the record's evidence hashes; no derivative forget is queued.
+        reject: the record, every other ``pending`` record of the same claim key (inferred
+        upserts do not dedupe pending rows), and their events are deleted, and a suppression
+        marker for the claim is written with all of their evidence hashes; ``active`` and
+        historical records of the claim are kept, and no derivative forget is queued.
 
         Args:
             command: A ``confirm`` or ``reject`` command with target ID and expected revision.
@@ -802,8 +804,21 @@ class UserMemoryStore:
                             (now.isoformat(), confirmed.model_dump_json(), *identity, current.knowledge_id),
                         )
                     else:
+                        # The suppression below blocks the whole claim key, so a pending sibling of the
+                        # rejected record (same claim, another event) must not stay confirmable.
+                        rejected = [
+                            current,
+                            *(
+                                knowledge
+                                for knowledge in await self._knowledge_for_claim(database, identity, current)
+                                if knowledge.status == "pending" and knowledge.knowledge_id != current.knowledge_id
+                            ),
+                        ]
+                        evidence_refs = tuple(
+                            dict.fromkeys(reference for knowledge in rejected for reference in knowledge.evidence_refs)
+                        )
                         blocked_hashes = json.dumps(
-                            sorted(self._evidence_hash(reference) for reference in current.evidence_refs),
+                            sorted(self._evidence_hash(reference) for reference in evidence_refs),
                             separators=(",", ":"),
                         )
                         await database.execute(
@@ -814,15 +829,17 @@ class UserMemoryStore:
                             "forgotten_at = excluded.forgotten_at, blocked_evidence_hashes = excluded.blocked_evidence_hashes",
                             (*identity, self._knowledge_claim_key(current), now.isoformat(), blocked_hashes),
                         )
+                        rejected_ids = tuple(knowledge.knowledge_id for knowledge in rejected)
+                        placeholders = ", ".join("?" for _ in rejected_ids)
                         await database.execute(
-                            "DELETE FROM user_knowledge_events "
-                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
-                            (*identity, current.knowledge_id),
+                            f"DELETE FROM user_knowledge_events WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
+                            f"AND knowledge_id IN ({placeholders})",
+                            (*identity, *rejected_ids),
                         )
                         await database.execute(
-                            "DELETE FROM user_knowledge "
-                            "WHERE tenant_id = ? AND agent_id = ? AND user_id = ? AND knowledge_id = ?",
-                            (*identity, current.knowledge_id),
+                            f"DELETE FROM user_knowledge WHERE tenant_id = ? AND agent_id = ? AND user_id = ? "
+                            f"AND knowledge_id IN ({placeholders})",
+                            (*identity, *rejected_ids),
                         )
                     receipt = UserMemoryReceipt(
                         knowledge_id=current.knowledge_id,
