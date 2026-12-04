@@ -321,3 +321,25 @@ async def test_opt_out_class_and_setting_use_shared_path(stub_bot_factory, monke
     monkeypatch.setattr(manager_module, "AGENT_TALK_SCOPED_AGENTS", False)
     assert await bm.lease_scoped_bot(_Bot("agent"), _ctx()) is None
     meta.get_instance.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_build_cleans_half_built_instance(stub_bot_factory):
+    base = _Bot("agent")
+    built = _Bot("agent")
+    started = asyncio.Event()
+
+    async def hang(user_context):
+        started.set()
+        await asyncio.Event().wait()
+
+    built.post_login = hang
+    meta = _meta()
+    meta.get_instance = AsyncMock(return_value=built)
+    bm = stub_bot_factory(meta=meta)
+    task = asyncio.create_task(bm.lease_scoped_bot(base, _ctx()))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert built.cleaned == 1

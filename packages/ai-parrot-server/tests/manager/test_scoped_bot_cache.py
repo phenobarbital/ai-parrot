@@ -156,3 +156,13 @@ async def test_install_resolves_pending_waiters(scoped_cache):
     entry = scoped_cache.install(scope, object())
     assert (await future) is entry
     assert scoped_cache.pending(scope) is None
+
+
+@pytest.mark.asyncio
+async def test_install_after_retire_agent_is_not_cached(scoped_cache):
+    scope = _scope()
+    scoped_cache.reserve(scope)
+    scoped_cache.retire_agent("a")  # reload while the build is in flight
+    entry = scoped_cache.install(scope, object())
+    assert entry.retired and scoped_cache.lease(scope) is None
+    assert scoped_cache.release(entry) is True and entry.cleaned

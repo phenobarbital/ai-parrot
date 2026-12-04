@@ -59,6 +59,8 @@ class ScopedBotCache:
         self._live: dict[BotScope, ScopedBotEntry] = {}
         self._pending: dict[BotScope, asyncio.Future[ScopedBotEntry]] = {}
         self._retired: list[ScopedBotEntry] = []
+        self._generation: dict[str, int] = {}  # bumped by retire_agent
+        self._reserved_gen: dict[BotScope, int] = {}  # generation at reservation time
 
     def lease(self, scope: BotScope) -> ScopedBotEntry | None:
         """Return the live entry of ``scope`` with one more lease and a fresh ``last_used``, or None."""
@@ -108,12 +110,18 @@ class ScopedBotCache:
             entry.cleaned = True
         future: asyncio.Future[ScopedBotEntry] = asyncio.get_running_loop().create_future()
         self._pending[scope] = future
+        self._reserved_gen[scope] = self._generation.get(scope.agent, 0)
         return future, evicted
 
     def install(self, scope: BotScope, bot: "AbstractBot") -> ScopedBotEntry:
         """Store the built instance with one lease, resolve the pending future and return the entry."""
         entry = ScopedBotEntry(scope=scope, bot=bot, leases=1, last_used=self._clock())
-        self._live[scope] = entry
+        if self._reserved_gen.pop(scope, 0) != self._generation.get(scope.agent, 0):
+            # The agent was reloaded while this build was in flight: serve this request, never cache it.
+            entry.retired = True
+            self._retired.append(entry)
+        else:
+            self._live[scope] = entry
         future = self._pending.pop(scope, None)
         if future is not None and not future.done():
             future.set_result(entry)
@@ -122,6 +130,7 @@ class ScopedBotCache:
     def fail(self, scope: BotScope, exc: BaseException) -> None:
         """Drop the reservation of a failed build and propagate ``exc`` to its waiters."""
         future = self._pending.pop(scope, None)
+        self._reserved_gen.pop(scope, None)
         if future is None or future.done():
             return
         future.set_exception(exc)
@@ -142,6 +151,7 @@ class ScopedBotCache:
     def retire_agent(self, agent: str) -> list[ScopedBotEntry]:
         """Detach every entry of ``agent`` so new requests build anew; return those with no lease."""
         ready: list[ScopedBotEntry] = []
+        self._generation[agent] = self._generation.get(agent, 0) + 1
         for scope in [s for s in self._live if s.agent == agent]:
             entry = self._live.pop(scope)
             if entry.leases == 0:

@@ -1388,6 +1388,9 @@ class BotManager:
         except Exception as exc:
             await cleanup_bot_instance(bot, label=f"{base.name}[scoped]")
             raise ScopedBotBuildError(f"scoped build of '{base.name}' failed") from exc
+        except BaseException:  # cancellation: do not leak the half-built instance
+            await asyncio.shield(cleanup_bot_instance(bot, label=f"{base.name}[scoped]"))
+            raise
         return bot
 
     async def _construct_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> AbstractBot | None:
