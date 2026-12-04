@@ -1527,6 +1527,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             primary_err,
             self._client_label(secondary),
         )
+        # The caller's per-call ``model`` names a primary-provider model; the secondary keeps its own.
+        llm_kwargs.pop("model", None)
         try:
             async with secondary as entered:
                 response = await self._with_deadline(getattr(entered, method)(**llm_kwargs))
@@ -1580,8 +1582,9 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 primary_err,
                 self._client_label(secondary),
             )
+            secondary_kwargs = {k: v for k, v in llm_kwargs.items() if k != "model"}
             async with secondary as entered:
-                secondary_stream = entered.ask_stream(**llm_kwargs)
+                secondary_stream = entered.ask_stream(**secondary_kwargs)
                 try:
                     first = await self._first_chunk(secondary_stream)
                 except StopAsyncIteration:

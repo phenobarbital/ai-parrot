@@ -152,3 +152,23 @@ async def test_stream_early_exit_closes_secondary_stream():
     assert await anext(gen) == "s1"
     await gen.aclose()
     assert secondary.closed_streams == 1
+
+
+async def test_stream_per_call_model_not_forwarded_to_secondary():
+    seen: dict = {}
+
+    class Recording(StreamClient):
+        pass
+
+    secondary = Recording(["s1"])
+
+    async def raw(prompt: str = "", **kwargs: Any):
+        seen.update(kwargs)
+        yield "s1"
+
+    secondary.ask_stream = raw  # type: ignore[method-assign]
+    primary = StreamClient([RuntimeError("down")])
+    bot = _bot(primary, resilience=ResiliencePolicy(secondary_llm=secondary))
+    bot._secondary_client = secondary
+    chunks = [c async for c in bot.execute_llm_stream(primary, prompt="q", model="primary-only-model")]
+    assert chunks == ["s1"] and "model" not in seen

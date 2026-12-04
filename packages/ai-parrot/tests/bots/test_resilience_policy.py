@@ -202,3 +202,18 @@ async def test_secondary_gets_only_retry_policy(as_class):
     assert bot._secondary_client.retry_policy == retry
     assert bot._secondary_client._fallback_model != "primary-fallback"
     assert bot._building_secondary is False
+
+
+async def test_per_call_model_not_forwarded_to_secondary():
+    class ModelSpy(FakeClient):
+        models_seen: list = []
+
+        async def ask(self, prompt: str, model: Optional[str] = None, **kwargs: Any) -> AIMessage:
+            self.models_seen.append(model)
+            return await super().ask(prompt, model=model, **kwargs)
+
+    primary, secondary = FakeClient([RuntimeError("down")]), ModelSpy(["ok"])
+    bot = await _bot(primary, resilience=ResiliencePolicy(secondary_llm=secondary))
+    response = await bot.execute_llm_call(primary, "ask", prompt="q", model="primary-only-model")
+    assert response.output == "ok"
+    assert ModelSpy.models_seen == [None]
