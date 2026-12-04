@@ -535,6 +535,21 @@ class TeamsHumanChannel(HumanChannel):
 
         return True
 
+    async def is_recipient_identity(self, recipient: str, respondent: str) -> bool:
+        """Match a recipient email to the AAD object ID of a submission.
+
+        Args:
+            recipient: Email address the card was sent to.
+            respondent: Bot Framework validated AAD object ID.
+
+        Returns:
+            ``True`` when Graph resolves the email to that object ID.
+        """
+        if recipient == respondent:
+            return True
+        resolved = await self._graph_client.get_user_by_email(recipient)
+        return resolved is not None and bool(resolved.aad_object_id) and resolved.aad_object_id == respondent
+
     async def send_notification(
         self,
         recipient: str,
