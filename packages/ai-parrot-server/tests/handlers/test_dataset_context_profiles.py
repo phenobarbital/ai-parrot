@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
@@ -476,3 +478,26 @@ async def test_datasets_handler_honours_context(monkeypatch: pytest.MonkeyPatch)
 
     assert invalid.status == 400
     assert unknown.status == 404
+
+
+_DOCS_PAGE = Path(__file__).resolve().parents[4] / "wiki" / "tools" / "dataset-context-profiles.md"
+
+
+def test_dataset_context_profiles_docs_page() -> None:
+    """The FEAT-949 wiki page exists, has a hyphen-free title and names the public contract."""
+    assert _DOCS_PAGE.is_file()
+    text = _DOCS_PAGE.read_text(encoding="utf-8")
+    title = re.search(r'^title:\s*"?([^"\n]+)"?', text, re.M)
+    assert title is not None
+    assert "-" not in title.group(1)
+    for symbol in (
+        "DatasetManagerConfig",
+        "UserObjectsHandler",
+        "UnknownDatasetContextError",
+        "DatasetContextRequest",
+        "ExtraQuerySlug",
+        "dataset_context",
+        "query_slugs",
+        "session_id",
+    ):
+        assert symbol in text
