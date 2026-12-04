@@ -22,6 +22,11 @@ from parrot.core.events.lifecycle import (
 )
 from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope  # provided by TASK-3402
 
+from .agent_rate_limit import (
+    enforce_agent_talk_rate_limit,
+    install_agent_talk_rate_limit,
+    resolve_agent_talk_principal,
+)
 from .client_input import sanitize_search_params
 from .scope import get_scope_resolver, has_installed_resolver
 
@@ -35,6 +40,11 @@ except ImportError:
 
 # Session resolved from the WebSocket subprotocol token, kept for the URI policy check.
 _WS_TOKEN_SESSION_KEY = "_stream_ws_token_session"
+
+# AgentTalk rate-limit state shared with ``agent_rate_limit`` (FEAT-953).
+_RATE_LIMITER_APP_KEY = "agent_talk_rate_limiter"
+_RATE_LIMIT_PRINCIPAL_KEY = "_agent_talk_rate_limit_principal"
+_RATE_LIMIT_TOKEN_KEY = "_agent_talk_validated_token"
 
 _STREAM_BODY_KEYS = frozenset(
     {
@@ -607,6 +617,9 @@ class StreamHandler(BaseHandler):
                 ws_protocols = ("jwt",)
 
         connection = await self._resolve_connection(request)
+        if request.app.get(_RATE_LIMITER_APP_KEY) is not None:
+            # Pin the quota principal before the upgrade so a 401/503 can still be returned; no slot is charged.
+            await resolve_agent_talk_principal(request)
         default_session_id = uuid.uuid4().hex
 
         ws = web.WebSocketResponse(
@@ -663,20 +676,22 @@ class StreamHandler(BaseHandler):
             request.pop(SESSION_OBJECT, None)
         return ws
 
-    async def _decode_token(self, request: web.Request, token: str) -> Dict[str, Any] | None:
-        """Decode a JWT with the navigator-auth handler bound to the app.
+    async def _decode_token_context(self, request: web.Request, token: str) -> tuple[str | None, Dict[str, Any]] | None:
+        """Decode a JWT and keep the IdP's ``(tenant, payload)`` pair.
 
         navigator_auth.AuthHandler registers itself on the aiohttp application
         as ``app[<app_name>]`` (default ``"auth"``). We resolve that handler
         and call its IdP's ``decode_token`` — which raises on invalid/expired
-        tokens and returns ``(tenant, payload)`` on success.
+        tokens and returns ``(tenant, payload)`` on success. The tenant is the
+        token's unsigned prefix: the rate limiter uses it only to reject a
+        contradiction, never to select a quota.
 
         Args:
             request: The incoming aiohttp request.
             token: The raw JWT.
 
         Returns:
-            The token payload, or ``None`` when the token is invalid or revoked.
+            The ``(tenant, payload)`` pair, or ``None`` when the token is invalid or revoked.
         """
         if not token:
             return None
@@ -689,20 +704,77 @@ class StreamHandler(BaseHandler):
             self.logger.warning("navigator-auth IdP missing decode_token — " "cannot validate WebSocket token.")
             return None
         try:
-            _, payload = idp.decode_token(code=token)
+            tenant, payload = idp.decode_token(code=token)
             if not payload or await auth._token_is_revoked(payload):
                 return None
         except Exception as exc:
             self.logger.warning("WebSocket token validation failed: %s", exc)
             return None
-        return payload
+        return tenant, payload
 
     async def _validate_token(self, request: web.Request, token: str) -> bool:
         """Return True for a valid, unrevoked JWT without touching the request identity.
 
-        Safe to call before the session middleware has run.
+        Safe to call before the session middleware has run. With rate limiting
+        enabled it also retains the validated context for the quota principal,
+        and once a principal is pinned it rejects a token for another principal.
         """
-        return await self._decode_token(request, token) is not None
+        decoded = await self._decode_token_context(request, token)
+        if decoded is None:
+            return False
+        return await self._retain_rate_limit_token(request, decoded)
+
+    async def _retain_rate_limit_token(self, request: web.Request, decoded: tuple[str | None, Dict[str, Any]]) -> bool:
+        """Keep a validated token context for the AgentTalk quota principal.
+
+        A no-op when rate limiting is disabled. Before a principal is pinned
+        (handshake, preauth middleware) it only retains the context: the
+        middleware runs ahead of the session middleware, so ``stream_websocket``
+        resolves the principal later. Once pinned, a token may renew the same
+        principal but never replace it; a rejected token leaves the previous
+        context and principal intact.
+
+        Args:
+            request: The request the token was presented on.
+            decoded: The IdP-validated ``(tenant, payload)`` pair.
+
+        Returns:
+            False when the token resolves to another principal or none at all.
+        """
+        if request.app.get(_RATE_LIMITER_APP_KEY) is None:
+            return True
+        previous_principal = request.get(_RATE_LIMIT_PRINCIPAL_KEY)
+        if previous_principal is None:
+            request[_RATE_LIMIT_TOKEN_KEY] = decoded
+            return True
+
+        missing = object()
+        previous_token = request.get(_RATE_LIMIT_TOKEN_KEY, missing)
+        request[_RATE_LIMIT_TOKEN_KEY] = decoded
+        request.pop(_RATE_LIMIT_PRINCIPAL_KEY, None)
+        try:
+            candidate_principal = await resolve_agent_talk_principal(request)
+        except web.HTTPException:
+            self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
+            return False
+        if candidate_principal != previous_principal:
+            self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
+            return False
+        return True
+
+    @staticmethod
+    def _restore_rate_limit_identity(
+        request: web.Request,
+        previous_token: object,
+        previous_principal: object,
+        missing: object,
+    ) -> None:
+        """Restore the trusted token and pinned principal after rejected reauthentication."""
+        if previous_token is missing:
+            request.pop(_RATE_LIMIT_TOKEN_KEY, None)
+        else:
+            request[_RATE_LIMIT_TOKEN_KEY] = previous_token
+        request[_RATE_LIMIT_PRINCIPAL_KEY] = previous_principal
 
     async def _authenticate_token(self, request: web.Request, token: str) -> bool:
         """Validate a JWT and attach its session user to the request.
@@ -710,9 +782,10 @@ class StreamHandler(BaseHandler):
         Requires session storage on the request, so it runs inside the
         session middleware. Fails closed.
         """
-        payload = await self._decode_token(request, token)
-        if payload is None:
+        decoded = await self._decode_token_context(request, token)
+        if decoded is None:
             return False
+        _, payload = decoded
         try:
             session = await get_session(request, payload, new=False)
             user = await request.app["auth"].get_session_user(session)
@@ -720,6 +793,8 @@ class StreamHandler(BaseHandler):
             self.logger.warning("Unable to resolve the WebSocket token user: %s", exc)
             return False
         if user is None:
+            return False
+        if not await self._retain_rate_limit_token(request, decoded):
             return False
         request.user = user
         request["user"] = user
@@ -856,6 +931,8 @@ class StreamHandler(BaseHandler):
             try:
                 session_id = self._client_id(data.get("session_id") or session_id, "session_id")
                 turn_id = self._client_id(data.get("message_id") or data.get("turn_id") or turn_id, "turn_id")
+                if not await self._admit_stream_request(ws, request, session_id, turn_id):
+                    return
                 context = await self._prepare_stream_request(
                     request,
                     {**{key: value for key, value in data.items() if key != "type"}, "turn_id": turn_id},
@@ -922,6 +999,59 @@ class StreamHandler(BaseHandler):
                 }
             )
 
+    async def _admit_stream_request(
+        self, ws: web.WebSocketResponse, request: web.Request, session_id: str, turn_id: str
+    ) -> bool:
+        """Charge one AgentTalk slot for a ``stream_request`` before any stream work.
+
+        A 429/503 sends one error frame and keeps the socket open for ping and a
+        later retry. An identity or authorization denial sends a 401/403 frame
+        and closes the socket with code 1008.
+
+        Args:
+            ws: The active WebSocket connection.
+            request: The originating request, carrying the pinned principal.
+            session_id: Session id echoed in the error frame.
+            turn_id: Turn id echoed in the error frame.
+
+        Returns:
+            True when the request was admitted (or rate limiting is disabled).
+        """
+        ids = {"session_id": session_id, "turn_id": turn_id}
+        try:
+            await enforce_agent_talk_rate_limit(request)
+        except web.HTTPTooManyRequests as exc:
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "code": "rate_limit_exceeded",
+                    "status": 429,
+                    "message": "AgentTalk rate limit exceeded.",
+                    "retry_after": int(exc.headers["Retry-After"]),
+                    **ids,
+                }
+            )
+            return False
+        except web.HTTPServiceUnavailable:
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "code": "rate_limit_unavailable",
+                    "status": 503,
+                    "message": "AgentTalk rate limit is unavailable.",
+                    "retry_after": 1,
+                    **ids,
+                }
+            )
+            return False
+        except (web.HTTPUnauthorized, web.HTTPForbidden) as exc:
+            code = "rate_limit_identity_required" if exc.status == 401 else "forbidden"
+            message = "AgentTalk rate limit identity is required." if exc.status == 401 else "Forbidden."
+            await ws.send_json({"type": "error", "code": code, "status": exc.status, "message": message, **ids})
+            await ws.close(code=1008)
+            return False
+        return True
+
     async def broadcast(self, message: dict):
         """Broadcast message to all connected clients"""
         for ws in self.active_connections:
@@ -949,7 +1079,11 @@ class StreamHandler(BaseHandler):
         clients that can't rely on a session cookie or an
         ``Authorization`` header on a WS upgrade) still works now that
         the route is no longer excluded — see that method's docstring.
+
+        FEAT-953: installs the opt-in AgentTalk rate limiter before the routes.
         """
+        install_agent_talk_rate_limit(app)
+
         # sse endpoint
         app.router.add_post("/bots/{bot_id}/stream/sse", self.stream_sse)
         # ndjson endpoint

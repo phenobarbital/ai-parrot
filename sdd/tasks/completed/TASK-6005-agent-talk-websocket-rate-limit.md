@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-953 — AgentTalk HTTP and WebSocket Rate Limiting
 **Spec**: `sdd/specs/agent-talk-ratelimit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6003
@@ -68,6 +68,12 @@ same dependency-created public symbols named here, not pre-existing exports.
 - `:107`: `_extract_stream_params` consumes `prompt`, not the docstring's query.
 - `packages/ai-parrot-server/tests/handlers/test_stream_cli_roundtrip.py:54`: aiohttp TestServer fixture mounts the real StreamHandler with a fake bot manager; imports TestServer at :10.
 - M1 signatures are dependency-created; preserve exact spec signatures and error mapping.
+- Verified after TASK-6003 landed (`handlers/agent_rate_limit.py`): `resolve_agent_talk_principal(request)` reads
+  `request["_agent_talk_validated_token"]` as `(tenant, payload)`, pins its result in
+  `request["_agent_talk_rate_limit_principal"]` and returns that pinned value WITHOUT re-reading the token on later
+  calls. Validating a replacement `auth` frame therefore has to set the candidate token, remove the pin, resolve,
+  compare, and restore both the previous token and pin on rejection. The enabled limiter is
+  `request.app["agent_talk_rate_limiter"]` (`None` when disabled).
 
 ### Does NOT Exist
 
@@ -234,4 +240,17 @@ Parameterize 429/503/401/403; ensure rate errors bypass the broad JSON error han
 
 ## Completion Note
 
-Pending; populated by task finalization with implementation commit and validation evidence.
+
+- Task: TASK-6005
+- Feature: agent-talk-ratelimit
+- Implementation SHA: 1fd22a9014864e04589815a8cf8388cab6d32a88
+- Closed at (UTC): 2026-12-04T00:58:00+00:00
+- Fix commits: 1fd22a9014864e04589815a8cf8388cab6d32a88
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fixes | preauth middleware order and dispatch error guard; feedback coder-feedback:461d5d229b1ebccec87e5755, coder-feedback:3b97f876e9319b040ea2a586; verification: merge validation 14 passed |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 467s · Tokens: n/a |
+| task_commit | bb50de7711 (merged by 8b9881c8c6) |

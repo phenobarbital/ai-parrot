@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T00:23:08.577689+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T01:44:27+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,16 +43,17 @@
       "feature_id": "FEAT-953",
       "feature": "agent-talk-ratelimit",
       "spec": "sdd/specs/agent-talk-ratelimit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: creates agent_rate_limit.py and its unit suite using existing scope/session helpers and the borrowed Redis client. Declared files only; no shared pool lifecycle or external mutations.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6003-agent-talk-rate-limit-core.md"
+      "started_at": "2026-12-04T00:33:14+00:00",
+      "completed_at": "2026-12-04T00:45:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6003-agent-talk-rate-limit-core.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6004",
@@ -61,7 +62,7 @@
       "feature_id": "FEAT-953",
       "feature": "agent-talk-ratelimit",
       "spec": "sdd/specs/agent-talk-ratelimit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -70,9 +71,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6003 supplies enforce_agent_talk_rate_limit from packages/ai-parrot-server/src/parrot/handlers/agent_rate_limit.py. Owns agent.py and its HTTP test file only; independent of WebSocket edits.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6004-agent-talk-http-rate-limit.md"
+      "started_at": "2026-12-04T00:33:14+00:00",
+      "completed_at": "2026-12-04T00:57:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6004-agent-talk-http-rate-limit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6005",
@@ -81,7 +83,7 @@
       "feature_id": "FEAT-953",
       "feature": "agent-talk-ratelimit",
       "spec": "sdd/specs/agent-talk-ratelimit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -90,9 +92,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6003 supplies install_agent_talk_rate_limit, resolve_agent_talk_principal and enforce_agent_talk_rate_limit from packages/ai-parrot-server/src/parrot/handlers/agent_rate_limit.py. Owns stream.py and its test file; no dependency on agent.py edits.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6005-agent-talk-websocket-rate-limit.md"
+      "started_at": "2026-12-04T00:33:14+00:00",
+      "completed_at": "2026-12-04T00:58:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6005-agent-talk-websocket-rate-limit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6006",
@@ -101,7 +104,7 @@
       "feature_id": "FEAT-953",
       "feature": "agent-talk-ratelimit",
       "spec": "sdd/specs/agent-talk-ratelimit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -111,9 +114,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6004 supplies the guarded AgentTalk.post behavior and TASK-6005 supplies guarded StreamHandler WebSocket/installation behavior. Their transitive TASK-6003 dependency supplies the limiter. Own test file only; unique Redis principal keys and separate clients avoid shared-state exclusivity.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6006-agent-talk-rate-limit-redis-evidence.md"
+      "started_at": "2026-12-04T00:33:14+00:00",
+      "completed_at": "2026-12-04T01:44:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6006-agent-talk-rate-limit-redis-evidence.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6007",
@@ -122,7 +126,7 @@
       "feature_id": "FEAT-953",
       "feature": "agent-talk-ratelimit",
       "spec": "sdd/specs/agent-talk-ratelimit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -133,9 +137,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6003 supplies all documented limiter public symbols and creates test_agent_rate_limit.py, whose named documentation check is appended here. TASK-6004 supplies actual HTTP admission/accounting behavior; TASK-6005 supplies actual WebSocket identity/error/setup behavior. Only wiki page and the scoped unit-test addition are written; concurrent integration tests use a different file.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6007-agent-talk-rate-limit-documentation.md"
+      "started_at": "2026-12-04T00:33:14+00:00",
+      "completed_at": "2026-12-04T01:27:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6007-agent-talk-rate-limit-documentation.md",
+      "verification": "verified"
     }
   ]
 }

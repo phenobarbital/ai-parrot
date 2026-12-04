@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-953 — AgentTalk HTTP and WebSocket Rate Limiting
 **Spec**: `sdd/specs/agent-talk-ratelimit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -276,4 +276,16 @@ Cover config bounds/type rejection; immutable models; installer idempotence; dis
 
 ## Completion Note
 
-Pending; populated by task finalization with implementation commit and validation evidence.
+
+- Task: TASK-6003
+- Feature: agent-talk-ratelimit
+- Implementation SHA: 2075b3d2a02efe1dd130cf5ebda797a65e5e0763
+- Closed at (UTC): 2026-12-04T00:45:07+00:00
+- Fix commits: 2075b3d2a02efe1dd130cf5ebda797a65e5e0763
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fixes | installed-state handling and token claim validation; feedback coder-feedback:16749b1fd7731c2d282c6f44, coder-feedback:1b445b134f923ab21feb33e7; verification: unit file 7 passed |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 434s · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-953 — AgentTalk HTTP and WebSocket Rate Limiting
 **Spec**: `sdd/specs/agent-talk-ratelimit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6003
@@ -192,4 +192,16 @@ Use AsyncMock spies at upload/resolution/continuation boundaries. Include stream
 
 ## Completion Note
 
-Pending; populated by task finalization with implementation commit and validation evidence.
+
+- Task: TASK-6004
+- Feature: agent-talk-ratelimit
+- Implementation SHA: 8b9881c8c65da4ef40121dfab004eaa2779c28e6
+- Closed at (UTC): 2026-12-04T00:57:01+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 345s · Tokens: n/a |
+| task_commit | fdbd02d902 (merged by 13d8adbb84) |

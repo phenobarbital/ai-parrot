@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-953 — AgentTalk HTTP and WebSocket Rate Limiting
 **Spec**: `sdd/specs/agent-talk-ratelimit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6004, TASK-6005
@@ -202,4 +202,17 @@ Run with PARROT_TEST_REDIS_URL exported for an isolated test service. Use small 
 
 ## Completion Note
 
-Pending; populated by task finalization with implementation commit and validation evidence.
+
+- Task: TASK-6006
+- Feature: agent-talk-ratelimit
+- Implementation SHA: df57a20c6f594110881ee01d39036df73b22faf6
+- Closed at (UTC): 2026-12-04T01:44:27+00:00
+- Fix commits: df57a20c6f594110881ee01d39036df73b22faf6
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| evidence | Earlier block (execution 5bd40999: no test Redis) resolved: 4 passed against PARROT_TEST_REDIS_URL, merge-tier validation exit 0. |
+| review | Removed an assertion pinning forged identity pass-through to bot.ask_stream; feedback coder-feedback:91cf4927e1c3f0205a88f505. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 322.6s · Tokens: n/a |
