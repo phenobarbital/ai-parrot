@@ -70,7 +70,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -80,8 +80,9 @@
       "parallelism_notes": "Needs AttemptTelemetry.total_cost_usd/cost_source/cost_coverage from TASK-6057 (models/telemetry.py) and SeatUsageSummary.cost_source/cost_coverage (session_state.py); extends test_antigravity_telemetry.py created by TASK-6057.",
       "assigned_to": null,
       "started_at": "2026-12-04T20:32:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6058-cost-transport-attribution.md"
+      "completed_at": "2026-12-04T21:11:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6058-cost-transport-attribution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6059",
