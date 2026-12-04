@@ -440,7 +440,7 @@ class TestJournalTransitions:
         await journal.commit_progress(
             before=None,
             after=interaction,
-            responses=[],
+            responses=None,
             events=[first_event],
             ttl=60,
         )
