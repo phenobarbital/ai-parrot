@@ -178,6 +178,32 @@ async def test_engine_commits_uncommitted_declared_work(git_sandbox_feature, noo
     assert status.strip() == ""
 
 
+async def test_engine_refuses_moved_agent_configuration(git_sandbox_feature, noop_probe):
+    """Renaming a `.claude/` command into a declared file is still a protected change (issue:5c75ea61aceb)."""
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    await _write_and_commit(worktree, ".claude/commands/demo.md", "# demo command\n" * 20, "add command")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "pkg").mkdir(exist_ok=True)
+    rc, _out, err = await _git("mv", ".claude/commands/demo.md", "pkg/t2.py", cwd=path)
+    assert rc == 0, err
+    rc, _out, err = await _git("commit", "-m", "move command", cwd=path)
+    assert rc == 0, err
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "fidelity_violation", result.diagnostics
+    assert ".claude/commands/demo.md" in result.unexpected_files
+    assert result.diagnostics.startswith("protected_host_path:")
+    assert (worktree / ".claude" / "commands" / "demo.md").exists()
+
+
 async def test_engine_fidelity_violation_keeps_branch(git_sandbox_feature, noop_probe):
     worktree, feature_branch, base_path, _index_path = git_sandbox_feature
     engine = SddCoderEngine(
