@@ -3,7 +3,8 @@ Adaptive Card renderer for the Teams HITL channel.
 
 Maps every :class:`~parrot.human.models.InteractionType` value to an
 Adaptive Card dict that includes ``interaction_id`` in every
-``Action.Submit.data`` payload.  The cards are designed for
+``Action.Submit.data`` payload and echoes the interaction snapshot's
+``delivery_id``.  The cards are designed for
 deterministic correlation: even when multiple pending interactions
 exist in the same 1:1 chat, the ``interaction_id`` field uniquely
 binds each card submit to its originating interaction.
@@ -17,6 +18,7 @@ Card structure (all cards):
       {
           "hitl": true,
           "interaction_id": "<uuid>",
+          "delivery_id": "<delivery-attempt-id>",
           # type-specific fields
       }
 
@@ -36,6 +38,7 @@ OQ-5 resolution -- ``form_schema`` -> ``Input.*`` mapping:
   - unknown / unrecognised -> ``Input.Text`` (fallback)
   Field ``required`` and ``placeholder`` keys are forwarded if present.
 """
+
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -54,7 +57,6 @@ from parrot.outputs.cards import (
     TextBlock,
     render as render_card,
 )
-from parrot.outputs.cards.elements import ACElement
 from parrot.outputs.cards.sections import CardSection
 from parrot.outputs.cards.sections import FormSection as CardFormSection
 
@@ -129,6 +131,7 @@ class TeamsCardRenderer:
                     data={
                         "hitl": True,
                         "interaction_id": interaction.interaction_id,
+                        "delivery_id": interaction.delivery_id,
                         "value": ESCALATE_OPTION_KEY,
                     },
                 )
@@ -223,6 +226,7 @@ class TeamsCardRenderer:
     def _submit_action(
         self,
         interaction_id: str,
+        delivery_id: Optional[str],
         title: str = "Enviar",
         extra_data: Optional[Dict[str, Any]] = None,
     ) -> ActionSubmit:
@@ -230,6 +234,7 @@ class TeamsCardRenderer:
 
         Args:
             interaction_id: The interaction's UUID.
+            delivery_id: The immutable per-recipient delivery attempt ID.
             title: Button label.
             extra_data: Additional fields merged into ``data``.
 
@@ -239,6 +244,7 @@ class TeamsCardRenderer:
         data: Dict[str, Any] = {
             "hitl": True,
             "interaction_id": interaction_id,
+            "delivery_id": delivery_id,
         }
         if extra_data:
             data.update(extra_data)
@@ -283,6 +289,7 @@ class TeamsCardRenderer:
         actions = [
             self._submit_action(
                 interaction.interaction_id,
+                interaction.delivery_id,
                 title="Enviar",
                 extra_data={"field": "response_text"},
             )
@@ -312,6 +319,7 @@ class TeamsCardRenderer:
                 data={
                     "hitl": True,
                     "interaction_id": interaction.interaction_id,
+                    "delivery_id": interaction.delivery_id,
                     "value": "approve",
                 },
             ),
@@ -321,6 +329,7 @@ class TeamsCardRenderer:
                 data={
                     "hitl": True,
                     "interaction_id": interaction.interaction_id,
+                    "delivery_id": interaction.delivery_id,
                     "value": "reject",
                 },
             ),
@@ -352,6 +361,7 @@ class TeamsCardRenderer:
         actions = [
             self._submit_action(
                 interaction.interaction_id,
+                interaction.delivery_id,
                 title="Confirmar",
                 extra_data={"field": "selected_option"},
             )
@@ -383,6 +393,7 @@ class TeamsCardRenderer:
         actions = [
             self._submit_action(
                 interaction.interaction_id,
+                interaction.delivery_id,
                 title="Confirmar selección",
                 extra_data={"field": "selected_options"},
             )
@@ -425,6 +436,7 @@ class TeamsCardRenderer:
         actions = [
             self._submit_action(
                 interaction.interaction_id,
+                interaction.delivery_id,
                 title="Enviar formulario",
             )
         ]
@@ -502,6 +514,7 @@ class TeamsCardRenderer:
         actions = [
             self._submit_action(
                 interaction.interaction_id,
+                interaction.delivery_id,
                 title="Votar",
                 extra_data={"field": "poll_choice"},
             )

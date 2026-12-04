@@ -25,7 +25,7 @@ from parrot.human.models import (
     EscalationTier,
     HumanInteraction,
 )
-
+from .conftest import _RecordingHitlJournal
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -69,7 +69,10 @@ def mgr_with_events(on_event_fn):
     redis.publish = AsyncMock()
     redis.close = AsyncMock()
 
-    mgr = HumanInteractionManager(on_event=on_event_fn)
+    mgr = HumanInteractionManager(
+        on_event=on_event_fn,
+        event_journal=_RecordingHitlJournal(redis),
+    )
     mgr._redis = redis
     return mgr
 
@@ -78,15 +81,17 @@ def mgr_with_events(on_event_fn):
 
 def _wire_escalate(mgr, interaction, *, action_result=None, action_raises=None):
     """Wire up mgr mocks for _escalate_to_next_tier testing."""
+    mgr._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
     mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
     mgr._persist_interaction = AsyncMock()
     mgr._update_status = AsyncMock()
     mgr._trigger_rehydration = AsyncMock()
 
     persisted = []
-    async def fake_persist_result(result):
+    async def fake_persist_result(result, **kwargs):
         persisted.append(result)
         return True
+
     mgr._persist_result = fake_persist_result
 
     if action_raises:
@@ -167,6 +172,15 @@ class TestEventEmission:
         assert executed, "Expected hitl.tier.action_executed"
         assert isinstance(executed[0], HitlTierActionExecutedEvent)
         assert executed[0].tier_level == 1
+        durable = [event for event in mgr._event_journal.events if event.event_name.startswith("hitl.tier.action_")]
+        assert [event.event_name for event in durable] == [
+            "hitl.tier.action_before",
+            "hitl.tier.action_executed",
+        ]
+        assert durable[1].causation_id == durable[0].event_id
+        assert durable[0].details["recipients"] == mgr._event_journal.interactions[
+            durable[0].interaction_id
+        ].policy.tiers[0].target_humans
 
     @pytest.mark.asyncio
     async def test_emits_action_failed_on_exception(self, mgr_with_events, events_log):
@@ -185,6 +199,12 @@ class TestEventEmission:
         assert failed, "Expected hitl.tier.action_failed"
         assert isinstance(failed[0], HitlTierActionFailedEvent)
         assert "SMTP down" in failed[0].reason
+        durable = [event for event in mgr._event_journal.events if event.event_name.startswith("hitl.tier.action_")]
+        assert [event.event_name for event in durable] == [
+            "hitl.tier.action_before",
+            "hitl.tier.action_failed",
+        ]
+        assert durable[1].details["error"] == "RuntimeError"
 
     @pytest.mark.asyncio
     async def test_emits_action_failed_on_error_true(self, mgr_with_events, events_log):
@@ -230,8 +250,12 @@ class TestEventEmission:
             bad_events.append(name)
             raise RuntimeError("subscriber crashed")
 
-        mgr = HumanInteractionManager(on_event=bad_subscriber)
-        mgr._redis = AsyncMock()
+        redis = AsyncMock()
+        mgr = HumanInteractionManager(
+            on_event=bad_subscriber,
+            event_journal=_RecordingHitlJournal(redis),
+        )
+        mgr._redis = redis
 
         policy = _make_policy(_notify_tier(1))
         interaction = HumanInteraction(
@@ -251,14 +275,15 @@ class TestEventEmission:
     @pytest.mark.asyncio
     async def test_no_emission_when_on_event_is_none(self):
         """When on_event is None, emit() is a no-op — no exceptions raised."""
-        mgr = HumanInteractionManager()  # no on_event
+        redis = AsyncMock()
+        mgr = HumanInteractionManager(event_journal=_RecordingHitlJournal(redis))  # no on_event
         assert mgr._on_event is None
 
         policy = _make_policy(_notify_tier(1))
         interaction = HumanInteraction(
             question="?", policy=policy, current_tier_level=0, policy_id="p1"
         )
-        mgr._redis = AsyncMock()
+        mgr._redis = redis
         _wire_escalate(mgr, interaction, action_result={"message": "ok", "status": "sent"})
 
         # Should complete without raising

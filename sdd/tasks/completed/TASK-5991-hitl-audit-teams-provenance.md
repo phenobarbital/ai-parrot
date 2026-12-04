@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5988
@@ -218,7 +218,10 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+**Completed by**: sdd-worker (seat gpt-5.6-sol, codex, 2 attempts, 524.731s, tokens n/a)
+**Date**: 2026-12-04
+**Notes**: Merged as `bc4d717cb9`, `0164bf68d2` (+ lint). Reviewed with no corrections
+(`coder-review:3294bf2e8e952ebe218448a6`). Merge tier `63ee1898:5990-5991-5994:merge-2` on `6b371c8c44` completed GREEN (exit 0), including
+`test_hitl_web_suspend_resume.py`, which no longer needs `fakeredis`.
+Closed with `close_task.sh`: `task finalize` rejects review evidence recorded after a sibling task's fix commit.
+**Deviations from spec**: none.

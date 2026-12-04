@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import aclosing
 from dataclasses import fields
 from datetime import datetime
 from typing import (
@@ -25,6 +26,8 @@ from typing import (
 # Mixin imports for A2A and MCP support
 from ..a2a.server import A2AEnabledMixin
 from ..clients.base import AbstractClient
+from ..human.ingress import _AUDIO_INGRESS_QUESTION, _stream_in_hitl_scope, current_hitl_message
+from ..human.journal import HitlAuditUnavailable
 from ..models.voice import LiveCompletionUsage, LiveVoiceResponse
 
 # FEAT-416 (TASK-2151): VoiceCapable Protocol for runtime type-checking
@@ -558,6 +561,25 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         Yields:
             LiveVoiceResponse with text, audio and usage metadata
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            scoped = _stream_in_hitl_scope(
+                journal,
+                lambda: VoiceBot.ask_stream(
+                    self, audio_input, session_id=session_id, user_id=user_id, stt_only=stt_only, **kwargs
+                ),
+                # The words are not known when audio arrives; never record the audio itself.
+                question=_AUDIO_INGRESS_QUESTION,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+                channel="voice",
+            )
+            async with aclosing(scoped):
+                async for response in scoped:
+                    yield response
+            return
+
         session_id = session_id or str(uuid.uuid4())
         user_id = user_id or "anonymous"
 
@@ -727,6 +749,8 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
                     await self.save_conversation_turn(user_id, session_id, turn)
                     self.logger.debug(f"Saved final turn {current_turn_id} to memory")
 
+        except HitlAuditUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Error in voice stream: {e}")
             yield LiveVoiceResponse(
@@ -801,6 +825,21 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         Yields:
             LiveVoiceResponse with generated audio
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            scoped = _stream_in_hitl_scope(
+                journal,
+                lambda: VoiceBot.ask(self, question, session_id=session_id, user_id=user_id, **kwargs),
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            async with aclosing(scoped):
+                async for response in scoped:
+                    yield response
+            return
+
         session_id = session_id or str(uuid.uuid4())
         user_id = user_id or "anonymous"
 

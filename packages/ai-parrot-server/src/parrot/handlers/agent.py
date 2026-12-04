@@ -57,6 +57,8 @@ from parrot.auth.pending import collect_auth_requirements
 from parrot.auth.retry_safety import current_turn_tracker, track_turn
 from parrot.security.vault_utils import retrieve_vault_credential
 from parrot.tools.spec import agent_tooling_ref, hydrate_params
+from parrot.human.ingress import HitlMessageContext, hitl_message_scope
+from parrot.human.journal import HitlAuditUnavailable
 
 # Canonical PBAC EvalContext builder (FEAT-446) — single source of truth.
 from parrot.auth.eval_context import build_eval_context as _core_build_eval_context
@@ -126,6 +128,7 @@ class PausedEnvelope(BaseModel):
     default_response: Any = None
     deadline: Optional[str] = None
     source_agent: Optional[str] = None
+    delivery_id: str | None = None
 
 
 def _suggestions_payload(message: Any) -> Optional[list[dict[str, Any]]]:
@@ -1637,7 +1640,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
         # Lazy imports — keep module-level free of parrot.human dependency.
         from parrot.human import get_default_human_manager as _gm  # noqa: PLC0415
-        from parrot.human.models import HumanResponse, InteractionType  # noqa: PLC0415
+        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType  # noqa: PLC0415
         from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
 
         # ── 1. Parse hitl_response body ──────────────────────────────────
@@ -1731,13 +1734,43 @@ class AgentTalk(SafeUploadMixin, BaseView):
             respondent=respondent,
             response_type=response_type,
             value=value,
+            response_id=hitl_response.get("response_id"),
+            delivery_id=hitl_response.get("delivery_id"),
         )
-        await hitl_manager.receive_response(human_response)
+        try:
+            await hitl_manager.receive_response(human_response)
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
         self.logger.info(
             "AgentTalk resume: recorded response for interaction %s by %s",
             interaction_id,
             respondent,
         )
+
+        # A recorded submission is not necessarily a winning answer. Partial,
+        # ignored, and escalating responses must leave the suspended tool loop
+        # available for the eventual terminal result.
+        result = await hitl_manager.get_result(interaction_id)
+        if result is None:
+            return web.json_response(
+                {"status": "pending", "interaction_id": interaction_id},
+                status=202,
+            )
+        # Another outcome (a timeout, or a concurrent responder) may have won
+        # between the tombstone check above and this submission.
+        lost = result.status != InteractionStatus.COMPLETED or (
+            (bool(result.responses) or result.escalated)
+            and all(item.response_id != human_response.response_id for item in result.responses)
+        )
+        if lost:
+            return web.json_response(
+                {"status": "already_answered", "interaction_id": interaction_id},
+                status=200,
+            )
 
         # ── 7. Load suspended state and resume the agent ──────────────────
         redis_client = await hitl_manager._get_redis()
@@ -1767,25 +1800,69 @@ class AgentTalk(SafeUploadMixin, BaseView):
             suspended.tool_call_id,
         )
 
-        # Delete the suspended-state blob BEFORE calling agent.resume().
-        # If resume raises, the tombstone prevents a duplicate resume attempt —
-        # which is the correct conservative behaviour (one-shot guarantee).
-        await sus_store.delete(interaction_id)
-
         try:
-            async with agent.session(
-                session_id=suspended.session_id,
-                user_id=suspended.user_id or user_id,
-            ) as bot:
-                ai_message = await bot.resume(
-                    session_id=suspended.session_id,
-                    user_input=str(value) if value is not None else "",
-                    state=resume_state,
+            resume_context: HitlMessageContext | None = None
+            resume_journal = None
+            if (
+                interaction_alive.correlation_id is not None
+                and interaction_alive.source_message_id is not None
+                and interaction_alive.source_message_received_at is not None
+                and interaction_alive.source_agent is not None
+            ):
+                resume_context = HitlMessageContext(
+                    correlation_id=interaction_alive.correlation_id,
+                    source_message_id=interaction_alive.source_message_id,
+                    received_at=interaction_alive.source_message_received_at,
+                    source_agent=interaction_alive.source_agent,
+                    user_id=interaction_alive.originator,
+                    session_id=interaction_alive.session_id,
+                    channel=interaction_alive.channel,
                 )
+                resume_journal = await hitl_manager.get_event_journal()
+
+            # Terminal ownership and trusted context are established before
+            # consuming the one-shot suspended state.
+            await sus_store.delete(interaction_id)
+
+            if resume_context is None:
+                async with agent.session(
+                    session_id=suspended.session_id,
+                    user_id=suspended.user_id or user_id,
+                ) as bot:
+                    ai_message = await bot.resume(
+                        session_id=suspended.session_id,
+                        user_input=str(value) if value is not None else "",
+                        state=resume_state,
+                    )
+            else:
+                async with hitl_message_scope(
+                    resume_journal,
+                    question=interaction_alive.question,
+                    source_agent=interaction_alive.source_agent,
+                    user_id=interaction_alive.originator,
+                    session_id=interaction_alive.session_id,
+                    channel=interaction_alive.channel,
+                    resume_context=resume_context,
+                ):
+                    async with agent.session(
+                        session_id=suspended.session_id,
+                        user_id=suspended.user_id or user_id,
+                    ) as bot:
+                        ai_message = await bot.resume(
+                            session_id=suspended.session_id,
+                            user_input=str(value) if value is not None else "",
+                            state=resume_state,
+                        )
         except HumanInteractionInterrupt:
             # A second ask_human during resume → let the TASK-1382 catch handle it
             # by re-raising (the caller AgentTalk.post except block will catch it).
             raise
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk resume: durable HITL audit failed for %s", interaction_id)
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
         except Exception as exc:
             self.logger.exception(
                 "AgentTalk resume: agent.resume failed for session %s: %s",
@@ -1900,33 +1977,59 @@ class AgentTalk(SafeUploadMixin, BaseView):
             agent_name = self._get_agent_name(data) or "<unknown>"
             return self.error(f"Agent '{agent_name}' not found.", status=404)
         agent: AbstractBot = agent_or_response
-        continuation = self._run_agent_request(
-            agent,
-            data=data,
-            attachments=attachments,
-            qs=qs,
-            method_name=method_name,
-            user_id=user_id,
-            user_session=user_session,
-            request_session=request_session,
-            is_user_bot=is_user_bot,
-        )
-        if method_name and data.get("background", False):
-            # The acknowledgement is published only after method validation.
-            # The task owns the complete session/lock lifetime after responding.
-            self._background_ready = asyncio.get_running_loop().create_future()
-            task = asyncio.create_task(continuation)
-            _BACKGROUND_AGENT_REQUESTS.add(task)
-            task.add_done_callback(self._finish_background_request)
-            try:
-                return await asyncio.shield(self._background_ready)
-            except asyncio.CancelledError:
-                # The continuation still owns its lock/session. If its caller
-                # disconnected before acknowledgement, nobody will await a
-                # later setup failure: explicitly observe that future.
-                self._background_ready.add_done_callback(self._observe_abandoned_background_request)
-                raise
-        return await continuation
+
+        async def continue_request() -> web.Response:
+            """Run the parsed request while preserving its ingress context."""
+
+            continuation = self._run_agent_request(
+                agent,
+                data=data,
+                attachments=attachments,
+                qs=qs,
+                method_name=method_name,
+                user_id=user_id,
+                user_session=user_session,
+                request_session=request_session,
+                is_user_bot=is_user_bot,
+            )
+            if method_name and data.get("background", False):
+                # The acknowledgement is published only after method validation.
+                # The task owns the complete session/lock lifetime after responding.
+                self._background_ready = asyncio.get_running_loop().create_future()
+                task = asyncio.create_task(continuation)
+                _BACKGROUND_AGENT_REQUESTS.add(task)
+                task.add_done_callback(self._finish_background_request)
+                try:
+                    return await asyncio.shield(self._background_ready)
+                except asyncio.CancelledError:
+                    # The continuation still owns its lock/session. If its caller
+                    # disconnected before acknowledgement, nobody will await a
+                    # later setup failure: explicitly observe that future.
+                    self._background_ready.add_done_callback(self._observe_abandoned_background_request)
+                    raise
+            return await continuation
+
+        question = data.get("query")
+        journal = getattr(agent, "_hitl_journal", None)
+        if data.get("hitl_response") is not None or journal is None or not isinstance(question, str):
+            return await continue_request()
+
+        try:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=agent.name,
+                user_id=resolve_user_id(self.request, request_session),
+                session_id=user_session,
+                channel="web",
+            ):
+                return await continue_request()
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk ingress audit failed before request execution")
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
 
     def _observe_abandoned_background_request(self, future: asyncio.Future[web.Response]) -> None:
         """Retrieve setup errors after the HTTP acknowledgement waiter leaves."""
@@ -2356,6 +2459,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             form_schema = None
             default_response = None
             deadline = None
+            delivery_id = None
             try:
                 # Lazy imports to avoid module-level dependency on parrot.human
                 # (which would prevent agent.py from loading in environments
@@ -2402,6 +2506,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         interaction_id,
                         ttl,
                     )
+                    # The root interaction carries no attempt ID: read the dispatch mapping.
+                    delivery_id = await hitl_manager.delivery_id_for(interaction_id)
                 else:
                     self.logger.warning(
                         "AgentTalk: no HITL manager or interaction_id — " "PausedEnvelope will have minimal data"
@@ -2437,6 +2543,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 default_response=default_response,
                 deadline=deadline,
                 source_agent=_agent_name or None,
+                delivery_id=delivery_id,
             )
             return web.json_response(paused.model_dump(), status=200)
         finally:

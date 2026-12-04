@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5989, TASK-5988
@@ -221,7 +221,16 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5990
+- Feature: hitl-audit
+- Implementation SHA: 6b371c8c449830d399e74aadc52e42c87d80ef38
+- Closed at (UTC): 2026-12-04T04:18:22+00:00
+- Fix commits: 6b371c8c449830d399e74aadc52e42c87d80ef38
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (2 on gpt-5.6-terra) · Duration: 1983.947s · Tokens: n/a |
+| validation | Merge tier on 6b371c8c4 completed GREEN (exit 0), including test_hitl_web_suspend_resume.py, which no longer needs fakeredis. |

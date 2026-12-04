@@ -1886,6 +1886,10 @@ $backstory
             tool_result = await self._execute_tool(tool_name, tool_input)
             return {"type": "tool_result", "tool_use_id": tool_id, "content": str(tool_result)}
         except Exception as e:
+            from ..human.journal import HitlAuditUnavailable
+
+            if isinstance(e, HitlAuditUnavailable):
+                raise
             return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "content": str(e)}
 
     def _prepare_messages(self, prompt: str, files: Optional[List[Union[str, Path]]] = None) -> List[Dict[str, Any]]:

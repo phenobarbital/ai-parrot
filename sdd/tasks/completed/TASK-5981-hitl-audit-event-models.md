@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -286,7 +286,17 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5981
+- Feature: hitl-audit
+- Implementation SHA: 0d781c7bcd317e0e25568c01dc608d6b864536c9
+- Closed at (UTC): 2026-12-04T00:05:58+00:00
+- Fix commits: 0d781c7bcd317e0e25568c01dc608d6b864536c9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fix | Relaxed tier/value validation for policy-less HITL and allowlisted error/question details. Feedback coder-feedback:bcf2a51320f5e708eea909eb. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 522.161s · Tokens: n/a |
+| validation | Merge tier RED (exit 2) only because packages/ai-parrot-server/tests/test_hitl_web_suspend_resume.py cannot import fakeredis (not installed; file unchanged from origin/dev; issue:8f7e3a3249d0). All other selected tests passed; that server file was NOT run. |

@@ -545,6 +545,11 @@ class GroqClient(OpenAIBaseClient):
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
 
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
+
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = current_session_id.get()
                             e.messages = messages.copy()
@@ -1120,6 +1125,11 @@ class GroqClient(OpenAIBaseClient):
                     {"role": "tool", "tool_call_id": tool_call_id, "name": tool_name, "content": str(tool_result)}
                 )
             except Exception as e:  # pylint: disable=broad-except
+                from parrot.human.journal import HitlAuditUnavailable
+
+                if isinstance(e, HitlAuditUnavailable):
+                    raise
+
                 if isinstance(e, HumanInteractionInterrupt):
                     e.session_id = current_session_id.get()
                     e.messages = messages.copy()
@@ -1218,6 +1228,11 @@ class GroqClient(OpenAIBaseClient):
                     )
                 except Exception as e:
                     from parrot.core.exceptions import HumanInteractionInterrupt
+
+                    from parrot.human.journal import HitlAuditUnavailable
+
+                    if isinstance(e, HitlAuditUnavailable):
+                        raise
 
                     if isinstance(e, HumanInteractionInterrupt):
                         e.session_id = session_id

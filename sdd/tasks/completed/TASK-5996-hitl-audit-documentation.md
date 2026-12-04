@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5981, TASK-5982, TASK-5983, TASK-5984, TASK-5985, TASK-5986, TASK-5987, TASK-5989, TASK-5994, TASK-5995
@@ -221,7 +221,16 @@ Inspect diagnostics, authored page presence and API links. The command is adviso
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5996
+- Feature: hitl-audit
+- Implementation SHA: 65a9831e57e97ca3603b6072485c5591ba0b227d
+- Closed at (UTC): 2026-12-04T05:15:02+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet (native) · Backend: native · Model: sonnet · Attempts: 1 · Duration: 388.582s · Tokens: n/a |
+| validation | Merge tier GREEN (11 passed). Documentation recipes were not run against live Redis or PostgreSQL. |

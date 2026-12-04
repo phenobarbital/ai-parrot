@@ -17,8 +17,9 @@ is whoever has access to the terminal. The recipient ID is typically
 """
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
+from uuid import uuid4
 
 from navconfig.logging import logging
 
@@ -131,10 +132,12 @@ class CLIHumanChannel(HumanChannel):
         # Build and dispatch the response
         response = HumanResponse(
             interaction_id=interaction.interaction_id,
+            response_id=str(uuid4()),
+            delivery_id=interaction.delivery_id,
             respondent=recipient,
             response_type=interaction.interaction_type,
             value=response_value,
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc),
             metadata={"channel": "cli", "terminal": True},
         )
 
@@ -539,7 +542,7 @@ class CLIDaemonHumanChannel(HumanChannel):
             self.logger.exception("Failed to queue interaction")
             return False
 
-    async def send_notification(self, recipient: str, message: str) -> None:
+    async def send_notification(self, recipient: str, message: str) -> bool:
         """Send notification via Redis queue."""
         try:
             await self.redis.publish(
@@ -548,6 +551,8 @@ class CLIDaemonHumanChannel(HumanChannel):
             )
         except Exception:
             self.logger.exception("Failed to send notification")
+            return False
+        return True
 
     async def cancel_interaction(
         self, interaction_id: str, recipient: str

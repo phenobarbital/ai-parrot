@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5981
@@ -106,7 +106,7 @@ Async I/O only; Pydantic v2, explicit types and Google-style docstrings. Preserv
 
 Activate the shared environment; in the feature worktree use `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-integrations/src:packages/ai-parrot-server/src`. Do not run uv sync in a worktree. Save validation evidence under `artifacts/logs/FEAT-951/`.
 
-Service fixtures are function-scoped and isolated. `hitl_redis` owns a local redis-server Unix socket/process; `hitl_postgres_dsn` owns a UUID-named database on the explicit `HITL_TEST_POSTGRES_ADMIN_DSN` test server. Missing services fail requesting durability tests with diagnostics; a skip is not passing evidence. No network LLM/provider calls are required.
+Service fixtures are function-scoped and isolated. `hitl_redis` owns a local redis-server Unix socket/process; `hitl_postgres_dsn` owns a UUID-named database on the explicit `HITL_TEST_POSTGRES_ADMIN_DSN` test server. Missing services fail requesting durability tests with diagnostics; a skip is not passing evidence. Amendment (operator, 2026-12-04): Redis and PostgreSQL already run on localhost. Without a `redis-server` binary `hitl_redis` uses loopback database 15 (`HITL_TEST_REDIS_URL` overrides), refusing pre-existing HITL keys; without the DSN variable `hitl_postgres_dsn` uses the loopback `DBUSER`/`DBPWD` credentials. Later tasks must keep every test Redis key under `hitl:*` or `parrot:hitl:*`. No network LLM/provider calls are required.
 
 ## Implementation Blueprint
 
@@ -258,7 +258,18 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5982
+- Feature: hitl-audit
+- Implementation SHA: 90c52354706e22d573c8b7ba5b90a09fe3b982b9
+- Closed at (UTC): 2026-12-04T00:35:28+00:00
+- Fix commits: 14e33f489342c848825efb538b232800c5f09db8, 90c52354706e22d573c8b7ba5b90a09fe3b982b9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 2 |
+| deviation | Operator-approved: service fixtures use the running loopback Redis (db 15) and configured loopback PostgreSQL credentials when no redis-server binary or admin DSN exists. Earlier blocker note superseded. |
+| review_fix | Lossless Redis append and delivery mapping owned by dispatch events. Feedback coder-feedback:d7b12e1048c621c1ed308b06. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (2 on gpt-5.6-terra) · Duration: 1180.206s · Tokens: n/a |
+| validation | Merge tier: all 82 tests of the ai-parrot group pass against loopback Redis and PostgreSQL. Overall RED (exit 2) only for the pre-existing fakeredis import error in test_hitl_web_suspend_resume.py (issue:8f7e3a3249d0), which was NOT run. |

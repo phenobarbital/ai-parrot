@@ -37,6 +37,7 @@ from parrot.human.models import (
     InteractionType,
     TimeoutAction,
 )
+from .conftest import InMemoryRedis, _RecordingHitlJournal
 
 def test_tier_event_defaults() -> None:
     """Only kind + interaction_id are required; an unknown kind is rejected."""
@@ -171,6 +172,69 @@ async def test_callback_fires_entered_on_start(hitl_manager, tier_events) -> Non
     assert len(tier_events.events) == 1
     event = tier_events.events[0]
     assert (event.kind, event.tier_level, event.cause) == ("entered", 1, "start")
+    assert [event.event_name for event in hitl_manager._event_journal.events][:2] == [
+        "hitl.interaction.requested",
+        "hitl.tier.entered",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_preset_start_tier_records_no_skips(hitl_manager) -> None:
+    """A caller-supplied cursor must not fabricate skipped-tier evidence."""
+    policy = EscalationPolicy(
+        policy_id="preset",
+        name="preset",
+        tiers=[
+            EscalationTier(level=1, name="first", target_humans=["alice"]),
+            EscalationTier(level=2, name="second", target_humans=["bob"]),
+        ],
+    )
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy, level=2)
+
+    await hitl_manager.request_human_input_async(interaction, channel="fake", schedule_timeout=False)
+
+    names = [event.event_name for event in hitl_manager._event_journal.events]
+    assert "hitl.tier.advanced" not in names
+    assert names.count("hitl.tier.entered") == 1
+
+
+@pytest.mark.asyncio
+async def test_last_tier_timeout_keeps_legacy_departure_callback(hitl_manager, tier_events) -> None:
+    """Timing out on the last tier still reports the departure, then exhaustion."""
+    policy = _policy("last-timeout", callback=tier_events)
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy, level=2)
+    await hitl_manager._commit_requested(interaction)
+
+    await hitl_manager._escalate_to_next_tier(interaction, "fake", cause="timeout")
+    await _drain()
+
+    assert [(event.kind, event.tier_level) for event in tier_events.events] == [
+        ("timeout", 2),
+        ("exhausted", 2),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_retry_commits_timeout_before_redispatch(hitl_manager) -> None:
+    """A tier retry durably records its timeout before another send attempt."""
+    policy = _policy("retry")
+    interaction = _interaction(policy)
+    interaction.timeout_action = TimeoutAction.RETRY
+    await hitl_manager._commit_requested(interaction)
+
+    await hitl_manager._retry(interaction, "fake")
+
+    names = [event.event_name for event in hitl_manager._event_journal.events]
+    assert names[:3] == [
+        "hitl.interaction.requested",
+        "hitl.tier.timed_out",
+        "hitl.dispatch.before",
+    ]
+    stored = hitl_manager._event_journal.interactions[interaction.interaction_id]
+    assert stored.timeout_action == TimeoutAction.CANCEL
+    await _cancel_timeout(hitl_manager, interaction.interaction_id)
 
 
 @pytest.mark.parametrize(
@@ -297,9 +361,10 @@ async def test_slow_callback_does_not_block_result(hitl_manager) -> None:
     future = asyncio.get_running_loop().create_future()
     hitl_manager._pending_futures[interaction.interaction_id] = future
     hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(return_value={"kind": "notify"})
+    await hitl_manager._commit_requested(interaction)
 
     await hitl_manager._escalate_to_next_tier(interaction, "fake")
-    await callback_started.wait()
+    await asyncio.wait_for(callback_started.wait(), timeout=1)
 
     assert future.done()
     assert any(not task.done() for task in hitl_manager._callback_tasks)
@@ -344,13 +409,13 @@ async def _complete_interaction(
     interaction: HumanInteraction,
     responses: list[HumanResponse],
 ) -> object:
-    """Persist an interaction and submit all responses to terminal completion."""
-    await manager._persist_interaction(interaction)
-    future = asyncio.get_running_loop().create_future()
-    manager._pending_futures[interaction.interaction_id] = future
+    """Dispatch an interaction and submit all responses to terminal completion."""
+    await manager.request_human_input_async(interaction, channel="fake", schedule_timeout=False)
     for response in responses:
         await manager.receive_response(response)
-    return await future
+    result = await manager.get_result(interaction.interaction_id)
+    assert result is not None
+    return result
 
 
 def _approval_response(interaction_id: str, respondent: str, value: object) -> HumanResponse:
@@ -489,7 +554,12 @@ async def test_on_event_still_receives_legacy_events() -> None:
     async def on_event(event_name: str, payload: object) -> None:
         received.append((event_name, payload))
 
-    manager = HumanInteractionManager(on_event=on_event)
+    redis = InMemoryRedis()
+    manager = HumanInteractionManager(
+        on_event=on_event,
+        event_journal=_RecordingHitlJournal(redis),
+    )
+    manager._redis = redis
     policy = _policy("legacy")
     interaction = _interaction(policy)
     payload = HitlTierEnteredEvent(
@@ -514,21 +584,26 @@ async def test_callback_fires_action_and_exhausted(hitl_manager, tier_events) ->
     )
     interaction = _interaction(policy)
 
+    await hitl_manager._commit_requested(interaction)
     await hitl_manager._escalate_to_next_tier(interaction, "fake")
     await _drain()
     assert "action_executed" in [event.kind for event in tier_events.events]
 
     # The NOTIFY hand-off above claimed that interaction's terminal result, so
     # exhaustion needs a second interaction already sitting on the last tier.
-    await hitl_manager._escalate_to_next_tier(_interaction(policy, level=2), "fake")
+    exhausted_interaction = _interaction(policy, level=2)
+    await hitl_manager._commit_requested(exhausted_interaction)
+    await hitl_manager._escalate_to_next_tier(exhausted_interaction, "fake")
     await _drain()
     assert "exhausted" in [event.kind for event in tier_events.events]
 
     tier_events.events.clear()
     failing_interaction = _interaction(policy)
+    failing_interaction.interaction_id = "interaction-actions-failure"
     hitl_manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(
         side_effect=RuntimeError("backend unavailable")
     )
+    await hitl_manager._commit_requested(failing_interaction)
     await hitl_manager._escalate_to_next_tier(failing_interaction, "fake")
     await _drain()
     assert "action_failed" in [event.kind for event in tier_events.events]
@@ -549,7 +624,7 @@ async def test_callback_fires_escalated_and_timeout(hitl_manager, tier_events) -
     hitl_manager.register_policy(manual_policy)
     manual = _interaction(manual_policy)
     manual.channel = "fake"
-    await hitl_manager._persist_interaction(manual)
+    await hitl_manager.request_human_input_async(manual, channel="fake", schedule_timeout=False)
 
     await hitl_manager.receive_response(
         HumanResponse(
@@ -572,7 +647,7 @@ async def test_callback_fires_escalated_and_timeout(hitl_manager, tier_events) -
     timeout = _interaction(timeout_policy)
     timeout.timeout = 0.01
     timeout.timeout_action = TimeoutAction.ESCALATE
-    await hitl_manager._persist_interaction(timeout)
+    await hitl_manager._commit_requested(timeout)
 
     await hitl_manager._handle_timeout(timeout, "fake")
     await _drain()
@@ -604,7 +679,7 @@ async def test_manual_advance_skip_and_exhaustion(hitl_manager, tier_events) -> 
     hitl_manager.register_policy(off_hours_policy)
     skipped = _interaction(off_hours_policy)
     skipped.channel = "fake"
-    await hitl_manager._persist_interaction(skipped)
+    await hitl_manager.request_human_input_async(skipped, channel="fake", schedule_timeout=False)
 
     await hitl_manager.receive_response(
         HumanResponse(
@@ -625,7 +700,7 @@ async def test_manual_advance_skip_and_exhaustion(hitl_manager, tier_events) -> 
     hitl_manager.register_policy(final_policy)
     final = _interaction(final_policy, level=2)
     final.channel = "fake"
-    await hitl_manager._persist_interaction(final)
+    await hitl_manager.request_human_input_async(final, channel="fake", schedule_timeout=False)
 
     await hitl_manager.receive_response(
         HumanResponse(
@@ -668,7 +743,7 @@ async def test_source_tier_callback_receives_advance(hitl_manager) -> None:
     manual = _interaction(policy)
     manual.interaction_id = "source-tier-manual"
     manual.channel = "fake"
-    await hitl_manager._persist_interaction(manual)
+    await hitl_manager.request_human_input_async(manual, channel="fake", schedule_timeout=False)
     await hitl_manager.receive_response(
         HumanResponse(
             interaction_id=manual.interaction_id,
@@ -684,7 +759,7 @@ async def test_source_tier_callback_receives_advance(hitl_manager) -> None:
     timeout.interaction_id = "source-tier-timeout"
     timeout.timeout = 0.01
     timeout.timeout_action = TimeoutAction.ESCALATE
-    await hitl_manager._persist_interaction(timeout)
+    await hitl_manager._commit_requested(timeout)
     await hitl_manager._handle_timeout(timeout, "fake")
     await _drain()
     await _cancel_timeout(hitl_manager, timeout.interaction_id)
@@ -726,9 +801,10 @@ async def test_per_policy_notify_action(hitl_manager) -> None:
     second_action.execute = AsyncMock(return_value={"kind": "notify"})
     default_action.execute = AsyncMock(return_value={"kind": "notify"})
 
-    await hitl_manager._escalate_to_next_tier(_interaction(first), "fake")
-    await hitl_manager._escalate_to_next_tier(_interaction(second), "fake")
-    await hitl_manager._escalate_to_next_tier(_interaction(default), "fake")
+    for policy in (first, second, default):
+        interaction = _interaction(policy)
+        await hitl_manager._commit_requested(interaction)
+        await hitl_manager._escalate_to_next_tier(interaction, "fake")
 
     first_action.execute.assert_awaited_once()
     second_action.execute.assert_awaited_once()
