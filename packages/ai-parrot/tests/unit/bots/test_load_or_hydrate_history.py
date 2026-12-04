@@ -191,16 +191,17 @@ async def test_invalid_index_is_marked_once_and_not_retried():
     assert kinds.count("is_deleted") == 2  # the deletion guard still runs every round
 
 
-async def test_invalid_index_flips_an_existing_pending_history():
+async def test_invalid_index_stops_the_retry_of_an_existing_pending_history():
+    """The pending marker is cleared by the atomic install: the live turn is kept and no later round retries."""
     source = ScriptedSource(load_exc=HydrationUnavailableError("cold store down"))
     bot = await _bot(source)
     first = await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
     assert first.metadata["hydration"]["state"] == "pending"
     await bot.conversation_memory.add_turn("u", "s", _turn("live", 50), chatbot_id="uuid-1")
     source.load_exc = HydrationInvalidError("bad timestamp")
-    flipped = await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
-    assert flipped.metadata["hydration"]["state"] == "invalid"
-    assert [t.turn_id for t in flipped.turns] == ["live"]
+    settled = await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
+    assert not bot._hydration_pending(settled)
+    assert [t.turn_id for t in settled.turns] == ["live"]
     await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
     assert [call[0] for call in source.calls].count("load_turns") == 2
 

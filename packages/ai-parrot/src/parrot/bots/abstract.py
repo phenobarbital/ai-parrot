@@ -3147,9 +3147,10 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     ) -> ConversationHistory:
         """Load the newest window, install it atomically, recheck the guard, return the history.
 
-        ``HydrationInvalidError`` is terminal: the history is marked ``metadata['hydration'] = {'state':
-        'invalid'}`` (NX install, or ``update_history`` on an existing pending history), one WARNING is logged,
-        and later rounds are history hits. Not-ready / unavailable stay ``pending`` and are retried.
+        ``HydrationInvalidError`` is terminal: one WARNING is logged and later rounds are history hits. A new
+        history is installed (NX) with ``metadata['hydration'] = {'state': 'invalid'}``; an existing pending
+        history has its pending marker cleared by the same atomic install, which keeps every turn it holds.
+        Not-ready / unavailable stay ``pending`` and are retried.
         """
         key = self.memory_key_id
         try:
@@ -3157,12 +3158,12 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         except HydrationInvalidError as exc:
             # Terminal: the stored data must be repaired first, so do not retry on every round (issue:d92d8b354d1e).
             self.logger.warning("hydration disabled for %s/%s: %s", user_id, session_id, exc)
-            invalid = {"hydration": {"state": "invalid"}}
-            if existing is not None:
-                existing.metadata.update(invalid)
-                await memory.update_history(existing)
-                return existing
-            await memory.install_history(user_id, session_id, [], chatbot_id=key, metadata=invalid)
+            # One atomic install covers both cases: no history -> installed with the "invalid" marker; a pending
+            # history -> merged in place (nothing to prepend), which clears its pending marker without rewriting
+            # turns another worker may have added meanwhile.
+            await memory.install_history(
+                user_id, session_id, [], chatbot_id=key, metadata={"hydration": {"state": "invalid"}}
+            )
             return await memory.get_history(user_id, session_id, chatbot_id=key) or await memory.create_history(
                 user_id, session_id, chatbot_id=key
             )
