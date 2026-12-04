@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6047, TASK-6050, TASK-6051
@@ -160,9 +160,26 @@ None — evidence task.
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Gate (ergo deterministic_pass)**: true | false — tests <passed>/<total>
+**Completed by**: operator (host run) + sdd-worker (verification and closure)
+**Date**: 2026-12-05
+**Gate (ergo deterministic_pass)**: false — tests 2/61
 **Notes**:
+- Report: `benchmarks/coder_seat_compare/results/{results.json,report.md}`, committed unedited (e0e5a4194e).
+- Ergo: 4 turns (read_file/list_files only), then turn 4 hit `max_tokens=8192` with no tool call and no text
+  (`DispatchOutputValidationError`); 0 changed lines; 43439 input / 8304 output tokens; no price row.
+  No tool failure was logged. It never called `run_command`, so Ergo's command sandbox is still unexercised.
+- codex `gpt-5.6-luna` 61/61 ($0.042); agy `gemini-4-hydrogen` 61/61 ($0.261); reference 61/61. The judge ranked
+  agy, codex, reference, ergo. The arm logs show no read of the reference or of another arm. Judge cost not recorded.
+- AC3 PASSED: `test_ergo_runtime_openai_tool_round`.
+- AC2 NOT MET: `test_bedrock_converse_model_live[ergo-1.0]` FAILED with `AccessDeniedException`: IAM user
+  `<redacted>` lacks `bedrock:InvokeModel` on `inference-profile/global.amazon.ergo-1.0` (us-east-2).
+  Ergo through the Converse client is therefore unverified.
+- One repetition: this does not show how Ergo behaves with a larger output budget.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**:
+- Step 1 says not to run the comparison if a live test fails. It was run anyway, on this worker's advice that
+  the Converse failure does not touch the route the seat uses.
+- Two `--live` attempts. The first (2026-12-04 ~23:44) produced no report: the harness imported parrot inside a
+  running loop, so every asyncio subprocess raised `NotImplementedError` (Ergo's search tool failed, codex never
+  launched, agy and the judge never ran). Fixed in 8a7b992132; also 076a2634a7 (invalid node id). That attempt's
+  Ergo arm is discarded as invalid, not counted as a result.

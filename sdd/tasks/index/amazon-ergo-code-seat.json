@@ -142,7 +142,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "pending",
+      "status": "done-with-issues",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -154,8 +154,9 @@
       "parallelism_notes": "exclusive: spends money on real Bedrock/OpenAI/Gemini/Anthropic calls and needs host credentials plus codex/agy/claude on PATH — never alongside another task, never in a sandbox. Needs the Ergo rows from TASK-6047 (clients/amazon/models.py), the live tests from TASK-6050 (test_bedrock_live_matrix.py) and the CLI from TASK-6051 (benchmarks/coder_seat_compare/__main__.py)",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6052-ergo-live-benchmark-run.md"
+      "completed_at": "2026-12-04T23:33:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6052-ergo-live-benchmark-run.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6053",
