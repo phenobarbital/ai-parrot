@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6074
@@ -164,4 +164,4 @@ Spec §4 row `test_google_ask_attempts_from_policy`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint. The max_retries default lives in GoogleGenAIClient._ask_with_request_tools (not ask()); the attempts-default assertion is a source-level check because driving the full loop needs the SDK. Delay/hint behaviour is tested behaviourally. tests/clients/test_google_fallback.py 19 passed; ruff: 29 pre-existing errors, unchanged count. No ESCALATE.

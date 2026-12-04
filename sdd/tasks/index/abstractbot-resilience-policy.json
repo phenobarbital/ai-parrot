@@ -106,7 +106,7 @@
       "feature_id": "FEAT-968",
       "feature": "abstractbot-resilience-policy",
       "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -116,8 +116,9 @@
       "parallelism_notes": "Reads AbstractClient.retry_policy fields (max_attempts, base_delay, backoff_factor, max_delay) from TASK-6074; only google/client.py and tests/clients/test_google_fallback.py.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6077-google-ask-loop-retry-policy.md"
+      "completed_at": "2026-12-04T16:57:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6077-google-ask-loop-retry-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6078",
