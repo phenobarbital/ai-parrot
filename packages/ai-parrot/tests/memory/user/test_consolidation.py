@@ -253,3 +253,29 @@ async def test_fact_and_goal_with_same_unkeyed_value_do_not_collapse(tmp_path: P
     assert result is not None
     dedup_receipt = next(receipt for receipt in result.receipts if receipt.stage == "dedup")
     assert dedup_receipt.counts == {"items": 2, "duplicates": 0}
+
+
+@pytest.mark.asyncio
+async def test_max_items_bounds_loaded_atoms_to_most_recent(tmp_path: Path) -> None:
+    """Only the ``max_items`` most recently updated atoms are loaded and gated."""
+    scope = _scope()
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        identifiers = [await _seed_unkeyed(store, scope, "fact", f"value-{index}") for index in range(5)]
+        async with store.transaction() as database:
+            # Pin distinct, increasing update times so recency does not depend on clock resolution.
+            for index, knowledge_id in enumerate(identifiers):
+                await database.execute(
+                    "UPDATE user_knowledge SET updated_at = ? WHERE knowledge_id = ?",
+                    (datetime(2026, 1, 1 + index, tzinfo=timezone.utc).isoformat(), knowledge_id),
+                )
+        consolidator = UserConsolidator(store, config=GateConfig(min_new_items=1, max_items=3))
+        now = datetime.now(timezone.utc)
+        identity = (scope.tenant_id, scope.agent_id, scope.user_id or "")
+
+        loaded = await consolidator._load_atoms(identity, now)
+        result = await consolidator.run(scope=scope, now=now)
+
+    assert [atom[0].knowledge_id for atom in loaded] == sorted(identifiers[2:])
+    assert result is not None
+    assert result.receipts[0].stage == "triage"
+    assert result.receipts[0].counts == {"items": 3}
