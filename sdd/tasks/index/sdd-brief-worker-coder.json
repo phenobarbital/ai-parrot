@@ -155,7 +155,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -166,8 +166,9 @@
       "parallelism_notes": "documents `--kind lint` from TASK-6037 (ledger/events.py IssueKind); reads the `review_profile` index header key written by TASK-6039 (scripts/brief_meta.py write_brief_index); exclusive: check_asset_sync.py --write regenerates _assets/",
       "assigned_to": null,
       "started_at": "2026-12-04T20:34:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6042-worker-light-profile.md"
+      "completed_at": "2026-12-04T20:58:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6042-worker-light-profile.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6043",
