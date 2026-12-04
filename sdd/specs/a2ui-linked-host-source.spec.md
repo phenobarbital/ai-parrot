@@ -46,8 +46,11 @@ its fetch URL in a private extension the renderer does not know. A surface there
   parameter overrides, FilterBar re-fetch and DSL transforms as a slug source.
 - **G3** — A surface never tells the renderer to send the viewer's credentials to an arbitrary
   address: the descriptor carries a path, and the renderer's own configuration supplies the origin.
-- **G4** — ai-parrot's Python lanes never execute a host source: a surface that has one is not
-  persisted as a UI surface. Persisted and pre-baked surfaces use QuerySource sources.
+- **G4** — ai-parrot's Python lanes never execute a host source. A surface that has one can still be
+  pinned: the host source, and every view computed from it, is stored as a static snapshot the
+  server never refreshes. Sources the server can run keep refreshing as today.
+- **G6** — A surface can name which configured host serves each source, by an identifier and never
+  by an address.
 - **G5** — Surfaces without a host source behave exactly as today.
 
 ### Non-Goals (explicitly out of scope)
@@ -56,18 +59,18 @@ its fetch URL in a private extension the renderer does not know. A surface there
 - A lane choice on `query_slug` sources. A host that wants to serve a slug through its own backend
   emits a host source for it.
 - Server-side execution of host sources by ai-parrot (pin snapshot, `/refresh`, per-source fetch).
+- Sending declared defaults or locked values to the host. The host owns them; the renderer sends
+  only what the viewer changed.
 - `transform.python` on a host source. The host already runs server code; it returns final rows.
 - Deferred: an agent tool that builds host sources — build when an ai-parrot agent (not the host's
   own code) needs to author them; hosts build the descriptor with the models.
-- Deferred: persisting a surface with host sources as a static snapshot — build when a product needs
-  to pin such a surface (Q1).
 - Deferred: pagination of a host source — build with server-paged grids.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:40456a88c42d3cce4f11d03a60e9234a044d898b2e28f468af0477bd10c76383 evaluation_digest=sha256:da84a9f6a87b02876a7a832c18c3c3a4762cd824d756526fad6724869b7c79b5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e8a0ebc353ac516c6d036d84d895431c61114125245957815bce0958ae051e5a evaluation_digest=sha256:684b71e93e436c6059531eef3afc4946121c40690628d6708d8282bab3fe0e7d rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -79,6 +82,7 @@ its fetch URL in a private extension the renderer does not know. A surface there
 "parrot_data_sources": {
   "sales": {
     "kind": "host_endpoint",
+    "host": "reportbuilder",                // which configured host serves it; omitted = "default"
     "name": "entity:sales",                 // label for logs and "unavailable" messages
     "endpoint": "/reports/42/sources/sales/data",
     "params": {"region": {"type": "string", "default": "EU", "editable": true, "required": false}},
@@ -93,8 +97,11 @@ its fetch URL in a private extension the renderer does not know. A surface there
 
 **`endpoint` is a path, never an address.** It must start with a single `/` and may not contain a
 scheme, a host, `//`, a `..` segment, `?`, `#`, a backslash or whitespace. The renderer resolves it
-against a host base URL from its own configuration. Without that configuration the source keeps its
-snapshot and is never fetched.
+against a base URL from its own configuration.
+
+**`host` is an identifier, never an address.** It matches `^[a-z][a-z0-9_-]{0,63}$` and defaults to
+`default`. The renderer holds a map from identifier to base URL and headers. A source whose
+identifier is not in that map keeps its snapshot and is never fetched.
 
 **Wire contract of the host endpoint.**
 
@@ -113,8 +120,18 @@ snapshot and is never fetched.
 source, and a `derived` source may take a host source as its parent.
 
 **Python.** The models, the JSON Schema and envelope validation accept the new kind. Execution does
-not: `LinkedSurfaceService.validate_for_persistence` rejects an envelope that has a host source
-(the pin endpoint already answers 422 for a validation error), and `execute_sources` refuses one.
+not. A source is **static** for the server when it is a host source or depends on one, directly or
+through other sources (`from`, `join.with`, `union.sources`). On a persisted surface:
+
+| Lane | Static sources | Other sources |
+|---|---|---|
+| pin (`validate_for_persistence`) | must already carry a snapshot (`snapshot_at` set and `dataModel[<key>].rows` a list), else 422 `HOST_SOURCE_SNAPSHOT_REQUIRED`; no authorization call is made for them | as today |
+| pin (`ensure_snapshot`) | untouched | as today |
+| `/refresh` | rows and `snapshot_at` untouched; one warning per source, `source <key>: static` | as today |
+| `/sources/{key}/data` | 404 `source_not_found` (unchanged behaviour for a non-slug source) | as today |
+
+`execute_sources` refuses a host source; the service passes it only the non-static subset.
+The renderer still fetches a pinned host source live when it has that host configured.
 
 ### Component Diagram
 
@@ -124,7 +141,8 @@ host application ── builds envelope ── parrot_data_sources:
                                          b: host_endpoint   ──► renderer ──► POST hostBaseUrl + endpoint
                                          c: derived (from b) ─► renderer (DSL over b's frame)
 
-POST /api/v1/ui/surfaces (pin)  ── has a host_endpoint source ──► 422 HOST_SOURCE_NOT_PERSISTABLE
+POST /api/v1/ui/surfaces (pin)  ── b, c carry a snapshot ──► stored; server refreshes only a
+                                ── b or c has no snapshot ─► 422 HOST_SOURCE_SNAPSHOT_REQUIRED
 ```
 
 ### Integration Points
@@ -135,7 +153,9 @@ POST /api/v1/ui/surfaces (pin)  ── has a host_endpoint source ──► 422 
 | `LinkedSources._check_keys` / `_python_terminal` | unchanged | both read `target` / `transform`, which the new model has |
 | `_validate_linked_sources` | modified | target and sibling checks apply; the conditions check is skipped |
 | `_validate_filter_params` | unchanged | a FilterBar `param` may name a host source's declared, unlocked parameter |
-| `LinkedSurfaceService.validate_for_persistence` | modified | rejects host sources |
+| `LinkedSurfaceService.validate_for_persistence` | modified | static sources need a snapshot; authorization covers the rest |
+| `LinkedSurfaceService.ensure_snapshot` / `refresh` | modified | run only the non-static subset |
+| `LinkedSurfaceService.fetch_source` | unchanged | already answers 404 for a non-slug source |
 | `execute_sources` | modified | refuses host sources |
 | `contract/schema.json`, `ui/schemas/LinkedSources.json`, generated TS types | regenerated | from the models |
 | renderer lane (`linked/index.ts`) | modified | one more branch in `execute` |
@@ -145,6 +165,7 @@ POST /api/v1/ui/surfaces (pin)  ── has a host_endpoint source ──► 422 
 ```python
 class HostDataSource(BaseModel):
     kind: Literal["host_endpoint"]
+    host: str = "default"                       # identifier of a host the renderer is configured with
     name: str                                   # 1–200 chars, display/log label
     endpoint: str                               # path only (see rules above)
     params: dict[str, ParamSpec] = {}
@@ -163,15 +184,18 @@ class HostDataSource(BaseModel):
 class HostDataSource(BaseModel): ...
 LinkedSource = Annotated[Union[LinkedDataSource, DerivedDataSource, HostDataSource], Field(discriminator="kind")]
 
+# parrot.outputs.a2ui.linked.executor
+def static_source_keys(sources: Mapping[str, LinkedSource]) -> set[str]: ...
+
 # parrot.outputs.a2ui.catalog.base
-HOST_SOURCE_NOT_PERSISTABLE = "HOST_SOURCE_NOT_PERSISTABLE"
+HOST_SOURCE_SNAPSHOT_REQUIRED = "HOST_SOURCE_SNAPSHOT_REQUIRED"
 ```
 
 ```ts
 // ui linked lane
 export function isHostEndpoint(src: LinkedSource): src is HostDataSource
 export async function fetchHostSource(src, params, opts: { baseUrl: string; headers: HeadersInit; refresh?: boolean }): Promise<Row[]>
-// LinkedLaneOptions gains:  host?: { baseUrl: string; headers: () => HeadersInit }
+// LinkedLaneOptions gains:  hosts?: Record<string, { baseUrl: string; headers: () => HeadersInit }>
 ```
 
 ---
@@ -182,14 +206,14 @@ export async function fetchHostSource(src, params, opts: { baseUrl: string; head
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Model and schema | R7 | `ParamSpec`, `RefreshPolicy`, `TransformSpec`, `is_valid_pointer` checks of `LinkedDataSource` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py:207`; union — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py:281`; schema writer — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/schema.py:21`. Nothing describes a host-served source: Does NOT Exist `HostDataSource` (query: `grep -rn "host_endpoint\|HostDataSource" packages/*/src`) | G1, G3, AC1–AC4 | 1 model, 3 validators, regenerated schema | ~55 |
+| M1: Model and schema | R7 | `ParamSpec`, `RefreshPolicy`, `TransformSpec`, `is_valid_pointer` checks of `LinkedDataSource` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py:207`; union — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py:281`; schema writer — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/schema.py:21`. Nothing describes a host-served source: Does NOT Exist `HostDataSource` (query: `grep -rn "host_endpoint\|HostDataSource" packages/*/src`) | G1, G3, G6, AC1–AC4, AC20 | 1 model, 4 validators, regenerated schema | ~60 |
 | M2: Envelope validation | R6 | `_validate_linked_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:624` | G1, AC5, AC6 | one `isinstance` widening | ~6 |
-| M3: Python lanes refuse | R6 | `validate_for_persistence` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:127`; `execute_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:318`; issue codes — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:96` | G4, AC7, AC8 | one constant, two guards | ~20 |
-| M4: Renderer lane | R7 | `fetchSourceData` pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/fetch.ts:90`; `execute` branch — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/index.ts:262`; type guards — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts:50`. Nothing fetches from a host: Does NOT Exist `fetchHostSource` (query: `grep -rn "fetchHostSource\|isHostEndpoint" packages/ai-parrot-server/ui/src`) | G2, G3, G5, AC9–AC14 | 1 fetch function, 1 type guard, 1 option, 1 branch | ~60 |
+| M3: Python lanes keep static | R7 | `validate_for_persistence` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:127`; `ensure_snapshot` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:154`; `refresh` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:187`; `dependencies_of` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:116`; `execute_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:318`; issue codes — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:96`. No helper splits sources by executability: Does NOT Exist `static_source_keys` (query: `grep -rn "static_source_keys" packages/*/src`) | G4, AC7, AC8, AC21–AC23 | one constant, one helper, one guard, three filtered call sites | ~45 |
+| M4: Renderer lane | R7 | `fetchSourceData` pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/fetch.ts:90`; `execute` branch — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/index.ts:262`; type guards — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts:50`. Nothing fetches from a host: Does NOT Exist `fetchHostSource` (query: `grep -rn "fetchHostSource\|isHostEndpoint" packages/ai-parrot-server/ui/src`) | G2, G3, G5, G6, AC9–AC14 | 1 fetch function, 1 type guard, 1 option, 1 branch | ~60 |
 | M5: Contract fixture | R6 | envelope fixtures — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes` | AC15 | one fixture file | ~0 |
 | M6: Documentation | R6 | both pages exist | §10 | two sections | ~0 |
 
-Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 2 · deferred 3 · est. new LOC ~141
+Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 3 · deferred 2 · est. new LOC ~171
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -203,7 +227,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|---|
 | M1: Model and schema | yes | Fields, defaults and every `endpoint` rule fixed in §2 and the skeleton | — |
 | M2: Envelope validation | yes | Which checks apply and which is skipped fixed in §2 | — |
-| M3: Python lanes refuse | yes | Code name, the two sites and the behaviour fixed | — |
+| M3: Python lanes keep static | no | — | Which sources count as static (transitive dependencies) and that no authorization or fetch is attempted for them is an access-control boundary; needs judgment against the service code |
 | M4: Renderer lane | no | — | Credential handling in the browser: where headers and the base URL come from, and that there is never a fallback to another lane, needs judgment against the existing lane code |
 | M5: Contract fixture | yes | Fixture content follows the §2 example | — |
 | M6: Documentation | yes | Pages and required content fixed in §10 | — |
@@ -227,6 +251,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """
       model_config = _CFG
       kind: Literal["host_endpoint"]
+      host: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,63}$")
       name: str = Field(min_length=1, max_length=200)
       endpoint: str
       params: dict[str, ParamSpec] = Field(default_factory=dict)
@@ -255,19 +280,30 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   source does (`if isinstance(source, DerivedDataSource): continue` at line 727 widens to both kinds).
 - **Depends on**: M1.
 
-### Module 3: Python lanes refuse
+### Module 3: Python lanes keep static
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py`,
-  `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py`,
-  `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py`
-- **Responsibility**: keep host sources out of every server execution path.
+  `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py`,
+  `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py`
+- **Responsibility**: keep host sources out of every server execution path while letting the surface be pinned.
 - **Depends on**: M1.
-- **Interface Skeleton**: no new function.
-  - `catalog/base.py`: `HOST_SOURCE_NOT_PERSISTABLE = "HOST_SOURCE_NOT_PERSISTABLE"`.
-  - `LinkedSurfaceService.validate_for_persistence`: when the envelope has at least one
-    `HostDataSource`, raise `CatalogValidationError` with one issue per such source
-    (`code=HOST_SOURCE_NOT_PERSISTABLE`, `path="parrot_data_sources.<key>"`), before any guard or
-    authorization call.
+- **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
+  ```python
+  # packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py  (modifies; new function after dependencies_of)
+  def static_source_keys(sources: Mapping[str, LinkedSource]) -> set[str]:
+      """Keys the server lanes never execute (FEAT-972): every host source and every source that
+      depends on one, directly or transitively, through ``dependencies_of``. Unknown references and
+      cycles are ignored here (``execution_order`` reports them)."""
+  ```
+  - `catalog/base.py`: `HOST_SOURCE_SNAPSHOT_REQUIRED = "HOST_SOURCE_SNAPSHOT_REQUIRED"`.
   - `execute_sources`: raise `ValueError` naming the keys when `sources` contains a `HostDataSource`.
+  - `validate_for_persistence`: after `validate_envelope`, raise `CatalogValidationError` with one issue
+    per static source that has no snapshot (`code=HOST_SOURCE_SNAPSHOT_REQUIRED`,
+    `path="parrot_data_sources.<key>"`); then call `_assert_sources_allowed` with the non-static
+    sources only. "Has a snapshot" is the rule `ensure_snapshot` already uses.
+  - `ensure_snapshot`: authorize, test and execute the non-static sources only; with none, return the
+    envelope unchanged.
+  - `refresh`: authorize and execute the non-static sources only; add `source <key>: static` to
+    `warnings` for each static source; the all-failed rule counts executed sources only.
 
 ### Module 4: Renderer lane
 - **Path**: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts`,
@@ -289,11 +325,11 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ): Promise<Row[]>
 
   // index.ts — LinkedLaneOptions
-  /** FEAT-972: where host-served sources fetch from. Absent ⇒ those sources stay snapshot-only. */
-  host?: { baseUrl: string; headers: () => HeadersInit };
+  /** FEAT-972: where host-served sources fetch from, by host id. A source whose id is not here stays snapshot-only. */
+  hosts?: Record<string, { baseUrl: string; headers: () => HeadersInit }>;
   ```
-  In `execute`: a host source with no `opts.host` reports `status: 'snapshot'` and returns (the same
-  shape as the python-transform branch without a surface id). With `opts.host`, it calls
+  In `execute`: a host source whose id (`src.host ?? 'default'`) is not an own key of `opts.hosts` reports `status: 'snapshot'` and returns (the same
+  shape as the python-transform branch without a surface id). Otherwise it calls
   `fetchHostSource` with `overrides[key]`, then applies `transform.ops` / `transform.ref` as the slug
   branch does. `isQuerySlug` must stay false for a host source.
 
@@ -323,20 +359,26 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_envelope_with_host_source_validates` | M2 | `validate_envelope` (TOOL origin) accepts the M5 fixture |
 | `test_host_source_target_root_checked` | M2 | a host source whose target root is neither in `dataModel` nor bound yields `DATA_SOURCE_INVALID` |
 | `test_filterbar_param_on_host_source` | M2 | a FilterBar `param` naming a host source's declared parameter is accepted; a locked one is rejected |
-| `test_persistence_rejects_host_source` | M3 | `validate_for_persistence` raises `CatalogValidationError` with `HOST_SOURCE_NOT_PERSISTABLE` and never calls the guard |
+| `test_host_id_pattern` | M1 | `host` defaults to `default`; `Report Builder`, `https://x`, `a/b` and an empty string are rejected |
+| `test_static_source_keys_is_transitive` | M3 | host `b`, `c` derived from `b`, `d` joining `c`, slug `a` → `{b, c, d}` |
+| `test_persistence_requires_snapshot_for_static` | M3 | a host source (or a view over it) without a snapshot raises `HOST_SOURCE_SNAPSHOT_REQUIRED`; with snapshots it passes |
+| `test_persistence_never_authorizes_static` | M3 | the guard is called for the slug source only |
+| `test_ensure_snapshot_skips_static` | M3 | static rows and `snapshot_at` are byte-identical after the call; the slug source is executed |
+| `test_refresh_keeps_static_and_warns` | M3 | static rows untouched, one `static` warning each; a surface with only static sources returns no error status |
 | `test_execute_sources_refuses_host_source` | M3 | `ValueError` naming the key |
 | `fetchHostSource posts params only` (vitest) | M4 | body is `{params}`; `refresh: true` only when asked; URL is base + endpoint |
 | `fetchHostSource 204 and 404` (vitest) | M4 | 204 → `[]`; 404 → `SourceUnavailable` |
-| `host source without host option stays on snapshot` (vitest) | M4 | no fetch is made; status `snapshot` |
+| `host source without its host configured stays on snapshot` (vitest) | M4 | no `hosts`, or a `host` id missing from it (including `__proto__`): no fetch is made; status `snapshot` |
+| `host id selects the base URL` (vitest) | M4 | two sources with different `host` ids hit their own base URL and headers; no `host` uses `default` |
 | `host source applies ops and feeds a derived view` (vitest) | M4 | rows after `transform.ops`; a derived child recomputes |
-| `host source never calls QuerySource` (vitest) | M4 | the QuerySource fetch stub is not called for a host source, with or without `opts.host` |
+| `host source never calls QuerySource` (vitest) | M4 | the QuerySource fetch stub is not called for a host source, with or without `opts.hosts` |
 | `setParam re-fetches a host source` (vitest) | M4 | an override reaches the next request body; a locked name is ignored |
 
 ### Integration Tests
 
 | Test | Description |
 |---|---|
-| `test_pin_surface_with_host_source_is_422` | `POST /api/v1/ui/surfaces` with the M5 fixture answers 422 with the issue code |
+| `test_pin_surface_with_host_source` | `POST /api/v1/ui/surfaces` with the M5 fixture (snapshots present) is stored; without the host snapshot it answers 422 with the issue code |
 
 ### Validation Contract
 
@@ -371,13 +413,14 @@ markers: none
       regenerated and committed; the schema drift test passes.
 - [ ] **AC5** — `validate_envelope` accepts a tool-origin envelope that mixes slug, host and derived sources.
 - [ ] **AC6** — A FilterBar `param` may target a host source's declared, unlocked parameter.
-- [ ] **AC7** — Pinning a surface that has a host source answers 422 with `HOST_SOURCE_NOT_PERSISTABLE`
-      and makes no guard, authorization or QuerySource call.
+- [ ] **AC7** — Pinning a surface whose static sources all carry a snapshot succeeds and makes no
+      authorization or QuerySource call for them; if one lacks a snapshot the answer is 422 with
+      `HOST_SOURCE_SNAPSHOT_REQUIRED`.
 - [ ] **AC8** — `execute_sources` refuses a host source.
 - [ ] **AC9** — The renderer fetches a host source with `POST <hostBaseUrl><endpoint>` and a body of
       `{"params": …}`.
-- [ ] **AC10** — Without a configured host base URL the renderer makes no request for a host source
-      and shows its snapshot.
+- [ ] **AC10** — When the source's host id is not configured in the renderer, it makes no request
+      for that source and shows its snapshot.
 - [ ] **AC11** — The renderer never sends a host source's request to QuerySource, and never sends a
       slug source's request to the host.
 - [ ] **AC12** — `transform.ops` / `transform.ref` apply to host rows, and a derived source can use a
@@ -388,6 +431,13 @@ markers: none
 - [ ] **AC16** — Every existing linked test passes unmodified (surfaces without a host source are unchanged).
 - [ ] **AC17** — The tests in the Validation Contract pass; `ruff check` is clean on the touched Python files.
 - [ ] **AC18** — Both wiki pages document the kind (`parrot sdd techwiki check`).
+- [ ] **AC20** — `host` accepts only an identifier (`^[a-z][a-z0-9_-]{0,63}$`), defaults to `default`,
+      and the renderer uses it only as a key into its own configuration.
+- [ ] **AC21** — A view derived from a host source, at any depth, is static for the server.
+- [ ] **AC22** — `/refresh` on a pinned surface leaves static sources' rows and `snapshot_at` unchanged,
+      refreshes the others, and reports one warning per static source.
+- [ ] **AC23** — The request to the host carries only the viewer's overrides of declared, unlocked
+      parameters; never defaults or locked values.
 - [ ] **AC19** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies (the §3 Necessity Ladder holds).
 
@@ -476,17 +526,18 @@ async function execute(key, forceRefresh, resolving)   // contains:  if (isQuery
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
 | `HostDataSource` | `LinkedSource` union | union member | `linked/models.py:281` |
-| host refusal | `validate_for_persistence` | early raise | `linked/service.py:127` |
+| static filter | `validate_for_persistence`, `ensure_snapshot`, `refresh` | `static_source_keys` | `linked/service.py:127`, `:154`, `:187` |
 | host refusal | `execute_sources` | early raise | `linked/executor.py:318` |
 | `fetchHostSource` | renderer `execute` | new branch before the derived `else` | `linked/index.ts:262` |
 
 ### Does NOT Exist (Anti-Hallucination)
 
-- ~~`HostDataSource`~~, ~~`host_endpoint`~~, ~~`HOST_SOURCE_NOT_PERSISTABLE`~~, ~~`fetchHostSource`~~,
-  ~~`isHostEndpoint`~~, ~~`LinkedLaneOptions.host`~~ — added by this feature.
+- ~~`HostDataSource`~~, ~~`host_endpoint`~~, ~~`HOST_SOURCE_SNAPSHOT_REQUIRED`~~, ~~`static_source_keys`~~,
+  ~~`fetchHostSource`~~, ~~`isHostEndpoint`~~, ~~`LinkedLaneOptions.hosts`~~ — added by this feature.
 - ~~a `lane`, `endpoint` or `url` field on `LinkedDataSource`~~ — it has none; the only routing field is `tenant`.
 - ~~a source kind for a dataset, an entity, SQL or a URL~~ — only `query_slug` and `derived` exist today.
-- ~~a parrot-server endpoint that proxies a host source~~ — not built; server lanes refuse host sources.
+- ~~a parrot-server endpoint that proxies a host source~~ — not built; server lanes never run host sources.
+- ~~a host base URL or host registry on the Python side~~ — the id is resolved only by the renderer.
 - ~~`rb_data_plane` in ai-parrot~~ — that extension is navigator-report-builder's own and is not read here.
 - The else-branch of `execute` in `index.ts` assumes every non-slug source is derived; it must not be
   reached by a host source.
@@ -505,6 +556,9 @@ Verified against: `beca8ab5d0`
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | `DATA_SOURCE_INVALID = "DATA_SOURCE_INVALID"` | `base.py:96` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py` | MODIFY | `            continue  # no request/conditions/ref on a derived source (its model already enforces ops-only)` | `__init__.py:728` | (unverified — check before use) |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py` | MODIFY | `    async def validate_for_persistence(self, envelope: CreateSurface, *, owner_pctx: "PermissionContext") -> None:` | `service.py:127` | 1 |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py` | MODIFY | `    async def ensure_snapshot(self, envelope: dict[str, Any], *, owner_pctx: "PermissionContext") -> dict[str, Any]:` | `service.py:154` | 1 |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py` | MODIFY | `    async def refresh(` | `service.py:187` | 1 |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py` | MODIFY | `def dependencies_of(src: LinkedSource) -> list[str]:` | `executor.py:116` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py` | MODIFY | `async def execute_sources(` | `executor.py:318` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts` | MODIFY | `export function isDerived(src: LinkedSource): src is DerivedDataSource {` | `types.ts:55` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/fetch.ts` | MODIFY | `export async function fetchSourceData(` | `fetch.ts:90` | 1 |
@@ -536,9 +590,15 @@ Test files are extended in place (see §4 Test Data); `/sdd-task` picks their an
   change.
 - **Other renderers.** navigator-svelte and any external renderer must implement the lane to show
   live host data; until then a host source shows its snapshot. The contract fixture is their reference.
-- **Server lanes that assume two kinds.** `_assert_sources_allowed`, `_run_source` and
-  `fetch_source` read slug fields on every non-derived source. They are unreachable for a host
-  source because persistence refuses it and `execute_sources` raises; do not add host branches there.
+- **Server lanes that assume two kinds.** `_assert_sources_allowed` and `_run_source` read slug
+  fields on every non-derived source. They must only ever receive the non-static subset; do not add
+  host branches there.
+- **A pinned host widget goes stale.** Its rows are the ones stored at pin time until a renderer
+  with that host configured fetches live. `snapshot_at` tells the viewer how old they are.
+- **A snapshot is trusted as given.** The server cannot check that the rows of a static source came
+  from the host; they are whatever the pinning user's envelope carried, as for any baked surface.
+- **Host id as an object key.** The renderer must test own keys only, so an id such as
+  `constructor` cannot resolve to an inherited property (the pattern already excludes `__proto__`).
 - **`user_objects.py` uses another `kind` vocabulary** (dataset descriptors), unrelated to this union.
 - **Vendored copies.** navigator-report-builder vendors `LinkedSources.json`; it re-vendors after this
   feature is released.
@@ -556,7 +616,7 @@ schema_version: 1
 document_id: a2ui-linked-host-source
 entries:
   - id: linked-source-kinds-pick-the-lane
-    statement: A linked A2UI source declares its data lane by its kind; a host_endpoint source is fetched by the renderer from the host application and is never executed, snapshotted or persisted by ai-parrot's server lanes.
+    statement: A linked A2UI source declares its data lane by its kind; a host_endpoint source is fetched by the renderer from the host application and is never executed by ai-parrot's server lanes, which keep it and every view over it as a static snapshot on a persisted surface.
     relation: requires
     about: [server]
     targets: ["file:packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py", "file:packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py"]
@@ -565,14 +625,14 @@ entries:
     rationale: A host has data QuerySource cannot serve and controls it must keep in its own backend; persisted and pre-baked surfaces keep using QuerySource directly, which has its own access policy.
     rejected_alternatives: ["a lane field on query_slug sources", "parrot-server proxying the host", "an absolute URL in the descriptor", "a host-private extension outside the contract"]
   - id: host-endpoint-is-a-path
-    statement: A host_endpoint source carries a path only; the renderer resolves it against a host base URL from its own configuration and never against a value taken from the envelope.
+    statement: A host_endpoint source carries a path and a host identifier only; the renderer resolves both against its own configuration and never takes an address from the envelope.
     relation: requires
     about: [server]
     targets: ["file:packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py"]
     contradicts: []
     supersedes: []
     rationale: The renderer attaches the viewer's credentials to the request; an address taken from an envelope would let a crafted surface send them anywhere.
-    rejected_alternatives: ["absolute URL with an allow-list of origins", "named endpoint registry in the renderer"]
+    rejected_alternatives: ["absolute URL with an allow-list of origins", "a single unnamed host per renderer"]
 ```
 
 ## Worktree Strategy
@@ -589,7 +649,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:40456a88c42d3cce4f11d03a60e9234a044d898b2e28f468af0477bd10c76383 evaluation_digest=sha256:da84a9f6a87b02876a7a832c18c3c3a4762cd824d756526fad6724869b7c79b5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e8a0ebc353ac516c6d036d84d895431c61114125245957815bce0958ae051e5a evaluation_digest=sha256:684b71e93e436c6059531eef3afc4946121c40690628d6708d8282bab3fe0e7d rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -600,8 +660,8 @@ Diagnostics:
 - none
 
 Coverage:
-- Subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, server, skills, tools
-- Unmapped tags: a2ui, data-sources, linked-surfaces, renderer
+- Subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
+- Unmapped tags: data-sources, linked-surfaces, renderer
 - Targets resolved: 2/2
 - Impact complete: true
 - Inventory complete: true
@@ -623,6 +683,7 @@ Coverage:
       "knowledge-pageindex",
       "knowledge-wiki",
       "memory",
+      "outputs",
       "server",
       "skills",
       "tools"
@@ -630,17 +691,16 @@ Coverage:
     "targets_resolved": 2,
     "targets_total": 2,
     "unmapped_tags": [
-      "a2ui",
       "data-sources",
       "linked-surfaces",
       "renderer"
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:da84a9f6a87b02876a7a832c18c3c3a4762cd824d756526fad6724869b7c79b5",
+  "evaluation_digest": "sha256:684b71e93e436c6059531eef3afc4946121c40690628d6708d8282bab3fe0e7d",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:40456a88c42d3cce4f11d03a60e9234a044d898b2e28f468af0477bd10c76383",
+  "input_digest": "sha256:e8a0ebc353ac516c6d036d84d895431c61114125245957815bce0958ae051e5a",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -657,7 +717,7 @@ Coverage:
     },
     "rules_version": 1,
     "structural_revision": "sha256:09c16b152ee1b315d1bbe5a2bdd8e75f48bdde1f95d0722a744b9c7454939166",
-    "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
+    "taxonomy_digest": "fb903079cda899ab2abd199d5ca467023a400c32df815e79e2ee4219dd8c9108"
   },
   "status": "pass"
 }
@@ -665,12 +725,13 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Q1** — A surface with a host source cannot be pinned (422). Should pinning instead be allowed
-  as a static snapshot that never refreshes? Default in this spec: refuse. — *Owner: Jesus Lara*
-- [ ] **Q2** — The host receives only parameter overrides and applies defaults and locked values
-  itself. Should the renderer also send the declared defaults, so a host endpoint can be stateless? — *Owner: Jesus Lara*
-- [ ] **Q3** — Is one host base URL per renderer enough, or must a surface be able to name which of
-  several configured hosts serves a source (a host id resolved by the renderer, still never an address)? — *Owner: Jesus Lara*
+- [x] **Q1** — Pinning a surface with a host source. **Resolved 2026-12-04 (Jesus Lara): allowed as a
+  static snapshot the server never refreshes; refused with 422 when the host source carries no
+  snapshot rows.**
+- [x] **Q2** — Parameters sent to the host. **Resolved 2026-12-04 (Jesus Lara): only the viewer's
+  overrides; the host applies defaults and locked values.**
+- [x] **Q3** — Several hosts. **Resolved 2026-12-04 (Jesus Lara): yes, by identifier (`host`),
+  resolved by the renderer's own configuration.**
 
 ---
 
@@ -690,10 +751,11 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Policy**: `required`
 - **Pages**:
   - `wiki/outputs/a2ui-linked-surfaces.md` — update: the `host_endpoint` kind, its fields, the
-    `endpoint` rule and why, the host endpoint's request and response, that server lanes refuse it
-    and pinning answers 422, and when to choose it over `query_slug`.
+    `host` and `endpoint` rules and why, the host endpoint's request and response, what static
+    means on a pinned surface (snapshot required, never refreshed by the server), and when to choose
+    it over `query_slug`.
   - `wiki/server/frontend/a2ui-dashboard-widget-renderer-guide.md` — update: what a renderer must
-    implement (the lane option, the request, 204/404 handling, snapshot when unconfigured, no
+    implement (the `hosts` map, the request, 204/404 handling, snapshot when the host id is unconfigured, no
     fallback between lanes), with the fixture as the worked example.
 - **API modules**:
   - `parrot.outputs.a2ui.linked.models`
@@ -705,3 +767,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
+| 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: pin as static snapshot (422 without rows), overrides only, several hosts by identifier |
