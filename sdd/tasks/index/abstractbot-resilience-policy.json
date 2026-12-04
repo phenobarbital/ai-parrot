@@ -127,7 +127,7 @@
       "feature_id": "FEAT-968",
       "feature": "abstractbot-resilience-policy",
       "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -137,8 +137,9 @@
       "parallelism_notes": "Calls AbstractClient._retry_call from TASK-6074 (clients/base.py); only amazon/bedrock.py and test_bedrock_errors.py.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6078-bedrock-wire-call-retry-policy.md"
+      "completed_at": "2026-12-04T16:58:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6078-bedrock-wire-call-retry-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6079",
