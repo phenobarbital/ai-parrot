@@ -60,7 +60,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -68,8 +68,9 @@
       "parallelism_notes": "no dependencies; owns dev_loop/models/nova.py, dev_loop/dispatchers/nova.py and their two test files",
       "assigned_to": null,
       "started_at": "2026-12-04T20:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6048-nova-ergo-runtime-route.md"
+      "completed_at": "2026-12-04T20:41:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6048-nova-ergo-runtime-route.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6049",
