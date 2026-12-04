@@ -307,6 +307,7 @@ async def resolve_agent_talk_principal(request: web.Request) -> AgentTalkPrincip
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - custom authorization failures must fail closed
+            logger.error("AgentTalk rate limit custom scope resolution failed (%s)", type(exc).__name__)
             raise _unavailable() from exc
         try:
             principal = AgentTalkPrincipal(user_id=scope.user_id, tenant=scope.tenant)
@@ -321,6 +322,7 @@ async def resolve_agent_talk_principal(request: web.Request) -> AgentTalkPrincip
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - distinguish a failed session load from an absent one
+            logger.error("AgentTalk rate limit session load failed (%s)", type(exc).__name__)
             raise _unavailable() from exc
         try:
             scope = await get_scope_resolver(app).resolve(request)
@@ -329,6 +331,7 @@ async def resolve_agent_talk_principal(request: web.Request) -> AgentTalkPrincip
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - default resolver should not fail open for quota identity
+            logger.error("AgentTalk rate limit default scope resolution failed (%s)", type(exc).__name__)
             raise _unavailable() from exc
 
         session_user_id = resolve_user_id(request, session)
@@ -381,6 +384,7 @@ async def enforce_agent_talk_rate_limit(request: web.Request) -> None:
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - callers must never receive Redis details
+        logger.error("AgentTalk rate limit quota backend admission failed (%s)", type(exc).__name__)
         raise _unavailable() from exc
     if decision.allowed:
         return
