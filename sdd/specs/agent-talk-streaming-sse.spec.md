@@ -106,7 +106,7 @@ line, written with a single `write()` call.
 | `done` | `{}` | last frame of a successful stream |
 | `error` | `{"error": "Internal streaming error", "turn_id": "<turn id>"}` | last frame of a failed stream; no `done` follows |
 
-A stream ends with exactly one of `done` or `error`, except when the client disconnects.
+A stream ends with exactly one of `done` or `error`, except when the client disconnects or a stalled writer forces the transport closed.
 The only bytes outside this grammar are keep-alive comments (`: keep-alive\n\n`), which SSE
 parsers ignore.
 
@@ -125,8 +125,7 @@ runs the `ask_stream` loop inside `turn_scope(scope_id)`, where `scope_id` is se
 frame as soon as it is queued, so a `started` event reaches the client while the tool is
 still running. Before the `message` frame the handler lets pending dispatch tasks run (three
 `asyncio.sleep(0)` turns, the race documented at `stream.py:160-170`), waits for the queue to
-empty, and stops the task. Subscriptions are removed and the task cancelled on every exit
-path.
+empty, and stops the task. Subscriptions are removed on every exit. A sentinel stops the task after its current write; a five-second timeout or client cancellation closes the transport before cancelling the task.
 
 **Keep-alive.** While the `ask_stream` loop runs, the same background task writes the SSE
 comment `: keep-alive\n\n` each time `KEEPALIVE_SECONDS` (25 s, the constant of
@@ -353,8 +352,8 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
 
       On enter: subscribes ``BeforeToolCallEvent`` / ``AfterToolCallEvent`` / ``ToolCallFailedEvent``
-      on ``get_global_registry()`` with ``where=in_turn_scope(turn_id)``, sets the lifecycle
-      ``turn_scope(turn_id)`` for the body, and starts one background task that writes
+      on ``get_global_registry()`` with ``where=in_turn_scope(scope_id)``, sets the lifecycle
+      ``turn_scope(scope_id)`` for the body, and starts one background task that writes
       ``_sse_frame("tool_event", _tool_event_frame(event, turn_id=turn_id, seq=n)["data"])`` for
       each event as it arrives (``seq`` starts at 1 and increases by 1 per event). When no event
       arrives for ``KEEPALIVE_SECONDS`` the task writes the comment ``b": keep-alive\\n\\n"`` instead.
@@ -548,9 +547,9 @@ def _tool_event_frame(event: Any, *, turn_id: str, seq: int) -> Dict[str, Any]: 
     #   returns {"type": "tool_event", "data": {"call_id", "tool_name", "turn_id", "seq", "at", "event", ...}}
 class StreamHandler(BaseHandler):                                                # line 66
     async def stream_sse(self, request: web.Request) -> web.StreamResponse:      # line 114
-        #   registry = get_global_registry(); predicate = in_turn_scope(turn_id)                 # lines 137-143
+        #   registry = get_global_registry(); predicate = in_turn_scope(scope_id)                 # lines 137-143
         #   sub_ids = [registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate), ...]  # lines 144-148
-        #   with turn_scope(turn_id): async for chunk in bot.ask_stream(...)                     # lines 151-152
+        #   with turn_scope(scope_id): async for chunk in bot.ask_stream(...)                     # lines 151-152
         #   for _ in range(3): await asyncio.sleep(0)                                            # lines 168-169
         #   finally: for sid in sub_ids: registry.unsubscribe(sid)                               # lines 183-185
 
@@ -573,7 +572,7 @@ class AgentVoiceTalk(AgentTalk):                                                
 | `_resolve_stream_format` | request `Accept` header | `self.request.headers.get("Accept", …)` | `handlers/agent.py:541` |
 | `post` selector | `_handle_stream_response` | new keyword `sse=` at the existing call | `handlers/agent.py:2016` |
 | `_sse_frame` | `json_encoder` | function call | `handlers/agent.py:21` |
-| `_sse_tool_events` | lifecycle registry | `get_global_registry().subscribe(Event, callback, where=in_turn_scope(turn_id))` / `.unsubscribe(sub_id)` | `handlers/stream.py:137-148`, `:183-185` |
+| `_sse_tool_events` | lifecycle registry | `get_global_registry().subscribe(Event, callback, where=in_turn_scope(scope_id))` / `.unsubscribe(sub_id)` | `handlers/stream.py:137-148`, `:183-185` |
 | `_sse_tool_events` | `_tool_event_frame` | function call, uses the returned `["data"]` | `handlers/stream.py:21` |
 | SSE turn id | `bot.ask_stream(turn_id=…)` | existing keyword | `handlers/agent.py:2921` |
 
@@ -630,7 +629,7 @@ Verified against: `34cc8ecb4d` (origin/dev; `packages/` identical to the checkou
   `BaseProtocol._drain_helper` shares one waiter between concurrent drainers (verified in the
   installed package).
 - **Tool-event subscription.** Same calls as `StreamHandler.stream_sse`
-  (`handlers/stream.py:137-185`): subscribe three event types with `where=in_turn_scope(turn_id)`,
+  (`handlers/stream.py:137-185`): subscribe three event types with `where=in_turn_scope(scope_id)`,
   run the loop inside the lifecycle `turn_scope`, unsubscribe in `finally`.
 - **Keyword-only `sse` on the trailer writers**, so the existing positional calls and the tests
   that call them stay valid.
