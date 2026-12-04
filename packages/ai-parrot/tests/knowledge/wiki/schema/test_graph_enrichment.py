@@ -448,9 +448,7 @@ async def test_proposed_categories_are_normalized_deduplicated_and_capped() -> N
         {"label": "Invalid description", "description": "", "aliases": ()},
     ]
     requested = ["Orders", *(f"Category {index}" for index in range(9))]
-    client = _ScriptedClient(
-        {"categories": {orders.node_id: requested}, "new_categories": proposals}
-    )
+    client = _ScriptedClient({"categories": {orders.node_id: requested}, "new_categories": proposals})
 
     result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((orders,)), None)
 
@@ -459,7 +457,10 @@ async def test_proposed_categories_are_normalized_deduplicated_and_capped() -> N
     assert {f"category_{index}" for index in range(8)} <= category_ids
     assert "category_8" not in category_ids
     assert set(result.tables[0].category_ids) == {"sales", *(f"category_{index}" for index in range(8))}
-    assert next(category for category in result.categories if category.category_id == "category_0").evidence[0].kind == "llm"
+    assert (
+        next(category for category in result.categories if category.category_id == "category_0").evidence[0].kind
+        == "llm"
+    )
 
 
 @pytest.mark.asyncio

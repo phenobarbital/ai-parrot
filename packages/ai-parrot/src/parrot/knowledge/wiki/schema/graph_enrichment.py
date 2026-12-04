@@ -362,7 +362,9 @@ def _prompt_digest(prompt: str | None) -> str | None:
 
 def _commented(targets: tuple[TableNode, ...], prompted: frozenset[str]) -> frozenset[str]:
     """Return prompted table IDs whose prompt line included a non-empty table comment."""
-    return frozenset(table.node_id for table in targets if table.node_id in prompted and table.comment and table.comment.strip())
+    return frozenset(
+        table.node_id for table in targets if table.node_id in prompted and table.comment and table.comment.strip()
+    )
 
 
 def _human_evidence(evidence: tuple[Evidence, ...]) -> bool:
@@ -391,9 +393,7 @@ def _enrichment_current(prior: TableNode, taxonomy: Taxonomy, previous: GraphSna
         *(item for category_id in sorted(prior.category_evidence) for item in prior.category_evidence[category_id]),
     )
     return all(
-        item.model == model and item.detail == f"prompt={_PROMPT_VERSION}"
-        for item in evidence
-        if item.kind == "llm"
+        item.model == model and item.detail == f"prompt={_PROMPT_VERSION}" for item in evidence if item.kind == "llm"
     )
 
 
@@ -432,9 +432,7 @@ def _deterministic_tables(
         else:
             category_ids = set(_matching_categories(table, taxonomy))
             category_evidence = {
-                category_id: (
-                    Evidence(kind="name", source_refs=(table.node_id,), detail="taxonomy match"),
-                )
+                category_id: (Evidence(kind="name", source_refs=(table.node_id,), detail="taxonomy match"),)
                 for category_id in category_ids
             }
             description = _deterministic_description(table)
@@ -535,9 +533,11 @@ def _apply_llm_output(
         llm_categories.intersection_update(valid_category_ids)
         category_ids = tuple(sorted(set(human_categories) | deterministic_categories | llm_categories))
         category_evidence = {
-            category_id: human_categories.get(category_id, (_llm_evidence(table, model, prompt_digest),))
-            if category_id in llm_categories
-            else table.category_evidence.get(category_id, ())
+            category_id: (
+                human_categories.get(category_id, (_llm_evidence(table, model, prompt_digest),))
+                if category_id in llm_categories
+                else table.category_evidence.get(category_id, ())
+            )
             for category_id in category_ids
         }
         updates: dict[str, Any] = {
