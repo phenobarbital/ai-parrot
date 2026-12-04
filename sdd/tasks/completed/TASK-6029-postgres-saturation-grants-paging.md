@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-961 — Graph database follow-ups — targeted refresh keys, no sampling, comment-aware hash, PostgreSQL limits
 **Spec**: `sdd/specs/schema-graph-service-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6028
@@ -266,4 +266,21 @@ See the blueprint. `test_pg_same_session_and_bounds` must keep asserting `("curs
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-04 · implementation commit `1079139d0f` · verification: verified
+
+- `_execute_session` rejects with `capacity_exceeded` when the adapter's session lock is held; `execute` maps
+  `InsufficientPrivilegeError` to `access_denied` (before the generic `query_failed`).
+- `_read_pg_rows` pages through `await statement.cursor(*values)` + `cursor.fetch(page)`: first page 1 row, then
+  `max(1, min(rows_left + 1, _CURSOR_PREFETCH, budget_left // largest + 1))`. `truncated` is still True only when a
+  row is withheld (an exact `max_rows` result reports False).
+- Unit: `_Statement.cursor` now returns an awaitable `_Cursor` that records page sizes; new
+  `test_pg_busy_session_rejects_and_grant_denial_maps` and `test_pg_pages_follow_the_byte_budget`;
+  `test_pg_same_session_and_bounds` unchanged and passing. Blueprint deviation: the byte-budget test expects pages
+  `[1, 8]` — the `+1` probe row inside the second page proves truncation, so no third fetch happens.
+- Contract (real PostgreSQL): `test_postgres_lock_wait_and_saturation`, `test_postgres_revoked_grant_maps_to_access_denied`,
+  `test_postgres_byte_cap_truncates`. Run against a throwaway database on the local container: 6 passed, no skips;
+  without `GRAPH_DATABASE_TEST_PG_DSN`: 1 passed, 5 skipped. Against an origin/dev baseline tree the saturation and
+  grant cases fail (`execution_timeout`, `query_failed`), so they pin the fix; the byte-cap case passes on both
+  (coverage the issue asked for, not a behavior change).
+- Graph unit suite: 113 passed (`PYTHONPATH=packages/ai-parrot/src`); ruff and black clean on the 3 files.
+- Also restores a literal em dash in the per-spec index that the TASK-6029 start commit had re-encoded as `\u2014`.

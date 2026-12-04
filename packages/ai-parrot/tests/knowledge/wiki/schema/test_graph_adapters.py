@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 import googleapiclient
 import pytest
 from aiogoogle.resource import GoogleAPI
+from asyncpg import exceptions as pg_errors
 
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
 from parrot.knowledge.wiki.schema.graph_models import (
@@ -102,8 +103,21 @@ class _Context:
         return None
 
 
+class _Cursor:
+    """Asyncpg-shaped cursor double that records each requested page size."""
+
+    def __init__(self, connection: "_PgConnection", records: list[dict[str, Any]]) -> None:
+        self.connection = connection
+        self.records = records
+
+    async def fetch(self, count: int) -> list[dict[str, Any]]:
+        self.connection.pages.append(count)
+        page, self.records = self.records[:count], self.records[count:]
+        return page
+
+
 class _Statement:
-    """Prepared-statement double returning three rows."""
+    """Prepared-statement double returning the connection's configured rows."""
 
     def __init__(self, connection: "_PgConnection") -> None:
         self.connection = connection
@@ -111,12 +125,17 @@ class _Statement:
     def get_attributes(self) -> tuple[Any, ...]:
         return (SimpleNamespace(name="number"),)
 
-    async def cursor(self, *args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        """Record the bound values and return an awaitable cursor, as asyncpg does inside a transaction."""
         self.connection.calls.append(("cursor", args))
         if self.connection.drift_on_read:
             self.connection.data_type = "text"
-        for number in (1, 2, 3):
-            yield {"number": number}
+        records = [{"number": number} for number in self.connection.numbers]
+
+        async def _open() -> _Cursor:
+            return _Cursor(self.connection, records)
+
+        return _open()
 
 
 class _PgConnection:
@@ -128,6 +147,10 @@ class _PgConnection:
         self.data_type = "integer"
         self.drift_on_read = False
         self.deny_primary = False
+        self.comment: str | None = None
+        self.column_comment: str | None = None
+        self.pages: list[int] = []
+        self.numbers: list[Any] = [1, 2, 3]
 
     def transaction(self, **kwargs: Any) -> _Context:
         self.calls.append(("transaction", (kwargs,)))
@@ -144,7 +167,7 @@ class _PgConnection:
             "schema_name": schema,
             "table_name": name,
             "object_kind": self.tables[(schema, name)],
-            "comment": None,
+            "comment": self.comment,
             "oid": "1",
             "relfilenode": "2",
         }
@@ -159,7 +182,13 @@ class _PgConnection:
             return [self._row(*key) for key in keys[:limit]]
         if "format_type" in sql:
             return [
-                {"column_name": name, "data_type": self.data_type, "is_nullable": "NO", "ordinal_position": index}
+                {
+                    "column_name": name,
+                    "data_type": self.data_type,
+                    "is_nullable": "NO",
+                    "ordinal_position": index,
+                    "column_comment": self.column_comment,
+                }
                 for index, name in enumerate(("a", "b"), start=1)
             ]
         if "con.contype = 'p'" in sql:
@@ -236,6 +265,7 @@ class _BigQueryClient:
         self.cancel_state = "DONE"
         self.polled = asyncio.Event()
         self.pages = [{"rows": [{"f": [{"v": "42"}]}]}]
+        self.description: str | None = None
 
     async def execute_api_call(
         self, service: str, resource: str, method: str, version: str | None = None, **kwargs: Any
@@ -274,6 +304,7 @@ class _BigQueryClient:
                     ]
                 },
                 "tableConstraints": constraints,
+                **({"description": self.description} if self.description is not None else {}),
             }
         if method == "insert":
             body = kwargs["json"]
@@ -358,6 +389,43 @@ async def test_complete_catalog_and_facets(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.asyncio
+async def test_targeted_scans_keep_keys_to_unscanned_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A targeted scan records keys whose target is configured but not scanned in this pass."""
+    adapter, _raw, _toolkit = _pg(monkeypatch, (("public", "t001", "BASE TABLE"), ("other", "parent", "BASE TABLE")))
+    source = TableRef(connection_id="pg", driver="pg", database="db", schema_name="public", table="t001")
+    scan = await adapter.scan((source,))
+
+    assert [table.ref.table for table in scan.tables] == ["t001"]
+    assert [(item.source.table, item.target.schema_name, item.target.table) for item in scan.relations] == [
+        ("t001", "other", "parent")
+    ]
+
+    two = TableRef(connection_id="bq", driver="bigquery", database="project", schema_name="d1", table="two")
+    bq = await _bq(_BigQueryClient()).scan((two,))
+    assert [table.ref.table for table in bq.tables] == ["two"]
+    assert [(item.source.table, item.target.table) for item in bq.relations] == [("two", "one")]
+
+
+@pytest.mark.asyncio
+async def test_comments_change_the_structural_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Table and column comments are part of the structural hash on both engines."""
+    adapter, raw, _toolkit = _pg(monkeypatch, (("public", "t001", "BASE TABLE"),))
+    target = (TableRef(connection_id="pg", driver="pg", database="db", schema_name="public", table="t001"),)
+    plain = (await adapter.scan(target)).tables[0].structural_hash
+    raw.comment = "Orders placed by customers."
+    table_comment = (await adapter.scan(target)).tables[0].structural_hash
+    raw.column_comment = "Order key."
+    column_comment = (await adapter.scan(target)).tables[0].structural_hash
+    assert len({plain, table_comment, column_comment}) == 3
+
+    client = _BigQueryClient()
+    one = (TableRef(connection_id="bq", driver="bigquery", database="project", schema_name="d1", table="one"),)
+    before = (await _bq(client).scan(one)).tables[0].structural_hash
+    client.description = "Customer master."
+    assert (await _bq(client).scan(one)).tables[0].structural_hash != before
+
+
+@pytest.mark.asyncio
 async def test_pg_same_session_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     """Locks, timeouts, both freshness checks and the cursor share one bounded session."""
     adapter, raw, toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"), ("public", "v", "VIEW")))
@@ -406,6 +474,63 @@ async def test_pg_same_session_and_bounds(monkeypatch: pytest.MonkeyPatch) -> No
     assert await _code(adapter.execute(request(sql), snapshot)) == "schema_changed"
     del raw.tables[("public", "t")]
     assert await _code(adapter.execute(request(sql), snapshot)) == "schema_changed"
+
+
+class _DeniedPgConnection(_PgConnection):
+    """Connection double whose role lacks SELECT on every table it is asked to lock."""
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        await super().execute(sql, *args)
+        if sql.startswith("LOCK TABLE"):
+            raise pg_errors.InsufficientPrivilegeError("permission denied for table t")
+
+
+@pytest.mark.asyncio
+async def test_pg_busy_session_rejects_and_grant_denial_maps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy session rejects at once without opening a statement; a privilege error maps to access_denied."""
+    adapter, raw, toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"),))
+    snapshot = _snapshot(adapter.connection, await adapter.scan())
+    query = QueryRequest(connection_id="pg", sql="SELECT a FROM public.t", revision=1, generation=1)
+    raw.calls.clear()
+
+    async with adapter._lock:
+        assert await _code(adapter.execute(query, snapshot)) == "capacity_exceeded"
+    assert raw.calls == []
+    assert (await adapter.execute(query, snapshot)).rows == ((1,), (2,))
+
+    toolkit.connection = _DeniedPgConnection((("public", "t", "BASE TABLE"),))
+    assert await _code(adapter.execute(query, snapshot)) == "access_denied"
+    assert not any(call[0] == "prepare" for call in toolkit.connection.calls)
+
+
+@pytest.mark.asyncio
+async def test_pg_pages_follow_the_byte_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first page holds one row; later pages never outgrow the remaining row and byte budget."""
+    adapter, raw, _toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"),))
+    snapshot = _snapshot(adapter.connection, await adapter.scan())
+    query = QueryRequest(connection_id="pg", sql="SELECT a FROM public.t", revision=1, generation=1)
+
+    # Every row "[1nn]" is 5 bytes. After the first row 35 bytes are left: room for 7 rows plus one probe row,
+    # so the second page asks for 8, releases 7 and withholds the probe — 8 rows fill the 40-byte budget exactly.
+    adapter.limits = _limits(max_rows=50, max_result_bytes=40)
+    raw.numbers = list(range(100, 130))
+    result = await adapter.execute(query, snapshot)
+    assert raw.pages == [1, 8]
+    assert result.rows == tuple((number,) for number in range(100, 108)) and result.truncated is True
+
+    # A short result: the prefetch constant caps the second page and nothing is withheld.
+    adapter.limits = _limits(max_rows=50, max_result_bytes=1000)
+    raw.numbers, raw.pages = [1, 2, 3], []
+    result = await adapter.execute(query, snapshot)
+    assert raw.pages == [1, 10]
+    assert result.rows == ((1,), (2,), (3,)) and result.truncated is False
+
+    # Exactly max_rows rows exist: the extra probe row finds nothing, so the result is not truncated.
+    adapter.limits = _limits(max_rows=2, max_result_bytes=1000)
+    raw.numbers, raw.pages = [1, 2], []
+    result = await adapter.execute(query, snapshot)
+    assert raw.pages == [1, 2]
+    assert result.rows == ((1,), (2,)) and result.truncated is False
 
 
 @pytest.mark.asyncio

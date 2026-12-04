@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-961 — Graph database follow-ups — targeted refresh keys, no sampling, comment-aware hash, PostgreSQL limits
 **Spec**: `sdd/specs/schema-graph-service-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6027, TASK-6028, TASK-6029
@@ -141,4 +141,13 @@ No new test: documentation only.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-04 · implementation commit `9e99d6d494` · verification: verified
+
+- `wiki/bots/graph-database-toolkit.md`: the `sample` grant is reserved; §Sampling states builds and refreshes
+  never read rows and an enabled `SamplePolicy` fails with `sampling_denied` before any database or LLM call;
+  §Freshness adds the comment-edit rule, the one-time refresh after upgrading (every table re-described) and what a
+  targeted refresh keeps; §Engines adds PostgreSQL `capacity_exceeded` (one query at a time) and `access_denied`.
+- Claims checked against the code: `_authorize` runs before the store read and scan; `refresh(table_ids=...)`;
+  old structural hashes never match the comment-aware ones, so `_physical_signature` differs.
+- No FEAT id in the page body (avoids the techwiki title/reference pitfall). `parrot sdd techwiki check` → `Docs:
+  required — ok`; `test_graph_runtime.py` 57 passed.

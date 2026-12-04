@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from typing import Any, AsyncIterator
@@ -153,6 +154,116 @@ async def test_postgres_drift_interleavings(disposable: tuple[Any, str, Connecti
         with pytest.raises(GraphError) as caught:
             await adapter.execute(request, snapshot)
         assert caught.value.code == "schema_changed"
+    finally:
+        await adapter.close()
+
+
+async def _roles(admin: Any) -> tuple[str, str]:
+    """Return the admin role and the role behind ``GRAPH_TEST_QUERY_DSN`` (equal when no role could be created)."""
+    query = await asyncpg.connect(os.environ["GRAPH_TEST_QUERY_DSN"])
+    try:
+        return await admin.fetchval("SELECT current_user"), await query.fetchval("SELECT current_user")
+    finally:
+        await query.close()
+
+
+@pytest.mark.asyncio
+async def test_postgres_lock_wait_and_saturation(disposable: tuple[Any, str, ConnectionSpec]) -> None:
+    """A lock wait ends in execution_timeout, a request arriving meanwhile is rejected, and the session recovers."""
+    admin, schema, connection = disposable
+    adapter = PgGraphAdapter(connection, _limits().model_copy(update={"timeout_seconds": 1}))
+    blocker = admin.transaction()
+    blocking = False
+    waiting: asyncio.Task[Any] | None = None
+    try:
+        scan = await adapter.scan()
+        snapshot = _snapshot(connection, scan.tables, scan.relations)
+        request = QueryRequest(
+            connection_id=connection.connection_id,
+            sql=f"SELECT id FROM {schema}.parent ORDER BY id",
+            revision=1,
+            generation=1,
+        )
+        await blocker.start()
+        blocking = True
+        await admin.execute(f"LOCK TABLE {schema}.parent IN ACCESS EXCLUSIVE MODE")
+
+        waiting = asyncio.create_task(adapter.execute(request, snapshot))
+        for _ in range(200):
+            if adapter._lock.locked():
+                break
+            await asyncio.sleep(0.01)
+        assert adapter._lock.locked()
+        with pytest.raises(GraphError) as busy:
+            await adapter.execute(request, snapshot)
+        assert busy.value.code == "capacity_exceeded"
+        with pytest.raises(GraphError) as waited:
+            await waiting
+        assert waited.value.code == "execution_timeout"
+
+        await blocker.rollback()
+        blocking = False
+        assert (await adapter.execute(request, snapshot)).rows == ((1,), (2,))
+    finally:
+        if blocking:
+            await blocker.rollback()
+        if waiting is not None and not waiting.done():
+            waiting.cancel()
+        if waiting is not None:
+            await asyncio.gather(waiting, return_exceptions=True)
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_postgres_revoked_grant_maps_to_access_denied(disposable: tuple[Any, str, ConnectionSpec]) -> None:
+    """A table whose SELECT grant was revoked after the scan fails with access_denied, not query_failed."""
+    admin, schema, connection = disposable
+    admin_role, query_role = await _roles(admin)
+    if query_role == admin_role:
+        pytest.skip("The disposable target could not create a separate query role.")
+    adapter = PgGraphAdapter(connection, _limits())
+    try:
+        scan = await adapter.scan()
+        snapshot = _snapshot(connection, scan.tables, scan.relations)
+        await admin.execute(f"REVOKE SELECT ON {schema}.parent FROM {query_role}")
+        with pytest.raises(GraphError) as denied:
+            await adapter.execute(
+                QueryRequest(
+                    connection_id=connection.connection_id,
+                    sql=f"SELECT id FROM {schema}.parent",
+                    revision=1,
+                    generation=1,
+                ),
+                snapshot,
+            )
+        assert denied.value.code == "access_denied"
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_postgres_byte_cap_truncates(disposable: tuple[Any, str, ConnectionSpec]) -> None:
+    """Rows that would cross max_result_bytes are withheld and the result is marked truncated."""
+    admin, schema, connection = disposable
+    await admin.execute(f"CREATE TABLE {schema}.blob (id integer PRIMARY KEY, payload text)")
+    await admin.execute(f"INSERT INTO {schema}.blob SELECT n, repeat('x', 600) FROM generate_series(1, 3) AS n")
+    admin_role, query_role = await _roles(admin)
+    if query_role != admin_role:
+        await admin.execute(f"GRANT SELECT ON {schema}.blob TO {query_role}")
+    adapter = PgGraphAdapter(connection, _limits())
+    try:
+        scan = await adapter.scan()
+        result = await adapter.execute(
+            QueryRequest(
+                connection_id=connection.connection_id,
+                sql=f"SELECT id, payload FROM {schema}.blob ORDER BY id",
+                revision=1,
+                generation=1,
+            ),
+            _snapshot(connection, scan.tables, scan.relations),
+        )
+        # Each row is ~606 JSON bytes against a 1024-byte budget: the second row is withheld before max_rows (2).
+        assert [row[0] for row in result.rows] == [1] and result.truncated is True
     finally:
         await adapter.close()
 

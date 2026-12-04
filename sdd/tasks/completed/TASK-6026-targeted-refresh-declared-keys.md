@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-961 — Graph database follow-ups — targeted refresh keys, no sampling, comment-aware hash, PostgreSQL limits
 **Spec**: `sdd/specs/schema-graph-service-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -250,4 +250,6 @@ See the blueprint blocks for `test_targeted_scans_keep_keys_to_unscanned_tables`
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude Opus 5.5 (/sdd-fix, agent:sdd-fix:8e62c18e)
+**Date**: 2026-12-04
+**Notes**: Implemented as blueprinted in 812bcd9926. Both adapter relation filters now test the target schema against connection.schemas (by_ref / known removed, with a one-line comment). _merged_relations drops a previous declared key when its source was rescanned with a verified foreign_keys facet; the scan overlay re-adds survivors. test_partial_and_targeted_refresh_keep_facts now asserts the relation stays eligible after a targeted rescan that still declares it, and that a second targeted rescan replaces it with the newly declared key. Validation: test_graph_adapters.py + test_graph_runtime.py, 62 passed; ruff and black clean. No deviations.

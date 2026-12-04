@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-961 — Graph database follow-ups — targeted refresh keys, no sampling, comment-aware hash, PostgreSQL limits
 **Spec**: `sdd/specs/schema-graph-service-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6027
@@ -221,4 +221,15 @@ async def test_cancelled_execution_releases_capacity(store: SchemaStore) -> None
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-04 · implementation commit `b64face529` · verification: verified
+
+- Both `_stable_hash([...])` sites in `graph_adapters.py` now include `c.comment` in each column tuple and the
+  table comment as the last element (PostgreSQL `comment`; BigQuery `raw.get("description")`).
+- Test doubles gained `comment` / `column_comment` (`_PgConnection`) and `description` (`_BigQueryClient`), all
+  defaulting to the previous output. New `test_comments_change_the_structural_hash` covers both engines.
+- New `test_cancelled_execution_releases_capacity` asserts `_active["warehouse"]` goes 1 → 0 on cancel and a
+  follow-up execution succeeds.
+- Validation: `test_graph_adapters.py` + `test_graph_runtime.py` 64 passed; every graph test in the schema suite
+  111 passed (`PYTHONPATH=packages/ai-parrot/src`); ruff and black clean on the 3 files.
+- Side effect (documented by TASK-6030): snapshots built before this change report `schema_changed` until one
+  refresh per connection.
