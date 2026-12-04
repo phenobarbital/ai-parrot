@@ -89,8 +89,12 @@ def _frontmatter(text: str) -> str:
     return text[4:end] if end != -1 else ""
 
 
-def _task_file(worktree: Path, task_id: str) -> Path | None:
-    """Locate a task's markdown file in ``completed/`` (preferred) or ``active/``."""
+def _task_file(worktree: Path, task_id: str, index_file: str | None = None) -> Path | None:
+    """Locate a task's markdown: the index entry's ``file`` when it exists, else the task folders."""
+    if index_file:
+        path = worktree / index_file
+        if path.is_file():
+            return path
     for folder in ("completed", "active"):
         matches = sorted((worktree / "sdd" / "tasks" / folder).glob(f"{task_id}-*.md"))
         if matches:
@@ -109,9 +113,10 @@ def collect_links(worktree: Path, index: dict) -> dict[str, set[str]]:
         ``{issue_id: {task_id, ...}}``.
     """
     task_ids = [t["id"] for t in index.get("tasks", []) if t.get("id")]
+    files = {t["id"]: t.get("file") for t in index.get("tasks", []) if t.get("id")}
     links: dict[str, set[str]] = {}
     for task_id in task_ids:
-        path = _task_file(worktree, task_id)
+        path = _task_file(worktree, task_id, files.get(task_id))
         if path is None:
             continue
         for line in _DISCOVERED_RE.findall(path.read_text(encoding="utf-8")):
@@ -182,8 +187,11 @@ def close_resolved_issues(
     if not links:
         return report
 
+    is_brief = index.get("type") == "brief"
     verified = {
-        t["id"] for t in index.get("tasks", []) if t.get("status") == "done" and t.get("verification") == "verified"
+        t["id"]
+        for t in index.get("tasks", [])
+        if t.get("status") == "done" and (t.get("verification") == "verified" or is_brief)
     }
     if changed_files is None:
         diff = subprocess.run(
