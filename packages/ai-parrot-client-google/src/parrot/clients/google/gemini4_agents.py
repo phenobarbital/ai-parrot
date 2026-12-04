@@ -401,8 +401,13 @@ class Gemini4AgentsMixin:
         client = await self._ensure_client()
         return await client.aio.environments.files.download(path=remote_path, environment_id=environment_id)
 
-    async def list_environment_files(self, environment_id: str) -> List[Dict[str, Any]]:
-        """List every file in a remote sandbox, following ``client.aio.environments.files.list`` pages."""
+    async def list_environment_files(self, environment_id: str, *, strict: bool = False) -> List[Dict[str, Any]]:
+        """List every file in a remote sandbox, following ``client.aio.environments.files.list`` pages.
+
+        Args:
+            environment_id: The sandbox id.
+            strict: Raise ``RuntimeError`` when the page cap is reached instead of returning a truncated list.
+        """
         self._validate_environment_id(environment_id)
         client = await self._ensure_client()
         files: List[Dict[str, Any]] = []
@@ -420,6 +425,8 @@ class Gemini4AgentsMixin:
                 return files
             seen.add(token)
             page = {"page_token": token}
+        if strict:
+            raise RuntimeError(f"Gemini environment file listing exceeded {_MAX_FILE_PAGES} pages; listing incomplete")
         self.logger.warning("Gemini environment file listing stopped after %d pages.", _MAX_FILE_PAGES)
         return files
 
