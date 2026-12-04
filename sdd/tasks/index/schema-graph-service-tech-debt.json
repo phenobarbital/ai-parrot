@@ -57,7 +57,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -66,7 +66,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6026 also modifies graph_service.py and test_graph_runtime.py (file overlap, serialized)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T02:43:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6027-refuse-graph-sampling.md"
     },
