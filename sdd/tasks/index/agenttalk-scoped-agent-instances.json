@@ -103,7 +103,7 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -113,8 +113,9 @@
       "parallelism_notes": "Calls BotManager.lease_scoped_bot/release_scoped_bot and catches ScopedBotBuildError from TASK-6085 (manager/manager.py).",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6086-agenttalk-scoped-request.md"
+      "completed_at": "2026-12-04T17:00:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6086-agenttalk-scoped-request.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6087",
