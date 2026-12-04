@@ -19,6 +19,7 @@ from navigator_session.data import SessionData
 
 import parrot.handlers.agent as agent_module
 from parrot.bots.data import PandasAgent
+from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.handlers import dataset_policy
 from parrot.tools.dataset_manager.sources.composite import find_composite
 from parrot.handlers.agent import AgentTalk
@@ -1013,6 +1014,53 @@ async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytes
     )
 
     assert seen == [{"vz_sales"}]
+
+
+@pytest.mark.asyncio
+async def test_second_question_during_resume_suspends_the_turn_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second ask_human while resuming is persisted with the resume's context and answered with a paused envelope.
+
+    issue:6347a0263f69 — the resume re-raised the interrupt past the suspend handler, so the request failed.
+    """
+    agent = _pandas_agent()
+    interrupt = HumanInteractionInterrupt("Which region?", interaction_id="t2")
+    interrupt.tool_call_id = "call-2"
+    interrupt.messages = [{"role": "user", "content": "total"}]
+    saved: list[SuspendedExecution] = []
+
+    async def save(suspended: SuspendedExecution, ttl: int) -> None:
+        saved.append(suspended)
+
+    manager = SimpleNamespace(
+        _get_redis=AsyncMock(return_value=object()),
+        _load_interaction=AsyncMock(return_value=None),
+        delivery_id_for=AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("parrot.human.get_default_human_manager", lambda: manager)
+    monkeypatch.setattr(SuspendedExecutionStore, "save", AsyncMock(side_effect=save))
+    talk = _post_talk(monkeypatch)
+    talk._handle_hitl_resume = AsyncMock(side_effect=interrupt)
+
+    response = await talk._post_with_agent(
+        agent,
+        data={"hitl_response": {"turn_id": "t1", "value": "yes"}, "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=_Session(),
+        is_user_bot=True,
+    )
+
+    assert response.status == 200
+    body = _response_body(response)
+    assert (body["status"], body["interaction_id"], body["question"]) == ("paused", "t2", "Which region?")
+    [suspended] = saved
+    assert (suspended.interaction_id, suspended.session_id, suspended.user_id) == ("t2", "session-1", "user-1")
+    assert (suspended.tool_call_id, suspended.messages) == ("call-2", [{"role": "user", "content": "total"}])
+    assert (suspended.dataset_context, suspended.bot_name) == ("verizon", "sales_agent")
+    assert "vz_sales" not in agent._dataset_manager._datasets
 
 
 @pytest.mark.asyncio

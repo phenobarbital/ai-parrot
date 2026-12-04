@@ -2071,7 +2071,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         )
         except HumanInteractionInterrupt:
             # A second ask_human during resume → let the TASK-1382 catch handle it
-            # by re-raising (the caller AgentTalk.post except block will catch it).
+            # by re-raising (the suspend handler of AgentTalk._post_with_agent catches it).
             raise
         except HitlAuditUnavailable:
             self.logger.exception("AgentTalk resume: durable HITL audit failed for %s", interaction_id)
