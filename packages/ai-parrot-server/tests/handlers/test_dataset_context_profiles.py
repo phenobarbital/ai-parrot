@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from navigator_session.data import SessionData
 
 import parrot.handlers.agent as agent_module
 from parrot.bots.data import PandasAgent
+from parrot.handlers import dataset_policy
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.datasets import DatasetManagerHandler
 from parrot.handlers.user_objects import UnknownDatasetContextError, UserObjectsHandler
@@ -618,13 +620,168 @@ async def test_inprocess_repl_clone_drops_base_frames() -> None:
     assert not base_frames & set(clone.globals)
 
 
+def _enable_dataset_pbac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the DATASET resource type available whatever navigator-auth is installed."""
+    monkeypatch.setattr(dataset_policy, "ResourceType", SimpleNamespace(__members__={"DATASET": object()}))
+
+
+def _guardian(*denied: str) -> SimpleNamespace:
+    """A security guardian that denies the given dataset names."""
+
+    async def filter_resources(resources: list[str], **_: Any) -> SimpleNamespace:
+        return SimpleNamespace(denied=[name for name in resources if name in denied])
+
+    return SimpleNamespace(filter_resources=AsyncMock(side_effect=filter_resources))
+
+
+def _composite_agent() -> PandasAgent:
+    """A pandas agent with two frames and a composite joining them."""
+    agent = PandasAgent(name="sales_agent", generate_eda=False, python_repl_execution_mode="inprocess")
+    dm = agent._dataset_manager
+    dm.add_dataframe("orders", pd.DataFrame({"key": [1, 2], "amount": [10, 20]}))
+    dm.add_dataframe("salaries", pd.DataFrame({"key": [1, 2], "salary": [100, 200]}))
+    dm.add_composite_dataset("joined", joins=[{"left": "orders", "right": "salaries", "on": "key"}])
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_composite_reads_components_from_the_session_catalog() -> None:
+    """A session's composite cannot reach a component its catalog no longer holds."""
+    agent = _composite_agent()
+    await agent._dataset_manager.materialize("joined")  # the agent's own cached rows must not be shared
+
+    session_dm = await UserObjectsHandler().configure_dataset_manager(_Session(), agent)
+    entry = session_dm.get_dataset_entry("joined")
+
+    assert entry is not agent._dataset_manager.get_dataset_entry("joined")
+    assert not entry.loaded
+    session_dm.remove("salaries")
+    with pytest.raises(ValueError, match="salaries"):
+        await session_dm.materialize("joined")
+
+
+@pytest.mark.asyncio
+async def test_pbac_removes_composites_of_denied_datasets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Denying a component also removes the composite joining it, even if the component is already gone."""
+    _enable_dataset_pbac(monkeypatch)
+    request = SimpleNamespace(app={"security": _guardian("salaries")})
+    session = _Session()
+    agent = _composite_agent()
+    session_dm = await UserObjectsHandler().configure_dataset_manager(session, agent)
+
+    removed = await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__))
+
+    assert set(removed) == {"salaries", "joined"}
+    assert set(session_dm._datasets) == {"orders"}
+    # Once the policy allows them again, the denial has not turned into a deletion.
+    again = await UserObjectsHandler().configure_dataset_manager(session, agent)
+    assert set(again._datasets) == {"orders", "salaries", "joined"}
+    again.remove("salaries")
+    removed = await dataset_policy.filter_datasets_for_request(again, request, logging.getLogger(__name__))
+    assert removed == ["joined"]
+
+
+@pytest.mark.asyncio
+async def test_rest_list_applies_dataset_pbac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dataset endpoints hide what the caller may not query."""
+    _enable_dataset_pbac(monkeypatch)
+    manager = SimpleNamespace(_bots={"sales_agent": _agent()})
+    handler = _datasets_handler(manager, monkeypatch, query={"dataset_context": "verizon"})
+    handler.request.app["security"] = _guardian("vz_sales")
+
+    filtered = await handler._dataset_manager_or_error("sales_agent")
+
+    assert "vz_sales" not in filtered._datasets
+
+
+@pytest.mark.asyncio
+async def test_rest_refuses_when_policy_cannot_be_evaluated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing policy backend refuses the request instead of serving the unfiltered catalog."""
+    _enable_dataset_pbac(monkeypatch)
+    handler = _datasets_handler(SimpleNamespace(_bots={"sales_agent": _agent()}), monkeypatch, query={})
+    handler.request.app["security"] = SimpleNamespace(filter_resources=AsyncMock(side_effect=RuntimeError("down")))
+
+    response = await handler._dataset_manager_or_error("sales_agent")
+
+    assert response.status == 503
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_refused_when_policy_cannot_be_evaluated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn never runs on a catalog the policy could not filter."""
+    _enable_dataset_pbac(monkeypatch)
+    agent = _pandas_agent()
+    agent.ask = AsyncMock()
+    talk = _post_talk(monkeypatch)
+    del talk._filter_datasets_for_user  # the real policy filter, not the helper's stand-in
+    talk.request.app["security"] = SimpleNamespace(filter_resources=AsyncMock(side_effect=RuntimeError("down")))
+    talk.error = lambda message, status=400, **_: web.json_response({"error": message}, status=status)
+
+    response = await talk._run_agent_request(
+        agent,
+        data={"query": "total", "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=_Session(),
+        is_user_bot=True,
+    )
+
+    assert response.status == 503
+    agent.ask.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_session_repl_is_invisible_to_other_callers() -> None:
+    """While a request redirects the shared REPL, a caller outside it still gets the agent's own data."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df={"base": pd.DataFrame({"value": [1, 2]})},
+        generate_eda=False,
+        python_repl_execution_mode="inprocess",
+    )
+    shared = agent._get_python_pandas_tool()
+    agent._sync_dataframes_from_dm()
+    session_dm = DatasetManager()
+    session_dm.add_dataframe("private", pd.DataFrame({"secret": [42]}))
+    clone = shared.create_session_clone(dataset_manager=session_dm)
+    bound, release = asyncio.Event(), asyncio.Event()
+    registry = agent.tool_manager
+    registry.pandas_tool_name = shared.name  # route share_dataframe() pushes into the REPL
+
+    async def run(*snippets: str) -> list[str]:
+        return [str(await registry.execute_tool(shared.name, {"code": snippet})) for snippet in snippets]
+
+    async def request() -> list[str]:
+        with agent.session_data_tool_scope(clone), shared.redirect_to(clone):
+            registry.share_dataframe("pushed", pd.DataFrame({"value": [3]}))
+            bound.set()
+            await release.wait()
+            assert "private" in shared.description
+            return await run("print(private['secret'].sum())", "print(base['value'].sum())")
+
+    async def outsider() -> list[str]:
+        await bound.wait()
+        try:
+            assert "private" not in shared.description
+            return await run("print(base['value'].sum())", "print(private['secret'].sum())")
+        finally:
+            release.set()
+
+    inside, outside = await asyncio.gather(request(), outsider())
+
+    assert "42" in inside[0] and "NameError" in inside[1]
+    assert "3" in outside[0] and "NameError" in outside[1]
+    assert registry.get_tool(shared.name) is shared
+    assert "pushed" in clone.dataframes and "pushed" not in shared.dataframes
+
+
 @pytest.mark.asyncio
 async def test_pbac_removes_lazy_protected_datasets(monkeypatch: pytest.MonkeyPatch) -> None:
     """A denied dataset is removed even when it is a lazy, protected context entry."""
-    monkeypatch.setattr(agent_module, "_PBAC_DECORATORS_AVAILABLE", True)
-    monkeypatch.setattr(
-        agent_module, "ResourceType", SimpleNamespace(__members__={"DATASET": object()}), raising=False
-    )
+    _enable_dataset_pbac(monkeypatch)
     guardian = SimpleNamespace(filter_resources=AsyncMock(return_value=SimpleNamespace(denied=["vz_sales"])))
     talk = AgentTalk.__new__(AgentTalk)
     talk.logger = MagicMock(spec=logging.Logger)

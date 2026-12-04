@@ -15,6 +15,7 @@ from ..tools.manager import ToolManager
 from ..tools.dataset_manager import DatasetEntry, DatasetManager
 from ..tools.dataset_manager.config import DatasourceSpec
 from ..tools.dataset_manager.sources import request_scoped_copy
+from ..tools.dataset_manager.sources.composite import CompositeDataSource
 from ..models import ToolConfig
 from ..mcp.integration import MCPServerConfig
 from parrot.auth.oauth2.registry import OAuth2ProviderRegistry
@@ -473,10 +474,15 @@ class UserObjectsHandler:
         if not getattr(entry.source, "self_governed", False):
             return entry
         # FEAT-880: never share a governed entry or its rows across sessions.
+        return UserObjectsHandler._copy_without_frame(name, entry, request_scoped_copy(entry.source))
+
+    @staticmethod
+    def _copy_without_frame(name: str, entry: DatasetEntry, source: Any) -> DatasetEntry:
+        """Return a session-owned copy of ``entry`` that reads ``source`` and holds no rows yet."""
         return DatasetEntry(
             name=name,
             description=entry.description,
-            source=request_scoped_copy(entry.source),
+            source=source,
             metadata=dict(entry.metadata or {}),
             is_active=entry.is_active,
             auto_detect_types=entry.auto_detect_types,
@@ -511,7 +517,12 @@ class UserObjectsHandler:
             if name in dataset_manager._datasets:
                 continue
             try:
-                dataset_manager._datasets[name] = copy_entry(name, entry)
+                if isinstance(entry.source, CompositeDataSource):
+                    # Components (and any joined rows) must come from this catalog, after its policy.
+                    source = entry.source.rebind(dataset_manager)
+                    dataset_manager._datasets[name] = self._copy_without_frame(name, entry, source)
+                else:
+                    dataset_manager._datasets[name] = copy_entry(name, entry)
                 self.logger.debug("Copied dataset entry '%s' from agent to user DatasetManager", name)
             except Exception as exc:  # noqa: BLE001 - one uncopyable entry must not drop the others.
                 self.logger.warning("Failed to clone dataset '%s' from agent: %s", name, exc)

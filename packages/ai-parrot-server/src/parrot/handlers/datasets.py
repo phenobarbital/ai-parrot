@@ -34,6 +34,7 @@ from ..models.datasets import (
 from ..tools.dataset_manager import DatasetEntry, DatasetManager
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
 from ..tools.dataset_manager.sources import request_scoped_copy
+from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
 from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 
 if TYPE_CHECKING:
@@ -275,9 +276,18 @@ class DatasetManagerHandler(BaseView):
         )
 
     async def _dataset_manager_or_error(self, agent_id: str) -> DatasetManager | web.Response:
-        """Map unknown agents or contexts to 404, and bad names to 400."""
+        """Return the caller's session catalog, filtered by dataset PBAC, or an error response.
+
+        Unknown agents or contexts map to 404, bad names to 400, a denied agent to 403 and a dataset
+        policy that cannot be evaluated to 503.
+        """
         try:
-            return await self._get_dataset_manager(agent_id)
+            dataset_manager = await self._get_dataset_manager(agent_id)
+            await filter_datasets_for_request(dataset_manager, self.request, self.logger)
+            return dataset_manager
+        except DatasetPolicyError as exc:
+            self.logger.error("Refusing dataset request for agent '%s': %s", agent_id, exc)
+            return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
         except PermissionError:
             return self.json_response({"error": f"Access to agent '{agent_id}' is denied"}, status=403)
         except UnknownDatasetContextError as exc:

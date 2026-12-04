@@ -196,8 +196,8 @@ async def test_agenttalk_non_data_turn_after_analytical_has_no_repl(talk: AgentT
 
 
 @pytest.mark.asyncio
-async def test_agenttalk_router_disabled_keeps_registry_swap(talk: AgentTalk) -> None:
-    """Router-disabled requests retain the existing ToolManager swap and restore path."""
+async def test_agenttalk_router_disabled_redirects_registered_tool(talk: AgentTalk) -> None:
+    """Router-disabled requests serve the registered REPL from the clone without writing the registry."""
     agent = _agent(router_enabled=False)
     original_tool = agent._get_python_pandas_tool()
     assert original_tool is not None
@@ -208,7 +208,8 @@ async def test_agenttalk_router_disabled_keeps_registry_swap(talk: AgentTalk) ->
         active_tool = agent._get_python_pandas_tool()
         assert active_tool is not None
         assert active_tool is not original_tool
-        assert agent.tool_manager._tools[active_tool.name] is active_tool
+        assert original_tool.active_instance() is active_tool
+        assert dict(agent.tool_manager._tools) == registry_before
         seen_clones.append(active_tool)
         return SimpleNamespace(response="done")
 
@@ -218,7 +219,7 @@ async def test_agenttalk_router_disabled_keeps_registry_swap(talk: AgentTalk) ->
     assert response.status == 200
     assert len(seen_clones) == 1
     assert agent._get_python_pandas_tool() is original_tool
-    assert agent.tool_manager._tools[original_tool.name] is original_tool
+    assert original_tool.active_instance() is original_tool
     assert dict(agent.tool_manager._tools) == registry_before
 
 

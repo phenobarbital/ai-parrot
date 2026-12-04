@@ -45,6 +45,7 @@ from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
+from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
 from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -367,82 +368,19 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         strip_brain_admin_tools()
 
-    async def _filter_datasets_for_user(self, dataset_manager: Any) -> None:
-        """Filter datasets in-place using PBAC policies for the current user.
-
-        Uses ``ResourceType.DATASET`` (requires navigator-auth >= 0.19.0).
-        Falls back gracefully if PBAC or DATASET type is not available.
+    async def _filter_datasets_for_user(self, dataset_manager: Any) -> list[str]:
+        """Remove from a session catalog the datasets PBAC denies to the current user.
 
         Args:
-            dataset_manager: DatasetManager instance to filter in-place.
+            dataset_manager: Session DatasetManager, filtered in place.
+
+        Returns:
+            The names removed.
+
+        Raises:
+            DatasetPolicyError: The configured policy could not be evaluated (fail closed).
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return  # PBAC not configured
-
-        if not _PBAC_DECORATORS_AVAILABLE:
-            return
-
-        # ResourceType.DATASET requires navigator-auth >= 0.19.0
-        try:
-            dataset_resource_type = ResourceType.__members__.get("DATASET")
-        except Exception:
-            dataset_resource_type = None
-
-        if dataset_resource_type is None:
-            self.logger.debug("PBAC: ResourceType.DATASET not available — skipping dataset filtering.")
-            return
-
-        # Every registered dataset, loaded or not: lazy entries can be loaded during the turn (FEAT-949).
-        dataset_names = list(dataset_manager._datasets)
-        if not dataset_names:
-            return
-
-        try:
-            if hasattr(guardian, "filter_resources"):
-                filtered = await guardian.filter_resources(
-                    resources=dataset_names,
-                    request=self.request,
-                    resource_type=dataset_resource_type,
-                    action="dataset:query",
-                )
-            else:
-                pdp = self.request.app.get("abac")
-                if pdp is None:
-                    return
-                evaluator = getattr(pdp, "_evaluator", None)
-                if evaluator is None:
-                    return
-                from navigator_auth.abac.policies.environment import Environment
-
-                eval_ctx = await self._build_eval_context()
-                if eval_ctx is None:
-                    return
-                filtered = evaluator.filter_resources(
-                    ctx=eval_ctx,
-                    resource_type=dataset_resource_type,
-                    resource_names=dataset_names,
-                    action="dataset:query",
-                    env=Environment(),
-                )
-            if filtered.denied:
-                self.logger.info(
-                    "PBAC filtered %d datasets for user",
-                    len(filtered.denied),
-                )
-                self.logger.debug("PBAC denied datasets: %s", filtered.denied)
-                for ds_name in filtered.denied:
-                    try:
-                        # remove(), not the LLM-facing remove_dataset(): that one refuses protected entries.
-                        dataset_manager.remove(ds_name)
-                    except Exception as remove_exc:
-                        self.logger.warning(
-                            "PBAC: Failed to remove dataset '%s': %s",
-                            ds_name,
-                            remove_exc,
-                        )
-        except Exception as exc:
-            self.logger.error("PBAC dataset filtering failed (fail-open): %s", exc)
+        return await filter_datasets_for_request(dataset_manager, self.request, self.logger)
 
     async def _filter_mcp_servers_for_user(self, mcp_server_configs: list) -> list:
         """Filter MCP server configs using PBAC policies for the current user.
@@ -1162,6 +1100,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
         except UnknownDatasetContextError as exc:
             return self.error(str(exc), status=404)
 
+        try:
+            # Before any change: a policy that cannot be evaluated must leave the session as it was.
+            await self._filter_datasets_for_user(dataset_manager)
+        except DatasetPolicyError as exc:
+            self.logger.error("Refusing dataset context for agent '%s': %s", agent.name, exc)
+            return self.error(POLICY_ERROR_MESSAGE, status=503)
+
         if request_body.dataset_context is not None:
             handler.set_active_dataset_context(request_session, agent.name, request_body.dataset_context)
         added, skipped = handler.add_query_slugs(
@@ -1171,6 +1116,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
             agent_name=agent.name,
             context=context,
         )
+        try:
+            denied = set(await self._filter_datasets_for_user(dataset_manager))
+        except DatasetPolicyError as exc:
+            self.logger.error("Refusing dataset context for agent '%s': %s", agent.name, exc)
+            return self.error(POLICY_ERROR_MESSAGE, status=503)
+        skipped += [name for name in added if name in denied]
+        added = [name for name in added if name not in denied]
         self.logger.info(
             "Dataset context '%s' active for agent '%s' (%d added slugs).", context, agent.name, len(added)
         )
@@ -1315,16 +1267,12 @@ class AgentTalk(SafeUploadMixin, BaseView):
             session_pandas_tool = original_pandas_tool.create_session_clone(
                 dataset_manager=dm,
             )
-            if getattr(agent, "_dataset_router_enabled", False):
-                # FEAT-931: router-enabled agents keep data tools out of the persistent registry.
-                # The clone is bound to this request only and restored when turn_scope closes.
-                turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
-            else:
-                # Swap in the ToolManager. The manager is captured: the caller may swap agent.tool_manager
-                # back before turn_scope closes.
-                tool_manager = agent.tool_manager
-                tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
-                turn_scope.callback(tool_manager._tools.__setitem__, original_pandas_tool.name, original_pandas_tool)
+            # Bound to this request only; turn_scope unbinds it. The shared registry is never written.
+            turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
+            if not getattr(agent, "_dataset_router_enabled", False):
+                # Router-enabled agents (FEAT-931) hand the clone to the model per request. Other agents
+                # have the shared tool registered, so serve its calls from the clone in this context.
+                turn_scope.enter_context(original_pandas_tool.redirect_to(session_pandas_tool))
             # Point the sync callback and repl_locals at the session tool
             if dm:
                 dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
@@ -1998,6 +1946,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
             client_enabled = getattr(client, "enable_tools", missing)
             try:
                 return await self._post_with_agent(agent, **kwargs)
+            except DatasetPolicyError as exc:
+                self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
+                return self.error(POLICY_ERROR_MESSAGE, status=503)
             finally:
                 agent.tool_manager = original_manager
                 agent.enable_tools = original_enabled

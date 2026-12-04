@@ -692,15 +692,13 @@ class TestDatasetFilteringIntegration:
 
     def test_dataset_filter_removes_protected_entries(self):
         """Verify PBAC removes with remove(), since remove_dataset() refuses protected entries (FEAT-949)."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
-        source = path.read_text()
+        source = (_SRC_ROOT / "parrot" / "handlers" / "dataset_policy.py").read_text()
         assert "dataset_manager.remove(ds_name)" in source
         assert "dataset_manager.remove_dataset" not in source
 
     def test_dataset_filter_checks_dataset_resource_type(self):
         """Verify dataset filtering checks DATASET resource type availability."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
-        source = path.read_text()
+        source = (_SRC_ROOT / "parrot" / "handlers" / "dataset_policy.py").read_text()
         assert "DATASET" in source
         assert "dataset:query" in source
 

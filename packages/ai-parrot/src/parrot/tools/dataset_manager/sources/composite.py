@@ -98,6 +98,20 @@ class CompositeDataSource(DataSource):
         self._dm = dataset_manager
         self._description = description
 
+    def rebind(self, dataset_manager: "DatasetManager") -> "CompositeDataSource":
+        """Return a copy of this source that reads its components from ``dataset_manager``.
+
+        A session catalog needs its own copy: components must come from the datasets that session may
+        read, not from the manager the composite was defined on.
+
+        Args:
+            dataset_manager: The manager that will hold the copy.
+
+        Returns:
+            A new ``CompositeDataSource`` with the same joins.
+        """
+        return CompositeDataSource(self.name, list(self.joins), dataset_manager, self._description)
+
     # ─────────────────────────────────────────────────────────────
     # Helper: component introspection
     # ─────────────────────────────────────────────────────────────
