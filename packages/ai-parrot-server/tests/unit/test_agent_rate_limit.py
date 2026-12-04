@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -220,3 +222,69 @@ async def test_custom_resolver_denial_and_failure() -> None:
         app["scope_resolver"] = Resolver()
         with pytest.raises(expected):
             await resolve_agent_talk_principal(make_mocked_request("POST", "/", app=app))
+
+
+def test_agent_talk_rate_limit_documentation_contract() -> None:
+    """Validate authored API/config/error docs and run the required techwiki command."""
+    repository_root = Path(__file__).resolve().parents[4]
+    page_path = repository_root / "wiki" / "bots" / "agent-talk-rate-limiting.md"
+    page = page_path.read_text(encoding="utf-8")
+
+    api_symbols = (
+        "AgentTalkRateLimitConfig",
+        "AgentTalkPrincipal",
+        "AgentTalkRateLimitDecision",
+        "AgentTalkRateLimiter",
+        "install_agent_talk_rate_limit",
+        "resolve_agent_talk_principal",
+        "enforce_agent_talk_rate_limit",
+    )
+    for symbol in api_symbols:
+        assert f"(ref:parrot.handlers.agent_rate_limit.{symbol})" in page
+
+    configuration_contracts = (
+        "| `PARROT_AGENT_TALK_RATE_LIMIT_ENABLED` | `false` |",
+        "| `PARROT_AGENT_TALK_RATE_LIMIT_REQUESTS` | `60` |",
+        "Decimal integer from 1–10000",
+        "| `PARROT_AGENT_TALK_RATE_LIMIT_WINDOW_SECONDS` | `60` |",
+        "Decimal integer from 1–86400",
+    )
+    for contract in configuration_contracts:
+        assert contract in page
+
+    required_guidance = (
+        "Retry-After",
+        '"code":"rate_limit_exceeded","status":429',
+        '"code":"rate_limit_unavailable","status":503',
+        "Identity is server-owned",
+        "Accounting happens at admission",
+        "Outages fail closed",
+        "Redis failover",
+        "custom aiohttp host",
+        "PARROT_TEST_REDIS_URL",
+        "/bots/{bot_id}/stream/sse",
+        "/bots/{bot_id}/stream/ndjson",
+        "/bots/{bot_id}/stream/chunked",
+    )
+    for guidance in required_guidance:
+        assert guidance in page
+
+    result = subprocess.run(
+        [
+            "parrot",
+            "sdd",
+            "techwiki",
+            "check",
+            "--spec",
+            "sdd/specs/agent-talk-ratelimit.spec.md",
+            "--root",
+            ".",
+        ],
+        cwd=repository_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert "FILL IN" not in page
