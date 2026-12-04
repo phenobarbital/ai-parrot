@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5987
@@ -121,6 +121,14 @@ def _mock_redis():
 ```
 
 ## Implementation Notes
+
+**Amendment (2026-12-04, after TASK-5987)**: `_escalate_to_next_tier` now commits through the journal and returns
+without effects when the interaction was never stored. Four listed test files therefore fail or HANG today:
+`test_advance_chain_failure.py` (3 failures; its fake escalate lacks `actor_id`/`response`),
+`test_tier_callbacks.py` (hangs in `test_slow_callback_does_not_block_result`), `test_tier_events.py` (hangs in
+`test_emits_tier_entered_on_escalation`) and `test_user_notifications.py` (3 failures). Persist the interaction in
+those tests' fake Redis/journal before escalating, never await an unbounded event (use `asyncio.wait_for`), and run
+each file with a shell `timeout`. Keep their legacy assertions.
 
 Async I/O only; Pydantic v2, explicit types and Google-style docstrings. Preserve authenticated identities and existing API signatures unless this task explicitly extends them. No broad refactors. Runtime files must contain no planning stubs.
 
@@ -289,7 +297,16 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5988
+- Feature: hitl-audit
+- Implementation SHA: 46301b9e3df8d9748a0562c686dfaacfd3f3a7db
+- Closed at (UTC): 2026-12-04T03:35:49+00:00
+- Fix commits: 46301b9e3df8d9748a0562c686dfaacfd3f3a7db
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (2 on gpt-5.6-terra) · Duration: 1865.194s · Tokens: n/a |
+| validation | Merge tier on 46301b9e3: selected ai-parrot tests pass (132, other targets cached green); the first run on the delivery passed 138, which also verifies TASK-5987 and TASK-5989. Overall RED (exit 2) only for the pre-existing fakeredis import error in test_hitl_web_suspend_resume.py (issue:8f7e3a3249d0), which was NOT run. |

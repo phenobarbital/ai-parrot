@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5984
@@ -205,7 +205,11 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+**Completed by**: sdd-worker (seat gpt-5.6-sol, codex, 1 attempt, 540.37s, tokens n/a)
+**Date**: 2026-12-04
+**Notes**: Merged as `e4452eb94a` (+ lint `ddc8bf4061`) after the engine's task-tier gate. Reviewed with no
+corrections (`coder-review:200f1d15ab8873a6b0fe7cc1`). The merge tier is NOT green at closure: it timed out (run `63ee1898:5987-5989:merge-1`) because the legacy
+tier tests owned by TASK-5988 fail or hang after TASK-5987 made escalation commit through the journal, and
+`test_hitl_web_suspend_resume.py` cannot import `fakeredis` (issue:8f7e3a3249d0). TASK-5988's merge-tier run is
+the verification that is still owed.
+**Deviations from spec**: none.

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-03T23:40:09.911997+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T05:15:02+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -52,16 +52,17 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: extends the existing event/model contract and creates its focused tests. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5981-hitl-audit-event-models.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T00:05:58+00:00",
+      "file": "sdd/tasks/completed/TASK-5981-hitl-audit-event-models.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5982",
@@ -70,7 +71,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -79,9 +80,10 @@
       "parallel": false,
       "parallelism_notes": "TASK-5981: HitlLifecycleEvent and correlation fields. Exclusive: modifies loaded packages/ai-parrot/tests/human/conftest.py; do not run concurrent tests while its fixture definitions change.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5982-hitl-audit-journal-append.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T00:35:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5982-hitl-audit-journal-append.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5983",
@@ -90,7 +92,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -99,9 +101,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5982: HitlEventJournal append internals and real-service fixtures; overlapping journal/test files. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5983-hitl-audit-atomic-transitions.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T00:52:58+00:00",
+      "file": "sdd/tasks/completed/TASK-5983-hitl-audit-atomic-transitions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5984",
@@ -110,7 +113,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -120,9 +123,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5982: HitlEventJournal.append. TASK-5981: HitlLifecycleEvent. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5984-hitl-audit-message-scope.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T00:53:12+00:00",
+      "file": "sdd/tasks/completed/TASK-5984-hitl-audit-message-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5985",
@@ -131,7 +135,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -141,9 +145,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5981: HitlLifecycleEvent validation. TASK-5982: real Redis/PostgreSQL fixtures and journal envelopes. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5985-hitl-audit-postgres-subscriber.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T00:55:30+00:00",
+      "file": "sdd/tasks/completed/TASK-5985-hitl-audit-postgres-subscriber.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5986",
@@ -152,7 +157,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -162,9 +167,10 @@
       "parallel": false,
       "parallelism_notes": "TASK-5983: atomic progress/terminal journal API. TASK-5984: current_hitl_message context; immutable source fields. Exclusive: modifies loaded packages/ai-parrot/tests/human/conftest.py; do not run concurrent tests while its fixture definitions change.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5986-hitl-audit-manager-dispatch.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T01:47:36+00:00",
+      "file": "sdd/tasks/completed/TASK-5986-hitl-audit-manager-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5987",
@@ -173,7 +179,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -182,9 +188,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5986: manager journal setup and dispatch mapping; overlapping manager/integration/legacy test files. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5987-hitl-audit-response-decisions.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T02:51:52+00:00",
+      "file": "sdd/tasks/completed/TASK-5987-hitl-audit-response-decisions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5988",
@@ -193,7 +200,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -202,9 +209,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5987: actor-aware advance and terminal claims; overlapping manager/integration files. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5988-hitl-audit-tier-lifecycle.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T03:35:49+00:00",
+      "file": "sdd/tasks/completed/TASK-5988-hitl-audit-tier-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5989",
@@ -213,7 +221,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -222,9 +230,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5984: hitl_message_scope and current_hitl_message; overlapping ingress test file. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5989-hitl-audit-basebot-ingress.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T02:51:53+00:00",
+      "file": "sdd/tasks/completed/TASK-5989-hitl-audit-basebot-ingress.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5990",
@@ -233,7 +242,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -243,9 +252,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5989: BaseBot binding/scope fallback; shared ingress tests. TASK-5988: final manager receipt/result and tier lifecycle behavior. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5990-hitl-audit-agenttalk-resume.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T04:18:22+00:00",
+      "file": "sdd/tasks/completed/TASK-5990-hitl-audit-agenttalk-resume.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5991",
@@ -254,7 +264,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -263,9 +273,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5988: manager receipt/ignored/action semantics and per-recipient dispatch mapping. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5991-hitl-audit-teams-provenance.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T04:18:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5991-hitl-audit-teams-provenance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5992",
@@ -274,7 +285,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -283,9 +294,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5991: overlapping test_hitl_audit_channels.py and established manager provenance contract. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5992-hitl-audit-telegram-provenance.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T04:33:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5992-hitl-audit-telegram-provenance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5993",
@@ -294,7 +306,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -304,9 +316,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5992: overlapping channel test file. TASK-5988: receive_response escalation and journal failure contract. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5993-hitl-audit-cli-web-provenance.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T04:46:38+00:00",
+      "file": "sdd/tasks/completed/TASK-5993-hitl-audit-cli-web-provenance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5994",
@@ -315,7 +328,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -326,9 +339,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5988: HumanInteractionManager.get_event_journal and lifecycle contract. TASK-5989: BaseBot.bind_hitl_journal. TASK-5985: PostgresHitlAuditSubscriber public export. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5994-hitl-audit-bootstrap-exports.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T04:18:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5994-hitl-audit-bootstrap-exports.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5995",
@@ -337,7 +351,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -348,9 +362,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5990: HTTP ingress/resume behavior and correlation. TASK-5993: all native provenance and response routing. TASK-5994: explicit agent binding and exported subscriber. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5995-hitl-audit-recovery-evidence.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T05:05:50+00:00",
+      "file": "sdd/tasks/completed/TASK-5995-hitl-audit-recovery-evidence.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5996",
@@ -359,7 +374,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -377,9 +392,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5981: documented lifecycle model and catalogue. TASK-5982: documented journal constructor/append/errors. TASK-5983: documented atomic transition API. TASK-5984: documented context/scope API. TASK-5985: documented subscriber API and SQL lifecycle. TASK-5986: documented manager journal binding/dispatch. TASK-5987: documented actor-aware advance and terminal claims. TASK-5989: documented BaseBot binding. TASK-5994: documented setup helper and lazy exports. TASK-5995: verified recovery/ordering evidence for guarantees. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5996-hitl-audit-documentation.md"
+      "started_at": "2026-12-03T23:52:04+00:00",
+      "completed_at": "2026-12-04T05:15:02+00:00",
+      "file": "sdd/tasks/completed/TASK-5996-hitl-audit-documentation.md",
+      "verification": "verified"
     }
   ]
 }

@@ -678,6 +678,10 @@ class OpenAIBaseClient(AbstractClient):
                         )
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
 
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = session_id
@@ -1495,6 +1499,10 @@ class OpenAIBaseClient(AbstractClient):
                         )
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
 
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = current_session_id.get()

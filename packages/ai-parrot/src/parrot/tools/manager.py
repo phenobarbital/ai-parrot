@@ -2626,6 +2626,11 @@ class ToolManager(MCPToolManagerMixin):
         except BudgetError:
             raise  # FEAT-550 §3 M3: never serialize budget control as model input
         except Exception as e:
+            # FEAT-951: a failed HITL audit write stops the turn.
+            from ..human.journal import HitlAuditUnavailable
+
+            if isinstance(e, HitlAuditUnavailable):
+                raise
             return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "content": str(e)}
 
     async def _apply_output_guards(

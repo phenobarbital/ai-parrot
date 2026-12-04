@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5990, TASK-5993, TASK-5994
@@ -210,7 +210,17 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5995
+- Feature: hitl-audit
+- Implementation SHA: 9d2dc9a17c5fe54bf96f1893c6ddd17a934ed340
+- Closed at (UTC): 2026-12-04T05:05:50+00:00
+- Fix commits: b522df7f7d0b7b90ffb8470252417ac865adf91d, 9d2dc9a17c5fe54bf96f1893c6ddd17a934ed340
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 2 |
+| deviation | The strengthened races exposed an intermittent defect in journal.py (TASK-5983): a losing worker raised on the shared terminal event ID. Fixed in d01d7d73a, outside this task's file list. |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 622.179s · Tokens: n/a |
+| validation | Merge tier on d01d7d73a GREEN on real Redis and PostgreSQL (80 ai-parrot and 12 server tests; 9 unchanged targets cached). |

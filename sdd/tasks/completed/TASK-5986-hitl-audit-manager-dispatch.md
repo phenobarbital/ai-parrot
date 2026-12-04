@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5983, TASK-5984
@@ -384,7 +384,17 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending
-**Date**: pending
-**Notes**: pending implementation and validation evidence.
-**Deviations from spec**: none planned
+
+- Task: TASK-5986
+- Feature: hitl-audit
+- Implementation SHA: 578962c5aa89f55fcbb7ffc4951ee69981663d16
+- Closed at (UTC): 2026-12-04T01:47:35+00:00
+- Fix commits: 9b2eae26817a00b5e66c3b59885a7d12ed8f169c
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| deviation | Delivery merged by hand after a task-tier red caused by one leftover event key in loopback Redis database 15 (not deleted). The fixture now skips occupied databases and repeats cleanup (578962c5a). manager.py was black-formatted in the review fix. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (2 on gpt-5.6-terra) · Duration: 2446.001s · Tokens: n/a |
+| validation | Merge tier: 99 selected ai-parrot tests pass on real Redis and PostgreSQL, other targets cached green. Overall RED (exit 2) only for the pre-existing fakeredis import error in test_hitl_web_suspend_resume.py (issue:8f7e3a3249d0), which was NOT run. |

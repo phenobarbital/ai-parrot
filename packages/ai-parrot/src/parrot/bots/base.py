@@ -7,6 +7,7 @@ abstract base class. It implements all required abstract methods.
 
 from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Sequence, Tuple
 from collections.abc import Callable
+from contextlib import aclosing
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,6 +42,9 @@ from parrot.memory.agent_memory.runtime import (
     reset_memory_exposure,
     reset_memory_scope,
 )
+from parrot.human.ingress import _stream_in_hitl_scope, current_hitl_message, hitl_message_scope
+from parrot.human.journal import HitlEventJournal
+
 # FEAT-176: Lifecycle Events
 # FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
 # via the parrot.core.events.lifecycle re-export facade.
@@ -183,6 +187,15 @@ class BaseBot(AbstractBot):
     Subclasses can override these methods to customize behavior or use them
     as-is for standard bot functionality.
     """
+
+    def bind_hitl_journal(self, journal: HitlEventJournal) -> None:
+        """Bind the shared journal service without storing request-scoped identity.
+
+        Public method overrides that do not call ``super()`` must open
+        :func:`hitl_message_scope` at their trusted adapter boundary.
+        """
+
+        self._hitl_journal = journal
 
     def _bind_call_tenant(self, tenant: Optional[str], ctx: Any) -> Optional[Token]:
         """Bind the tenant resolved for a call, preserving an enclosing value."""
@@ -417,6 +430,39 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage: The response from the LLM
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                return await BaseBot.conversation(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    metric_type=metric_type,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    return_sources=return_sources,
+                    return_context=return_context,
+                    memory=memory,
+                    ensemble_config=ensemble_config,
+                    mode=mode,
+                    ctx=ctx,
+                    output_mode=output_mode,
+                    format_kwargs=format_kwargs,
+                    system_prompt=system_prompt,
+                    use_tools=use_tools,
+                    trace_context=trace_context,
+                    **kwargs,
+                )
+
         # FEAT-525: default the ids HERE, before binding, so
         # current_user_id/current_session_id/current_memory_key_id never
         # observe a call that hasn't been scoped yet (binding-order hazard,
@@ -887,6 +933,27 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage: The response from the LLM
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                return await BaseBot.invoke(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    use_conversation_history=use_conversation_history,
+                    memory=memory,
+                    ctx=ctx,
+                    response_model=response_model,
+                    **kwargs,
+                )
+
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
@@ -1437,6 +1504,41 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage or formatted output based on output_mode
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                return await BaseBot.ask(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    metric_type=metric_type,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    return_sources=return_sources,
+                    memory=memory,
+                    ensemble_config=ensemble_config,
+                    ctx=ctx,
+                    permission_context=permission_context,
+                    a2ui_surface_state=a2ui_surface_state,
+                    structured_output=structured_output,
+                    system_prompt=system_prompt,
+                    output_mode=output_mode,
+                    format_kwargs=format_kwargs,
+                    use_tools=use_tools,
+                    trace_context=trace_context,
+                    tenant=tenant,
+                    **kwargs,
+                )
+
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
@@ -2281,6 +2383,47 @@ class BaseBot(AbstractBot):
             tenant: Per-tenant skill scope (FEAT-707); consumed here, never
                 forwarded. Ignored by bots without SkillRegistryMixin.
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+
+            def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
+                return BaseBot.ask_stream(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    metric_type=metric_type,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    return_sources=return_sources,
+                    memory=memory,
+                    ensemble_config=ensemble_config,
+                    ctx=ctx,
+                    permission_context=permission_context,
+                    structured_output=structured_output,
+                    output_mode=output_mode,
+                    system_prompt=system_prompt,
+                    use_tools=use_tools,
+                    trace_context=trace_context,
+                    tenant=tenant,
+                    **kwargs,
+                )
+
+            scoped = _stream_in_hitl_scope(
+                journal,
+                build_stream,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            async with aclosing(scoped):
+                async for item in scoped:
+                    yield item
+            return
+
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is

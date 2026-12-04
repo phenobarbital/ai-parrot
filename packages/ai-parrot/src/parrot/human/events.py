@@ -27,10 +27,12 @@ FEAT-194 — TASK-1280
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Literal, Optional
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 
 def _utcnow() -> datetime:
@@ -183,6 +185,240 @@ TierCallback = Callable[[HitlTierEvent], Awaitable[None]]
 """Async callable attached to a tier or policy; receives one :class:`HitlTierEvent`."""
 
 
+HitlEventName = Literal[
+    "hitl.message.received",
+    "hitl.interaction.requested",
+    "hitl.tier.entered",
+    "hitl.dispatch.before",
+    "hitl.dispatch.sent",
+    "hitl.dispatch.failed",
+    "hitl.response.received",
+    "hitl.response.ignored",
+    "hitl.response.approved",
+    "hitl.response.rejected",
+    "hitl.response.escalated",
+    "hitl.tier.advanced",
+    "hitl.tier.timed_out",
+    "hitl.tier.action_before",
+    "hitl.tier.action_executed",
+    "hitl.tier.action_failed",
+    "hitl.chain.exhausted",
+    "hitl.interaction.approved",
+    "hitl.interaction.rejected",
+    "hitl.interaction.completed",
+    "hitl.interaction.cancelled",
+    "hitl.interaction.timed_out",
+    "hitl.notification.before",
+    "hitl.notification.sent",
+    "hitl.notification.failed",
+]
+
+# Topics which only exist inside a policy tier. Dispatch and response topics also
+# occur on policy-less interactions, where tier evidence is legitimately absent.
+_TIER_EVENT_NAMES = {
+    "hitl.tier.entered",
+    "hitl.tier.timed_out",
+    "hitl.tier.action_before",
+    "hitl.tier.action_executed",
+    "hitl.tier.action_failed",
+}
+_RECIPIENT_EVENT_NAMES = {
+    "hitl.dispatch.before",
+    "hitl.dispatch.sent",
+    "hitl.dispatch.failed",
+    "hitl.notification.before",
+    "hitl.notification.sent",
+    "hitl.notification.failed",
+}
+_DELIVERY_EVENT_NAMES = {
+    "hitl.dispatch.before",
+    "hitl.dispatch.sent",
+    "hitl.dispatch.failed",
+}
+# Topics which must carry the submitted answer. A null answer is still evidence,
+# so the ``value`` key must be supplied but may be ``None``.
+_ANSWER_EVENT_NAMES = {
+    "hitl.response.received",
+    "hitl.response.escalated",
+}
+_ALLOWED_DETAIL_KEYS = {
+    "action_kind",
+    "delivery_attribution",
+    "error",
+    "error_code",
+    "form",
+    "purpose",
+    "question",
+    "reason",
+    "recipients",
+    "requested_targets",
+    "result_status",
+    "result_summary",
+    "response_type",
+    "skipped",
+}
+_FORBIDDEN_DETAIL_KEYS = {
+    "authorization",
+    "headers",
+    "metadata",
+    "password",
+    "provider_options",
+    "secret",
+    "teams_value",
+    "token",
+    "webhook",
+}
+
+
+def _is_json_value(value: Any) -> bool:
+    """Return whether a value can be represented by the JSON data model."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return True
+    if isinstance(value, float):
+        return value == value and value not in {float("inf"), float("-inf")}
+    if isinstance(value, list):
+        return all(_is_json_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _is_json_value(item) for key, item in value.items())
+    return False
+
+
+def _contains_forbidden_detail_key(value: JsonValue) -> bool:
+    """Return whether nested detail evidence includes credential-like metadata."""
+    if isinstance(value, list):
+        return any(_contains_forbidden_detail_key(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    for key, item in value.items():
+        normalized_key = key.lower().replace("-", "_")
+        if normalized_key in _FORBIDDEN_DETAIL_KEYS or normalized_key.endswith("_token"):
+            return True
+        if _contains_forbidden_detail_key(item):
+            return True
+    return False
+
+
+class HitlLifecycleEvent(BaseModel):
+    """Immutable version-1 lifecycle evidence with validated audit metadata.
+
+    Event payloads retain only explicitly modeled fields and a small allowlist of
+    JSON-safe detail fields. This keeps provider credentials and raw channel
+    metadata out of durable evidence.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    event_id: str
+    event_name: HitlEventName
+    schema_version: Literal[1] = 1
+    occurred_at: datetime
+    captured_at: datetime | None = None
+    correlation_id: str
+    interaction_id: str | None = None
+    sequence: int = Field(default=0, ge=0)
+    source_message_id: str | None = None
+    causation_id: str | None = None
+    policy_id: str | None = None
+    tier_level: int | None = None
+    tier_name: str | None = None
+    actor_kind: Literal["human", "system", "agent", "unknown"]
+    actor_id: str | None = None
+    originator: str | None = None
+    source_agent: str | None = None
+    source_flow: str | None = None
+    source_node: str | None = None
+    session_id: str | None = None
+    channel: str | None = None
+    recipient: str | None = None
+    response_id: str | None = None
+    delivery_id: str | None = None
+    from_level: int | None = None
+    to_level: int | None = None
+    cause: str | None = None
+    value: JsonValue = None
+    details: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _copy_and_validate_json_evidence(cls, data: Any) -> Any:
+        """Copy JSON evidence and reject unsupported or unallowlisted details."""
+        if not isinstance(data, dict):
+            return data
+
+        copied_data = dict(data)
+        for field_name in ("value", "details"):
+            if field_name not in copied_data:
+                continue
+            field_value = copied_data[field_name]
+            if not _is_json_value(field_value):
+                raise ValueError(f"{field_name} must contain only JSON values")
+            copied_data[field_name] = deepcopy(field_value)
+
+        details = copied_data.get("details")
+        if details is not None:
+            unknown_keys = set(details) - _ALLOWED_DETAIL_KEYS
+            if unknown_keys:
+                raise ValueError(f"details contains unallowlisted fields: {sorted(unknown_keys)}")
+            if _contains_forbidden_detail_key(details):
+                raise ValueError("details must not contain credentials or raw channel metadata")
+        return copied_data
+
+    @field_validator("event_id")
+    @classmethod
+    def _validate_event_id(cls, event_id: str) -> str:
+        """Require stable event identifiers to be valid UUIDs."""
+        try:
+            UUID(event_id)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("event_id must be a UUID") from exc
+        return event_id
+
+    @field_validator("occurred_at", "captured_at")
+    @classmethod
+    def _validate_utc_timestamp(cls, timestamp: datetime | None) -> datetime | None:
+        """Require timezone-aware UTC timestamps without changing source evidence."""
+        if timestamp is None:
+            return None
+        if timestamp.tzinfo is None or timestamp.utcoffset() != timedelta(0):
+            raise ValueError("timestamps must be timezone-aware UTC datetimes")
+        return timestamp
+
+    @model_validator(mode="after")
+    def _validate_topic_evidence(self) -> "HitlLifecycleEvent":
+        """Validate evidence which is mandatory for individual lifecycle topics."""
+        if not self.correlation_id:
+            raise ValueError("correlation_id is required")
+        if self.actor_kind != "unknown" and not self.actor_id:
+            raise ValueError("actor_id is required unless actor_kind is unknown")
+        if self.event_name == "hitl.message.received" and self.interaction_id is not None:
+            raise ValueError("hitl.message.received must not have an interaction_id")
+        if self.event_name != "hitl.message.received" and self.interaction_id is None:
+            raise ValueError(f"{self.event_name} requires interaction_id")
+        if self.event_name in _TIER_EVENT_NAMES and (self.tier_level is None or self.tier_name is None):
+            raise ValueError(f"{self.event_name} requires tier_level and tier_name")
+        if self.event_name in _RECIPIENT_EVENT_NAMES and not self.recipient:
+            raise ValueError(f"{self.event_name} requires recipient")
+        if self.event_name in _DELIVERY_EVENT_NAMES:
+            if not self.delivery_id or not self.channel:
+                raise ValueError(f"{self.event_name} requires delivery_id and channel")
+        if self.event_name == "hitl.tier.advanced":
+            if self.from_level is None or self.to_level is None or self.cause is None:
+                raise ValueError("hitl.tier.advanced requires source, destination, and cause")
+        if self.event_name == "hitl.response.ignored" and self.cause is None:
+            raise ValueError("hitl.response.ignored requires cause")
+        if self.event_name in _ANSWER_EVENT_NAMES and "value" not in self.model_fields_set:
+            raise ValueError(f"{self.event_name} requires value")
+        if self.event_name == "hitl.response.approved" and self.value is not True:
+            raise ValueError("hitl.response.approved requires value=True")
+        if self.event_name == "hitl.response.rejected" and self.value is not False:
+            raise ValueError("hitl.response.rejected requires value=False")
+        if self.event_name == "hitl.interaction.approved" and self.value is not True:
+            raise ValueError("hitl.interaction.approved requires value=True")
+        if self.event_name == "hitl.interaction.rejected" and self.value is not False:
+            raise ValueError("hitl.interaction.rejected requires value=False")
+        return self
+
+
 __all__ = [
     "HitlTierEnteredEvent",
     "HitlTierAdvancedEvent",
@@ -190,6 +426,8 @@ __all__ = [
     "HitlTierActionFailedEvent",
     "HitlChainExhaustedEvent",
     "HitlTierEvent",
+    "HitlLifecycleEvent",
     "TierCallback",
     "TierEventKind",
+    "HitlEventName",
 ]
