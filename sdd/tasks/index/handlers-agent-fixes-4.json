@@ -1,0 +1,54 @@
+{
+  "feature": "handlers-agent-fixes-4",
+  "feature_id": "FEAT-960",
+  "spec": "sdd/specs/handlers-agent-fixes-4.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T02:32:49+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_stream_rate_limit.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_stream_identity.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_rate_limit.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:cea5dac029a1fc430725166ba6e6d334c946833060dab1f2c4f30d9a7cdaf59b"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6025",
+      "slug": "ws-reauth-and-stream-leftovers",
+      "title": "WebSocket reauth session restore and streaming review leftovers",
+      "feature_id": "FEAT-960",
+      "feature": "handlers-agent-fixes-4",
+      "spec": "sdd/specs/handlers-agent-fixes-4.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "single task; touches handlers/stream.py, handlers/agent.py, two handler test files and wiki/server/agenttalk-streaming.md",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6025-ws-reauth-and-stream-leftovers.md"
+    }
+  ]
+}
