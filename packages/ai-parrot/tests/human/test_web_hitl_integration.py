@@ -30,6 +30,7 @@ from parrot.human import (
     get_default_human_manager,
 )
 from parrot.human.channels.web import WebHumanChannel
+from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import (
     HumanInteraction,
     HumanResponse,
@@ -250,6 +251,102 @@ class TestE2EHumanToolOverWeb:
         assert result is not None
         assert result.consolidated_value == user_answer
         assert result.interaction_id == interaction_id
+        payload = fake_socket_manager.notify_channel.await_args.args[1]
+        assert payload["type"] == "hitl:question"
+        assert payload["delivery_id"] is not None
+        assert response.delivery_id == payload["delivery_id"]
+
+    @pytest.mark.asyncio
+    async def test_stale_delivery_is_ignored(self, real_manager, fake_socket_manager, fake_redis):
+        """A response for an earlier tier has no effect on the pending result."""
+        interaction = _make_interaction(
+            interaction_id="e2e-stale-delivery",
+            session_id="session-stale",
+        )
+        waiting = asyncio.create_task(real_manager.request_human_input(interaction, channel="web"))
+        await asyncio.sleep(0.05)
+        payload = fake_socket_manager.notify_channel.await_args.args[1]
+
+        persisted = await real_manager._load_interaction(interaction.interaction_id)
+        assert persisted is not None
+        stale_snapshot = persisted.model_copy(update={"current_tier_level": 1})
+        await fake_redis.setex(
+            f"hitl:interaction:{interaction.interaction_id}",
+            60,
+            stale_snapshot.model_dump_json(),
+        )
+        await real_manager.receive_response(
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                response_id="response-stale",
+                delivery_id=payload["delivery_id"],
+                respondent="session-stale",
+                response_type=InteractionType.FREE_TEXT,
+                value="stale answer",
+            )
+        )
+        assert not waiting.done()
+
+        await fake_redis.setex(
+            f"hitl:interaction:{interaction.interaction_id}",
+            60,
+            persisted.model_dump_json(),
+        )
+        await real_manager.receive_response(
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                response_id="response-current",
+                delivery_id=payload["delivery_id"],
+                respondent="session-stale",
+                response_type=InteractionType.FREE_TEXT,
+                value="current answer",
+            )
+        )
+
+        result = await asyncio.wait_for(waiting, timeout=2.0)
+        assert result.consolidated_value == "current answer"
+
+    @pytest.mark.asyncio
+    async def test_audit_failure_from_handler_is_retryable(
+        self,
+        real_manager,
+        fake_socket_manager,
+    ):
+        """The HTTP boundary exposes journal failure without consuming input."""
+        interaction = _make_interaction(
+            interaction_id="e2e-audit-retry",
+            session_id="session-retry",
+        )
+        waiting = asyncio.create_task(real_manager.request_human_input(interaction, channel="web"))
+        await asyncio.sleep(0.05)
+        payload = fake_socket_manager.notify_channel.await_args.args[1]
+        journal = await real_manager.get_event_journal()
+        original_append = journal.append
+        journal.append = AsyncMock(side_effect=HitlAuditUnavailable("journal unavailable"))
+        body = {
+            "interaction_id": interaction.interaction_id,
+            "value": "retry answer",
+            "delivery_id": payload["delivery_id"],
+            "response_id": "response-retry",
+        }
+
+        failed_request = MagicMock()
+        failed_request.json = AsyncMock(return_value=body)
+        failed_request.session = {"user_id": "session-retry"}
+        failed = await HITLResponseHandler(failed_request).post()
+
+        assert failed.status == 503
+        assert not waiting.done()
+
+        journal.append = original_append
+        retry_request = MagicMock()
+        retry_request.json = AsyncMock(return_value=body)
+        retry_request.session = {"user_id": "session-retry"}
+        retried = await HITLResponseHandler(retry_request).post()
+
+        assert retried.status == 200
+        result = await asyncio.wait_for(waiting, timeout=2.0)
+        assert result.consolidated_value == "retry answer"
 
     @pytest.mark.asyncio
     async def test_e2e_web_human_tool_emits_via_channel(
