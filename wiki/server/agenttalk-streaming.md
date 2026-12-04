@@ -124,7 +124,7 @@ The JSON is on a single line; `json_encoder` ensures no newline splits the frame
 | Event | `data` | When |
 |---|---|---|
 | `chunk` | `{"text": "<delta>"}` | once per `str` yielded by `ask_stream()` |
-| `tool_event` | `{"call_id": "...", "tool_name": "...", "turn_id": "...", "seq": 1, "at": "ISO-8601", "event": "started" | "finished" | "failed", ...}` | as each tool lifecycle event happens (real-time) |
+| `tool_event` | `{"call_id": "...", "tool_name": "...", "turn_id": "...", "seq": 1, "at": "ISO-8601", "event": "started" \| "finished" \| "failed", ...}` | as each tool lifecycle event happens (real-time) |
 | `message` | the envelope dict (same keys as chunked mode) | once, after the last `chunk` and the last `tool_event` |
 | `auth_required` | `{"auth_required": {...}, "turn_id": "...", "retry_safe": true}` | after `message`, only when the turn collected an auth requirement |
 | `suggestions` | `{"suggestions": [...], "turn_id": "..."}` | after `auth_required`, only with `suggestions_trailer: true` and a non-empty list |
@@ -160,11 +160,11 @@ Additional fields per event type:
 - **`started`**:
   - `args_summary` (object) — truncated, JSON-safe summary of the call arguments.
 - **`finished`**:
-  - `duration_ms` (integer) — time from `started` to `finished`.
+  - `duration_ms` (number, fractional milliseconds) — time from `started` to `finished`.
   - `result_status` (string) — `"success"` or `"partial"`, from the tool result.
   - `result_size_bytes` (integer) — size of the result.
 - **`failed`**:
-  - `duration_ms` (integer) — time from `started` to `failed`.
+  - `duration_ms` (number, fractional milliseconds) — time from `started` to `failed`.
   - `error_type` (string) — type of the error.
   - `error_message` (string) — human-readable error message.
 
@@ -176,7 +176,7 @@ While the `ask_stream` loop runs, a background task writes the SSE comment `: ke
 
 - In SSE mode: `turn_id = client_message_id or str(uuid.uuid4())`.
 - In chunked mode: `client_message_id` is passed unchanged to the bot.
-- The turn ID is used for tool-event scope, the `error` event, and `message.metadata.turn_id`.
+- The turn ID appears in `tool_event` frames, the `error` event and `message.metadata.turn_id`.
 
 ## Usage Examples
 
@@ -261,8 +261,8 @@ Browser `EventSource` cannot be used because it only supports GET requests, and 
 - **Admin UI** — still uses the chunked framing; it does not support SSE.
 - **`AgentTranscribeOnly`** — never streams; it only transcribes and returns a JSON response.
 - **Error messages** — in SSE mode, the `error` event carries a fixed message `"Internal streaming error"` and the turn ID; the exception text is logged only, never sent to the client.
-- **Tool events** — are real-time and every `tool_event` precedes the `message` event. They are emitted on the global lifecycle registry and filtered by `in_turn_scope(turn_id)`.
-- **Turn ID** — in SSE mode, `message_id` from the request body becomes the turn ID; otherwise the handler generates a UUID and passes it to the bot. The turn ID is used for tool-event scope and the `error` event.
+- **Tool events** — are real-time and every `tool_event` precedes the `message` event. They are emitted on the global lifecycle registry and filtered by a per-request scope the server mints, so requests that reuse a `message_id` never see each other's tools. A call's `started` frame is written before its `finished` or `failed` frame.
+- **Turn ID** — in SSE mode, `message_id` from the request body becomes the turn ID; otherwise the handler generates a UUID and passes it to the bot. The turn ID labels `tool_event` frames and the `error` event; it does not select which events a stream receives.
 
 ## Related
 

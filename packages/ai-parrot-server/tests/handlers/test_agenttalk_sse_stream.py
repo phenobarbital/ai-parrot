@@ -397,10 +397,20 @@ async def test_tool_events_precede_message(monkeypatch: pytest.MonkeyPatch) -> N
     message = next(data for event, data in frames if event == "message")
 
     assert event_indexes and all(index < message_index for index in event_indexes)
-    assert {data["event"] for data in tool_events} == {"started", "finished"}
+    # A tool that never suspends must still be reported in lifecycle order.
+    assert [data["event"] for data in tool_events] == ["started", "finished"]
     assert [data["seq"] for data in tool_events] == [1, 2]
     assert [data["turn_id"] for data in tool_events] == ["turn-events", "turn-events"]
     assert message["metadata"]["turn_id"] == "turn-events"
+
+
+def _share_global_registry() -> None:
+    """Create the lifecycle registry in the test's own context, as a running server has it.
+
+    It is a lazily built ``ContextVar``: without this, each stream task builds a private registry and
+    an isolation test passes whatever the subscription filter is.
+    """
+    agent_module.get_global_registry()
 
 
 async def test_tool_events_isolated_per_turn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -412,6 +422,7 @@ async def test_tool_events_isolated_per_turn(monkeypatch: pytest.MonkeyPatch) ->
         recorders.append(recorder)
         return recorder
 
+    _share_global_registry()
     first_gate = asyncio.Event()
     second_gate = asyncio.Event()
     first_gate.set()
@@ -543,3 +554,48 @@ async def test_cancel_during_flush_leaves_no_helper_task(monkeypatch: pytest.Mon
     await asyncio.sleep(0)
 
     assert _stream_helper_tasks() == []
+
+
+class _SyncedToolBot(_ToolBot):
+    """``_ToolBot`` that starts its tool only once the test opens ``go``."""
+
+    def __init__(self, go: asyncio.Event) -> None:
+        gate = asyncio.Event()
+        gate.set()
+        super().__init__(gate)
+        self.go = go
+
+    async def ask_stream(self, **kwargs: Any) -> AsyncIterator[str | AIMessage]:
+        """Hold the stream open, subscribed, until every concurrent stream is subscribed too."""
+        await self.go.wait()
+        async for item in super().ask_stream(**kwargs):
+            yield item
+
+
+async def test_tool_events_isolated_with_same_message_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two streams reusing one client ``message_id`` never receive each other's tool events (AC11)."""
+    recorders: list[_Recorder] = []
+
+    def response_factory(**kwargs: Any) -> _Recorder:
+        recorder = _Recorder(**kwargs)
+        recorders.append(recorder)
+        return recorder
+
+    _share_global_registry()
+    go = asyncio.Event()
+    tasks = [
+        asyncio.create_task(
+            _stream(monkeypatch, _SyncedToolBot(go), response_factory=response_factory, sse=True, client_message_id="1")
+        )
+        for _ in range(2)
+    ]
+    # Both streams are subscribed once they exist and are parked on ``go``.
+    await _wait_until(lambda: len(recorders) == 2)
+    await asyncio.sleep(0.05)
+    go.set()
+    await asyncio.gather(*tasks)
+
+    for recorder in recorders:
+        tool_events = [data for event, data in _frames(recorder) if event == "tool_event"]
+        assert [data["event"] for data in tool_events] == ["started", "finished"]
+        assert [data["turn_id"] for data in tool_events] == ["1", "1"]

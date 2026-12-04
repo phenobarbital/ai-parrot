@@ -150,11 +150,15 @@ async def _sse_tool_events(
     """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
 
     On enter: subscribes ``BeforeToolCallEvent`` / ``AfterToolCallEvent`` / ``ToolCallFailedEvent`` on
-    ``get_global_registry()`` with ``where=in_turn_scope(turn_id)``, sets the lifecycle
-    ``turn_scope(turn_id)`` for the body, and starts one background task that writes
-    ``_sse_frame("tool_event", _tool_event_frame(event, turn_id=turn_id, seq=n)["data"])`` for each event
-    as it arrives (``seq`` starts at 1 and increases by 1 per event). When no event arrives for
+    ``get_global_registry()``, sets a lifecycle ``turn_scope`` for the body, and starts one background
+    task that writes ``_sse_frame("tool_event", _tool_event_frame(event, turn_id=turn_id, seq=n)["data"])``
+    for each event (``seq`` starts at 1 and increases by 1 per frame). When no event arrives for
     ``KEEPALIVE_SECONDS`` the task writes the comment ``b": keep-alive\\n\\n"`` instead.
+
+    The scope is keyed by a server-minted id, never by ``turn_id``: that value comes from the client, so two
+    requests sharing it would otherwise receive each other's tool names and arguments. A call's end event
+    can be dispatched before its start event (the start is scheduled, the end is awaited), so it is held
+    until the start has been published.
 
     Yields ``flush``: an awaitable callable that lets pending dispatch tasks run (three
     ``asyncio.sleep(0)`` turns), waits until every queued event has been written, and stops the task.
@@ -166,11 +170,25 @@ async def _sse_tool_events(
     registry = get_global_registry()
     queue: "asyncio.Queue[Dict[str, Any]]" = asyncio.Queue()
     seq = 0
+    started: set[str] = set()
+    early: Dict[str, Any] = {}  # call id -> end event dispatched ahead of its start
 
-    async def _enqueue(event: Any) -> None:
+    def _publish(event: Any) -> None:
         nonlocal seq
         seq += 1
         queue.put_nowait(_tool_event_frame(event, turn_id=turn_id, seq=seq)["data"])
+
+    async def _enqueue(event: Any) -> None:
+        call_id = event.trace_context.span_id
+        if isinstance(event, BeforeToolCallEvent):
+            started.add(call_id)
+            _publish(event)
+            if call_id in early:
+                _publish(early.pop(call_id))
+        elif call_id in started:
+            _publish(event)
+        else:
+            early[call_id] = event
 
     async def _pump() -> None:
         while True:
@@ -198,7 +216,8 @@ async def _sse_tool_events(
             finally:
                 queue.task_done()
 
-    predicate = in_turn_scope(turn_id)
+    scope_id = uuid.uuid4().hex
+    predicate = in_turn_scope(scope_id)
     sub_ids = [
         registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate),
         registry.subscribe(AfterToolCallEvent, _enqueue, where=predicate),
@@ -210,6 +229,8 @@ async def _sse_tool_events(
         """Flush queued lifecycle events and stop their writer task."""
         for _ in range(3):
             await asyncio.sleep(0)
+        while early:  # never drop an end event whose start did not arrive
+            _publish(early.pop(next(iter(early))))
         join = asyncio.create_task(queue.join())
         try:
             await asyncio.wait({join, pump}, return_when=asyncio.FIRST_COMPLETED)
@@ -220,7 +241,7 @@ async def _sse_tool_events(
             await asyncio.gather(join, pump, return_exceptions=True)
 
     try:
-        with lifecycle_turn_scope(turn_id):
+        with lifecycle_turn_scope(scope_id):
             yield flush
     finally:
         for sid in sub_ids:
