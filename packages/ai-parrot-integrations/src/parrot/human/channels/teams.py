@@ -33,9 +33,12 @@ Security:
 
 Late-reply handling:
     If a ``hitl:result:{interaction_id}`` tombstone key exists in Redis, the
-    card submit was received after the interaction expired.  The channel still
-    invokes the response callback so the manager can durably record the ignored
-    receipt before an in-thread acknowledgment is sent.
+    card submit was received after the interaction expired.  Submissions with
+    delivery provenance still invoke the response callback so the manager can
+    durably record the ignored receipt before an in-thread acknowledgment is
+    sent.  Legacy submissions without delivery provenance retain the existing
+    acknowledgment-only behavior because their originating delivery is
+    ambiguous.
 """
 
 from __future__ import annotations
@@ -298,8 +301,9 @@ class TeamsHumanChannel(HumanChannel):
             return
 
         # Check for a late-reply tombstone.  A tombstone changes only the
-        # acknowledgment text: the manager must still receive the submission
-        # so it can durably record response.received/response.ignored.
+        # acknowledgment text when delivery provenance is present: the manager
+        # must still receive that attributable submission so it can durably
+        # record response.received/response.ignored.
         tombstone_key = f"{_TOMBSTONE_PREFIX}{interaction_id}"
         try:
             tombstone = await self._redis.get(tombstone_key)
@@ -320,6 +324,13 @@ class TeamsHumanChannel(HumanChannel):
         response_id = activity_id if isinstance(activity_id, str) and activity_id else None
         raw_delivery_id = value.get("delivery_id")
         delivery_id = raw_delivery_id if isinstance(raw_delivery_id, str) and raw_delivery_id else None
+
+        if tombstone and delivery_id is None:
+            await turn_context.send_activity(
+                "Esta solicitud ya ha vencido o fue resuelta. "
+                "No se registrará esta respuesta."
+            )
+            return
 
         try:
             human_response = HumanResponse(
