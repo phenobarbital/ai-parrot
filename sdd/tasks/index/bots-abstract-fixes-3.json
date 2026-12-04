@@ -1,0 +1,31 @@
+{
+  "feature": "bots-abstract-fixes-3",
+  "feature_id": "FEAT-958",
+  "spec": "sdd/specs/bots-abstract-fixes-3.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T01:08:13.863786+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "tasks": [
+    {
+      "id": "TASK-6013",
+      "slug": "custom-llm-permission",
+      "title": "Wire database LLM opt-in and effective chat permission",
+      "feature": "bots-abstract-fixes-3",
+      "feature_id": "FEAT-958",
+      "spec": "sdd/specs/bots-abstract-fixes-3.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single vertical task owns all configuration and UI files; no shared environment mutations.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6013-custom-llm-permission.md"
+    }
+  ]
+}
