@@ -30,6 +30,7 @@ Cardinal rules:
 7. Ledger findings (FEAT-758): record deferred findings with `wikitoolkit ledger open` (or the `ledger_open`
    MCP tool) carrying task/review attribution. Never append to, edit or stage `sdd/ledger/events.jsonl` or
    `sdd/ledger/issues.jsonl`; `$sdd-done` delivers events to the ledger branch (`sdd/config.json`) through the outbox.
+   Use kind `lint` only when the repository's configured linter fixes the finding by itself.
 
 ## Shared environment policy
 
@@ -125,6 +126,9 @@ Do not compact for every task. Feature handoff uses a durable checkpoint and fre
 Codex/Antigravity without a verified adapter report unsupported_host, never call Claude /compact.
 
 10. Verify the returned SDD staged paths only, then commit the finalization.
+
+Review profile (FEAT-965): for a brief, read `review_profile` from its per-brief index; `light` (one task only)
+means one fresh reviewer pass with no external cross-check and no review checkpoint. `full` is everything below.
 
 Adversarial review before push:
 1. Spawn or ask for a fresh, read-only reviewer subagent when available. Give
