@@ -19,6 +19,7 @@ from parrot.models.responses import AIMessage
 _RealAbstractBot = sys.modules["parrot.bots.abstract"].AbstractBot
 _get_client = _RealAbstractBot.get_client
 _execute_llm_call = _RealAbstractBot.execute_llm_call
+_execute_llm_call_once = _RealAbstractBot._execute_llm_call_once
 
 
 def make_message(text: str, provider: str, model: str, **kwargs) -> AIMessage:
@@ -75,6 +76,8 @@ class FakeBase:
     # Real framework hooks — the mixin's super() chain lands here.
     get_client = _get_client
     execute_llm_call = _execute_llm_call
+    _execute_llm_call_once = _execute_llm_call_once
+    resilience = None
 
     def __init__(self, **kwargs):
         self.name = kwargs.pop("name", "TestBot")
