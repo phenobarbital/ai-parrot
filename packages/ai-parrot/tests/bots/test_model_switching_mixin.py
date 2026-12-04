@@ -20,6 +20,24 @@ _RealAbstractBot = sys.modules["parrot.bots.abstract"].AbstractBot
 _get_client = _RealAbstractBot.get_client
 _execute_llm_call = _RealAbstractBot.execute_llm_call
 _execute_llm_call_once = _RealAbstractBot._execute_llm_call_once
+# FEAT-968: the fallback machinery moved from the mixin to AbstractBot; FakeBase borrows the real members.
+_MOVED = {
+    name: vars(_RealAbstractBot)[name]
+    for name in (
+        "tool_clients",
+        "should_switch_on",
+        "_fallback_client",
+        "_switch_to_secondary",
+        "_with_deadline",
+        "_client_info",
+        "_response_info",
+        "_client_label",
+        "_annotate",
+        "_emit_switch_event",
+    )
+}
+_real_post_configure = _RealAbstractBot.post_configure
+_real_cleanup = _RealAbstractBot.cleanup
 
 
 def make_message(text: str, provider: str, model: str, **kwargs) -> AIMessage:
@@ -78,6 +96,10 @@ class FakeBase:
     execute_llm_call = _execute_llm_call
     _execute_llm_call_once = _execute_llm_call_once
     resilience = None
+    _secondary_client = None
+    EVENT_MODEL_SWITCHED = _RealAbstractBot.EVENT_MODEL_SWITCHED
+    knowledge_bases: list = []
+    locals().update(_MOVED)
 
     def __init__(self, **kwargs):
         self.name = kwargs.pop("name", "TestBot")
@@ -90,6 +112,7 @@ class FakeBase:
 
     async def post_configure(self):
         self.post_configure_chained = True
+        await _real_post_configure(self)
 
     def configure_llm(self, **kwargs):
         self.configure_llm_calls.append(kwargs)
@@ -102,6 +125,7 @@ class FakeBase:
 
     async def cleanup(self):
         self.base_cleanup_ran = True
+        await _real_cleanup(self)
 
 
 class SwitchingBot(ModelSwitchingMixin, FakeBase):
@@ -186,7 +210,7 @@ class TestFallbackMode:
         # Event emitted
         assert bot.events_triggered
         event_name, payload = bot.events_triggered[0]
-        assert event_name == ModelSwitchingMixin.EVENT_MODEL_SWITCHED
+        assert event_name == _RealAbstractBot.EVENT_MODEL_SWITCHED
         assert payload["error_type"] == "RuntimeError"
 
     @pytest.mark.asyncio
@@ -409,3 +433,53 @@ class TestConfiguration:
         assert secondary.closed is True
         assert bot._secondary_client is None
         assert bot.base_cleanup_ran is True
+
+
+# ── 10. FEAT-968: fallback delegated to AbstractBot ─────────────────────────
+
+class TestDelegationToBot:
+    @pytest.mark.asyncio
+    async def test_mixin_fallback_delegates_to_bot(self):
+        """kwarg and class-attribute secondary_llm both land in resilience and give the same payload/event."""
+
+        class ClassAttrBot(SwitchingBot):
+            secondary_llm = "stub:secondary"
+
+        for build in (
+            lambda: SwitchingBot(primary_client=None, secondary_llm="stub:secondary"),
+            lambda: ClassAttrBot(primary_client=None),
+        ):
+            primary = FakeClient("google", "gemini-x", error=RuntimeError("provider down"))
+            secondary = FakeClient("anthropic", "claude-y", answer=SECONDARY_OK())
+            bot = build()
+            assert bot.resilience is not None and bot.resilience.secondary_llm == "stub:secondary"
+            bot._secondary_client = secondary
+            result = await bot.execute_llm_call(primary, "ask", prompt="hi")
+            ms = result.metadata["model_switching"]
+            assert ms["mode"] == "fallback" and ms["switched"] is True
+            assert ms["primary"]["error_type"] == "RuntimeError"
+            assert bot.events_triggered[0][0] == "model_switched"
+
+    def test_mixin_does_not_mutate_class_level_policy(self):
+        from parrot.clients.models import ResiliencePolicy
+
+        shared = ResiliencePolicy(timeout=5)
+
+        class Declared(SwitchingBot):
+            resilience = shared
+
+        bot = Declared(secondary_llm="stub:secondary")
+        assert bot.resilience.secondary_llm == "stub:secondary" and bot.resilience.timeout == 5
+        assert shared.secondary_llm is None
+
+    @pytest.mark.asyncio
+    async def test_mixin_contrastive_disables_bot_fallback(self):
+        """Contrastive: both called once; a primary error yields the survivor, never a second secondary call."""
+        primary = FakeClient("google", "gemini-x", error=RuntimeError("primary down"))
+        secondary = FakeClient("anthropic", "claude-y", answer=SECONDARY_OK())
+        bot = make_bot(ModelSwitchMode.CONTRASTIVE, primary, secondary)
+        assert bot._fallback_client() is None
+        result = await bot.execute_llm_call(primary, "ask", prompt="hi")
+        assert result.output == "secondary answer"
+        assert len(primary.ask_calls) == 1 and len(secondary.ask_calls) == 1
+        assert result.metadata["model_switching"]["mode"] == "contrastive"
