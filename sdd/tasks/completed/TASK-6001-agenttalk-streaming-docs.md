@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-952 — Server-Sent Events framing for AgentTalk HTTP streaming
 **Spec**: `sdd/specs/agent-talk-streaming-sse.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6000
@@ -248,10 +248,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6001
+- Feature: agent-talk-streaming-sse
+- Implementation SHA: 0cda5b6e2b62db6e7afcd83a2b2b84e3a6602cdb
+- Closed at (UTC): 2026-12-04T01:08:02+00:00
+- Fix commits: 0cda5b6e2b62db6e7afcd83a2b2b84e3a6602cdb
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review | Corrected false statements, ref: targets and the client example. feedback_id coder-feedback:93e1e96c1d4a442ba3a49249, coder-review:4580ff4cd2c3a93b26dcd9a5. Techwiki check passed; merge-tier targets were green-cached (docs-only change). |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 2 (attempt 1 on minimax failed output validation) · Duration: 180.9s · Tokens: in 1448672 / out 10367 |
