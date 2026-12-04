@@ -7,7 +7,9 @@ primary one, and use it in one of two modes:
 - **fallback**: the primary client serves every call; when it raises, the
   same call is retried once on the secondary client (cross-provider
   failover — complementary to the client-level same-provider
-  ``fallback_model`` retries).
+  ``fallback_model`` retries). Since FEAT-968 this mode is served by
+  ``AbstractBot.resilience``: the mixin only translates its configuration
+  into ``resilience.secondary_llm``.
 - **contrastive**: both clients answer the same prompt concurrently and the
   results are merged into a single :class:`~parrot.models.responses.AIMessage`
   whose ``metadata['model_switching']`` attributes each answer to the model
@@ -32,8 +34,9 @@ Usage::
         model_switch_mode=ModelSwitchMode.CONTRASTIVE,
     )
 
-Limitations (v1): only non-streaming calls (``ask``) are switched;
-``ask_stream`` always uses the primary client.
+Streaming (FEAT-968): ``ask_stream`` is guarded at the first chunk only — when the primary fails (or
+exceeds ``resilience.timeout``) before yielding anything, the secondary's stream is used instead. Once a
+chunk has been yielded the stream is a passthrough. In ``contrastive`` mode ``ask_stream`` uses the primary.
 """
 
 from __future__ import annotations
@@ -41,11 +44,11 @@ from __future__ import annotations
 import asyncio
 import time
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Optional, Union
 
 from ...clients.base import AbstractClient
 from ...core.exceptions import BudgetError
-from ...exceptions import ConfigError
+from ...clients.models import ResiliencePolicy
 from ...models.basic import CompletionUsage
 
 
@@ -93,94 +96,46 @@ class ModelSwitchingMixin:
     model_switch_mode: ModelSwitchMode = ModelSwitchMode.FALLBACK
     secondary_llm: Union[str, dict, AbstractClient, None] = None
 
-    # Event emitted (via EventEmitterMixin) when a fallback switch happens.
-    EVENT_MODEL_SWITCHED = "model_switched"
-
-    # Runtime
-    _secondary_client: Optional[AbstractClient] = None
-
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Pop mixin kwargs, then continue the cooperative ``__init__`` chain."""
+        """Pop the mixin kwargs, continue the cooperative chain, then translate into ``resilience``.
+
+        Pops ``secondary_llm`` / ``model_switch_mode`` / ``enable_model_switching`` as always. When
+        switching is enabled and a ``secondary_llm`` is known (kwarg or class attribute), it is written
+        into the bot's ``resilience`` (a copy with ``secondary_llm`` set; an explicit
+        ``resilience.secondary_llm`` wins).
+        """
         if "secondary_llm" in kwargs:
             self.secondary_llm = kwargs.pop("secondary_llm")
         if "model_switch_mode" in kwargs:
             self.model_switch_mode = ModelSwitchMode(kwargs.pop("model_switch_mode"))
         if "enable_model_switching" in kwargs:
             self.enable_model_switching = bool(kwargs.pop("enable_model_switching"))
-        self._secondary_client = None
         super().__init__(*args, **kwargs)
-
-    # ── Configuration ────────────────────────────────────────────────────
-
-    async def post_configure(self) -> None:
-        """Build the secondary client after base configuration completes.
-
-        Chains ``super().post_configure()`` first (documented contract of
-        :meth:`AbstractBot.post_configure`), then resolves
-        :attr:`secondary_llm` through the existing
-        :meth:`~parrot.interfaces.tools.ToolInterface.configure_llm` helper so
-        the secondary client gets the same tool sync and conversation memory
-        as the primary.
-
-        Raises:
-            ConfigError: If switching is enabled with a ``secondary_llm``
-                spec that cannot be resolved into a client.
-        """
-        await super().post_configure()
-        if not self.enable_model_switching or self.secondary_llm is None:
-            return
-        if self._secondary_client is not None:
-            return
-        try:
-            if isinstance(self.secondary_llm, dict):
-                self._secondary_client = self.configure_llm(model_config=self.secondary_llm)
-            else:
-                self._secondary_client = self.configure_llm(llm=self.secondary_llm)
-        except Exception as exc:
-            raise ConfigError(
-                f"ModelSwitchingMixin: cannot resolve secondary_llm " f"{self.secondary_llm!r}: {exc}"
-            ) from exc
-        self.logger.info(
-            "Model switching enabled (%s): primary=%s secondary=%s",
-            ModelSwitchMode(self.model_switch_mode).value,
-            self._client_label(getattr(self, "_llm", None)),
-            self._client_label(self._secondary_client),
-        )
-
-    def tool_clients(self) -> List[AbstractClient]:
-        """Return the bot's clients plus the secondary, which must run the same tools as the primary.
-
-        A fallback or contrastive call inside a request that bound the user's ToolManager would
-        otherwise reach the secondary with the shared tool set.
-
-        Returns:
-            The clients of the next class in the MRO, then the secondary client once configured.
-        """
-        clients = list(super().tool_clients())
-        if self._secondary_client is not None:
-            clients.append(self._secondary_client)
-        return clients
-
-    # ── Policy hooks ─────────────────────────────────────────────────────
-
-    def should_switch_on(self, error: Exception) -> bool:
-        """Decide whether an error from the primary triggers the secondary.
-
-        Default: switch on any exception except ``asyncio.CancelledError``.
-        Override for finer control (e.g. only capacity errors).
-
-        Args:
-            error: The exception raised by the primary client's call.
-
-        Returns:
-            ``True`` to retry the call on the secondary client.
-        """
-        if isinstance(error, BudgetError):
-            # FEAT-550 §3 M3: never fall back on budget control.
-            return False
-        return not isinstance(error, asyncio.CancelledError)
+        if self.enable_model_switching and self.secondary_llm is not None:
+            current = getattr(self, "resilience", None)
+            if current is None:
+                current = ResiliencePolicy()
+            if current.secondary_llm is None:
+                # model_copy: never mutate a class-level policy shared by every instance.
+                self.resilience = current.model_copy(update={"secondary_llm": self.secondary_llm})
+            elif current.secondary_llm != self.secondary_llm:
+                self.logger.warning(
+                    "resilience.secondary_llm (%r) overrides the mixin's secondary_llm (%r)",
+                    current.secondary_llm,
+                    self.secondary_llm,
+                )
 
     # ── Core override ────────────────────────────────────────────────────
+
+    def _secondary_enabled(self) -> bool:
+        """``False`` when switching is disabled: no secondary client is built that would never be used."""
+        return bool(self.enable_model_switching)
+
+    def _fallback_client(self) -> Optional[AbstractClient]:
+        """``None`` in ``contrastive`` mode or when switching is disabled; otherwise ``super()``."""
+        if not self.enable_model_switching or ModelSwitchMode(self.model_switch_mode) is ModelSwitchMode.CONTRASTIVE:
+            return None
+        return super()._fallback_client()
 
     async def execute_llm_call(
         self,
@@ -188,10 +143,11 @@ class ModelSwitchingMixin:
         method: str = "ask",
         **llm_kwargs: Any,
     ) -> Any:
-        """Execute the LLM call with fallback or contrastive switching.
+        """Run the LLM call, serving ``contrastive`` mode here and delegating the rest to the bot.
 
-        Passes straight through to the primary when switching is disabled,
-        no secondary client is configured, or the call is not an ``ask``.
+        ``contrastive`` mode with a secondary client and ``method == "ask"`` runs
+        :meth:`_contrastive_call`. Everything else goes to ``super().execute_llm_call`` — in ``fallback``
+        mode the bot (``AbstractBot.resilience``) performs the cross-provider fallback.
 
         Args:
             client: The already-entered primary client.
@@ -201,78 +157,14 @@ class ModelSwitchingMixin:
         Returns:
             The (possibly merged/annotated) ``AIMessage``.
         """
-        switching_active = self.enable_model_switching and self._secondary_client is not None and method == "ask"
-        if not switching_active:
-            return await super().execute_llm_call(client, method, **llm_kwargs)
-
-        # Normalize: subclasses may declare the mode as a plain string.
-        mode = ModelSwitchMode(self.model_switch_mode)
-        if mode is ModelSwitchMode.CONTRASTIVE:
+        if (
+            self.enable_model_switching
+            and ModelSwitchMode(self.model_switch_mode) is ModelSwitchMode.CONTRASTIVE
+            and self._secondary_client is not None
+            and method == "ask"
+        ):
             return await self._contrastive_call(client, method, **llm_kwargs)
-        return await self._fallback_call(client, method, **llm_kwargs)
-
-    # ── Fallback mode ────────────────────────────────────────────────────
-
-    async def _fallback_call(
-        self,
-        client: AbstractClient,
-        method: str,
-        **llm_kwargs: Any,
-    ) -> Any:
-        """Primary first; on error, retry the same call once on the secondary."""
-        try:
-            response = await super().execute_llm_call(client, method, **llm_kwargs)
-        except asyncio.CancelledError:
-            raise
-        except BudgetError:
-            raise  # FEAT-550: budget control never triggers cross-provider fallback
-        except Exception as primary_err:
-            if not self.should_switch_on(primary_err):
-                raise
-            primary_info = self._client_info(client)
-            self.logger.warning(
-                "Primary LLM %s failed (%s: %s) — switching to secondary %s",
-                self._client_label(client),
-                type(primary_err).__name__,
-                primary_err,
-                self._client_label(self._secondary_client),
-            )
-            try:
-                async with self._secondary_client as secondary:
-                    response = await getattr(secondary, method)(**llm_kwargs)
-            except Exception as secondary_err:
-                self.logger.error(
-                    "Secondary LLM %s also failed (%s: %s); raising primary error",
-                    self._client_label(self._secondary_client),
-                    type(secondary_err).__name__,
-                    secondary_err,
-                )
-                raise primary_err from secondary_err
-            self._annotate(
-                response,
-                {
-                    "mode": ModelSwitchMode.FALLBACK.value,
-                    "switched": True,
-                    "primary": {
-                        **primary_info,
-                        "error_type": type(primary_err).__name__,
-                        "error": str(primary_err),
-                    },
-                    "served_by": self._response_info(response),
-                },
-            )
-            self._emit_switch_event(primary_err, response)
-            return response
-
-        self._annotate(
-            response,
-            {
-                "mode": ModelSwitchMode.FALLBACK.value,
-                "switched": False,
-                "served_by": self._response_info(response),
-            },
-        )
-        return response
+        return await super().execute_llm_call(client, method, **llm_kwargs)
 
     # ── Contrastive mode ─────────────────────────────────────────────────
 
@@ -358,8 +250,10 @@ class ModelSwitchingMixin:
 
     async def _call_secondary(self, method: str, **llm_kwargs: Any) -> Any:
         """Run one call on the secondary client, managing its own context."""
+        # A per-call ``model`` names a primary-provider model; the secondary keeps its own.
+        secondary_kwargs = {k: v for k, v in llm_kwargs.items() if k != "model"}
         async with self._secondary_client as secondary:
-            return await getattr(secondary, method)(**llm_kwargs)
+            return await self._with_deadline(getattr(secondary, method)(**secondary_kwargs))
 
     def _combine_outputs(
         self,
@@ -427,69 +321,3 @@ class ModelSwitchingMixin:
         """Text of a response, or ``None`` when it is not plain text."""
         output = getattr(response, "output", None)
         return output if isinstance(output, str) else None
-
-    @staticmethod
-    def _client_info(client: Optional[AbstractClient]) -> Dict[str, Any]:
-        """Provider/model attribution for a client instance."""
-        if client is None:
-            return {"provider": None, "model": None}
-        return {
-            "provider": getattr(client, "client_name", None) or type(client).__name__,
-            "model": getattr(client, "model", None),
-        }
-
-    @staticmethod
-    def _response_info(response: Any) -> Dict[str, Any]:
-        """Provider/model attribution taken from an ``AIMessage``."""
-        return {
-            "provider": getattr(response, "provider", None),
-            "model": getattr(response, "model", None),
-        }
-
-    @staticmethod
-    def _client_label(client: Optional[AbstractClient]) -> str:
-        """Human-readable ``provider:model`` label for logging."""
-        if client is None:
-            return "<none>"
-        provider = getattr(client, "client_name", None) or type(client).__name__
-        model = getattr(client, "model", None)
-        return f"{provider}:{model}" if model else str(provider)
-
-    @staticmethod
-    def _annotate(response: Any, payload: Dict[str, Any]) -> None:
-        """Attach the model_switching payload to ``response.metadata``."""
-        metadata = getattr(response, "metadata", None)
-        if metadata is None:
-            try:
-                response.metadata = {"model_switching": payload}
-            except Exception:
-                return
-        else:
-            metadata["model_switching"] = payload
-
-    def _emit_switch_event(self, error: Exception, response: Any) -> None:
-        """Emit the bot-level model_switched event (best-effort)."""
-        trigger = getattr(self, "_trigger_event", None)
-        if callable(trigger):
-            trigger(
-                self.EVENT_MODEL_SWITCHED,
-                error=str(error),
-                error_type=type(error).__name__,
-                served_by=self._response_info(response),
-            )
-
-    # ── Lifecycle ────────────────────────────────────────────────────────
-
-    async def cleanup(self) -> None:
-        """Close the secondary client, then continue the cleanup chain."""
-        if self._secondary_client is not None:
-            close = getattr(self._secondary_client, "close", None)
-            if callable(close):
-                try:
-                    result = close()
-                    if asyncio.iscoroutine(result):
-                        await result
-                except Exception as exc:
-                    self.logger.error("Error closing secondary LLM client: %s", exc)
-            self._secondary_client = None
-        await super().cleanup()

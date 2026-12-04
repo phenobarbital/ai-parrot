@@ -254,6 +254,34 @@ class MyClient(AbstractClient):
 Register it by adding an entry under `[project.entry-points."parrot.clients"]` in your
 distribution's `pyproject.toml`, the same way the satellite packages do.
 
+### Retry policy (FEAT-968)
+
+`AbstractClient.retry_policy` is an optional `LLMRetryPolicy` (`None` by default: each client keeps its own
+retries). It is a class-level default; the constructor creates an instance attribute only when `retry_policy=`
+is passed (a dict is validated), so subclass defaults are never shadowed. A bot hands its
+`ResiliencePolicy.retry` down through `_create_llm_client`.
+
+`AbstractClient._retry_call(call, *, retry_on=None)` runs an awaitable factory under the policy: with no
+policy it awaits once; with one it makes up to `max_attempts` attempts, waiting with `_wait_with_backoff`
+between them. An error is retried only when `retry_on(error)` is true (default `_is_capacity_error`);
+`asyncio.CancelledError` and `BudgetError` are never retried and the last error is re-raised unchanged.
+
+How each provider maps the policy on its non-streaming wire call:
+
+- **OpenAI-compatible** (`OpenAIBaseClient`): tenacity `stop`/`wait` come from `_retry_strategy()` (today's
+  3 attempts / exponential 2–10 s without a policy). With a policy the call is dispatched on
+  `client.with_options(max_retries=0)` so SDK retries do not multiply attempts. In the budgeted funnel
+  `single_attempt` still forces one attempt.
+- **Anthropic**: `_sdk_create` runs inside `_retry_call` on the `with_options(max_retries=0)` view.
+  `_sdk_stream` is untouched.
+- **Google**: keeps its own ask loop. The attempt default becomes `retry_policy.max_attempts` (2 without a
+  policy; an explicit `max_retries=` still wins) and the backoff comes from the policy, capped by `max_delay`.
+  A server `retryDelay` hint still wins. No jitter is applied in this loop.
+- **Bedrock**: `_sdk_create` without an attempt handle runs inside `_retry_call` on the per-loop no-retry
+  client (`_get_budgeted_client`); the budgeted attempt paths are unchanged.
+
+See [LLM resilience policy](../bots/features/llm-resilience-policy.md) for the bot-side declaration.
+
 ## Gotchas
 
 - **Do not persist history in a client.** Passing `history=` is the only supported route;
@@ -286,3 +314,4 @@ distribution's `pyproject.toml`, the same way the satellite packages do.
 - [OpenAI Compatible Client Base](openai-compatible.md) — the shared base for OpenAI-compatible providers.
 - [Question Token Budgets](token-budgets.md) — cumulative budgets enforced on public text methods.
 - [Conversation History Ownership](../memory/conversation-history-ownership.md) — why `AbstractBot` owns history and clients stay memory-less.
+- [LLM Resilience Policy](../bots/features/llm-resilience-policy.md) — the bot-level timeout, retry and fallback declaration.

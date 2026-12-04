@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6075, TASK-6076, TASK-6077, TASK-6078, TASK-6080, TASK-6081
@@ -186,4 +186,4 @@ The techwiki check is not a registered test runner; run it by hand as well:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Docs written from the shipped code (not the spec). The Gotchas page records the secondary fallback_model caveat from TASK-6079 (ESCALATE there). Test root is found by walking parents to the dir containing wiki/ (fixed depth would be fragile in a worktree). pytest test_resilience_docs.py 2 passed; parrot sdd techwiki check: 'Docs: required — ok'. No new ESCALATE.

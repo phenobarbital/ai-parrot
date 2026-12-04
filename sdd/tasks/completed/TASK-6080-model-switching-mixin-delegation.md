@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6079
@@ -230,4 +230,4 @@ integration note "existing `test_model_switching_mixin.py` passes".
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint: mixin __init__ translates secondary_llm into resilience via model_copy; _fallback_client + execute_llm_call rewritten; all relocated members deleted (grep confirms none left). FakeBase borrows moved members using vars(AbstractBot) (staticmethods must keep their descriptor) and wraps post_configure/cleanup to keep the chain flags; the 'chains super' assertions still hold because the wrapper calls the real AbstractBot hooks. No assertion weakened. test_model_switching_mixin.py 24 passed (21 old + 3 new); test_resilience_policy.py 9 passed; ruff clean. No ESCALATE.

@@ -125,7 +125,7 @@ AbstractBot.resilience: ResiliencePolicy
    │                                                       │
    │                                                       └─ wire call: _retry_call(...)   [per client]
    │
-   ├─ secondary_llm ──→ post_configure ──→ _secondary_client (same retry/fallback_model)
+   ├─ secondary_llm ──→ post_configure ──→ _secondary_client (retry_policy only; fallback_model stays on the primary)
    │
    └─ timeout ──→ execute_llm_call ── primary attempt ──(error/timeout)──→ secondary attempt
                   execute_llm_stream ─ first chunk ─────(error/timeout)──→ secondary stream

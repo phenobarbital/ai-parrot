@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6074
@@ -171,4 +171,4 @@ Spec §4 row `test_anthropic_sdk_create_uses_policy`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint. Test stubs the loop-local `client` property via PropertyMock (direct assignment is rejected by AbstractClient). tests/clients/test_anthropic_fallback.py 17 passed; ruff clean. No ESCALATE.

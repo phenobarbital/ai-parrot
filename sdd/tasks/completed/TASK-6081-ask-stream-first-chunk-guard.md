@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6079
@@ -216,4 +216,4 @@ Spec §4 rows `test_stream_passthrough_without_policy`, `test_stream_first_chunk
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint. Call-site break interplay: a break in BaseBot.ask_stream leaves the wrapper generator suspended exactly as it previously left the client generator (no aclose before or after); the surrounding try/finally does not depend on a synchronous close, so no explicit close was added. _emit_switch_event on a stream switch receives the secondary client as served_by source (no AIMessage exists yet; provider/model resolved via getattr). tests: bots/test_resilience_stream.py 4 passed; unit/bots/test_turn_publish_after_save.py (includes stream paths) passed; ruff clean. No ESCALATE.
