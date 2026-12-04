@@ -17,6 +17,11 @@ subsystems:
     description: Bot, chatbot and agent abstractions and implementations (parrot/bots).
     parent: null
     projects: [ai-parrot]
+  - id: outputs
+    title: Structured outputs and rendering
+    description: Output models, A2UI catalogs, validation, lowering and renderers (parrot/outputs).
+    parent: null
+    projects: [ai-parrot, ai-parrot-visualizations]
   - id: tools
     title: Agent tools
     description: Tool base machinery and concrete tool implementations.
@@ -81,6 +86,8 @@ mapping:
   memory: memory
   clients: clients
   bots: bots
+  outputs: outputs
+  a2ui: outputs
   tools: tools
   flows: flows
   skills: skills
