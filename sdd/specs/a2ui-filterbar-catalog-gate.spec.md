@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-967
 **Date**: 2026-12-04
 **Author**: Claude (unattended spec run for Juan; scope and decisions from the operator brief and navigator-svelte FEAT-1078 rev 0.7)
-**Status**: draft
+**Status**: approved
 **Target version**: the next minor catalog version above the one on `dev` when the gate task (M8) runs (`PARROT_CATALOG_VERSION` is `1.1.0` today)
 
 **Input.** No brainstorm in this repository. The authoritative inputs are:
@@ -106,7 +106,7 @@ The work is built on FEAT-950's lazy phase gate. It follows D16 exactly: **`SCHE
 | # | Prerequisite | Status |
 |---|---|---|
 | **P2** | FEAT-950 merged (ai-parrot PR #2266) — `ENABLED_FEATURES`, `offered_schema`, `build_guide`, `strip_unknown_props`, `revendor.py`, `check_catalog_version.py` | **met**: merged into `dev` at `5dbbe549ec` (with PR #2269 merged before it) |
-| **R** | navigator-svelte FEAT-1078 renderer merged to its `dev` (M1–M13 and their tests) | pending — gates **M8 only** |
+| **R** | navigator-svelte FEAT-1078 renderer merged to its `dev` (M1–M13 and their tests), including the source normalisation with parity tests P1–P5, P10, P11 | pending — gates **M8 only** |
 | **R2** | Executable source-resolution parity cases checked against that renderer revision (Q2), including incomplete sources | pending — gates **M8 only**; M4 develops conservatively meanwhile |
 
 M1–M7 start now. **M8 starts only after R and R2 hold.** `/sdd-task` writes this as the operator launch rule in the index header and as M8's first Agent Instruction: *"The operator launches this task only after navigator-svelte FEAT-1078 has merged to its dev and source-resolution parity cases pass against that revision; the commit message names the merge SHA, renderer test files and parity evidence."* A gated task whose precondition does not hold stays `pending`; it is never closed `done-with-issues`.
@@ -154,14 +154,20 @@ Every new hard code applies only when `filterbar-v2` is on **and** the bar is op
 | `FILTER_COLUMN_ABSENT` | hard | M4 | the named (or inferred) source resolves to an inline data-model row list that is non-empty and whose rows carry no key `column` (`optionsFrom.column` when given) |
 | `FILTER_DATE_RANGE_SOURCE` | hard | M4 | a `dateRange`'s source resolves to a `parrot_data_sources` entry of `kind: "derived"` or with `transform.python` (FEAT-1078 matrix: "not offered") |
 
-**Source resolution** (M4; matches FEAT-1078 §2 "`source` is a data-model key (a baked `/data/<id>` path or a lane key)"):
+**Source resolution** (M4; parity with navigator-svelte FEAT-1078 `filter-sources.ts`, decided by Juan 2026-12-04 — `sdd/state/FEAT-967/source-parity.md`). A written `source` is first **normalised to a bare key**, exactly as the svelte resolver does:
 
-1. a key of `metadata.extensions.parrot_data_sources` → a lane source;
-2. otherwise a data-model JSON pointer (a leading `/` is optional: `visits` ≡ `/visits`), read with `_pointer_get` (`_conformance.py:635`).
+| Written `source` | Normalised key |
+|---|---|
+| `/data/<id>` | `<id>` |
+| `/<key>/rows` | `<key>` |
+| `<key>` (no leading `/`) | `<key>` |
+| any other `/`-path | unresolvable (resolves to nothing) |
+
+The bare key `k` then resolves, in svelte's order, to `metadata.extensions.parrot_data_sources[k]` (a lane source), else the inline rows at `dataModel.data.<k>`, else `dataModel.<k>.rows`. `dataMeta` is keyed by the normalised key. A bare `k` is **not** the pointer `/k` (rev 0.2's "leading `/` optional" rule is withdrawn: it diverged from svelte, where `visits` means `/data/visits`).
 
 A source that resolves to nothing is **not** an error here: baked rows may be written after validation, and the renderer degrades. **Candidate row sets for inference**: inspectable inline row lists at data-model keys/pointers, including nested `/data/<id>` paths, excluding lists bound only by `Chart.data.path` (FEAT-1078: "never union chart aggregates with detail; inference ignores chart row sets"). Count each resolved pointer once; aliases must not create artificial ambiguity. A lane with unknown columns is a possible source, not a proven matching candidate. Empty lists provide no column evidence. Zero proven matches, one inline match plus unknown lanes, and other incomplete inventories must not produce hard absence/ambiguity findings. Explicit named non-empty inline sources may still prove `FILTER_COLUMN_ABSENT`.
 
-M4 records executable parity cases for lane-key precedence, optional leading `/`, nested pointers, escaped pointer segments, chart-only exclusions, aliases, empty rows and unknown lane columns. Until checked against svelte M6, the resolver is provisional. Differences can cause false rejection as well as missed errors; resolve them in code and fixtures before M8, not merely in a docstring.
+M4's tests carry the parity cases **P1–P12** of `sdd/state/FEAT-967/source-parity.md` by name (same fixtures, same expected key/kind/finding as svelte), plus lane-key precedence, chart-only exclusions, aliases, empty rows and unknown lane columns. svelte lands the same normalisation on its FEAT-1078 branch with tests P1–P5, P10, P11; M8 checks that both suites agree before opening the gate.
 
 **Date-range parameter validation (M4).** With the gate on, `_validate_filter_params` handles `control: "dateRange"` and `param: {source, from, to}` without requiring `name`. Resolve `source` once; a missing source emits existing `FILTER_PARAM_UNKNOWN_SOURCE`. A derived source, or either endpoint absent from `source.params` or present in `source.locked`, emits existing `FILTER_PARAM_UNDECLARED`. Report at most one issue per filter, checking `from` before `to`, and name the failing endpoint in the message. Validate the parameter names, not the current default dates. Malformed shapes remain M3's responsibility. Legacy `{source, name}` behavior is unchanged.
 
@@ -900,7 +906,7 @@ Coverage:
 ## 8. Open Questions
 
 - [x] **Q1 — Severity of the FilterBar shape/semantic codes.** Adopted in revision 0.2 following the requested review changes: **hard** only for provably invalid opted-in bars with the gate on; unknown keys stay soft. Unknown/incomplete source inventories do not justify hard errors. This retains repair-loop feedback without treating uncertainty as invalidity.
-- [ ] **Q2 — Source-name resolution parity with svelte M6.** M4's resolver remains provisional until §2's executable cases are checked against FEAT-1078 `filter-sources.ts`. Resolve mismatches in implementation and fixtures, record renderer SHA and test evidence, and satisfy R2 before M8. This review could not independently access the renderer contract; it does not assert parity. — *Owner: Juan / navigator-svelte*
+- [x] **Q2 — Source-name resolution parity with svelte M6.** — *Juan, 2026-12-04*: both resolvers normalise `/data/<id>` and `/<key>/rows` to the bare key, then resolve lane → `data.<k>` → `<k>.rows`; cases P1–P12 in `sdd/state/FEAT-967/source-parity.md`. svelte implements it on the FEAT-1078 branch before its merge; report-builder FEAT-035 is unchanged. → §2 Source resolution, M4, M8.
 
 Resolved (carried from FEAT-1078 / its brainstorm / the operator brief — not reopened):
 
@@ -954,5 +960,6 @@ Design checked against `CLAUDE.md` and `.claude/rules/codebase-conventions.md`. 
 
 | Version | Date | Author | Change |
 |---|---|---|---|
+| 0.3 | 2026-12-04 | Claude (for Juan) | Q2 resolved: source normalisation (`/data/<id>`, `/<key>/rows` → bare key), svelte resolution order, parity cases P1–P12; M8 prerequisite names the svelte normalisation; approved by Juan |
 | 0.2 | 2026-12-04 | Codex | Applied review: numbered prose gates; preserved lowering descriptors; explicit HTML scope/semantic degradation; date-range endpoint validation; immutable legacy baseline and explicit gate fixtures; conservative source inference and executable parity prerequisite; registered outputs taxonomy and regenerated decision audit. Renderer parity remains pending |
 | 0.1 | 2026-12-04 | Claude (unattended, for Juan) | Initial draft from navigator-svelte FEAT-1078 rev 0.7 §7 (ai-parrot row), its brainstorm § Catalog gate, and FEAT-950. FEAT-967 pre-reserved. Anchors first read on the FEAT-950 head `d788f4269c`; after the operator reported the merge (`5dbbe549ec`), re-verified on `origin/dev` `8ed92123a6` (all lines unchanged); P2 marked met |
