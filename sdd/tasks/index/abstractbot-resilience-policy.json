@@ -45,7 +45,7 @@
       "feature_id": "FEAT-968",
       "feature": "abstractbot-resilience-policy",
       "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -53,8 +53,9 @@
       "parallelism_notes": "No dependencies: creates LLMRetryPolicy/ResiliencePolicy (clients/models.py) and AbstractClient.retry_policy/_retry_call (clients/base.py) that every other task consumes.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6074-resilience-policy-models-and-retry-seam.md"
+      "completed_at": "2026-12-04T16:55:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6074-resilience-policy-models-and-retry-seam.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6075",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-968 — Unified LLM resilience policy on AbstractBot (timeout, retry, fallback)
 **Spec**: `sdd/specs/abstractbot-resilience-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -299,4 +299,4 @@ See the CREATE block above — spec §4 rows `test_retry_policy_bounds`, `test_r
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint; _retry_call FILL IN done (log WARNING, backoff, bounded by max_attempts). Added `Awaitable` to typing import. Tests: test_retry_policy.py 10 passed; tests/clients/test_base_fallback.py + test_fallback_model_shadowing.py 27 passed. ruff: only pre-existing PIE794 (_default_max_tokens duplicate) in base.py, out of scope. No ESCALATE.
