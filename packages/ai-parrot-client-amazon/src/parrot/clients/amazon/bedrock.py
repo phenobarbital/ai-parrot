@@ -680,9 +680,18 @@ class BedrockConverseBase(AbstractClient):
         await super().close()
 
     async def _sdk_create(self, payload: dict, handle: Optional[_AttemptHandle] = None) -> Dict[str, Any]:
-        """Dispatch a non-streaming ``converse()`` call (on the budgeted client when a handle is given)."""
-        client = handle.client if handle is not None else self.client
-        return await client.converse(**payload)
+        """Dispatch a non-streaming ``converse()`` call.
+
+        ``handle`` given (budgeted attempt): unchanged. No handle and ``self.retry_policy`` set: the call
+        runs inside ``self._retry_call`` on the per-loop no-retry client (``_get_budgeted_client``).
+        No handle and no policy: unchanged (shared adaptive-retry client).
+        """
+        if handle is not None:
+            return await handle.client.converse(**payload)
+        if self.retry_policy is None:
+            return await self.client.converse(**payload)
+        client = await self._get_budgeted_client()
+        return await self._retry_call(lambda: client.converse(**payload))
 
     async def _sdk_stream(
         self, payload: dict, handle: Optional[_AttemptHandle] = None

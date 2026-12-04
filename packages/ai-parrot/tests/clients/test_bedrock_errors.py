@@ -214,3 +214,42 @@ class TestBedrockErrors:
         )
         tool_result_block = next(b for b in tool_result_msg["content"] if "toolResult" in b)
         assert len(tool_result_block["toolResult"]["content"][0]["text"]) == 200_000
+
+
+@pytest.mark.asyncio
+async def test_bedrock_sdk_create_uses_policy():
+    """No handle + policy → no-retry client + _retry_call; handle → unchanged."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, PropertyMock
+
+    from parrot.clients.models import LLMRetryPolicy
+
+    class _Converse:
+        def __init__(self, failures=0):
+            self.calls = 0
+            self.failures = failures
+
+        async def converse(self, **payload):
+            self.calls += 1
+            if self.calls <= self.failures:
+                raise RuntimeError("ThrottlingException: Too many requests")
+            return {"ok": True}
+
+    shared = _Converse()
+    no_retry = _Converse(failures=2)
+    handle_client = _Converse()
+    client = BedrockConverseClient(model="claude-sonnet-4-5")
+    client.retry_policy = LLMRetryPolicy(max_attempts=3, base_delay=0, jitter=False)
+
+    with patch.object(BedrockConverseClient, "client", new_callable=PropertyMock, return_value=shared), \
+            patch.object(client, "_get_budgeted_client", AsyncMock(return_value=no_retry)), \
+            patch("asyncio.sleep", AsyncMock()):
+        assert await client._sdk_create({"modelId": "m"}) == {"ok": True}
+        assert no_retry.calls == 3 and shared.calls == 0
+        # handle branch: its own client, no retry loop
+        assert await client._sdk_create({"modelId": "m"}, handle=SimpleNamespace(client=handle_client)) == {"ok": True}
+        assert handle_client.calls == 1
+        # no policy: the shared client, a single dispatch
+        client.retry_policy = None
+        assert await client._sdk_create({"modelId": "m"}) == {"ok": True}
+        assert shared.calls == 1
