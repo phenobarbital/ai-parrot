@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -185,4 +185,8 @@ See the blueprint test block.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Delivered by seat gpt-5.6-luna (codex), 1 attempt, 153s, engine lint commit 92cb2d0a9b. Review recorded, no corrections. Validation command: 9 passed; `ruff check` clean.
+
+Merge-tier validation was **red** only on the environmental launcher test
+`test_legacy_mode_uses_bubblewrap_hook_and_ignores_domains` (`issue:2baf30373588`; 1 failed, 91 passed in that group).
+Closed with `close_task.sh` (no green engine receipt for `finalize`).
