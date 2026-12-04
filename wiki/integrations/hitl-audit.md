@@ -329,7 +329,9 @@ Destroy the temporary group afterwards (`XGROUP DESTROY parrot:hitl:events <grou
 `VoiceBot.ask` and `ask_stream` open a message scope when the bot has a bound journal and
 no scope is active. For voice audio the words are not known at receipt, so the receipt's
 question is `[audio input: transcript unavailable at receipt]`; audio is never stored, and
-one audio stream is one receipt however many spoken turns it carries. AgentTalk HTTP opens the outer scope
+one audio stream is one receipt however many spoken turns it carries. The voice WebSocket
+handler and the broadcast session open that scope once per turn, so provider reconnects
+reuse it, and the handler names an actor only for an authenticated connection. AgentTalk HTTP opens the outer scope
 (channel `web`, identity from the authenticated session) after access checks and input
 parsing, before the per-bot request lock; the BaseBot call inside reuses it. Nested agent
 calls inherit it and record no second receipt.
@@ -534,8 +536,10 @@ Sample snapshot of that approval (abridged):
 - A response needs a matching server delivery mapping. Without `delivery_id` it is
   accepted only if exactly one attempt matches recipient and current tier; after a retry
   re-dispatch there are two, so it is ignored as `ambiguous_delivery`. Native channels echo
-  `delivery_id`, so their replies are unaffected.
-- Two cases without any mapping are accepted, both only for interactions without a policy:
+  `delivery_id`, so their replies are unaffected. The agentd channel publishes `delivery_id`
+  with each request; an attach console has to send it back in `hitl.respond`.
+- Two cases without any mapping are accepted (marked on the received, approved, rejected
+  and ignored events), both only for interactions without a policy:
   one with no `target_humans` (`details.delivery_attribution=open_broadcast`), and one
   created before auditing, from a listed target (`pre_audit`).
 - One person has one vote per tier, whichever of their delivery attempts they answer.

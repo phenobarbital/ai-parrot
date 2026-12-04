@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from parrot.clients.amazon.nova.audio import NovaAudio
+from parrot.clients.amazon.nova.audio import NovaAudio, _raise_audit_failure
 from parrot.human.journal import HitlAuditUnavailable
 from parrot.models.voice import LiveCompletionUsage, LiveToolCall
 
@@ -54,3 +54,11 @@ async def test_queued_calls_raise_the_audit_error_itself(parallel: bool) -> None
         )
 
     client._send_tool_result.assert_not_awaited()
+
+
+def test_reaped_tasks_cannot_hide_an_audit_failure() -> None:
+    """Results collected during teardown re-raise only the audit failure."""
+    _raise_audit_failure([None, asyncio.CancelledError(), RuntimeError("unrelated")])
+
+    with pytest.raises(HitlAuditUnavailable):
+        _raise_audit_failure([None, HitlAuditUnavailable("down")])

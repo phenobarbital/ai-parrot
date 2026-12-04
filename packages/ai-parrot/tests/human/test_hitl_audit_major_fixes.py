@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -264,3 +266,79 @@ async def test_voice_bot_records_ingress(hitl_manager, method, argument, questio
     receipt = (await _events(hitl_manager, "hitl.message.received"))[0]
     assert receipt.details["question"] == question
     assert current_hitl_message() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("respondent", ["first", "intruder"])
+async def test_pre_audit_redelivery_after_retry_is_idempotent(hitl_manager, respondent) -> None:
+    """A pre-upgrade reply redelivered after new attempts keeps its first receipt."""
+    interaction = _interaction()
+    await hitl_manager._persist_interaction(interaction)
+    reply = _reply(interaction, respondent, response_id="activity-1")
+    again = reply.model_copy(deep=True)
+    await hitl_manager.receive_response(reply)
+    await _redispatch(hitl_manager, interaction)
+
+    await hitl_manager.receive_response(again)
+
+    assert len(await _events(hitl_manager, "hitl.response.received")) == 1
+
+
+@pytest.mark.asyncio
+async def test_approval_without_delivery_is_marked(hitl_manager) -> None:
+    """Subscribers to approvals can tell no delivery stood behind one."""
+    interaction = _interaction(target_humans=[], consensus_mode=ConsensusMode.FIRST_RESPONSE)
+    await _send(hitl_manager, interaction)
+
+    await hitl_manager.receive_response(_reply(interaction, "anyone"))
+
+    approved = (await _events(hitl_manager, "hitl.response.approved"))[0]
+    assert approved.details["delivery_attribution"] == "open_broadcast"
+
+
+class _ReconnectingClient:
+    """Voice client that asks for one reconnect, as a provider limit does."""
+
+    voice_capabilities = None
+
+    def __init__(self) -> None:
+        self.contexts = []
+
+    async def stream_voice(self, audio_iterator, **kwargs):
+        """Yield one response per connection."""
+        self.contexts.append(current_hitl_message())
+        yield SimpleNamespace(metadata={"reconnect_required": len(self.contexts) == 1})
+
+
+@pytest.mark.asyncio
+async def test_voice_reconnect_keeps_one_original_message(hitl_manager) -> None:
+    """One turn is one receipt, and an unverified user ID is never an actor."""
+    handler = pytest.importorskip("parrot.voice.handler")
+    journal = await hitl_manager.get_event_journal()
+    bot = SimpleNamespace(_hitl_journal=journal, name="voice")
+    connection = SimpleNamespace(bot=bot, authenticated=False, user=None, user_id="ceo@example.test")
+    session = handler._HandlerVoiceSession.__new__(handler._HandlerVoiceSession)
+    session._connection = connection
+    session.session_id = "voice-session"
+    client = _ReconnectingClient()
+    session.client = client
+    session.system_prompt = ""
+    session.stt_only = False
+    session.voice_config = SimpleNamespace(
+        to_stream_options=lambda stt_only: None, reconnect_on_limit=True, max_reconnects=3
+    )
+    session._reconnect_count = 0
+    session._check_capability_notices = lambda options: []
+    session._send = AsyncMock()
+    session._relay = AsyncMock()
+    session._queue = asyncio.Queue()
+    session._task = None
+    session.logger = logging.getLogger(__name__)
+
+    await session._run_turn(1)
+
+    receipts = await _events(hitl_manager, "hitl.message.received")
+    assert len(receipts) == 1
+    assert (receipts[0].actor_kind, receipts[0].actor_id) == ("unknown", None)
+    assert len(client.contexts) == 2
+    assert client.contexts[0] is not None and client.contexts[0] is client.contexts[1]

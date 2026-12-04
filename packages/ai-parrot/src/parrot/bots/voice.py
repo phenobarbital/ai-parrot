@@ -26,7 +26,7 @@ from typing import (
 # Mixin imports for A2A and MCP support
 from ..a2a.server import A2AEnabledMixin
 from ..clients.base import AbstractClient
-from ..human.ingress import _stream_in_hitl_scope, current_hitl_message
+from ..human.ingress import _AUDIO_INGRESS_QUESTION, _stream_in_hitl_scope, current_hitl_message
 from ..human.journal import HitlAuditUnavailable
 from ..models.voice import LiveCompletionUsage, LiveVoiceResponse
 
@@ -94,9 +94,6 @@ async def _run_gated(tool: Any, arguments: Dict[str, Any]) -> Any:
     """Run ``tool`` through its gated public entry (``run``: scope gate + approval, fail closed), never ``_execute``."""
     runner = getattr(tool, "run", None)
     return await (runner(**arguments) if callable(runner) else tool._execute(**arguments))
-
-
-_AUDIO_INGRESS_QUESTION = "[audio input: transcript unavailable at receipt]"
 
 
 class VoiceBot(A2AEnabledMixin, BaseBot):

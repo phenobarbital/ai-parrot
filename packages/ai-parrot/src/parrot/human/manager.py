@@ -580,6 +580,25 @@ class HumanInteractionManager:
             return resolved_level, channel, recipient, "stale_tier", None
         return resolved_level, channel, recipient, None, None
 
+    async def _recorded_provenance(
+        self,
+        interaction: HumanInteraction,
+        response: HumanResponse,
+        prior: HitlLifecycleEvent,
+    ) -> tuple[int, str | None, str | None, str | None, str | None]:
+        """Rebuild the provenance of a redelivered reply from its stored receipt."""
+        level = prior.tier_level or 0
+        attribution = prior.details.get("delivery_attribution")
+        error: str | None = "stale_tier" if level != interaction.current_tier_level else None
+        if prior.delivery_id is None and attribution is None:
+            # It was never acceptable, and later attempts cannot make it so.
+            probe = response.model_copy()
+            error = (await self._resolve_response_delivery(interaction, probe))[3] or "missing_delivery"
+        response.delivery_id = prior.delivery_id
+        if prior.delivery_id is not None:
+            return await self._resolve_response_delivery(interaction, response)
+        return level, prior.channel, prior.recipient, error, attribution
+
     async def _resolve_unaddressed_response(
         self,
         interaction: HumanInteraction,
@@ -644,6 +663,7 @@ class HumanInteractionManager:
             recipient=recipient,
             causation_id=receipt.event_id,
             cause=reason,
+            attribution=receipt.details.get("delivery_attribution"),
         )
         journal = await self.get_event_journal()
         if await journal.get(ignored.event_id) is None:
@@ -1678,11 +1698,14 @@ class HumanInteractionManager:
         journal = await self.get_event_journal()
         prior = await journal.get(self._response_event_id(response, "hitl.response.received"))
         if prior is not None and response.delivery_id is None:
-            # A redelivery keeps its first attribution even if a retry added attempts since.
-            response.delivery_id = prior.delivery_id
-        tier_level, channel, recipient, delivery_error, attribution = await self._resolve_response_delivery(
-            interaction, response
-        )
+            # A redelivery keeps its first provenance even if a retry added attempts since.
+            tier_level, channel, recipient, delivery_error, attribution = await self._recorded_provenance(
+                interaction, response, prior
+            )
+        else:
+            tier_level, channel, recipient, delivery_error, attribution = await self._resolve_response_delivery(
+                interaction, response
+            )
         receipt = self._response_event(
             interaction=interaction,
             response=response,
@@ -1850,6 +1873,7 @@ class HumanInteractionManager:
                     channel=channel,
                     recipient=recipient,
                     causation_id=receipt.event_id,
+                    attribution=receipt.details.get("delivery_attribution"),
                 )
 
             if not reached:

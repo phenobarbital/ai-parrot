@@ -25,9 +25,11 @@ uses, so the two cannot drift in what a browser receives.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from parrot.human.ingress import _AUDIO_INGRESS_QUESTION, _voice_adapter_scope
 from parrot.integrations.liveavatar.broadcast.errors import BroadcastError
 from parrot.integrations.liveavatar.broadcast.models import (
     BroadcastAudioFrame,
@@ -103,6 +105,16 @@ class BroadcastVoiceSession(VoiceSession):
         after construction takes effect.
         """
         await self._fanout(payload)
+
+    def _turn_scope(self) -> contextlib.AbstractAsyncContextManager:
+        """Record one original message per speaker turn."""
+        principal = self._speaker_principal
+        return _voice_adapter_scope(
+            getattr(self.client, "_bot", None),
+            question=_AUDIO_INGRESS_QUESTION,
+            user_id=principal.user_id if principal is not None else None,
+            session_id=self.session_id,
+        )
 
     # ── Speaker context ────────────────────────────────────────────────
 

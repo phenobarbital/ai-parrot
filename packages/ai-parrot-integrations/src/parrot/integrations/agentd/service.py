@@ -107,6 +107,7 @@ class _AgentdHumanChannel(HumanChannel):
             _HITL_REQUEST_NOTIFICATION,
             {
                 "interaction_id": interaction.interaction_id,
+                "delivery_id": interaction.delivery_id,
                 "question": interaction.question,
                 "interaction_type": interaction.interaction_type.value,
                 "recipient": recipient,
@@ -387,6 +388,7 @@ class AgentDaemon:
             respondent=respondent or "anonymous",
             response_type=InteractionType(params["response_type"]),
             value=params["value"],
+            delivery_id=params.get("delivery_id"),
         )
         await self._hitl_channel._response_callback(response)
         return {"ok": True}

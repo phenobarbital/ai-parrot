@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -119,6 +119,38 @@ async def hitl_message_scope(
         yield context
     finally:
         _message_context.reset(token)
+
+
+#: Receipt text for audio, whose words are not known when it arrives.
+_AUDIO_INGRESS_QUESTION = "[audio input: transcript unavailable at receipt]"
+
+
+def _voice_adapter_scope(
+    bot: Any, *, question: str, user_id: str | None, session_id: str | None
+) -> AbstractAsyncContextManager[Any]:
+    """Return the ingress scope a trusted voice adapter opens around one turn.
+
+    Args:
+        bot: Bot receiving the turn; nothing is recorded unless it has a bound journal.
+        question: Original message text, or :data:`_AUDIO_INGRESS_QUESTION`.
+        user_id: Authenticated identity only; ``None`` records an unknown actor.
+        session_id: Trusted voice session identifier.
+
+    Returns:
+        The message scope, or a no-op context.
+    """
+
+    journal = getattr(bot, "__dict__", {}).get("_hitl_journal")
+    if journal is None or current_hitl_message() is not None:
+        return nullcontext()
+    return hitl_message_scope(
+        journal,
+        question=question,
+        source_agent=bot.name,
+        user_id=user_id,
+        session_id=session_id,
+        channel="voice",
+    )
 
 
 async def _stream_in_hitl_scope(

@@ -165,6 +165,13 @@ def _resolve_voice_client_class() -> type:
     )
 
 
+def _raise_audit_failure(results: List[Any]) -> None:
+    """Re-raise a HITL audit failure collected from reaped tasks."""
+    for result in results:
+        if isinstance(result, HitlAuditUnavailable):
+            raise result
+
+
 @dataclass
 class _TurnState:
     """Receive-side state carried across frames within one Nova Sonic turn.
@@ -1809,9 +1816,11 @@ class NovaAudio:
                 leftover_task.cancel()
             if running_tasks:
                 with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(
-                        asyncio.gather(*running_tasks.values(), return_exceptions=True),
-                        timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                    _raise_audit_failure(
+                        await asyncio.wait_for(
+                            asyncio.gather(*running_tasks.values(), return_exceptions=True),
+                            timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                        )
                     )
                 running_tasks.clear()
             for tool_use_id in cancelled_ids:
@@ -2170,9 +2179,11 @@ class NovaAudio:
                     leftover_task.cancel()
                 if running_tasks:
                     with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(
-                            asyncio.gather(*running_tasks.values(), return_exceptions=True),
-                            timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                        _raise_audit_failure(
+                            await asyncio.wait_for(
+                                asyncio.gather(*running_tasks.values(), return_exceptions=True),
+                                timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                            )
                         )
                     running_tasks.clear()
                 turn_metadata.ended_at = datetime.now()
@@ -2270,8 +2281,9 @@ class NovaAudio:
                 leftover_task.cancel()
             sender_task.cancel()
             cleanup_tasks = [next_event_task, sender_task, *running_tasks.values()]
+            cleanup_results: list[Any] = []
             try:
-                await asyncio.wait_for(
+                cleanup_results = await asyncio.wait_for(
                     asyncio.gather(*cleanup_tasks, return_exceptions=True),
                     timeout=self._CLEANUP_TIMEOUT_SECONDS,
                 )
@@ -2291,6 +2303,7 @@ class NovaAudio:
             # One stream_voice() call == one turn, so the stream opened above
             # must be released here or every turn leaks its connection.
             await self._close_stream(stream)
+            _raise_audit_failure(cleanup_results)
 
     async def _audio_sender(
         self,
