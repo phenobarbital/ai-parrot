@@ -128,6 +128,8 @@ class _PgConnection:
         self.data_type = "integer"
         self.drift_on_read = False
         self.deny_primary = False
+        self.comment: str | None = None
+        self.column_comment: str | None = None
 
     def transaction(self, **kwargs: Any) -> _Context:
         self.calls.append(("transaction", (kwargs,)))
@@ -144,7 +146,7 @@ class _PgConnection:
             "schema_name": schema,
             "table_name": name,
             "object_kind": self.tables[(schema, name)],
-            "comment": None,
+            "comment": self.comment,
             "oid": "1",
             "relfilenode": "2",
         }
@@ -159,7 +161,13 @@ class _PgConnection:
             return [self._row(*key) for key in keys[:limit]]
         if "format_type" in sql:
             return [
-                {"column_name": name, "data_type": self.data_type, "is_nullable": "NO", "ordinal_position": index}
+                {
+                    "column_name": name,
+                    "data_type": self.data_type,
+                    "is_nullable": "NO",
+                    "ordinal_position": index,
+                    "column_comment": self.column_comment,
+                }
                 for index, name in enumerate(("a", "b"), start=1)
             ]
         if "con.contype = 'p'" in sql:
@@ -236,6 +244,7 @@ class _BigQueryClient:
         self.cancel_state = "DONE"
         self.polled = asyncio.Event()
         self.pages = [{"rows": [{"f": [{"v": "42"}]}]}]
+        self.description: str | None = None
 
     async def execute_api_call(
         self, service: str, resource: str, method: str, version: str | None = None, **kwargs: Any
@@ -274,6 +283,7 @@ class _BigQueryClient:
                     ]
                 },
                 "tableConstraints": constraints,
+                **({"description": self.description} if self.description is not None else {}),
             }
         if method == "insert":
             body = kwargs["json"]
@@ -373,6 +383,25 @@ async def test_targeted_scans_keep_keys_to_unscanned_tables(monkeypatch: pytest.
     bq = await _bq(_BigQueryClient()).scan((two,))
     assert [table.ref.table for table in bq.tables] == ["two"]
     assert [(item.source.table, item.target.table) for item in bq.relations] == [("two", "one")]
+
+
+@pytest.mark.asyncio
+async def test_comments_change_the_structural_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Table and column comments are part of the structural hash on both engines."""
+    adapter, raw, _toolkit = _pg(monkeypatch, (("public", "t001", "BASE TABLE"),))
+    target = (TableRef(connection_id="pg", driver="pg", database="db", schema_name="public", table="t001"),)
+    plain = (await adapter.scan(target)).tables[0].structural_hash
+    raw.comment = "Orders placed by customers."
+    table_comment = (await adapter.scan(target)).tables[0].structural_hash
+    raw.column_comment = "Order key."
+    column_comment = (await adapter.scan(target)).tables[0].structural_hash
+    assert len({plain, table_comment, column_comment}) == 3
+
+    client = _BigQueryClient()
+    one = (TableRef(connection_id="bq", driver="bigquery", database="project", schema_name="d1", table="one"),)
+    before = (await _bq(client).scan(one)).tables[0].structural_hash
+    client.description = "Customer master."
+    assert (await _bq(client).scan(one)).tables[0].structural_hash != before
 
 
 @pytest.mark.asyncio

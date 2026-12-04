@@ -487,6 +487,29 @@ async def test_capacity_and_unknown_job(store: SchemaStore) -> None:
     assert (await first).rows == ((1,),)
 
 
+async def test_cancelled_execution_releases_capacity(store: SchemaStore) -> None:
+    """Cancelling an in-flight execution frees its capacity slot for the next request."""
+    orders = _table("orders", ("id",))
+    await _publish(store, _snapshot((orders,)))
+    access = _access((orders,))
+    runtime = GraphQueryRuntime(store, (_connection(),), _limits(max_concurrency=1), lambda: _return(access))
+    adapter = _ExecutionAdapter()
+    adapter.block = True
+    runtime._adapters["warehouse"] = adapter  # type: ignore[assignment]
+    task = asyncio.create_task(runtime.execute(_request("SELECT id FROM public.orders")))
+    await adapter.started.wait()
+    assert runtime._active["warehouse"] == 1
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert runtime._active["warehouse"] == 0
+
+    adapter.block = False
+    assert (await runtime.execute(_request("SELECT id FROM public.orders"))).rows == ((1,),)
+    assert adapter.calls == 2
+
+
 async def _return(access: GraphAccess) -> GraphAccess:
     """Return authorization through the required async provider contract."""
     return access

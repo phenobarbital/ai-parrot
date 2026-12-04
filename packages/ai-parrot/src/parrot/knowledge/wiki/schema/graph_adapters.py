@@ -556,11 +556,13 @@ class PgGraphAdapter:
         structural_hash = _stable_hash(
             [
                 object_kind,
-                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default) for c in columns],
+                # Comments feed descriptions and inference, so an edit must count as a structural change.
+                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default, c.comment) for c in columns],
                 [ref.path for ref in primary],
                 [[ref.path for ref in key] for key in unique],
                 keys,
                 sorted(key for key, facet in facets.items() if facet.state == "failed"),
+                comment,
             ]
         )
         node = TableNode(
@@ -955,9 +957,11 @@ class BigQueryGraphAdapter:
         structural_hash = _stable_hash(
             [
                 object_kind,
-                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default) for c in columns],
+                # Comments feed descriptions and inference, so an edit must count as a structural change.
+                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default, c.comment) for c in columns],
                 [ref.path for ref in primary],
                 [(encode_table_id(target), source, destination) for target, source, destination in keys],
+                raw.get("description"),
             ]
         )
         node = TableNode(
