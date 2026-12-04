@@ -38,6 +38,7 @@ OQ-5 resolution -- ``form_schema`` -> ``Input.*`` mapping:
   - unknown / unrecognised -> ``Input.Text`` (fallback)
   Field ``required`` and ``placeholder`` keys are forwarded if present.
 """
+
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional

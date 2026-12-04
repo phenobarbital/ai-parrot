@@ -37,6 +37,7 @@ Late-reply handling:
     invokes the response callback so the manager can durably record the ignored
     receipt before an in-thread acknowledgment is sent.
 """
+
 from __future__ import annotations
 
 import logging
@@ -350,8 +351,7 @@ class TeamsHumanChannel(HumanChannel):
 
         if tombstone:
             await turn_context.send_activity(
-                "Esta solicitud ya ha vencido o fue resuelta. "
-                "La respuesta se registró como tardía."
+                "Esta solicitud ya ha vencido o fue resuelta. " "La respuesta se registró como tardía."
             )
         else:
             await turn_context.send_activity("Respuesta registrada.")
@@ -428,11 +428,7 @@ class TeamsHumanChannel(HumanChannel):
             return value["response_text"]
 
         # Form: return only business fields, without transport correlation.
-        form_data = {
-            k: v
-            for k, v in value.items()
-            if k not in ("hitl", "interaction_id", "delivery_id", "field")
-        }
+        form_data = {k: v for k, v in value.items() if k not in ("hitl", "interaction_id", "delivery_id", "field")}
         return form_data
 
     # ── Outbound ───────────────────────────────────────────────────────────
