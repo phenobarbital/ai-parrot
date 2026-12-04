@@ -133,10 +133,11 @@ class _RecordingSDK:
 
 
 def _rate_limit_error():
-    import httpx
+    from unittest.mock import MagicMock
 
-    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
-    return RateLimitError("rate limited", response=httpx.Response(429, request=request), body=None)
+    response = MagicMock(status_code=429)  # httpx is banned here; the SDK only reads attributes off it
+    response.headers = {}
+    return RateLimitError("rate limited", response=response, body=None)
 
 
 def _bound_openai(sdk, **attrs):

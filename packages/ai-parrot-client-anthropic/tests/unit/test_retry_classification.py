@@ -8,18 +8,19 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import anthropic
-import httpx
 import pytest
 
 from parrot.clients.anthropic import AnthropicClient
 from parrot.clients.models import LLMRetryPolicy
 from parrot.core.exceptions import BudgetError
 
-_REQ = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+_REQ = MagicMock(name="request")  # httpx is banned here; the SDK only reads attributes off it
 
 
 def _status(cls: type, code: int) -> Exception:
-    return cls("boom", response=httpx.Response(code, request=_REQ), body=None)
+    response = MagicMock(status_code=code, request=_REQ)
+    response.headers = {}
+    return cls("boom", response=response, body=None)
 
 
 def _errors() -> list:
