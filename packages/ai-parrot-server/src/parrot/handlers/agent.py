@@ -8,7 +8,7 @@ with support for multiple output modes and MCP server integration.
 from __future__ import annotations
 import contextlib
 import json
-from typing import Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
+from typing import AsyncIterator, Awaitable, Callable, Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
 import tempfile
 import os
 import time
@@ -64,6 +64,15 @@ from parrot.auth.session_identity import resolve_user_id
 
 # FEAT-204: HumanInteractionInterrupt lives in core.exceptions (no parrot.human dependency)
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.core.events.lifecycle import (
+    AfterToolCallEvent,
+    BeforeToolCallEvent,
+    ToolCallFailedEvent,
+    get_global_registry,
+)
+from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope as lifecycle_turn_scope
+from .stream import _tool_event_frame
+from .connection_events import KEEPALIVE_SECONDS
 
 if TYPE_CHECKING:
     from ..manager import BotManager
@@ -132,6 +141,91 @@ def _sse_frame(event: str, data: Any) -> bytes:
     text chunk can never split the frame (FEAT-952).
     """
     return f"event: {event}\ndata: {json_encoder(data)}\n\n".encode("utf-8")
+
+
+@contextlib.asynccontextmanager
+async def _sse_tool_events(
+    stream_resp: web.StreamResponse, turn_id: str
+) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+    """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
+
+    On enter: subscribes ``BeforeToolCallEvent`` / ``AfterToolCallEvent`` / ``ToolCallFailedEvent`` on
+    ``get_global_registry()`` with ``where=in_turn_scope(turn_id)``, sets the lifecycle
+    ``turn_scope(turn_id)`` for the body, and starts one background task that writes
+    ``_sse_frame("tool_event", _tool_event_frame(event, turn_id=turn_id, seq=n)["data"])`` for each event
+    as it arrives (``seq`` starts at 1 and increases by 1 per event). When no event arrives for
+    ``KEEPALIVE_SECONDS`` the task writes the comment ``b": keep-alive\\n\\n"`` instead.
+
+    Yields ``flush``: an awaitable callable that lets pending dispatch tasks run (three
+    ``asyncio.sleep(0)`` turns), waits until every queued event has been written, and stops the task.
+    After ``flush()`` returns no further ``tool_event`` frame or keep-alive is written.
+
+    On exit — normal, error or cancellation: cancels the task if still running and removes the three
+    subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
+    """
+    registry = get_global_registry()
+    queue: "asyncio.Queue[Dict[str, Any]]" = asyncio.Queue()
+    seq = 0
+
+    async def _enqueue(event: Any) -> None:
+        nonlocal seq
+        seq += 1
+        queue.put_nowait(_tool_event_frame(event, turn_id=turn_id, seq=seq)["data"])
+
+    async def _pump() -> None:
+        while True:
+            try:
+                data = await asyncio.wait_for(queue.get(), timeout=KEEPALIVE_SECONDS)
+            except TimeoutError:
+                try:
+                    await stream_resp.write(b": keep-alive\n\n")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - response failure must not escape the stream loop
+                    logging.getLogger(__name__).warning("SSE tool_event write failed for turn %s: %s", turn_id, exc)
+                    return
+                continue
+
+            try:
+                await stream_resp.write(_sse_frame("tool_event", data))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - response failure must not escape the stream loop
+                logging.getLogger(__name__).warning("SSE tool_event write failed for turn %s: %s", turn_id, exc)
+                return
+            finally:
+                queue.task_done()
+
+    predicate = in_turn_scope(turn_id)
+    sub_ids = [
+        registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate),
+        registry.subscribe(AfterToolCallEvent, _enqueue, where=predicate),
+        registry.subscribe(ToolCallFailedEvent, _enqueue, where=predicate),
+    ]
+    pump = asyncio.create_task(_pump())
+
+    async def flush() -> None:
+        """Flush queued lifecycle events and stop their writer task."""
+        for _ in range(3):
+            await asyncio.sleep(0)
+        join = asyncio.create_task(queue.join())
+        _, pending = await asyncio.wait({join, pump}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    try:
+        with lifecycle_turn_scope(turn_id):
+            yield flush
+    finally:
+        if not pump.done():
+            pump.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await pump
+        for sid in sub_ids:
+            registry.unsubscribe(sid)
 
 
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:
@@ -2972,31 +3066,37 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # FEAT-952: the SSE error frame and tool-event scope require a handler-owned turn ID.
         stream_turn_id = (client_message_id or str(uuid.uuid4())) if sse else client_message_id
         try:
-            async for chunk in bot.ask_stream(
-                question=query,
-                session_id=session_id,
-                user_id=user_id,
-                search_type=search_type,
-                return_sources=return_sources,
-                use_vector_context=use_vector_context,
-                use_conversation_history=use_conversation_history,
-                output_mode=output_mode,
-                turn_id=stream_turn_id,
-                llm=llm,
-                tenant=tenant,
-                defer_suggestions=suggestions_trailer,
-                **kwargs,
-            ):
-                if isinstance(chunk, AIMessage):
-                    ai_message = chunk
-                else:
-                    if sse:
-                        await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
+            async with (
+                _sse_tool_events(stream_resp, stream_turn_id) if sse else contextlib.nullcontext()
+            ) as flush_tool_events:
+                async for chunk in bot.ask_stream(
+                    question=query,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    return_sources=return_sources,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    output_mode=output_mode,
+                    turn_id=stream_turn_id,
+                    llm=llm,
+                    tenant=tenant,
+                    defer_suggestions=suggestions_trailer,
+                    **kwargs,
+                ):
+                    if isinstance(chunk, AIMessage):
+                        ai_message = chunk
                     else:
-                        await stream_resp.write(chunk.encode("utf-8"))
-                    await stream_resp.drain()
-                    if avatar_speaker is not None:
-                        avatar_speaker.feed(chunk)
+                        if sse:
+                            await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
+                        else:
+                            await stream_resp.write(chunk.encode("utf-8"))
+                        await stream_resp.drain()
+                        if avatar_speaker is not None:
+                            avatar_speaker.feed(chunk)
+                if flush_tool_events is not None:
+                    # FEAT-952: every tool_event precedes the message frame (AC11).
+                    await flush_tool_events()
 
             response_time_ms = int((time.perf_counter() - start_time) * 1000)
 

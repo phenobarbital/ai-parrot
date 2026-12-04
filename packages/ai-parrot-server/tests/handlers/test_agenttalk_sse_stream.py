@@ -15,6 +15,7 @@ import pytest
 
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
+from parrot.tools.abstract import AbstractTool, ToolResult
 
 agent_module = pytest.importorskip("parrot.handlers.agent")
 AgentTalk = agent_module.AgentTalk
@@ -58,6 +59,8 @@ def _frames(recorder: _Recorder) -> list[tuple[str, dict[str, Any]]]:
     assert frames.pop() == b""
     parsed: list[tuple[str, dict[str, Any]]] = []
     for frame in frames:
+        if frame.startswith(b":"):
+            continue
         lines = frame.split(b"\n")
         assert len(lines) == 2
         assert lines[0].startswith(b"event: ")
@@ -128,9 +131,11 @@ class _FailureBot:
         raise RuntimeError("secret detail")
 
 
-async def _stream(monkeypatch: pytest.MonkeyPatch, bot: Any, **kwargs: Any) -> _Recorder:
+async def _stream(
+    monkeypatch: pytest.MonkeyPatch, bot: Any, *, response_factory: Any = _Recorder, **kwargs: Any
+) -> _Recorder:
     """Drive AgentTalk._handle_stream_response on a minimal handler."""
-    monkeypatch.setattr(agent_module.web, "StreamResponse", _Recorder)
+    monkeypatch.setattr(agent_module.web, "StreamResponse", response_factory)
     handler = SimpleNamespace(
         request=SimpleNamespace(app={}),
         logger=MagicMock(),
@@ -304,3 +309,205 @@ def test_voice_endpoint_inherits_stream_path() -> None:
     assert agent_voice.AgentVoiceTalk._handle_stream_response is AgentTalk._handle_stream_response
     assert "_handle_stream_response" not in agent_voice.AgentVoiceTalk.__dict__
     assert "super().post()" in inspect.getsource(agent_voice.AgentVoiceTalk.post)
+
+
+class _GatedTool(AbstractTool):
+    """Tool whose execution blocks until the test opens ``gate``."""
+
+    gate: asyncio.Event | None = None
+
+    async def _execute(self, **kwargs: Any) -> ToolResult:
+        """Wait for the test's gate before completing the tool call."""
+        if self.gate is not None:
+            await self.gate.wait()
+        return ToolResult(status="success", result="ok")
+
+
+class _ToolBot:
+    """Streaming fake that executes a gated lifecycle-emitting tool."""
+
+    def __init__(self, gate: asyncio.Event, *, raises_after_tool: bool = False) -> None:
+        self.gate = gate
+        self.raises_after_tool = raises_after_tool
+
+    async def ask_stream(self, **kwargs: Any) -> AsyncIterator[str | AIMessage]:
+        """Yield text around one tool execution and the final message."""
+        yield "Hel"
+        tool = _GatedTool(name="gated")
+        tool.gate = self.gate
+        await tool.execute()
+        if self.raises_after_tool:
+            raise RuntimeError("tool stream failure")
+        await asyncio.sleep(0.01)
+        yield "lo"
+        yield AIMessage(
+            input="hello",
+            output="Hello",
+            response="Hello",
+            model="test-model",
+            provider="test-provider",
+            usage=CompletionUsage(prompt_tokens=1, completion_tokens=2),
+            turn_id=kwargs["turn_id"],
+        )
+
+
+async def _wait_until(predicate: Any) -> None:
+    """Wait briefly for an asynchronous stream observation."""
+    for _ in range(200):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    pytest.fail("Timed out waiting for stream observation")
+
+
+def _has_tool_event(recorder: _Recorder, event_name: str, *, turn_id: str | None = None) -> bool:
+    """Return whether the recorder has a tool lifecycle event of the requested kind."""
+    if recorder.headers.get("Content-Type") != "text/event-stream":
+        return False
+    return any(
+        event == "tool_event" and data["event"] == event_name and (turn_id is None or data["turn_id"] == turn_id)
+        for event, data in _frames(recorder)
+    )
+
+
+async def test_tool_event_is_real_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The started frame arrives while the corresponding tool execution remains blocked."""
+    gate = asyncio.Event()
+    task = asyncio.create_task(_stream(monkeypatch, _ToolBot(gate), sse=True, client_message_id="t-1"))
+
+    await _wait_until(lambda: _Recorder.last is not None and _has_tool_event(_Recorder.last, "started", turn_id="t-1"))
+    assert _Recorder.last is not None
+    assert not gate.is_set()
+    assert not _has_tool_event(_Recorder.last, "finished")
+
+    gate.set()
+    await task
+
+
+async def test_tool_events_precede_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The complete per-turn lifecycle sequence is flushed before the final message."""
+    gate = asyncio.Event()
+    gate.set()
+    recorder = await _stream(monkeypatch, _ToolBot(gate), sse=True, client_message_id="turn-events")
+
+    frames = _frames(recorder)
+    event_indexes = [index for index, (event, _) in enumerate(frames) if event == "tool_event"]
+    message_index = next(index for index, (event, _) in enumerate(frames) if event == "message")
+    tool_events = [data for event, data in frames if event == "tool_event"]
+    message = next(data for event, data in frames if event == "message")
+
+    assert event_indexes and all(index < message_index for index in event_indexes)
+    assert {data["event"] for data in tool_events} == {"started", "finished"}
+    assert [data["seq"] for data in tool_events] == [1, 2]
+    assert [data["turn_id"] for data in tool_events] == ["turn-events", "turn-events"]
+    assert message["metadata"]["turn_id"] == "turn-events"
+
+
+async def test_tool_events_isolated_per_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent SSE streams receive lifecycle frames from their own turn only."""
+    recorders: list[_Recorder] = []
+
+    def response_factory(**kwargs: Any) -> _Recorder:
+        recorder = _Recorder(**kwargs)
+        recorders.append(recorder)
+        return recorder
+
+    first_gate = asyncio.Event()
+    second_gate = asyncio.Event()
+    first_gate.set()
+    second_gate.set()
+    await asyncio.gather(
+        _stream(
+            monkeypatch,
+            _ToolBot(first_gate),
+            response_factory=response_factory,
+            sse=True,
+            client_message_id="first-turn",
+        ),
+        _stream(
+            monkeypatch,
+            _ToolBot(second_gate),
+            response_factory=response_factory,
+            sse=True,
+            client_message_id="second-turn",
+        ),
+    )
+
+    assert len(recorders) == 2
+    for recorder in recorders:
+        frames = _frames(recorder)
+        message = next(data for event, data in frames if event == "message")
+        turn_id = message["metadata"]["turn_id"]
+        tool_events = [data for event, data in frames if event == "tool_event"]
+        assert turn_id in {"first-turn", "second-turn"}
+        assert tool_events
+        assert {data["turn_id"] for data in tool_events} == {turn_id}
+
+
+async def test_sse_keepalive_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Idle SSE tool execution emits comments, which cease before message and in chunked mode."""
+    monkeypatch.setattr(agent_module, "KEEPALIVE_SECONDS", 0.01)
+    gate = asyncio.Event()
+    task = asyncio.create_task(_stream(monkeypatch, _ToolBot(gate), sse=True, client_message_id="idle-turn"))
+
+    await _wait_until(lambda: _Recorder.last is not None and b": keep-alive\n\n" in _Recorder.last.writes)
+    assert _Recorder.last is not None
+    gate.set()
+    recorder = await task
+
+    message_write = next(index for index, write in enumerate(recorder.writes) if write.startswith(b"event: message"))
+    assert all(write != b": keep-alive\n\n" for write in recorder.writes[message_write + 1 :])
+
+    chunked_gate = asyncio.Event()
+    chunked_gate.set()
+    chunked = await _stream(monkeypatch, _ToolBot(chunked_gate), sse=False)
+    assert b": keep-alive\n\n" not in chunked.writes
+
+
+async def test_tool_event_subscriptions_released(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Success, failure, and cancellation remove all turn subscriptions and pump tasks."""
+    real_registry = agent_module.get_global_registry()
+    subscribed: list[str] = []
+    unsubscribed: list[str] = []
+
+    class _RegistrySpy:
+        def subscribe(self, *args: Any, **kwargs: Any) -> str:
+            subscription_id = real_registry.subscribe(*args, **kwargs)
+            subscribed.append(subscription_id)
+            return subscription_id
+
+        def unsubscribe(self, subscription_id: str) -> bool:
+            unsubscribed.append(subscription_id)
+            return real_registry.unsubscribe(subscription_id)
+
+    monkeypatch.setattr(agent_module, "get_global_registry", lambda: _RegistrySpy())
+
+    success_gate = asyncio.Event()
+    success_gate.set()
+    await _stream(monkeypatch, _ToolBot(success_gate), sse=True, client_message_id="success-turn")
+
+    failure_gate = asyncio.Event()
+    failure_gate.set()
+    await _stream(
+        monkeypatch,
+        _ToolBot(failure_gate, raises_after_tool=True),
+        sse=True,
+        client_message_id="failure-turn",
+    )
+
+    cancellation_gate = asyncio.Event()
+    cancellation = asyncio.create_task(
+        _stream(monkeypatch, _ToolBot(cancellation_gate), sse=True, client_message_id="cancel-turn")
+    )
+    await _wait_until(
+        lambda: _Recorder.last is not None and _has_tool_event(_Recorder.last, "started", turn_id="cancel-turn")
+    )
+    cancellation.cancel()
+    await asyncio.wait_for(cancellation, timeout=2)
+
+    assert len(subscribed) == 9
+    assert set(unsubscribed) == set(subscribed)
+    assert not any(
+        "_sse_tool_events.<locals>._pump" in task.get_coro().__qualname__ and not task.done()
+        for task in asyncio.all_tasks()
+    )
