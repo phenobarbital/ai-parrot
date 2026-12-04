@@ -6,7 +6,7 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from rapidfuzz import fuzz
@@ -35,6 +35,10 @@ from parrot.knowledge.wiki.schema.store import SchemaStore
 
 _CONNECTION_CLARIFICATION = "Specify one authorized connection."
 _PATH_CLARIFICATION = "Specify which authorized join path to use."
+_UNVERIFIED_CLARIFICATION = (
+    "The join candidates are unverified and cannot be queried until the host confirms a relation."
+)
+_OMITTED_CLARIFICATION = "The ambiguous join options do not fit the context budget; request fewer tables."
 _MAX_ALTERNATIVE_PATHS = 4
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _STOPWORDS = frozenset(
@@ -141,7 +145,7 @@ class GraphRetriever:
     def _build_context(
         self, view: _View, candidates: tuple[str, ...], access: GraphAccess, *, explicit: bool
     ) -> GraphContext:
-        """Select whole join paths, reject ambiguity, and pack a deterministic context."""
+        """Select whole join paths, offer ambiguous ones, and pack a deterministic context."""
         cap = self.limits.max_context_tables
         truncated = len(candidates) > cap
         if explicit and truncated:
@@ -165,7 +169,7 @@ class GraphRetriever:
         accepted: list[str] = []
         selected: set[str] = set()
         join_paths: list[_Path] = []
-        alternative_paths: list[tuple[str, ...]] = []
+        groups: list[tuple[tuple[str, ...], ...]] = []
         node_ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
         for candidate in candidates:
             linking = [paths[previous, candidate] for previous in accepted if (previous, candidate) in paths]
@@ -189,10 +193,48 @@ class GraphRetriever:
             accepted.append(candidate)
             selected |= nodes
             join_paths.extend(linking)
-            alternative_paths.extend(path for found in alternatives for path in found)
+            groups.extend(alternatives)
 
-        order = [*accepted, *sorted(selected - set(accepted))]
-        alternatives = tuple(sorted(set(alternative_paths), key=lambda item: (len(item), item)))
+        # Both ends of an ambiguous pair stay in the context even when no alternative fits.
+        pair_ends = {node_id for pair in ambiguous if set(pair) <= set(accepted) for node_id in pair}
+        for offered in _alternative_budgets(groups):
+            context = self._pack_context(
+                view,
+                accepted,
+                join_paths,
+                offered,
+                pair_ends,
+                ambiguous=bool(groups),
+                explicit=explicit,
+                truncated=truncated or offered != groups,
+            )
+            if context is not None:
+                return context
+        return _empty_context(snapshot=view.snapshot, truncated=True)
+
+    def _pack_context(
+        self,
+        view: _View,
+        accepted: list[str],
+        join_paths: list[_Path],
+        offered: list[tuple[tuple[str, ...], ...]],
+        pair_ends: set[str],
+        *,
+        ambiguous: bool,
+        explicit: bool,
+        truncated: bool,
+    ) -> GraphContext | None:
+        """Assemble one context with the offered alternatives; None when it cannot fit the budgets."""
+        node_ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
+        alternatives = tuple(sorted({path for group in offered for path in group}, key=lambda item: (len(item), item)))
+        alternative_nodes = {
+            node_ids_by_ref[table_ref]
+            for path in alternatives
+            for relation_id in path
+            for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
+        }
+        joined = alternative_nodes.union(pair_ends, *(path.node_ids for path in join_paths))
+        order = [*accepted, *sorted(joined - set(accepted))]
         relation_ids = sorted(
             {
                 *(relation_id for path in join_paths for relation_id in path.relation_ids),
@@ -208,20 +250,11 @@ class GraphRetriever:
             essential = {ref for ref in join_columns if ref.table == table.ref}
             capped = _cap_columns(table, self.limits.max_columns_per_table, essential)
             if capped is None:
-                return _empty_context(snapshot=view.snapshot, truncated=True)
+                return None
             truncated = truncated or len(capped.columns) < len(table.columns)
             tables.append(capped)
 
         path_ids = sorted({path.relation_ids for path in join_paths}, key=lambda item: (len(item), item))
-        joined = {
-            *{node_id for path in join_paths for node_id in path.node_ids},
-            *{
-                node_ids_by_ref[table_ref]
-                for path in alternatives
-                for relation_id in path
-                for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
-            },
-        }
         return self._fit_context(
             view,
             tables,
@@ -231,6 +264,7 @@ class GraphRetriever:
             join_columns,
             joined,
             alternatives=alternatives,
+            clarification=_clarification(view, alternatives) if ambiguous else None,
             explicit=explicit,
             truncated=truncated,
         )
@@ -245,11 +279,12 @@ class GraphRetriever:
         join_columns: set[ColumnRef],
         joined: set[str],
         *,
-        alternatives: tuple[tuple[str, ...], ...] = (),
+        alternatives: tuple[tuple[str, ...], ...],
+        clarification: str | None,
         explicit: bool,
         truncated: bool,
-    ) -> GraphContext:
-        """Shrink to the serialized budget without ever cutting a join path."""
+    ) -> GraphContext | None:
+        """Shrink to the serialized budget without ever cutting a join path; None when it cannot."""
         while True:
             context = GraphContext(
                 connection_id=view.snapshot.connection_id,
@@ -259,8 +294,8 @@ class GraphRetriever:
                 relations=tuple(relations),
                 communities=tuple(communities),
                 join_paths=join_paths,
-                status="needs_clarification" if alternatives else "ready",
-                clarification=_PATH_CLARIFICATION if alternatives else None,
+                status="needs_clarification" if clarification else "ready",
+                clarification=clarification,
                 truncated=truncated,
                 alternatives=alternatives,
             )
@@ -274,8 +309,36 @@ class GraphRetriever:
                 continue
             removable = [index for index, table in enumerate(tables) if table.node_id not in joined]
             if explicit or len(tables) == 1 or not removable:
-                return _empty_context(snapshot=view.snapshot, truncated=True)
+                return None
             del tables[removable[-1]]
+
+
+def _alternative_budgets(
+    groups: list[tuple[tuple[str, ...], ...]],
+) -> Iterator[list[tuple[tuple[str, ...], ...]]]:
+    """Yield the alternatives to offer, from all to none, dropping only whole paths.
+
+    Args:
+        groups: Alternative paths of each ambiguous pair, best-ranked pair first.
+
+    Yields:
+        All groups, then two paths per pair, then ever fewer whole pairs.
+    """
+    yield list(groups)
+    narrowed = [group[:2] for group in groups]
+    if narrowed != groups:
+        yield narrowed
+    for count in range(len(narrowed) - 1, -1, -1):
+        yield narrowed[:count]
+
+
+def _clarification(view: _View, alternatives: tuple[tuple[str, ...], ...]) -> str:
+    """Word the question so that candidates no query may use are never offered as a choice."""
+    if not alternatives:
+        return _OMITTED_CLARIFICATION
+    if any(all(view.relations[item].state == "eligible" for item in path) for path in alternatives):
+        return _PATH_CLARIFICATION
+    return _UNVERIFIED_CLARIFICATION
 
 
 def _build_view(snapshot: GraphSnapshot, access: GraphAccess) -> _View:
@@ -395,10 +458,18 @@ def _without_hidden_category_evidence(table: TableNode, support: set[str], hidde
 
 
 def _sanitized(evidence: tuple[Evidence, ...]) -> tuple[Evidence, ...]:
-    """Strip detail text, model and prompt digest from evidence shown to a caller."""
+    """Strip detail, model, prompt digest and support references from evidence shown to a caller.
+
+    Support references only decide visibility; returning them would spend the context budget on ids.
+    """
     return tuple(
         item.model_copy(
-            update={"detail": f"Visible {item.kind} metadata support.", "model": None, "prompt_digest": None}
+            update={
+                "source_refs": (),
+                "detail": f"Visible {item.kind} metadata support.",
+                "model": None,
+                "prompt_digest": None,
+            }
         )
         for item in evidence
         if item.kind != "sample"

@@ -365,6 +365,64 @@ async def test_unambiguous_paths_survive_an_ambiguous_pair(store: SchemaStore) -
     }
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [{"max_columns_per_table": 2}, {"max_context_chars": "tight"}],
+    ids=["column-cap", "character-budget"],
+)
+async def test_alternatives_over_budget_are_dropped_without_losing_other_joins(
+    store: SchemaStore, overrides: dict
+) -> None:
+    """Whole alternative paths are dropped; the unambiguous join and the clarification remain."""
+    documents = _table("documents", columns=("id", "created_by_id", "updated_by_id", "folder_id"))
+    users = _table("users")
+    folders = _table("folders")
+    relations = (
+        _relation("documents-created-by", documents, users, source_column=1),
+        _relation("documents-updated-by", documents, users, source_column=2),
+        _relation("documents-folder", documents, folders, source_column=3),
+    )
+    snapshot = _snapshot((documents, users, folders), relations)
+    await _publish(store, snapshot)
+    request = RetrievalRequest(
+        question="", connection_id="warehouse", table_ids=(documents.node_id, users.node_id, folders.node_id)
+    )
+    access = _access(snapshot.tables)
+    if overrides.get("max_context_chars") == "tight":
+        full = await GraphRetriever(store, _limits()).retrieve(request, access)
+        overrides = {"max_context_chars": len(full.model_dump_json()) - 400}
+
+    result = await GraphRetriever(store, _limits(**overrides)).retrieve(request, access)
+
+    assert (result.status, result.truncated) == ("needs_clarification", True)
+    assert result.join_paths == (("documents-folder",),)
+    assert {table.ref.table for table in result.tables} == {"documents", "users", "folders"}
+    assert len(result.model_dump_json()) <= _limits(**overrides).max_context_chars
+    offered = {relation_id for path in result.alternatives for relation_id in path}
+    assert {relation.relation_id for relation in result.relations} == offered | {"documents-folder"}
+    if not result.alternatives:
+        assert result.clarification == "The ambiguous join options do not fit the context budget; request fewer tables."
+
+
+async def test_lone_unverified_candidate_is_not_offered_as_a_choice(store: SchemaStore) -> None:
+    """A single ambiguous relation cannot be executed, so the clarification says so."""
+    orders = _table("orders", columns=("id", "account_id"))
+    accounts = _table("accounts")
+    relation = _relation("orders-accounts", orders, accounts, source_column=1).model_copy(update={"state": "ambiguous"})
+    snapshot = _snapshot((orders, accounts), (relation,))
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits()).retrieve(
+        RetrievalRequest(question="", connection_id="warehouse", table_ids=(orders.node_id, accounts.node_id)),
+        _access(snapshot.tables),
+    )
+
+    assert result.status == "needs_clarification"
+    assert result.clarification == (
+        "The join candidates are unverified and cannot be queried until the host confirms a relation."
+    )
+
+
 async def test_ambiguous_pair_over_the_table_cap_is_never_reported_ready(store: SchemaStore) -> None:
     """Alternatives that exceed the table cap empty the context instead of silently dropping the pair."""
     alpha = _table("alpha", columns=("id", "left_id", "right_id"))
@@ -565,6 +623,7 @@ async def test_partial_caller_keeps_supported_prose(store: SchemaStore) -> None:
     assert returned_evidence.detail == "Visible llm metadata support."
     assert returned_evidence.model is None
     assert returned_evidence.prompt_digest is None
+    assert returned_evidence.source_refs == ()
 
 
 async def test_partial_caller_falls_back_when_support_hidden_or_comment_derived(store: SchemaStore) -> None:
