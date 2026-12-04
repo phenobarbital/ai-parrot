@@ -76,8 +76,6 @@ wall-clock and cost) when `sdd-worker` runs on any host (Claude Code, Codex or `
   measurement only.
 - Deferred: `antigravity-reviewer-seat` — Antigravity in `sdd-codereview` / `sdd-secondopinion`; barred by
   repository policy (`JudgeBackend`, `CLAUDE.md`).
-- Deferred: `google_antigravity` reasoning-effort mapping in `sdd_coder/effort.py` — no Goal or criterion needs it;
-  build it when a roster seat needs a per-seat thinking level (see §8 Q5).
 - Deferred: declared file **deletions** through the remote-sync bridge — rejected with an explicit
   unsupported-operation error; build when a task needs a remote seat to delete files.
 - Options B (CLI only), C (API only) and D (`agy acp`) were rejected in the brainstorm.
@@ -87,7 +85,7 @@ wall-clock and cost) when `sdd-worker` runs on any host (Claude Code, Codex or `
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:52f04e2ff750fc6b74c56883128198109e4758cec3b412a4ed3aabaf0f7dde0b evaluation_digest=sha256:418595c9a3870d67cf3eceb924ff665f82d1b7e96ebf7fba1344d27986f00687 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:74319290507a3bcf4755cdff8f08a4ccf153314d624f3f5488bb370c70b0b667 evaluation_digest=sha256:928a7c025fd8ecdeaed97b8b0463f742e377e350ffd05f3ab50b30d4868e3766 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -131,10 +129,14 @@ exit path. The `sdd-coder` prompt is loaded from the packaged Antigravity asset.
 `cost_source` and `cost_coverage` travel with every cost. The report boundary maps `duration_s → wall_clock_s`,
 provider token counters → `input_tokens`/`output_tokens`, `total_cost_usd → cost_usd`.
 
-**Decided defaults** (each is also an open item in §8 for the owner to overrule):
+**Owner decisions (resolved 2026-12-04, see §8):**
 - `google_antigravity` records `dispatch_kind="sdk"`; `google_coding` and `gemini` record `"cli"`.
-- Neither Antigravity seat is listed in `complexity.strong_models` in the example config.
-- Live defaults: `PARROT_LIVE_ANTIGRAVITY_API_MODEL=gemini-4-carbon`, `PARROT_LIVE_AGY_MODEL=gemini-4-carbon-medium`.
+- Both Antigravity seats are listed in `complexity.strong_models` in the example config:
+  `google_antigravity` / `gemini-4-neon` and `google_coding` / `gemini-4-neon-high`.
+- Live defaults: `PARROT_LIVE_ANTIGRAVITY_API_MODEL=gemini-4-neon`, `PARROT_LIVE_AGY_MODEL=gemini-4-neon-medium`.
+- Roster `effort` applies to `google_antigravity`: it is written to the profile's `thinking_level` and passed to
+  `GeminiClient`.
+- The live steps (M0 probe, M9 suite) are run by the operator on the host.
 - `bridge_mode` defaults to `remote_sync`; the `local_tools` task flips the default when it lands.
 
 ### Component Diagram
@@ -189,6 +191,7 @@ class AttemptTelemetry(BaseModel):
 class GoogleAntigravityDispatchProfile(LLMCodeDispatchProfile):
     llm: str = "google_antigravity:gemini-4-carbon"
     bridge_mode: Literal["remote_sync", "local_tools"] = "remote_sync"
+    thinking_level: Optional[str] = None   # roster effort; validated per model by GeminiClient
     max_remote_files: int = Field(default=2000, ge=1, le=20000)
     max_remote_bytes: int = Field(default=20_000_000, ge=1)
 ```
@@ -213,13 +216,13 @@ See the Interface Skeletons in §3. Public additions: `GoogleAntigravityDispatch
 | M3: `AgyUsageCodec` | R7 | pattern `CodexUsageCodec` — `codex_usage.py:14`; `CompletionUsage` — `parrot/models/basic.py`. Does NOT Exist `AgyUsageCodec` (query: `grep -rn "AgyUsageCodec" packages/`) | G2, G4, AC-6 | 1 class | ~70 |
 | M4: `google_coding` hardening | R7 | Preflight and environment are reused: `require_official_agy` — `feature_launcher.py:368`; `_require_agy_hooks` — `:1125`; `agy_environment` — `:1069`; usage-event shape — `codex.py:786`. Remaining new code is the emission: Does NOT Exist `set_event_registry_resolver` / `AfterClientCallEvent` in `google_coding.py` (query: `grep -n "AfterClientCallEvent\|set_event_registry_resolver" DL/dispatchers/google_coding.py`) | G2, G7, AC-4..AC-7 | 3 private methods, 1 setter | ~110 |
 | M5: Remote manifest & diff | R7 | `hashlib` (stdlib). Does NOT Exist any remote manifest helper (query: `grep -rn "baseline manifest\|RemoteManifest" packages/`) | G7, AC-12 | 3 models, 3 functions | ~170 |
-| M6: `google_antigravity` dispatcher (remote_sync) | R7 | `LLMCodeDispatcher.dispatch/_create_client/_emit_attempt_telemetry` — `llm.py:167,1065,744`; environment helpers — `gemini4_agents.py:349-430`; `parse_task_files` — `sdd_coder/fidelity.py:41`. Does NOT Exist `GoogleAntigravityDispatcher` (query: `grep -rn "GoogleAntigravity" packages/`) | G1, G7, AC-3, AC-8, AC-12 | 1 profile, 1 dispatcher class | ~230 |
+| M6: `google_antigravity` dispatcher (remote_sync) | R7 | `LLMCodeDispatcher.dispatch/_create_client/_emit_attempt_telemetry` — `llm.py:167,1065,744`; environment helpers — `gemini4_agents.py:349-430`; `parse_task_files` — `sdd_coder/fidelity.py:41`. Does NOT Exist `GoogleAntigravityDispatcher` (query: `grep -rn "GoogleAntigravity" packages/`) | G1, G7, AC-3, AC-8, AC-12, AC-18 | 1 profile, 1 dispatcher class | ~245 |
 | M7: `local_tools` bridge (conditional) | R7 | Tool bodies are reused: `LLMCodeDispatcher._run_tool` — `llm.py:1525`; `_tool_schemas` — `llm.py:1343`; request-scoped tools — `clients/base.py:1785`. No managed-agent caller exists in `dev_loop`: Does NOT Exist `GoogleAntigravityDispatcher` (query: `grep -rn "run_managed_agent" DL/`) | G1, AC-13 | 1 method + thin tool adapters | ~80 |
-| M8: Seat wiring, examples, docs | R6 | `DevAgentBackend` — `models/base.py:429`; `build_dispatcher` — `agent_builder.py:173`; `_KEY_RULES`/`_CLI_RULES` — `roster.py:20,24`; `BackendInfo` — `catalog.py:280` | G1, G2, G3, AC-3, AC-5 | entries at existing sites | ~60 |
+| M8: Seat wiring, examples, docs | R6 | `DevAgentBackend` — `models/base.py:429`; `build_dispatcher` — `agent_builder.py:173`; `_KEY_RULES`/`_CLI_RULES` — `roster.py:20,24`; `BackendInfo` — `catalog.py:280`; `EFFORT_FIELD_BY_BACKEND` + `apply_effort_to_profile` — `effort.py:13,118` | G1, G2, G3, AC-3, AC-5, AC-16, AC-18 | entries at existing sites | ~65 |
 | M9: Live E2E suite | R7 | `SddCoderToolkit` — `sdd_coder/toolkit.py:81`; live-gate pattern — `tests/flows/dev_loop/test_shell_prefix_live.py:16`. Does NOT Exist `test_antigravity_live.py` (query as M0) | G6, AC-14 | test module only | 0 |
 | M10: MCP verification script | R7 | `mcp.client.stdio.stdio_client` — `packages/ai-parrot/pyproject.toml:475`; `measurement_projection` (M2). No script drives the server over stdio: Does NOT Exist a `stdio_client` caller (query: `grep -rln "stdio_client" packages/*/src scripts`) | G6, AC-15 | 1 script | ~250 |
 
-Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 9 · deferred 5 · est. new LOC ~1080
+Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 9 · deferred 4 · est. new LOC ~1100
 
 - This table is binding downstream. A task that needs a public symbol, a file or a dependency that is not here
   goes back to the spec; it is not added during implementation.
@@ -265,7 +268,8 @@ Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
       """Installs the managed hook in the temp repo, passes _require_agy_hooks, records usage/cost keys seen."""
   ```
   Verdict keys: `c1_local_tools`, `c2_remote_sync`, `c2_listing_complete`, `c2_listing_scope`, `c2_hash_source`,
-  `agy_version`, `agy_usage_keys`, `agy_cost_keys`, `enabled_tools`, `recorded_at`.
+  `agy_version`, `agy_usage_keys`, `agy_cost_keys`, `enabled_tools`, `thinking_level_honoured`, `recorded_at`.
+  Default models: `PARROT_LIVE_ANTIGRAVITY_API_MODEL` → `gemini-4-neon`, `PARROT_LIVE_AGY_MODEL` → `gemini-4-neon-medium`.
 
 ### Module 1: Cost provenance schema
 - **Path**: `packages/ai-parrot/src/parrot/flows/dev_loop/models/telemetry.py`,
@@ -460,6 +464,7 @@ Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
       """Profile for the antigravity-preview-09-2026 managed-agent seat."""
       llm: str = "google_antigravity:gemini-4-carbon"
       bridge_mode: Literal["remote_sync", "local_tools"] = "remote_sync"
+      thinking_level: Optional[str] = None   # roster effort; validated per model by GeminiClient
       max_remote_files: int = Field(default=2000, ge=1, le=20000)
       max_remote_bytes: int = Field(default=20_000_000, ge=1)
 
@@ -471,9 +476,15 @@ Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
           """client_factory = self._create_gemini_client (pattern verified: google_compat.py:22-28)."""
 
       def _create_gemini_client(self, llm: str, *, model_args: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
-          """Build GeminiClient(model=<model of llm>). The parrot.clients.google import lives INSIDE this
+          """Build GeminiClient(model=<model of llm>, thinking_level=kwargs.get('thinking_level')). The parrot.clients.google import lives INSIDE this
           method (FEAT-523). Raises DispatchExecutionError naming the valid Gemini4Model ids on an invalid
           model."""
+
+      def _create_client(self, profile: GoogleAntigravityDispatchProfile, *, run_id: Optional[str] = None) -> Any:
+          """verified: llm.py:1065 (overridden). Calls the factory with thinking_level=profile.thinking_level
+          and repeats the registry injection of llm.py:1083-1086. A level the model does not accept
+          (ValueError from GeminiClient.__init__, verified: gemini4.py:117-121) becomes
+          DispatchExecutionError naming the model."""
 
       async def _dispatch_loop(self, *, brief, profile, output_model, run_id, node_id, stream_key, cwd) -> T:
           """verified: llm.py:302 (overridden). Under usage_attribution(run_id, node_id): create the client
@@ -523,7 +534,7 @@ Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 
 ### Module 8: Seat wiring, examples, docs
 - **Path**: `models/base.py`, `models/__init__.py`, `dispatchers/__init__.py`, `agent_builder.py`, `catalog.py`,
-  `sdd_coder/roster.py` (under `packages/ai-parrot/src/parrot/flows/dev_loop/`), `examples/sdd-coder-mcp.yaml`,
+  `sdd_coder/roster.py`, `sdd_coder/effort.py` (under `packages/ai-parrot/src/parrot/flows/dev_loop/`), `examples/sdd-coder-mcp.yaml`,
   `docs/sdd/AGY.md`
 - **Responsibility**: Register the backend everywhere a backend is enumerated; refuse the snap at probe time.
 - **Depends on**: Module 4, Module 6.
@@ -544,6 +555,14 @@ Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   #   _KEY_RULES["google_antigravity"] = ("GEMINI_API_KEY", "GOOGLE_API_KEY")        # :20
   #   RosterProbe._probe_one: for backend "google_coding", after the PATH lookup (:99), a binary for which
   #   agy_is_snap(Path(found)) is true makes the seat unavailable with a reason naming OFFICIAL_AGY_INSTALL.
+
+  # sdd_coder/effort.py :13 — EFFORT_FIELD_BY_BACKEND["google_antigravity"] = "thinking_level".
+  #   apply_effort_to_profile (verified: effort.py:118) then writes the seat/strong-model effort into the
+  #   profile unchanged; the field is a free str, so the per-model check happens in GeminiClient.
+
+  # examples/sdd-coder-mcp.yaml — roster seats for both backends; strong_models gains
+  #   {canonical_model: gemini-4-neon, backend: google_antigravity, model: gemini-4-neon} and
+  #   {canonical_model: gemini-4-neon, backend: google_coding, model: gemini-4-neon-high}.
 
   # catalog.py — new BackendInfo(id="google_antigravity", transport="api", roles=("development",),
   #   model_env="DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL", default_model="gemini-4-carbon",
@@ -640,10 +659,12 @@ Totals: 11 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 | `test_antigravity_cost_fields` | M6 | Estimate → `pricing_table_estimate`/`model_tokens_only`; absent usage → `None` |
 | `test_provider_import_is_lazy` | M6 | Importing `parrot.flows.dev_loop.dispatchers` does not import `parrot.clients.google` |
 | `test_list_environment_files_strict` | M6 | Page cap reached → raises with `strict=True`, returns with default |
+| `test_invalid_thinking_level_fails_dispatch` | M6 | A level the model rejects → `DispatchExecutionError`, no agent call |
 | `test_local_tools_delegate_to_run_tool` | M7 | Adapter calls reach `_run_tool` with the dispatch `cwd` (only if M7 is built) |
 | `test_build_dispatcher_google_antigravity` | M8 | Returns the dispatcher + profile with the configured model and bridge |
 | `test_roster_key_rule_google_antigravity` | M8 | Seat unavailable without either key, with the reason |
 | `test_roster_refuses_snap_agy` | M8 | Snap `agy` → seat unavailable, never raises |
+| `test_effort_applies_thinking_level` | M8 | Seat and strong-model effort land in `profile.thinking_level` for `google_antigravity` |
 | `test_judge_backend_unchanged` | M8 | `google_antigravity` is rejected as a judge |
 | `test_write_reports_labels_estimates` | M10 | Partial and estimated costs are labelled, never shown as the billed total |
 
@@ -652,7 +673,7 @@ M3 → `tests/flows/dev_loop/test_agy_usage_codec.py`; M4 preflight + live-opt-i
 `tests/flows/dev_loop/test_antigravity_review_guards.py`, the rest of M4 → existing
 `test_google_coding_dispatcher.py`; M5 → `test_antigravity_remote_manifest.py`; M6/M7 →
 `test_google_antigravity_dispatcher.py`; M8 → existing `test_agent_builder.py`, `test_catalog.py`,
-`sdd_coder/test_roster.py`; M10 → `test_verify_antigravity_script.py`.
+`sdd_coder/test_roster.py`, `sdd_coder/test_effort.py`; M10 → `test_verify_antigravity_script.py`.
 
 ### Integration Tests
 
@@ -678,6 +699,7 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/test_attempt_telemetry_models.py
 - packages/ai-parrot/tests/flows/dev_loop/test_cli_dispatcher_usage_events.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_roster.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_effort.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_summary.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_telemetry.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_usage_attribution.py
@@ -733,10 +755,13 @@ def fake_environments() -> "FakeGeminiEnvironments":
       and a two-seat roster run merges both tasks; each row carries the six measurement fields.
 - [ ] **AC-15** `scripts/sdd/verify_antigravity_coder_live.py --backend both` runs against a real
       `parrot mcp-local sdd-coder` server over stdio and writes JSON + Markdown reports under `artifacts/logs/`.
-- [ ] **AC-16** `examples/sdd-coder-mcp.yaml` shows both Antigravity seats and the corrected `google_coding` effort
-      range (`low|medium|high|xhigh|max`); `docs/sdd/AGY.md` documents guarded `google_coding` attempts as a
+- [ ] **AC-16** `examples/sdd-coder-mcp.yaml` shows both Antigravity seats in the roster and in
+      `complexity.strong_models`, and the corrected `google_coding` effort range (`low|medium|high|xhigh|max`); `docs/sdd/AGY.md` documents guarded `google_coding` attempts as a
       supported unattended entry point under the same hook preflight.
 - [ ] **AC-17** No attempt is aborted because of cost.
+- [ ] **AC-18** A roster or strong-model `effort` on a `google_antigravity` seat reaches `GeminiClient` as
+      `thinking_level`; a level the model does not accept fails the dispatch with a clear error before any
+      agent call.
 - [ ] All Validation Contract tests pass.
 - [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
 - [ ] No breaking changes to existing public API (`load_subagent_definition`, `list_environment_files`,
@@ -867,7 +892,8 @@ class Gemini4AgentsMixin:
 
 Constants: `DevAgentBackend` — `DL/models/base.py:429-431`; `JudgeBackend = Literal["claude-code", "codex", "mantle"]`
 — `:985`; `_KEY_RULES` — `DL/sdd_coder/roster.py:20`; `_CLI_RULES` — `:24`; `EFFORT_FIELD_BY_BACKEND` —
-`DL/sdd_coder/effort.py:13`; `MAX_LINE_BYTES = 8192` — `DL/sdd_coder/telemetry.py:28`; `_MAX_FILE_PAGES = 1000` —
+`DL/sdd_coder/effort.py:13` (`apply_effort_to_profile` — `:118`); per-model thinking levels `GEMINI4_THINKING_LEVELS`
+— checked in `build_generation_config`, `GC/gemini4_io.py:142-160`; `MAX_LINE_BYTES = 8192` — `DL/sdd_coder/telemetry.py:28`; `_MAX_FILE_PAGES = 1000` —
 `GC/gemini4_agents.py:16`; `ManagedAgent.ANTIGRAVITY = "antigravity-preview-09-2026"` — `GC/models.py:127`;
 pricing entries `gemini-4-neon` / `-hydrogen` / `-carbon` — `packages/ai-parrot/src/parrot/observability/cost/pricing/google.json:225,245,251`;
 `UsageAttribution.dispatch_kind: Optional[str]` — `packages/ai-parrot/src/parrot/observability/attribution.py:23`;
@@ -904,7 +930,8 @@ pytest marker `live` — `packages/ai-parrot/pyproject.toml:1136`; Antigravity p
 - ~~`list_environment_files(..., strict=…)`~~ — no such keyword today
 - ~~`GeminiClient(event_registry=…)`~~ — no constructor argument; the registry is injected post-construction
 - ~~a hash field in `list_environment_files` items~~ — (unverified — the probe records what the listing returns)
-- ~~`EFFORT_FIELD_BY_BACKEND["google_antigravity"]`~~ — deliberately not added (Non-Goal)
+- ~~`EFFORT_FIELD_BY_BACKEND["google_antigravity"]`~~ — not yet
+- ~~a `thinking_level` field on `ManagedAgentConfig`~~ — it has none (`GC/gemini4_io.py:108`); the level goes through the `GeminiClient` constructor (`GC/gemini4.py:95`)
 - ~~a `stdio_client` caller under `packages/*/src` or `scripts/`~~ — none today
 
 ### Edit Sites (Blueprint Anchors)
@@ -937,6 +964,7 @@ Verified against: `1f699a1e76`
 | `DL/catalog.py` | MODIFY | `        id="google_coding",` | `catalog.py:280` | 1 |
 | `DL/sdd_coder/roster.py` | MODIFY | `    "google-compat": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),` | `roster.py:22` | 1 |
 | `DL/sdd_coder/roster.py` | MODIFY | `            if self._which(binary) is None:` | `roster.py:99` | 1 |
+| `DL/sdd_coder/effort.py` | MODIFY | `    "google_coding": "effort",` | `effort.py:17` | 1 |
 | `examples/sdd-coder-mcp.yaml` | MODIFY | `google_coding (low\|medium\|high)` (substring of the comment line) | `sdd-coder-mcp.yaml:58` | 1 |
 | `docs/sdd/AGY.md` | MODIFY | `### 4. Approval semantics` | `AGY.md:51` | 1 |
 | `scripts/sdd/verify_antigravity_coder_live.py` | CREATE | — | — | — |
@@ -1000,6 +1028,12 @@ Per seat, over its attempts:
 - **`agy` model ids** for `catalog.py` and the examples come from `agy models` on the host at M8 time. Ids quoted
   in the brainstorm (`gemini-4-carbon-medium`, `gemini-4-neon-medium`, `gemini-4-neon-high`) are
   (unverified — check before use).
+- **Whether the managed agent honours `thinking_level` is unverified.** The level is passed through the client
+  constructor; M0 records in the verdict (`thinking_level_honoured`) whether a run with a level set is accepted.
+  If the API rejects it, the mapping stays and the seat reports the rejection as a dispatch error — the level is
+  never dropped silently.
+- **Strong-model listing precedes pass-rate data** (owner decision). The `agy` id `gemini-4-neon-high` is
+  (unverified — check before use); confirm with `agy models` before writing the example.
 - **Model families differ.** `google_antigravity` validates `Gemini4Model` ids; `google_coding` accepts `agy`
   ids. Each dispatcher validates its own family and reports an invalid id at probe/start, not mid-wave.
 - **Shared files.** `engine.py` is also touched by other active `sdd_coder` work; keep the two edits local to the
@@ -1029,7 +1063,7 @@ No new package.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:52f04e2ff750fc6b74c56883128198109e4758cec3b412a4ed3aabaf0f7dde0b evaluation_digest=sha256:418595c9a3870d67cf3eceb924ff665f82d1b7e96ebf7fba1344d27986f00687 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:74319290507a3bcf4755cdff8f08a4ccf153314d624f3f5488bb370c70b0b667 evaluation_digest=sha256:928a7c025fd8ecdeaed97b8b0463f742e377e350ffd05f3ab50b30d4868e3766 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1084,10 +1118,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/antigravity-agent-sdd-coder.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:418595c9a3870d67cf3eceb924ff665f82d1b7e96ebf7fba1344d27986f00687",
+  "evaluation_digest": "sha256:928a7c025fd8ecdeaed97b8b0463f742e377e350ffd05f3ab50b30d4868e3766",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:52f04e2ff750fc6b74c56883128198109e4758cec3b412a4ed3aabaf0f7dde0b",
+  "input_digest": "sha256:74319290507a3bcf4755cdff8f08a4ccf153314d624f3f5488bb370c70b0b667",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1113,21 +1147,20 @@ Coverage:
 ## 8. Open Questions
 
 - [ ] **Q1 — C1 vs C2 for `antigravity-preview-09-2026`**: does the live API let the managed agent call client-side
-  function tools, or does it run only in the remote sandbox? Answered by M0. Spec position: `remote_sync` is always
+  function tools, or does it run only in the remote sandbox? Left to Phase 0 by the owner (2026-12-04); answered by M0. Spec position: `remote_sync` is always
   built; `local_tools` only on a `supported` verdict. — *Owner: Engineering (Phase 0)*
 - [ ] **Q2 — `agy 1.5.24` stream usage/cost fields**: does the terminal `result` event carry tokens or cost?
-  Answered by M0's captured fixture. Spec position: tolerant codec, `null` + `quota/unavailable` when absent. —
+  Left to Phase 0 by the owner (2026-12-04); answered by M0's captured fixture. Spec position: tolerant codec, `null` + `quota/unavailable` when absent. —
   *Owner: Engineering (Phase 0)*
-- [ ] **Q3 — Strong-model eligibility**: spec position is that neither seat is listed in
-  `complexity.strong_models` until live pass-rate data exists. — *Owner: Jesus Lara*
-- [ ] **Q4 — Default live models**: spec position is `PARROT_LIVE_ANTIGRAVITY_API_MODEL=gemini-4-carbon` and
-  `PARROT_LIVE_AGY_MODEL=gemini-4-carbon-medium`. — *Owner: Jesus Lara*
-- [ ] **Q5 — Effort mapping for `google_antigravity`**: the brainstorm lists `effort.py` as "if supported by
-  profile"; this spec defers it (Non-Goal). Confirm, or name the seat that needs it. — *Owner: Jesus Lara*
-- [ ] **Q6 — `dispatch_kind` for `google_antigravity`**: the brainstorm says `"api"`/`"sdk"`; this spec uses the
-  existing value `"sdk"` to avoid a new attribution category. — *Owner: Jesus Lara*
-- [ ] **Q7 — Who runs the probe**: this spec assumes the operator runs M0/M9 on the host and commits the verdict
-  file. Confirm, or provide credentials to a seat. — *Owner: Jesus Lara*
+- [x] **Q3 — Strong-model eligibility** — *Resolved by Jesus Lara, 2026-12-04*: both seats are listed in
+  `complexity.strong_models` (`google_antigravity` / `gemini-4-neon`, `google_coding` / `gemini-4-neon-high`).
+- [x] **Q4 — Default live models** — *Resolved by Jesus Lara, 2026-12-04*:
+  `PARROT_LIVE_ANTIGRAVITY_API_MODEL=gemini-4-neon`, `PARROT_LIVE_AGY_MODEL=gemini-4-neon-medium`.
+- [x] **Q5 — Effort mapping for `google_antigravity`** — *Resolved by Jesus Lara, 2026-12-04*: build it now
+  (`EFFORT_FIELD_BY_BACKEND` → `thinking_level`, M6 + M8, AC-18).
+- [x] **Q6 — `dispatch_kind` for `google_antigravity`** — *Resolved by Jesus Lara, 2026-12-04*: `"sdk"`.
+- [x] **Q7 — Who runs the live steps** — *Resolved by Jesus Lara, 2026-12-04*: the operator, on the host; the
+  worker waits at M6 until the verdict file is committed on the feature branch.
 
 ---
 
@@ -1185,3 +1218,4 @@ Expert consult (`parrot sdd experts consult`): no expert scope matches this docu
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from the brainstorm (Option A) |
+| 0.2 | 2026-12-04 | Jesus Lara | Q3–Q7 resolved: both seats strong-model eligible, neon live defaults, effort mapping built, `dispatch_kind="sdk"`, operator runs live steps |
