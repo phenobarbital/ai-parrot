@@ -298,15 +298,24 @@ class _ChatBot:
         return {"answer": "ok"}
 
 
-def _chat(monkeypatch, data: dict[str, Any], *, qs: dict[str, Any], superuser: bool, bot: _ChatBot) -> tuple[Any, Any]:
+def _chat(
+    monkeypatch,
+    data: dict[str, Any],
+    *,
+    qs: dict[str, Any],
+    superuser: bool,
+    bot: _ChatBot,
+    method_name: str | None = None,
+    resolver: Any = None,
+) -> tuple[Any, Any]:
     chat_module = pytest.importorskip("parrot.handlers.chat")
     monkeypatch.setattr(chat_module, "resolve_request_tenant", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_module, "studio_scope_kwargs", AsyncMock(return_value={}))
     manager = SimpleNamespace(get_user_bot=AsyncMock(return_value=None), get_bot=AsyncMock(return_value=bot))
-    resolver = _Resolver(superuser=superuser)
+    resolver = resolver or _Resolver(superuser=superuser)
     request = SimpleNamespace(
         app={"bot_manager": manager, "scope_resolver": resolver},
-        match_info={"chatbot_name": "bot-1"},
+        match_info={"chatbot_name": "bot-1", "method_name": method_name},
         session={"user_id": "user-1"},
     )
     handler = SimpleNamespace(
@@ -315,7 +324,7 @@ def _chat(monkeypatch, data: dict[str, Any], *, qs: dict[str, Any], superuser: b
         query_parameters=lambda req: qs,
         handle_upload=AsyncMock(return_value=({}, data)),
         _check_pbac_chatbot_access=AsyncMock(return_value=None),
-        _check_methods=lambda bot_, method_name: None,
+        _check_methods=lambda bot_, name: getattr(bot_, name) if name else None,
         json_response=lambda payload, status=200: web.json_response(payload, status=status),
         error=MagicMock(side_effect=AssertionError("ChatHandler.error called")),
     )
@@ -382,3 +391,59 @@ async def test_chat_post_forwards_only_sanitized_search_arguments(monkeypatch) -
     assert response.status == 200
     assert bot.ask_kwargs["limit"] == 100
     assert bot.ask_kwargs["search_kwargs"] == {"k": 3}
+
+
+@pytest.mark.asyncio
+async def test_chat_method_invocation_of_ask_cannot_carry_an_override(monkeypatch) -> None:
+    """``ask`` is reachable through ``method_name``: the override must be gone there too."""
+    bot = _ChatBot()
+    data = {"question": "hi", **_OVERRIDE}
+    chat_module, handler = _chat(monkeypatch, data, qs={}, superuser=False, bot=bot, method_name="ask")
+    response = await _post(chat_module.ChatHandler)(handler)
+    assert response.status == 200
+    assert bot.ask_kwargs == {"question": "hi"}
+
+
+@pytest.mark.asyncio
+async def test_chat_method_invocation_keeps_the_override_for_a_superuser(monkeypatch) -> None:
+    bot = _ChatBot()
+    data = {"question": "hi", **_OVERRIDE}
+    chat_module, handler = _chat(monkeypatch, data, qs={}, superuser=True, bot=bot, method_name="ask")
+    await _post(chat_module.ChatHandler)(handler)
+    assert bot.ask_kwargs == {"question": "hi", **_OVERRIDE}
+
+
+@pytest.mark.asyncio
+async def test_chat_failing_resolver_drops_the_override_with_one_warning(monkeypatch, caplog) -> None:
+    bot = _ChatBot()
+    resolver = _Resolver(error=RuntimeError("backend down"))
+    chat_module, handler = _chat(
+        monkeypatch, {"query": "hi", **_OVERRIDE}, qs={"llm": "1"}, superuser=True, bot=bot, resolver=resolver
+    )
+    with caplog.at_level(logging.WARNING, logger=client_input.logger.name):
+        response = await _post(chat_module.ChatHandler)(handler)
+    assert response.status == 200
+    assert bot.session_kwargs["llm"] is None
+    assert bot.ask_kwargs["llm"] is None and bot.ask_kwargs["model"] is None
+    assert "llm_config" not in bot.ask_kwargs
+    warnings = [r.getMessage() for r in caplog.records if r.name == client_input.logger.name]
+    assert len(warnings) == 1
+    assert _SECRET_LLM not in warnings[0]
+    handler.logger.warning.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_chat_llm_flag_in_query_without_llm_in_body_is_not_an_error(monkeypatch) -> None:
+    bot = _ChatBot()
+    chat_module, handler = _chat(monkeypatch, {"query": "hi"}, qs={"llm": "1"}, superuser=False, bot=bot)
+    response = await _post(chat_module.ChatHandler)(handler)
+    assert response.status == 200
+    assert bot.ask_kwargs["llm"] is None
+
+
+def test_agenttalk_restricts_before_the_method_branch() -> None:
+    """Agent methods are reached through ``_execute_agent_method``; the restriction precedes it."""
+    source = (_HANDLERS / "agent.py").read_text(encoding="utf-8")
+    body = source[source.index("async def _post_with_agent(") :]
+    restrict = body.index("await restrict_llm_override(self.request, agent, data)")
+    assert restrict < body.index("return await self._execute_agent_method(")

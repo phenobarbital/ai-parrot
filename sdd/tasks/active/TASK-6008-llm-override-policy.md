@@ -29,7 +29,7 @@ unmerged `stream-routes-identity` brief branch.
 - Write tests for the policy, both wirings and the sanitizer wiring of both `post` methods.
 
 **NOT in scope**: `StreamHandler`, `BotModel` / DB migration / Agent Studio / UI wiring of the flag,
-`temperature` / `max_tokens`, `handlers/thales.py`, bot-method invocation payloads, the ABAC question.
+`temperature` / `max_tokens`, `handlers/thales.py`, the ABAC question.
 
 ---
 
@@ -120,7 +120,7 @@ class RequestScope:  # frozen dataclass; is_superuser: bool = False
 - Only the exact value `True` opts a bot in or marks a superuser.
 - The warning names keys and bot, never the client-supplied values.
 - A request without an override must not resolve the scope.
-- In `ChatHandler.post`, drop the keys from `data` only after the method-invocation branch.
+- Both handlers restrict before their method-invocation branch (`ask` is callable through it).
 
 ---
 

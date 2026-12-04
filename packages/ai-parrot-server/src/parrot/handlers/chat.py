@@ -30,7 +30,7 @@ try:
 except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
-from .client_input import drop_llm_override, has_llm_override, llm_override_allowed, sanitize_search_params
+from .client_input import restrict_llm_override, sanitize_search_params
 from .models import BotModel
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -399,13 +399,6 @@ class ChatHandler(SafeUploadMixin, BaseView):
             # if no file is provided, then is a JSON request:
             data = await self.request.json()
             attachments = {}
-        if 'llm' in qs:
-            # passing another LLM to the Chatbot:
-            llm = data.pop('llm')
-            model = data.pop('model', None)
-        else:
-            llm = None
-            model = None
         try:
             manager = app['bot_manager']
         except KeyError:
@@ -432,10 +425,13 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     status=404,
                 )
         # Only a superuser, or a bot that opts in, may switch provider or model (FEAT-956).
-        wants_llm_override = llm is not None or model is not None or has_llm_override(data)
-        llm_override_ok = not wants_llm_override or await llm_override_allowed(self.request, chatbot)
-        if not llm_override_ok and (llm is not None or model is not None):
-            self.logger.warning("Ignoring client-supplied llm/model for chatbot %s", name)
+        # Runs before the method-invocation branch: `ask` itself is callable through it.
+        await restrict_llm_override(self.request, chatbot, data)
+        if 'llm' in qs:
+            # passing another LLM to the Chatbot:
+            llm = data.pop('llm', None)
+            model = data.pop('model', None)
+        else:
             llm = None
             model = None
         # getting the question:
@@ -521,9 +517,6 @@ class ChatHandler(SafeUploadMixin, BaseView):
                             exception=exc,
                             status=400
                         )
-                if not llm_override_ok:
-                    # Past the method-invocation branch: these would reach ask() through **data.
-                    drop_llm_override(data, name)
                 if not question:
                     return self.json_response(
                         {

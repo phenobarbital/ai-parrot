@@ -47,14 +47,13 @@ rejected.
 - No change to `StreamHandler`: it stays superuser-only (owned by the `stream-routes-identity` brief).
 - No `BotModel` column, DB migration, Agent Studio field or UI wiring for `allow_custom_llm`; DB-defined
   bots therefore stay superuser-only until that follow-up lands.
-- No change to `temperature` / `max_tokens`, to `handlers/thales.py`, or to bot-method invocation
-  (`method_name`) payloads.
+- No change to `temperature` / `max_tokens` or to `handlers/thales.py`.
 - The ABAC question in the issue ("subprotocol-only WS stream request when a PDP is installed") is not
   investigated here.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:1c45c6408d6b2f153679bbc19b5e524a5dc6602bf20838d66a817fb75b6dbe2c evaluation_digest=sha256:5ed38a48606d07df00c0d4821bd61e411991d3cca340a1696840db0a007f04a0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:52a36eb2b2a26671eb02a9930849516936fe83423e510c5a88e5fc240151f746 evaluation_digest=sha256:4d0b01f34a73cc8caa11d104f6d9067f7093559df2372b020eca4fcee3cce2c8 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -78,11 +77,9 @@ Base: this feature is **stacked on the unmerged `stream-routes-identity` brief b
 `AgentTalk._post_with_agent` calls `await restrict_llm_override(self.request, agent, data)` right
 before `llm = data.pop("llm", None)`; `model` / `llm_config` no longer reach `ask()` through `**data`.
 
-`ChatHandler.post` resolves the bot, then computes `llm_override_ok` once (lazily: only when an
-override is present). When not allowed, the `llm` / `model` it popped are reset to `None` before
-`chatbot.session(llm=...)`, and `drop_llm_override(data, name)` runs after the method-invocation
-branch, right before the `ask` / `ask_stream` path, so custom bot methods keep receiving their payload
-unchanged.
+`ChatHandler.post` resolves the bot, then calls `await restrict_llm_override(self.request, chatbot,
+data)` and only afterwards pops `llm` / `model` (now with a `None` default). Both handlers restrict
+**before** their method-invocation branch, because `ask` itself is callable through `method_name`.
 
 `AbstractBot.__init__` sets `self.allow_custom_llm` from the `allow_custom_llm` kwarg, falling back to
 a class attribute of the subclass; only the exact value `True` opts in.
@@ -185,6 +182,8 @@ Verified at `ebf7c9d69e1ca13897d392be7aa262f163cf4972` (tip of `fix-stream-route
 
 ## 7. Implementation Notes & Constraints
 
+Bot methods invoked through `method_name` no longer receive `llm` / `model` / `llm_config` from a
+non-superuser on a bot that did not opt in (review finding: `ask` is callable that way).
 No new dependency. Behaviour change for integrators: a non-superuser client that sends `llm` / `model`
 to a bot that did not opt in now gets the bot's configured model, silently for the client (HTTP 200,
 one server warning). The admin UI's "retry with another model" therefore has no effect for
@@ -192,7 +191,7 @@ non-superusers until the agent sets `allow_custom_llm = True`.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:1c45c6408d6b2f153679bbc19b5e524a5dc6602bf20838d66a817fb75b6dbe2c evaluation_digest=sha256:5ed38a48606d07df00c0d4821bd61e411991d3cca340a1696840db0a007f04a0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:52a36eb2b2a26671eb02a9930849516936fe83423e510c5a88e5fc240151f746 evaluation_digest=sha256:4d0b01f34a73cc8caa11d104f6d9067f7093559df2372b020eca4fcee3cce2c8 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -233,10 +232,10 @@ Coverage:
       "path": "sdd/specs/handlers-agent-fixes-3.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:5ed38a48606d07df00c0d4821bd61e411991d3cca340a1696840db0a007f04a0",
+  "evaluation_digest": "sha256:4d0b01f34a73cc8caa11d104f6d9067f7093559df2372b020eca4fcee3cce2c8",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:1c45c6408d6b2f153679bbc19b5e524a5dc6602bf20838d66a817fb75b6dbe2c",
+  "input_digest": "sha256:52a36eb2b2a26671eb02a9930849516936fe83423e510c5a88e5fc240151f746",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
