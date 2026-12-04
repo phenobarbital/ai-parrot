@@ -98,7 +98,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -109,8 +109,9 @@
       "parallelism_notes": "TASK-6047: the Converse case uses the public id ergo-1.0 added to PUBLIC_TO_BEDROCK (clients/amazon/models.py); TASK-6048: the runtime tool round calls NovaCodeDispatcher._create_mantle_client/_completion_args, which route Ergo to bedrock-runtime and drop temperature (dispatchers/nova.py)",
       "assigned_to": null,
       "started_at": "2026-12-04T20:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6050-ergo-live-tests.md"
+      "completed_at": "2026-12-04T20:57:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6050-ergo-live-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6051",
