@@ -261,8 +261,17 @@ uses the active context of the session, if there is one, and otherwise the defau
   is not retried.
 - **Stale pointer.** A session pointer that names a context the agent no longer declares is cleared, and
   the default catalog is used. This is not an error.
-- **Dataset PBAC.** At the start of every turn the access filter checks every registered dataset, loaded
-  or not, and removes the denied ones from the session catalog.
+- **Dataset PBAC.** Chat turns, the `PATCH` context summary and the dataset endpoints run the same filter:
+  it checks every registered dataset, loaded or not, and sets the denied ones aside from the session
+  catalog, together with any composite that joins one. They come back once the policy allows them. If a
+  configured policy raises or cannot be evaluated, the request is refused with `503`. Without a `DATASET`
+  resource type in navigator-auth there is no dataset policy to apply.
+- **Composite datasets.** A session catalog holds its own copy of a composite, which reads its components
+  from that catalog and shares no joined rows with the agent or other sessions. Removing a component
+  releases the cached rows of every composite that joins it.
+- **Session REPL.** The request's copy of the Python REPL is bound to the request only. The agent's tool
+  registry is not modified, so other callers of the shared agent keep using the agent's own data. A client
+  that runs tools outside the request's task would also get the agent's own tool.
 - **Dataset tools follow the bound catalog.** During a turn, including a human-in-the-loop resume, the
   agent's `dataset_*` tools and the Python REPL read the session catalog, for the default catalog as well
   as for a context. A resume reads the context recorded with the suspended turn it answers, unless the

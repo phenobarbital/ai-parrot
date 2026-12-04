@@ -20,6 +20,7 @@ from navigator_session.data import SessionData
 import parrot.handlers.agent as agent_module
 from parrot.bots.data import PandasAgent
 from parrot.handlers import dataset_policy
+from parrot.tools.dataset_manager.sources.composite import find_composite
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.datasets import DatasetManagerHandler
 from parrot.handlers.user_objects import UnknownDatasetContextError, UserObjectsHandler
@@ -673,12 +674,79 @@ async def test_pbac_removes_composites_of_denied_datasets(monkeypatch: pytest.Mo
 
     assert set(removed) == {"salaries", "joined"}
     assert set(session_dm._datasets) == {"orders"}
-    # Once the policy allows them again, the denial has not turned into a deletion.
-    again = await UserObjectsHandler().configure_dataset_manager(session, agent)
-    assert set(again._datasets) == {"orders", "salaries", "joined"}
-    again.remove("salaries")
-    removed = await dataset_policy.filter_datasets_for_request(again, request, logging.getLogger(__name__))
+    # A denial is not a deletion: once the policy allows them, they come back.
+    request.app["security"] = _guardian()
+    assert await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__)) == []
+    assert set(session_dm._datasets) == {"orders", "salaries", "joined"}
+    session_dm.remove("salaries")
+    request.app["security"] = _guardian("salaries")
+    removed = await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__))
     assert removed == ["joined"]
+
+
+@pytest.mark.asyncio
+async def test_context_catalog_survives_a_deny_all_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An evaluator that denies everything on its own failure must not empty the catalog for good."""
+    _enable_dataset_pbac(monkeypatch)
+    dataset_manager = await _context_manager(_pandas_agent())
+    log = logging.getLogger(__name__)
+
+    request = SimpleNamespace(app={"security": _guardian("vz_sales")})
+    await dataset_policy.filter_datasets_for_request(dataset_manager, request, log)
+    assert not dataset_manager._datasets
+    request.app["security"] = _guardian()
+    await dataset_policy.filter_datasets_for_request(dataset_manager, request, log)
+
+    assert set(dataset_manager._datasets) == {"vz_sales"}
+
+
+@pytest.mark.asyncio
+async def test_removing_a_component_drops_joined_rows() -> None:
+    """Cached composite rows do not outlive a component the catalog no longer holds."""
+    session_dm = await UserObjectsHandler().configure_dataset_manager(_Session(), _composite_agent())
+    await session_dm.materialize("joined")
+
+    session_dm.remove("salaries")
+
+    assert not session_dm.get_dataset_entry("joined").loaded
+    with pytest.raises(ValueError, match="salaries"):
+        await session_dm.materialize("joined")
+
+
+@pytest.mark.asyncio
+async def test_composites_are_rebound_behind_a_dataplane_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A data-plane guard wraps composite sources; the session copy and the policy still see through it."""
+    _enable_dataset_pbac(monkeypatch)
+    agent = PandasAgent(name="sales_agent", generate_eda=False, python_repl_execution_mode="inprocess")
+    dm = agent._dataset_manager
+    dm._dataplane_guard = MagicMock()
+    dm.add_dataframe("orders", pd.DataFrame({"key": [1], "amount": [10]}))
+    dm.add_dataframe("salaries", pd.DataFrame({"key": [1], "salary": [100]}))
+    dm.add_composite_dataset("joined", joins=[{"left": "orders", "right": "salaries", "on": "key"}])
+
+    session_dm = await UserObjectsHandler().configure_dataset_manager(_Session(), agent)
+    entry = session_dm.get_dataset_entry("joined")
+
+    assert entry is not dm.get_dataset_entry("joined")
+    assert find_composite(entry.source)._dm is session_dm
+    request = SimpleNamespace(app={"security": _guardian("salaries")})
+    removed = await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__))
+    assert set(removed) == {"salaries", "joined"}
+
+
+@pytest.mark.asyncio
+async def test_refused_patch_leaves_the_session_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PATCH the policy cannot evaluate answers 503 and keeps the active context."""
+    _enable_dataset_pbac(monkeypatch)
+    session: dict[str, Any] = _Session()
+    UserObjectsHandler().set_active_dataset_context(session, "sales_agent", "verizon")
+    talk = _patch_talk(_pandas_agent(), {"dataset_context": None}, session)
+    talk.request.app["security"] = SimpleNamespace(filter_resources=AsyncMock(side_effect=RuntimeError("down")))
+
+    response = await _run_patch(talk)
+
+    assert response.status == 503
+    assert session["sales_agent_dataset_context"] == "verizon"
 
 
 @pytest.mark.asyncio
@@ -715,7 +783,6 @@ async def test_chat_turn_refused_when_policy_cannot_be_evaluated(monkeypatch: py
     talk = _post_talk(monkeypatch)
     del talk._filter_datasets_for_user  # the real policy filter, not the helper's stand-in
     talk.request.app["security"] = SimpleNamespace(filter_resources=AsyncMock(side_effect=RuntimeError("down")))
-    talk.error = lambda message, status=400, **_: web.json_response({"error": message}, status=status)
 
     response = await talk._run_agent_request(
         agent,
@@ -916,10 +983,11 @@ async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytes
         interaction_id="t1",
         session_id="session-1",
         user_id="user-1",
-        agent_name="sales_agent",
+        agent_name="claude-sonnet-4-5",  # clients report the model here, not the bot
         tool_call_id="call-1",
         messages=[],
         dataset_context="verizon",
+        bot_name="sales_agent",
     )
     manager = SimpleNamespace(_get_redis=AsyncMock(return_value=object()))
     monkeypatch.setattr("parrot.human.get_default_human_manager", lambda: manager)

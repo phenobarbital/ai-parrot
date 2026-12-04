@@ -96,13 +96,16 @@ contract.
 ### POST /api/v1/agents/chat/{agent_id} — `dataset_context`
 - Optional body key `dataset_context` selects the context for this turn, overriding the session's active
   context. It is consumed by the server and is not forwarded to the agent.
-- Status codes: `400` for a name that does not match `^[a-z][a-z0-9_-]{0,63}$`; `404` for a context the agent
+- Status codes: `503` when the configured dataset policy cannot be evaluated (also for dataset-context `PATCH`);
+  `400` for a name that does not match `^[a-z][a-z0-9_-]{0,63}$`; `404` for a context the agent
   does not declare. A session pointer to an undeclared context is cleared and the default catalog is used.
 
 ### GET|PATCH|PUT|POST|DELETE /api/v1/agents/datasets/{agent_id}?dataset_context=
 - Optional query parameter `dataset_context` selects the catalog the endpoint reads or mutates. Without it,
   the session's active context applies, if one is set.
-- Status codes: `400` for an invalid context name; `404` for a context the agent does not declare.
+- Status codes: `400` for an invalid context name; `403` when the agent's policy denies the caller; `404` for a
+  context the agent does not declare; `503` when the configured dataset policy cannot be evaluated.
+- Datasets the dataset policy denies the caller are removed from the catalog before the request is served.
 
 ---
 ## Agents (NextStop)

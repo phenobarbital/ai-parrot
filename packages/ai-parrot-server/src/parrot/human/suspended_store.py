@@ -49,6 +49,7 @@ class SuspendedExecution(BaseModel):
             Stored as-is; ``agent.resume`` replays them without re-encoding.
         created_at: UTC timestamp of when this record was created.
         dataset_context: Dataset context the suspended turn used (FEAT-949), ``None`` for the default catalog.
+        bot_name: Name of the bot that ran the turn; ``agent_name`` may hold a model or client name.
     """
 
     interaction_id: str
@@ -58,6 +59,7 @@ class SuspendedExecution(BaseModel):
     tool_call_id: str
     messages: list[dict[str, Any]]
     dataset_context: str | None = None
+    bot_name: str | None = None
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
     )

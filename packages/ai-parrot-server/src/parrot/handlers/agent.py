@@ -1067,6 +1067,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return self.error(f"Agent '{agent.name}' declares no dataset context '{requested}'.", status=404)
         return request_body
 
+    def _refuse_dataset_request(self, agent: AbstractBot, exc: Exception) -> web.Response:
+        """Return the 503 answer for a dataset policy that could not be applied."""
+        self.logger.error("Refusing dataset request for agent '%s': %s", agent.name, exc)
+        return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
+
     async def _setup_dataset_context(
         self, agent: AbstractBot, request_body: DatasetContextRequest, request_session: Any
     ) -> Union[web.Response, Dict[str, Any]]:
@@ -1081,34 +1086,30 @@ class AgentTalk(SafeUploadMixin, BaseView):
             A context summary or an HTTP error response.
         """
         handler = self.user_objects_handler
+        previous = handler.get_active_dataset_context(request_session, agent.name)
         if request_body.clears_context:
             context = None
-            handler.set_active_dataset_context(request_session, agent.name, None)
         elif request_body.dataset_context is not None:
             context = request_body.dataset_context
         else:
-            context = handler.get_active_dataset_context(request_session, agent.name)
             declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
-            if context is not None and context not in declared:
-                handler.set_active_dataset_context(request_session, agent.name, None)
-                context = None
+            context = previous if previous in declared else None
 
         try:
             dataset_manager = await handler.configure_dataset_manager(
                 request_session, agent, agent_name=agent.name, context=context
             )
-        except UnknownDatasetContextError as exc:
-            return self.error(str(exc), status=404)
-
-        try:
             # Before any change: a policy that cannot be evaluated must leave the session as it was.
             await self._filter_datasets_for_user(dataset_manager)
+        except UnknownDatasetContextError as exc:
+            return self.error(str(exc), status=404)
         except DatasetPolicyError as exc:
-            self.logger.error("Refusing dataset context for agent '%s': %s", agent.name, exc)
-            return self.error(POLICY_ERROR_MESSAGE, status=503)
+            return self._refuse_dataset_request(agent, exc)
 
-        if request_body.dataset_context is not None:
-            handler.set_active_dataset_context(request_session, agent.name, request_body.dataset_context)
+        pointer = previous
+        if request_body.clears_context or request_body.dataset_context is not None or context != previous:
+            pointer = context
+            handler.set_active_dataset_context(request_session, agent.name, pointer)
         added, skipped = handler.add_query_slugs(
             dataset_manager,
             request_body.query_slugs,
@@ -1117,10 +1118,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
             context=context,
         )
         try:
-            denied = set(await self._filter_datasets_for_user(dataset_manager))
+            denied = set(await self._filter_datasets_for_user(dataset_manager)) if added else set()
         except DatasetPolicyError as exc:
-            self.logger.error("Refusing dataset context for agent '%s': %s", agent.name, exc)
-            return self.error(POLICY_ERROR_MESSAGE, status=503)
+            for name in added:
+                dataset_manager.remove(name)
+                handler.forget_query_slug(request_session, agent.name, context, name)
+            if pointer != previous:
+                handler.set_active_dataset_context(request_session, agent.name, previous)
+            return self._refuse_dataset_request(agent, exc)
         skipped += [name for name in added if name in denied]
         added = [name for name in added if name not in denied]
         self.logger.info(
@@ -1204,7 +1209,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         except Exception as exc:  # noqa: BLE001 - the resume itself reports an unreachable store.
             self.logger.warning("Could not read the dataset context of interaction %s: %s", interaction_id, exc)
             return fallback
-        if suspended is None or suspended.agent_name != agent.name:
+        if suspended is None or suspended.bot_name != agent.name:
             return fallback
         return suspended.dataset_context if suspended.dataset_context in declared else None
 
@@ -1948,7 +1953,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 return await self._post_with_agent(agent, **kwargs)
             except DatasetPolicyError as exc:
                 self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
-                return self.error(POLICY_ERROR_MESSAGE, status=503)
+                return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
             finally:
                 agent.tool_manager = original_manager
                 agent.enable_tools = original_enabled
@@ -2292,6 +2297,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         tool_call_id=exc.tool_call_id or "",
                         messages=exc.messages or [],
                         dataset_context=dataset_context,
+                        bot_name=agent.name if agent else None,
                     )
                     # 2. Rehydrate the HumanInteraction for type/options/schema.
                     interaction_obj = await hitl_manager._load_interaction(interaction_id)

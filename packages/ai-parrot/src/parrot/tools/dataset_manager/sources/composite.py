@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, TYPE_CHECKING, Uni
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from .authorizing import AuthorizingDataSource
 from .base import DataSource
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -317,3 +318,17 @@ class CompositeDataSource(DataSource):
             Cache key string in the format ``composite:{name}``.
         """
         return f"composite:{self.name}"
+
+
+def find_composite(source: Any) -> Optional[CompositeDataSource]:
+    """Return the composite behind ``source``, looking through authorization wrappers.
+
+    Args:
+        source: The source of a dataset entry.
+
+    Returns:
+        The ``CompositeDataSource``, or ``None`` when ``source`` is not a composite.
+    """
+    while isinstance(source, AuthorizingDataSource):
+        source = source._inner
+    return source if isinstance(source, CompositeDataSource) else None

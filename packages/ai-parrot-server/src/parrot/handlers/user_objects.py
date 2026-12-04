@@ -15,7 +15,7 @@ from ..tools.manager import ToolManager
 from ..tools.dataset_manager import DatasetEntry, DatasetManager
 from ..tools.dataset_manager.config import DatasourceSpec
 from ..tools.dataset_manager.sources import request_scoped_copy
-from ..tools.dataset_manager.sources.composite import CompositeDataSource
+from ..tools.dataset_manager.sources.composite import find_composite
 from ..models import ToolConfig
 from ..mcp.integration import MCPServerConfig
 from parrot.auth.oauth2.registry import OAuth2ProviderRegistry
@@ -517,9 +517,10 @@ class UserObjectsHandler:
             if name in dataset_manager._datasets:
                 continue
             try:
-                if isinstance(entry.source, CompositeDataSource):
+                composite = find_composite(entry.source)
+                if composite is not None:
                     # Components (and any joined rows) must come from this catalog, after its policy.
-                    source = entry.source.rebind(dataset_manager)
+                    source = dataset_manager._make_source(composite.rebind(dataset_manager))
                     dataset_manager._datasets[name] = self._copy_without_frame(name, entry, source)
                 else:
                     dataset_manager._datasets[name] = copy_entry(name, entry)

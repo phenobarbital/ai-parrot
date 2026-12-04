@@ -801,6 +801,7 @@ class DatasetManager(AbstractToolkit):
         self.contexts: Dict[str, List[Any]] = dict(contexts or {})
         # FEAT-949: state of a session catalog built by the server from an agent's manager.
         self._inherited_names: set[str] = set()  # agent datasets already offered to this catalog
+        self._policy_hidden: Dict[str, DatasetEntry] = {}  # entries the access policy currently denies
         self._pending_descriptors: List[Any] = []  # context descriptors still to register
         self._redis_owner: Optional["DatasetManager"] = None  # manager whose Redis client is reused
         self._datasets: Dict[str, DatasetEntry] = {}
@@ -2613,6 +2614,7 @@ class DatasetManager(AbstractToolkit):
         if name not in self._datasets:
             raise ValueError(f"Dataset '{name}' not found")
         del self._datasets[name]
+        self._evict_composites_of(name)
 
         # Regenerate guide if enabled
         if self.generate_guide:
@@ -2620,6 +2622,21 @@ class DatasetManager(AbstractToolkit):
 
         self.logger.debug("Dataset '%s' removed", name)
         return f"Dataset '{name}' removed"
+
+    def _evict_composites_of(self, name: str) -> None:
+        """Release the cached rows of every composite that joins ``name``, directly or through others."""
+        from .sources.composite import find_composite
+
+        gone = {name}
+        pending = True
+        while pending:
+            pending = False
+            for other, entry in self._datasets.items():
+                composite = find_composite(entry.source)
+                if other not in gone and composite is not None and gone & set(composite.component_names):
+                    entry.evict()
+                    gone.add(other)
+                    pending = True
 
     def set_query_loader(self, loader: Any) -> None:
         """Set the query loader callable (from PandasAgent)."""
