@@ -1,0 +1,2230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "catalogId": "https://parrot.dev/catalogs/v1",
+  "components": {
+    "AudioPlayer": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/AudioPlayer"
+    },
+    "Button": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Button"
+    },
+    "Card": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Card"
+    },
+    "Chart": {
+      "$defs": {
+        "ChartCenterText": {
+          "additionalProperties": false,
+          "description": "Centre label of a donut chart (FEAT-950).",
+          "properties": {
+            "caption": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Small caption under the value."
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "'total' (the sum of the slices) or a short literal."
+            }
+          },
+          "type": "object"
+        },
+        "ToneThresholds": {
+          "additionalProperties": false,
+          "description": "Tone thresholds shared by KPICard, Chart and the ``threshold`` cell format (FEAT-950 D11).\n\n``goodAt``/``warnAt`` are compared against the raw value as sent; their\norder must suit ``direction`` (checked by the catalog validator, not here).",
+          "properties": {
+            "direction": {
+              "enum": [
+                "higher",
+                "lower"
+              ],
+              "type": "string"
+            },
+            "goodAt": {
+              "type": "number"
+            },
+            "warnAt": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "goodAt",
+            "warnAt",
+            "direction"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Library-agnostic chart configuration mirroring the frontend AppChartConfig.\n\nAccepts data rows on input (for column validation), but the renderer excludes\nthe ``data`` field from the serialized output \u2014 rows are routed to\n``response.data`` instead (see StructuredChartRenderer).\n\nAttributes:\n    type: Chart type (e.g. \"bar\", \"line\", \"map\").\n    x: Categorical/label column name.\n    y: One or more value column names (multi-series).\n    stacked: Whether to stack series (bar/area/line).\n    trendline: Whether to render a trend line.\n    split_series: Render each y series as a separate chart.\n    show_legend: Whether to display the chart legend.\n    x_axis_mode: Axis scale \u2014 \"category\" or \"time\" (ISO 8601 strings required).\n    palette: Optional list of hex colour strings.\n    color_by_sign: Colour bars/points by positive/negative value.\n    negative_color: Hex colour for negative values when colorBySign is True.\n    map_name: GeoJSON map identifier (required when type=\"map\").\n    data: Flat row list \u2014 INPUT-ONLY; excluded from output by the renderer.\n    layout: \"full\" or \"half\" width hint (FEAT-527).\n    series_types: Per-series mark, parallel to ``y``. This is what lets a\n        chart be a combination \u2014 bars for the counts and a line for the\n        one series that is read as a shape rather than a quantity. An\n        entry that is absent or null means the chart's own ``type``.\n    series_axes: Per-series axis, parallel to ``y``: \"left\" (the default)\n        or \"right\". A combination usually needs it \u2014 a completion RATE\n        plotted against the same scale as a count of events sits flat on\n        the floor of the chart and shows nothing. Declaring it beats\n        leaving a renderer to guess which series share a scale.",
+      "properties": {
+        "centerText": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChartCenterText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Centre label of a `donut` chart only; ignored by every other type and variant."
+        },
+        "colorBySign": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Colour bars/points by positive/negative value"
+        },
+        "data": {
+          "description": "Data-model binding ({'path': '/pointer'}) to the row set."
+        },
+        "dataVariable": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The name of the pandas DataFrame variable you created in a tool (e.g. 'expense_breakdown') that holds the rows to chart. ALWAYS set this to the variable that contains the chart data. It is REQUIRED when the turn produced more than one DataFrame, so the system knows which one to use; x and y must be columns of that DataFrame."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "One short paragraph (natural language) summarizing the chart's key takeaway; shown as the message text alongside the chart."
+        },
+        "endLabels": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "value",
+                "value-pct"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Value labels at the bar ends of a horizontalBar: true, 'value' or 'value-pct'."
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "enum": [
+                "full",
+                "half"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Layout hint for the frontend renderer. 'half' marks the chart as half-width so consecutive half-width charts render side-by-side; omit or set to 'full' for full-width rendering (FEAT-527)."
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Top-N for the `ranked` variant."
+        },
+        "mapName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "GeoJSON map name (frontend-validated, free-form; required for type='map')"
+        },
+        "negativeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hex colour for negative values when colorBySign is True"
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional list of hex colour strings"
+        },
+        "positiveColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hex colour for positive values when colorBySign is True"
+        },
+        "rank": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Draw the first bar in the accent colour."
+        },
+        "seriesAxes": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "left",
+                      "right"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-series axis, parallel to `y` ('left' | 'right'). Default left. A rate and a count do not share a scale: without a second axis the rate sits flat on the floor of the chart."
+        },
+        "seriesTypes": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "bar",
+                      "line",
+                      "area"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-series mark, parallel to `y` ('bar' | 'line' | 'area'). A null or missing entry means the chart's own `type`. This is how a chart becomes a combination: bars for the counts, a line for the series read as a shape."
+        },
+        "showLegend": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Display chart legend"
+        },
+        "splitSeries": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Render each y series as a separate chart"
+        },
+        "stacked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Stack series"
+        },
+        "thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToneThresholds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Colours bars or gauge bands by tone (goodAt / warnAt / direction)."
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Short chart title (\u22641 line) shown as the card header."
+        },
+        "trendline": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Show trend line"
+        },
+        "type": {
+          "description": "Chart type",
+          "enum": [
+            "bar",
+            "horizontalBar",
+            "line",
+            "area",
+            "scatter",
+            "pie",
+            "donut",
+            "radar",
+            "map",
+            "gauge",
+            "funnel",
+            "waterfall",
+            "heatmap",
+            "treemap"
+          ],
+          "type": "string"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "enum": [
+                "half",
+                "split",
+                "ranked"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list. A chart with a variant emits no point clicks."
+        },
+        "x": {
+          "description": "Categorical/label column name",
+          "type": "string"
+        },
+        "xAxisLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Human-readable x-axis display label (overrides column name)"
+        },
+        "xAxisMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "category",
+                "time"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Axis scale: 'category' or 'time'"
+        },
+        "y": {
+          "description": "One or more value column names (multi-series)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "yAxisLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Human-readable y-axis display label"
+        },
+        "yAxisLabels": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Axis names, parallel to the axes: [left, right]. `yAxisLabel` names one axis, which is enough until a chart has two \u2014 and a combination always does. An unnamed right-hand scale running 0 to 80 beside counts of events is a number nobody can read."
+        }
+      },
+      "required": [
+        "type",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "CheckBox": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/CheckBox"
+    },
+    "ChoicePicker": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/ChoicePicker"
+    },
+    "Column": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Column"
+    },
+    "DataTable": {
+      "$defs": {
+        "TableColumn": {
+          "description": "Per-column contract for a structured table output.\n\nCarries the minimum information a frontend grid library needs to\nrender a column correctly: the key name, its storage type, a human\nlabel, and an optional display-format hint.\n\nAttributes:\n    name: Column key \u2014 must match a key in every data row dict.\n    type: Storage type vocabulary: ``string`` | ``integer`` | ``number`` |\n        ``boolean`` | ``date`` | ``datetime`` | ``time`` | ``duration`` | ``any``.\n    title: Human-readable column label (defaults to ``name`` as-is; the\n        renderer may refine it via a narrow LLM pass).\n    format: Optional display hint for ambiguous columns:\n        ``currency`` | ``percent`` | ``email`` | ``uri`` | ``enum`` |\n        ``id`` | ``code``.\n        This is a *hint* for the frontend \u2014 it does NOT change the base\n        storage type.",
+          "properties": {
+            "format": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional display hint: currency | percent | email | uri | enum | id | code"
+            },
+            "name": {
+              "description": "Column key (matches a key in data rows)",
+              "type": "string"
+            },
+            "title": {
+              "description": "Human-readable column label",
+              "type": "string"
+            },
+            "type": {
+              "description": "Storage type: string | integer | number | boolean | date | datetime | time | duration | any",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "type",
+            "title"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Framework-agnostic table configuration for FEAT-218.\n\nAccepts data rows on input (for column-name validation), but the renderer\nexcludes the ``data`` field from the serialized output \u2014 rows are routed\nto ``response.data`` instead (mirroring ``StructuredChartConfig``).\n\nAttributes:\n    columns: Per-column contract list (name / type / title / optional format).\n    data: Flat row list \u2014 INPUT-ONLY; excluded from ``output``,\n        routed to ``response.data`` by the renderer.\n    explanation: Optional prose description of how the table was derived\n        (reused from the producing agent; absent \u2192 omitted).\n    total_rows: Total number of rows before truncation (set when data\n        originates from a larger dataset).\n    truncated: ``True`` when the dataset was capped at ``row_limit``\n        and rows were dropped.",
+      "properties": {
+        "columns": {
+          "description": "Per-column contract (name / type / title / format)",
+          "items": {
+            "$ref": "#/$defs/TableColumn"
+          },
+          "type": "array"
+        },
+        "data": {
+          "description": "Data-model binding ({'path': '/pointer'}) to the row set."
+        },
+        "explanation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Prose description of how the table was derived (best-effort)."
+        },
+        "formats": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "badge"
+                  },
+                  "tones": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "bar"
+                  },
+                  "max": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "threshold"
+                  },
+                  "thresholds": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "direction": {
+                        "enum": [
+                          "higher",
+                          "lower"
+                        ]
+                      },
+                      "goodAt": {
+                        "type": "number"
+                      },
+                      "warnAt": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "goodAt",
+                      "warnAt",
+                      "direction"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "thresholds"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "heat"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "description": "Map of column name -> cell format.",
+          "type": "object"
+        },
+        "groupBy": {
+          "description": "Grouped variant; column names, levels outermost first.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "measures": {
+          "description": "One subtotal column per measure (grouped variant).",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "aggregate": {
+                "enum": [
+                  "sum",
+                  "count",
+                  "avg",
+                  "min",
+                  "max"
+                ]
+              },
+              "field": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "aggregate"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "pivot": {
+          "additionalProperties": false,
+          "description": "Pivot variant definition.",
+          "properties": {
+            "aggregate": {
+              "enum": [
+                "sum",
+                "count",
+                "avg",
+                "min",
+                "max"
+              ]
+            },
+            "column": {
+              "description": "Column providing the pivot headers.",
+              "type": "string"
+            },
+            "measure": {
+              "description": "Column aggregated in each cell.",
+              "type": "string"
+            },
+            "rows": {
+              "description": "Column providing the row labels.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "rows",
+            "column",
+            "measure"
+          ],
+          "type": "object"
+        },
+        "style": {
+          "description": "Visual style variant (FEAT-527); `ledger` = navy-header ledger table.",
+          "enum": [
+            "default",
+            "striped",
+            "bordered",
+            "compact",
+            "comparison",
+            "ledger"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "description": "Table title.",
+          "type": "string"
+        },
+        "totalRows": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Total row count before any truncation."
+        },
+        "truncated": {
+          "default": false,
+          "description": "True when the dataset was capped at row_limit.",
+          "type": "boolean"
+        },
+        "variant": {
+          "description": "Report variants: grouped (nested subtotals), pivot, formatted (per-column `formats`).",
+          "enum": [
+            "grouped",
+            "pivot",
+            "formatted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "columns"
+      ],
+      "type": "object"
+    },
+    "DateTimeInput": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/DateTimeInput"
+    },
+    "Divider": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Divider"
+    },
+    "FilterBar": {
+      "properties": {
+        "filters": {
+          "items": {
+            "properties": {
+              "column": {
+                "description": "The data-model column this filter applies to.",
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "multiple": {
+                "type": "boolean"
+              },
+              "options": {
+                "items": {
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "param": {
+                "additionalProperties": false,
+                "description": "Linked surfaces only: re-fetch data source `source` with QuerySource parameter `name` set to the selected value, instead of filtering rows locally.",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "column",
+              "label",
+              "options"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "filters"
+      ],
+      "type": "object"
+    },
+    "HtmlDocument": {
+      "allowedParents": [
+        "root",
+        "Column"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "html"
+          ]
+        },
+        {
+          "required": [
+            "srcUrl"
+          ]
+        }
+      ],
+      "properties": {
+        "html": {
+          "description": "Trusted, fully rendered HTML document (inline when < 50 KB).",
+          "type": "string"
+        },
+        "srcUrl": {
+          "description": "Signed artifact URL when the document is too large to inline.",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "Icon": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Icon"
+    },
+    "Image": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Image"
+    },
+    "InfoCard": {
+      "properties": {
+        "asOf": {
+          "description": "ISO-8601 'data as of' stamp or a binding; unparseable renders nothing.",
+          "type": "string"
+        },
+        "asOfLabel": {
+          "description": "Label before the stamp; default 'Data as of'.",
+          "maxLength": 32,
+          "type": "string"
+        },
+        "badge": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "eyebrow": {
+          "description": "Small uppercase line above the title (hero).",
+          "maxLength": 48,
+          "type": "string"
+        },
+        "footer": {
+          "type": "string"
+        },
+        "image": {
+          "description": "Image URL or data-model binding.",
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "variant": {
+          "description": "`hero` = page header block rendered without a card frame; use one per page, first.",
+          "enum": [
+            "default",
+            "hero"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "Infographic": {
+      "allowedParents": [
+        "root",
+        "Column"
+      ],
+      "properties": {
+        "sections": {
+          "items": {
+            "properties": {
+              "components": {
+                "items": {
+                  "properties": {
+                    "component": {
+                      "type": "string"
+                    },
+                    "properties": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "component"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "heading": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "theme": {
+          "description": "Theme hint (e.g. palette name).",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "sections"
+      ],
+      "type": "object"
+    },
+    "KPICard": {
+      "properties": {
+        "color": {
+          "description": "Optional accent CSS colour (FEAT-527).",
+          "type": "string"
+        },
+        "comparisonPeriod": {
+          "description": "Optional label for the baseline period the delta compares against (FEAT-527).",
+          "type": "string"
+        },
+        "defaultPeriod": {
+          "description": "Optional preset the card opens on, as a literal (not a binding, like `trend`). Defaults to 'report'.",
+          "enum": [
+            "report",
+            "1w",
+            "1m",
+            "3m",
+            "ty",
+            "1y"
+          ],
+          "type": "string"
+        },
+        "delta": {
+          "description": "Change vs. a baseline (number, string, or binding)."
+        },
+        "format": {
+          "description": "Optional display hint for `value`, mirroring `TableColumn.format`. A ratio sent as 0.683 renders as '68.3%' only when this says so \u2014 renderers never guess a number's meaning from its label.",
+          "enum": [
+            "percent",
+            "currency",
+            "number"
+          ],
+          "type": "string"
+        },
+        "higherIsBetter": {
+          "description": "Whether a RISING value is good news. Three answers, not two. Omitted: yes (the default). False: a metric where up is worse (missed visits, defects, cost) -- the arrow still points the way the number moved, but the colour reports what that means. NULL: the question has no answer, so nothing is judged and the delta renders neutral. Hours worked is the case: an input, not an outcome, whose meaning depends on what was achieved with it -- fewer hours is efficiency or under-coverage, and the card cannot tell. Note that null and omitted differ ON PURPOSE.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "icon": {
+          "description": "Optional icon glyph/name (FEAT-527).",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "periods": {
+          "description": "Optional map of period preset -> figures, or a binding to one. Keys: 'report', '1w', '1m', '3m', 'ty', '1y'. Each entry: {value, previous, delta, deltaAbs, trend, label, from?, to?} -- `delta` printed as for this card ('+12.5%', 'from 0'), `deltaAbs` the same change in the metric's own unit, `label` the period's name for 'Previous {label}' ('week', 'year to date'), `from`/`to` ISO dates. Every number is the PRODUCER's: a renderer selects an entry and never derives one (not from `series`, not from another entry). Omit a preset that has no data; a renderer disables it.",
+          "type": "object"
+        },
+        "series": {
+          "description": "Optional daily series [{date, value}] (ISO dates, zero-filled, sorted), or a binding to one. Drawn as bars under the card, sliced to the selected period's from/to. Chart data only: never summed into a card value.",
+          "type": [
+            "array",
+            "object"
+          ]
+        },
+        "seriesNote": {
+          "description": "Optional caveat shown under the chart, for when the bars are counted differently from the card value -- e.g. shifts filed under their clock-in day, so bars and total can differ at the window's edges.",
+          "type": "string"
+        },
+        "sub": {
+          "description": "Secondary line under the label, e.g. '14 still open'.",
+          "maxLength": 80,
+          "type": "string"
+        },
+        "tag": {
+          "description": "Small pill after the label (Proposed, Proxy, Needs data).",
+          "maxLength": 24,
+          "type": "string"
+        },
+        "target": {
+          "description": "Progress toward a target.",
+          "type": "number"
+        },
+        "thresholds": {
+          "additionalProperties": false,
+          "description": "Tone derived from the numeric `value` (a number or a binding to one): good at/beyond `goodAt`, warn at/beyond `warnAt`, else bad. direction 'higher' for rates, 'lower' for cost or defects.",
+          "properties": {
+            "direction": {
+              "enum": [
+                "higher",
+                "lower"
+              ]
+            },
+            "goodAt": {
+              "type": "number"
+            },
+            "warnAt": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "goodAt",
+            "warnAt",
+            "direction"
+          ],
+          "type": "object"
+        },
+        "tone": {
+          "description": "Explicit tile tone; wins over `thresholds`. Colours the tile and value; `higherIsBetter` still colours the delta only. `hl` = highlight in the accent colour, no good/bad meaning.",
+          "enum": [
+            "good",
+            "warn",
+            "bad",
+            "hl",
+            "neutral"
+          ],
+          "type": "string"
+        },
+        "trend": {
+          "enum": [
+            "up",
+            "down",
+            "flat"
+          ],
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "description": "Primary metric value (number, string, or binding)."
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    "List": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/List"
+    },
+    "Map": {
+      "$defs": {
+        "MapColumn": {
+          "description": "Per-column contract for a map layer (same vocabulary as TableColumn).\n\nCarries the minimum information a frontend map library needs to\nrender a column correctly: the key name, its storage type, a human\nlabel, and an optional display-format hint.\n\nAttributes:\n    name: Column key \u2014 must match a key in every data row dict /\n        feature.properties.\n    type: Storage type vocabulary: ``string`` | ``integer`` | ``number`` |\n        ``boolean`` | ``date`` | ``datetime`` | ``time`` | ``duration`` | ``any``.\n    title: Human-readable column label (defaults to ``name`` as-is; the\n        renderer may refine it via a narrow LLM pass).\n    format: Optional display hint for ambiguous columns:\n        ``currency`` | ``percent`` | ``email`` | ``uri`` | ``enum`` |\n        ``id`` | ``code``.\n        This is a *hint* for the frontend \u2014 it does NOT change the base\n        storage type.",
+          "properties": {
+            "format": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional display hint: currency | percent | email | uri | enum | id | code"
+            },
+            "name": {
+              "description": "Column key (matches a key in data rows / feature.properties)",
+              "type": "string"
+            },
+            "title": {
+              "description": "Human-readable column label",
+              "type": "string"
+            },
+            "type": {
+              "description": "Storage type: string | integer | number | boolean | date | datetime | time | duration | any",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "type",
+            "title"
+          ],
+          "type": "object"
+        },
+        "MapLayer": {
+          "description": "One layer per dataset \u2014 data schema + presentation schema (FEAT-221).\n\nAttributes:\n    layer: Leaflet layer id / GeoJSON source discriminator.\n    columns: Per-column contract for this layer (name / type / title / format).\n    tooltip_template: Python ``str.format_map`` template applied client-side\n        over ``feature.properties`` (compact, G8 \u2014 no per-element strings).\n    label_field: Property key used for the marker label.\n    data_shape: Per-layer data payload shape: ``\"geojson\"`` passes features\n        through; ``\"rows\"`` flattens to canonical row dicts (G6).\n    total_count: Per-dataset true count before capping (G10).\n    capped: True when the per-dataset result was truncated at the hard cap.\n    geodesic: Whether the executed path was geodesic (True) or\n        spherical-approximate (False). Sourced from ``SpatialLayerResult``.\n    marker_color: Optional marker/pin color for every feature in this layer,\n        derived from the user's request (piggyback \u2014 no extra LLM call). A\n        canonical CSS color name (e.g. ``\"red\"``, ``\"blue\"``) or a hex string\n        (e.g. ``\"#1f77b4\"``). ``None`` = the frontend uses its default marker\n        color.",
+          "properties": {
+            "capped": {
+              "default": false,
+              "description": "True when the per-dataset result was truncated at the hard cap.",
+              "type": "boolean"
+            },
+            "columns": {
+              "description": "Per-column contract (name / type / title / format)",
+              "items": {
+                "$ref": "#/$defs/MapColumn"
+              },
+              "type": "array"
+            },
+            "dataShape": {
+              "default": "geojson",
+              "description": "Per-layer data payload shape: geojson or rows.",
+              "enum": [
+                "geojson",
+                "rows"
+              ],
+              "type": "string"
+            },
+            "geodesic": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True = geodesic path; False = spherical-approx. From SpatialLayerResult."
+            },
+            "labelField": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Property key used for the marker label."
+            },
+            "layer": {
+              "description": "Leaflet layer id / GeoJSON source discriminator.",
+              "type": "string"
+            },
+            "markerColor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional marker/pin color for this layer (CSS color name or hex). Derived from the user's request; None = frontend default."
+            },
+            "tooltipTemplate": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "str.format_map template for client-side tooltip rendering."
+            },
+            "totalCount": {
+              "default": 0,
+              "description": "Per-dataset true count before capping.",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "layer",
+            "columns"
+          ],
+          "type": "object"
+        },
+        "MapQuery": {
+          "description": "Echoed spatial filter query \u2014 carries the originating search parameters (FEAT-221).\n\nAttributes:\n    point: (lat, lng) echoed from ``SpatialFilterSpec.point``.\n    radius: Search radius.\n    unit: Distance unit.",
+          "properties": {
+            "point": {
+              "description": "(lat, lng) in decimal degrees \u2014 echoed from SpatialFilterSpec.",
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "radius": {
+              "description": "Search radius.",
+              "type": "number"
+            },
+            "unit": {
+              "description": "Distance unit: mi, km, or m.",
+              "enum": [
+                "mi",
+                "km",
+                "m"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "point",
+            "radius",
+            "unit"
+          ],
+          "type": "object"
+        },
+        "MapViewport": {
+          "description": "Map viewport hints \u2014 computed from feature bounds (FEAT-221).\n\nAttributes:\n    bbox: [min_lng, min_lat, max_lng, max_lat] bounding box.\n    center: (lat, lng) optional center \u2014 frontend may derive from bbox.\n    zoom: Optional zoom-level hint.",
+          "properties": {
+            "bbox": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "[min_lng, min_lat, max_lng, max_lat] bounding box."
+            },
+            "center": {
+              "anyOf": [
+                {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "(lat, lng) optional center \u2014 frontend may derive from bbox."
+            },
+            "zoom": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional zoom-level hint."
+            }
+          },
+          "type": "object"
+        }
+      },
+      "description": "Framework-agnostic map configuration for FEAT-221.\n\nMirrors ``StructuredTableConfig``/``StructuredChartConfig`` \u2014 accepts data\non input (for column-name validation), but the renderer excludes the ``data``\nfield from the serialized output and routes per-layer payloads to\n``response.data`` instead.\n\nAttributes:\n    layers: One ``MapLayer`` per dataset with data-schema + presentation hints.\n    data: Flat tabular rows \u2014 INPUT-ONLY; excluded from ``output``,\n        routed to ``response.data`` by the renderer.\n    datasets: Per-layer GeoJSON/rows payloads \u2014 INCLUDED in ``output``\n        (unlike ``data``); stripped from the FEAT-224 artifact definition\n        to keep chat storage lean.\n    viewport: Viewport hints (bbox + optional center/zoom).\n    query: Echoed ``SpatialFilterSpec`` parameters (point / radius / unit).\n    base_layer: Optional base-tile/style hint for the frontend (e.g. an OSM\n        tile URL template or a Mapbox style id).\n    title: Short map title.\n    description: Short prose description.\n    explanation: Longer LLM-authored prose explanation of the spatial result.",
+      "properties": {
+        "baseLayer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional base-tile/style hint (e.g. OSM tile URL or Mapbox style id)."
+        },
+        "data": {
+          "description": "Data-model binding ({'path': '/pointer'}) to the row set."
+        },
+        "datasets": {
+          "description": "Data-model binding ({'path': '/pointer'}) to the per-layer payloads."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Short prose description of the map."
+        },
+        "explanation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Longer LLM-authored prose explanation of the spatial result."
+        },
+        "layers": {
+          "description": "One MapLayer per dataset.",
+          "items": {
+            "$ref": "#/$defs/MapLayer"
+          },
+          "type": "array"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MapQuery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Echoed SpatialFilterSpec parameters."
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Short map title."
+        },
+        "viewport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MapViewport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Viewport hints (bbox + optional center/zoom)."
+        }
+      },
+      "required": [
+        "layers"
+      ],
+      "type": "object"
+    },
+    "MermaidDiagram": {
+      "allowedParents": [
+        "root",
+        "Column"
+      ],
+      "properties": {
+        "accessibleDescription": {
+          "description": "Screen-reader summary; first line of the lowered fallback.",
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "diagramType": {
+          "description": "Detected from the first statement of `source`; a mismatch fails validation.",
+          "enum": [
+            "flowchart",
+            "sequence",
+            "class",
+            "state",
+            "er",
+            "journey",
+            "gantt",
+            "pie",
+            "quadrant",
+            "requirement",
+            "gitGraph",
+            "c4",
+            "mindmap",
+            "timeline",
+            "zenuml",
+            "sankey",
+            "xychart",
+            "block",
+            "packet",
+            "kanban",
+            "architecture",
+            "radar",
+            "treemap",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "source": {
+          "description": "Mermaid diagram source. No %%{init}%% directives, no click/link/callback statements.",
+          "maxLength": 32768,
+          "minLength": 1,
+          "type": "string"
+        },
+        "theme": {
+          "description": "Renderer hint only; the renderer may override it with the host theme.",
+          "enum": [
+            "default",
+            "neutral",
+            "dark",
+            "forest",
+            "base"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "Modal": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Modal"
+    },
+    "Report": {
+      "allowedParents": [
+        "root",
+        "Column"
+      ],
+      "properties": {
+        "reportMetadata": {
+          "description": "Arbitrary report metadata (e.g. year, author). Named `reportMetadata` (not `metadata`) to avoid colliding with the wire's own reserved `metadata.extensions` field.",
+          "type": "object"
+        },
+        "sections": {
+          "items": {
+            "properties": {
+              "components": {
+                "items": {
+                  "properties": {
+                    "component": {
+                      "type": "string"
+                    },
+                    "properties": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "component"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "heading": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "heading"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "sections"
+      ],
+      "type": "object"
+    },
+    "Row": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Row"
+    },
+    "Slider": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Slider"
+    },
+    "Tabs": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Tabs"
+    },
+    "Text": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Text"
+    },
+    "TextField": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/TextField"
+    },
+    "Timeline": {
+      "properties": {
+        "events": {
+          "items": {
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "timestamp": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "type": "object"
+    },
+    "Video": {
+      "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Video"
+    }
+  },
+  "functions": {
+    "and": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "values": {
+                  "description": "The list of boolean values to evaluate.",
+                  "items": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "values"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "and"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Performs a logical AND operation on a list of boolean values.",
+      "returnType": "boolean",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "email": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "email"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Checks that the value is a valid email address.",
+      "returnType": "validationResult",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "formatCurrency": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "currency": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "The ISO 4217 currency code (e.g., 'USD', 'EUR')."
+                },
+                "decimals": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+                  "description": "Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale."
+                },
+                "grouping": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean",
+                  "description": "Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true."
+                },
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+                  "description": "The monetary amount."
+                }
+              },
+              "required": [
+                "currency",
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "formatCurrency"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Formats a number as a currency string.",
+      "returnType": "string",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "formatDate": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "format": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "A Unicode TR35 date pattern string.\n\nToken Reference:\n- Year: 'yy' (26), 'yyyy' (2026)\n- Month: 'M' (1), 'MM' (01), 'MMM' (Jan), 'MMMM' (January)\n- Day: 'd' (1), 'dd' (01), 'E' (Tue), 'EEEE' (Tuesday)\n- Hour (12h): 'h' (1-12), 'hh' (01-12) - requires 'a' for AM/PM\n- Hour (24h): 'H' (0-23), 'HH' (00-23) - Military Time\n- Minute: 'mm' (00-59)\n- Second: 'ss' (00-59)\n- Period: 'a' (AM/PM)\n\nExamples:\n- 'MMM dd, yyyy' -> 'Jan 16, 2026'\n- 'HH:mm' -> '14:30' (Military)\n- 'h:mm a' -> '2:30 PM'\n- 'EEEE, d MMMM' -> 'Friday, 16 January'"
+                },
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue",
+                  "description": "The date to format."
+                }
+              },
+              "required": [
+                "format",
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "formatDate"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Formats a timestamp into a string using a pattern.",
+      "returnType": "string",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "formatNumber": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "decimals": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+                  "description": "Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale."
+                },
+                "grouping": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean",
+                  "description": "Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true."
+                },
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+                  "description": "The number to format."
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "formatNumber"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Formats a number with the specified grouping and decimal precision.",
+      "returnType": "string",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "formatString": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "formatString"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Performs string interpolation of data model values and other functions in the catalog functions list and returns the resulting string. The value string can contain interpolated expressions in the `${expression}` format. Supported expression types include: JSON Pointer paths to the data model (e.g., `${/absolute/path}` or `${relative/path}`), and renderer-side function calls (e.g., `${now()}`). Function arguments must be named (e.g., `${formatDate(value:${/currentDate}, format:'MM-dd')}`). To include a literal `${` sequence, escape it as `\\${`.",
+      "returnType": "string",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "length": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "anyOf": [
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                }
+              ],
+              "properties": {
+                "max": {
+                  "description": "The maximum allowed length.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "min": {
+                  "description": "The minimum allowed length.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "length"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Checks string length constraints.",
+      "returnType": "validationResult",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "not": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean",
+                  "description": "The boolean value to negate."
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "not"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Performs a logical NOT operation on a boolean value.",
+      "returnType": "boolean",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "numeric": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "anyOf": [
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                }
+              ],
+              "properties": {
+                "max": {
+                  "description": "The maximum allowed value.",
+                  "type": "number"
+                },
+                "min": {
+                  "description": "The minimum allowed value.",
+                  "type": "number"
+                },
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "numeric"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Checks numeric range constraints.",
+      "returnType": "validationResult",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "openUrl": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "url": {
+                  "description": "The URL to open.",
+                  "oneOf": [
+                    {
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                    },
+                    {
+                      "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "openUrl"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Opens the specified URL in a browser or handler (requires user activation). This function has no return value.",
+      "requiresUserActivation": true,
+      "returnType": "void",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "or": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "values": {
+                  "description": "The list of boolean values to evaluate.",
+                  "items": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "values"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "or"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Performs a logical OR operation on a list of boolean values.",
+      "returnType": "boolean",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "pluralize": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "few": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "String for the 'few' category (e.g., small groups in Slavic languages)."
+                },
+                "many": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "String for the 'many' category (e.g., large groups in various languages)."
+                },
+                "one": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "String for the 'one' category (e.g., 1 item)."
+                },
+                "other": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "The default/fallback string (used for general plural cases)."
+                },
+                "two": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "String for the 'two' category (used in Arabic, Welsh, etc.)."
+                },
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+                  "description": "The numeric value used to determine the plural category."
+                },
+                "zero": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                  "description": "String for the 'zero' category (e.g., 0 items)."
+                }
+              },
+              "required": [
+                "value",
+                "other"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "pluralize"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Returns a localized string based on the Common Locale Data Repository (CLDR) plural category of the count (zero, one, two, few, many, other). Requires an 'other' fallback. For English, just use 'one' and 'other'.",
+      "returnType": "string",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "regex": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "pattern": {
+                  "description": "The regex pattern to match against.",
+                  "type": "string"
+                },
+                "value": {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                }
+              },
+              "required": [
+                "value",
+                "pattern"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "regex"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Checks that the value matches a regular expression string.",
+      "returnType": "validationResult",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "required": {
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCommon"
+        },
+        {
+          "properties": {
+            "args": {
+              "properties": {
+                "value": {
+                  "description": "The value to check."
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object",
+              "unevaluatedProperties": false
+            },
+            "call": {
+              "const": "required"
+            }
+          },
+          "required": [
+            "call",
+            "args"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Checks that the value is not null, undefined, or empty.",
+      "returnType": "validationResult",
+      "type": "object",
+      "unevaluatedProperties": false
+    }
+  },
+  "instructions": "Parrot catalog guide.\n\nRule zero: use only the props and reactions listed here. Unknown interaction vocabulary makes the surface invalid (you redo it); unknown cosmetic props are silently dropped.\n\nVariants:\n- KPICard: one headline number. `sub` for the count behind it (<= 80 chars); `thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` only for a fixed colour, never both; `tag` for provisional metrics.\n- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= 2 columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.\n- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card frame. The `default` report preset has header 'plain', so the hero eyebrow is hidden there.\n- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.\n- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; 'split' for status proportions; 'ranked' for top-N.\n- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.\n\nCanonical examples (createSurface documents):\nnested_grouped_table: {\"version\":\"v1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"catalogId\":\"https://parrot.dev/catalogs/v1\",\"components\":[{\"id\":\"root\",\"component\":\"DataTable\",\"variant\":\"grouped\",\"style\":\"ledger\",\"title\":\"Revenue by territory\",\"columns\":[{\"name\":\"region\",\"type\":\"string\",\"title\":\"Region\"},{\"name\":\"state\",\"type\":\"string\",\"title\":\"State\"},{\"name\":\"revenue\",\"type\":\"number\",\"title\":\"Revenue\",\"format\":\"currency\"},{\"name\":\"attainment\",\"type\":\"number\",\"title\":\"Attainment\",\"format\":\"percent\"}],\"groupBy\":[\"region\",\"state\"],\"measures\":[{\"field\":\"revenue\",\"aggregate\":\"sum\",\"label\":\"Revenue\"},{\"field\":\"attainment\",\"aggregate\":\"avg\",\"label\":\"Attainment\"}],\"formats\":{\"attainment\":{\"kind\":\"threshold\",\"thresholds\":{\"goodAt\":0.9,\"warnAt\":0.75,\"direction\":\"higher\"}}},\"data\":{\"path\":\"/territory\"}}],\"dataModel\":{\"territory\":[{\"region\":\"South\",\"state\":\"TX\",\"revenue\":1200,\"attainment\":0.92},{\"region\":\"South\",\"state\":\"FL\",\"revenue\":800,\"attainment\":0.71},{\"region\":\"West\",\"state\":\"CA\",\"revenue\":1500,\"attainment\":0.88}]}}}\nChart: Use Chart to visualize numeric series over a categorical/temporal axis. Set `type` (bar/line/area/scatter/pie/donut/radar/horizontalBar/gauge/funnel/waterfall/heatmap/treemap), `x` (label column) and `y` (one or more value columns). A COMBINATION is `seriesTypes`, one mark per y column ('bar'|'line'|'area', null = the chart's own type), with `seriesAxes` ('left'|'right') when the series do not share a scale \u2014 a rate against a count needs the second axis or it sits flat on the floor. Optional styling: `stacked`, `splitSeries` (one chart per y series), `trendline`, `showLegend`, `xAxisMode` ('category'/'time'), `palette` (hex colours), `colorBySign` with `negativeColor`/`positiveColor`, `xAxisLabel`/`yAxisLabel` (and `yAxisLabels` [left, right] once a combination gives the chart two scales), `layout` ('full'/'half' width hint), `mapName` (required when type='map'), `title`/`description`, and `dataVariable` (the DataFrame variable name backing the chart). Bind the row data with `data: {\"path\": \"/pointer\"}` into the data model \u2014 never inline large arrays. System A props: `centerText` ({value: 'total'|text <= 16, caption <= 32}; donut only, ignored by every other type and variant), `endLabels` (horizontalBar: true|'value'|'value-pct'), `rank` (first bar in the accent colour), `thresholds` ({goodAt, warnAt, direction}), `variant` ('half' gauge only | 'split' segmented bar | 'ranked' top-N list) and `limit` (>= 1, with ranked).  Display-only.\nDataTable: Use DataTable to present tabular rows. Declare `columns` (each with `name` and optional `type`/`title`/`format`). Bind rows with `data: {\"path\": \"/pointer\"}`. Set `totalRows`/`truncated` when the row set is capped. Optional `style` (default/striped/bordered/compact/comparison/`ledger` navy-header ledger table), `title`. Report variants: `variant` grouped (with `groupBy` column names outermost first and `measures` [{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes {goodAt, warnAt, direction}). Display-only.\nFilterBar: Use FilterBar to declare a bar of filters over this surface's data model. Provide `filters`: a list of `{column, label, options, multiple?}` \u2014 `column` is the data-model column the filter applies to, `options` is the list of `{label, value}` choices. Optional `title`. Display-only. On linked surfaces a filter may add `param: {source, name}` to re-fetch that data source with the selected value.\nHtmlDocument: HtmlDocument is tool-only and display-only: it is NEVER LLM-authored. Deterministic tool builders (build_html_document) emit it to wrap a trusted, already-rendered HTML document (e.g. the Jinja render_template lane) as an opaque A2UI surface. Provide `title` and exactly one of `html` (inline, < 50 KB) or `srcUrl` (signed artifact URL); optional `theme`.\nInfoCard: Use InfoCard to group a titled block of content. Provide `title` and any of `subtitle`, `body`, `image`, `badge`, `footer`. Page header: `variant`='hero' renders a frameless header block (exactly one hero per page, first); add `eyebrow` (short uppercase line above the title, <= 48 chars), `asOf` (ISO-8601 'data as of' stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). Display-only.\nInfographic: Use Infographic for a visual, section-structured summary. Provide `title`, optional `subtitle`/`theme`, and ordered `sections`. Each section has a `heading`, optional `text`, and a `components` list nesting other catalog components (KPICard, Chart, InfoCard, ...). Sections render in the order given (as Tabs when there is more than one). Consecutive nested components whose `properties.layout` is `\"half\"` render side-by-side in pairs (FEAT-527). Display-only.\nKPICard: Use KPICard to highlight a single headline metric. Provide `label` and `value`; optionally `unit`, `delta`, `trend` (up/down/flat), `icon`, `color`, `comparisonPeriod` (e.g. 'vs Q2'), `higherIsBetter` (false when up is bad news, e.g. missed visits; null when the metric has no good direction at all, e.g. hours worked, and must not be judged) and `format` (percent/currency/number \u2014 send a ratio as 0.683 with format='percent', never as the string '68.3%'). For an interactive card, optionally add `periods` (preset -> {value, previous, delta, deltaAbs, trend, label, from, to}), `series` ([{date, value}] daily), `defaultPeriod` and `seriesNote`: every figure must be computed by you, the renderer only selects one. Optional System A props: `sub` (secondary line, <= 80 chars), `tone` (good/warn/bad/hl/neutral; wins over `thresholds`), `thresholds` ({goodAt, warnAt, direction}: 'higher' for rates, 'lower' for cost/defects; `value` must be numeric), `tag` (pill, <= 24 chars) and `target` (number). Display-only.\nMap: Use Map for geospatial data. Declare `layers`, each a full MapLayer: `layer` (source id), `columns` (name/type/title/format), optional `tooltipTemplate` (str.format_map template over feature properties), `labelField` (marker label property key), `dataShape` ('geojson'/'rows'), `totalCount`/`capped` (true count vs. truncation), `geodesic` (path type) and `markerColor`. Optional `viewport` (bbox/center/zoom), `query` (echoed spatial filter: point/radius/unit), `baseLayer`, `title`, `description`. Bind features with `data: {\"path\": \"/pointer\"}` (per-layer geo features); `datasets` is input-only and never appears on the wire. On static surfaces the map degrades to a titled layer summary. Display-only.\nMermaidDiagram: MermaidDiagram shows a diagram written in Mermaid syntax: sequence, class, ER, state, flowchart, gantt, pie, user journey, mindmap, gitGraph, timeline, quadrant, requirement, C4 and the other Mermaid diagram types. Put the complete Mermaid text in `source` (one statement per line, the diagram keyword on the first line, under 32 KB). Set `diagramType` to the detected type (flowchart, sequence, class, state, er, journey, gantt, pie, quadrant, requirement, gitGraph, c4, mindmap, timeline, \u2026) and always give `accessibleDescription` (one sentence saying what the diagram shows). Optional `title`, `caption`, and a `theme` hint (default, neutral, dark, forest, base). NEVER write `%%{init: \u2026}%%` directives, `click`/`link`/`callback` statements, `javascript:` URLs or HTML tags \u2014 the envelope is rejected. For a workflow, state machine or dependency graph that renderers should lay out and style from typed data, prefer the viz-core `Graph` component instead; use MermaidDiagram when the diagram type has no typed component.\nReport: Use Report for a narrative, section-structured document. Provide `title`, optional `metadata`/`summary`, and ordered `sections` (each with a `heading`, `text`, and optionally embedded `components` such as DataTable/Chart). Sections render in the order given (as Tabs when there is more than one). Display-only.\nTimeline: Use Timeline to present a chronological sequence of `events`, each with a `title` and optional `timestamp`/`description`. Events render in the order given (they are never re-sorted). Display-only.",
+  "protocolVersion": "1.0",
+  "title": "parrot-catalog@1.1.0"
+}

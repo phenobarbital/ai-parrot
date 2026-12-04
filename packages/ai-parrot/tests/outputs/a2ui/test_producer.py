@@ -320,3 +320,47 @@ class TestE2ELLMProducerFirstShotRate:
         await asyncio.to_thread(_append_rate_log, successes, total, rate)
 
         assert rate >= 0.85, f"First-shot catalog-valid rate {rate:.0%} < 85% ({successes}/{total})"
+
+
+class TestConformanceRepairLoop:
+    """FEAT-950: hard interaction errors teach through the repair loop; cosmetic ones are stripped."""
+
+    @staticmethod
+    def _chart(call: str) -> CreateSurface:
+        return CreateSurface(
+            surfaceId="main",
+            catalogId=DEFAULT_CATALOG_ID,
+            components=[
+                Component(
+                    id="root",
+                    component="Chart",
+                    type="bar",
+                    x="a",
+                    y=["b"],
+                    data={"path": "/rows"},
+                    interactions={"pointClick": {"functionCall": {"call": call, "args": {}}}},
+                )
+            ],
+        )
+
+    @pytest.mark.asyncio
+    async def test_repair_prompt_names_code_and_shipped_reactions(self, phase1):
+        client = FakeClient([self._chart("drillDown"), self._chart("clear")])
+        result = await generate_envelope(client, "chart")
+        assert result.attempts == 2 and not result.degraded
+        assert "UNKNOWN_REACTION" in client.prompts[1] and "setFilter" in client.prompts[1]
+
+    @pytest.mark.asyncio
+    async def test_degrades_after_budget_on_hard_errors(self, phase1):
+        result = await generate_envelope(FakeClient([self._chart("drillDown")] * 3), "chart")
+        assert result.degraded and result.text is not None and result.attempts == DEFAULT_MAX_ATTEMPTS
+
+    @pytest.mark.asyncio
+    async def test_cosmetic_prop_is_stripped_not_retried(self):
+        env = CreateSurface(
+            surfaceId="main",
+            catalogId=DEFAULT_CATALOG_ID,
+            components=[Component(id="root", component="InfoCard", title="Hi", subtitel="oops")],
+        )
+        result = await generate_envelope(FakeClient([env]), "card")
+        assert result.attempts == 1 and result.warnings and not result.degraded

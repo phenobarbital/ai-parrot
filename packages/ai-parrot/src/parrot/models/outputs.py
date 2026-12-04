@@ -334,6 +334,33 @@ SeriesMark = Literal["bar", "line", "area"]
 SeriesAxis = Literal["left", "right"]
 
 
+class ToneThresholds(BaseModel):
+    """Tone thresholds shared by KPICard, Chart and the ``threshold`` cell format (FEAT-950 D11).
+
+    ``goodAt``/``warnAt`` are compared against the raw value as sent; their
+    order must suit ``direction`` (checked by the catalog validator, not here).
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    good_at: float = Field(..., alias="goodAt")
+    warn_at: float = Field(..., alias="warnAt")
+    direction: Literal["higher", "lower"]
+
+
+class ChartCenterText(BaseModel):
+    """Centre label of a donut chart (FEAT-950)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    value: Optional[str] = Field(
+        default=None,
+        max_length=16,
+        description="'total' (the sum of the slices) or a short literal.",
+    )
+    caption: Optional[str] = Field(default=None, max_length=32, description="Small caption under the value.")
+
+
 class StructuredChartConfig(BaseModel):
     """Library-agnostic chart configuration mirroring the frontend AppChartConfig.
 
@@ -491,6 +518,29 @@ class StructuredChartConfig(BaseModel):
             "which one to use; x and y must be columns of that DataFrame."
         ),
     )
+    center_text: Optional[ChartCenterText] = Field(
+        default=None,
+        alias="centerText",
+        description="Centre label of a `donut` chart only; ignored by every other type and variant.",
+    )
+    end_labels: Optional[Union[bool, Literal["value", "value-pct"]]] = Field(
+        default=None,
+        alias="endLabels",
+        description="Value labels at the bar ends of a horizontalBar: true, 'value' or 'value-pct'.",
+    )
+    rank: Optional[bool] = Field(default=None, description="Draw the first bar in the accent colour.")
+    thresholds: Optional[ToneThresholds] = Field(
+        default=None,
+        description="Colours bars or gauge bands by tone (goodAt / warnAt / direction).",
+    )
+    variant: Optional[Literal["half", "split", "ranked"]] = Field(
+        default=None,
+        description=(
+            "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list. "
+            "A chart with a variant emits no point clicks."
+        ),
+    )
+    limit: Optional[int] = Field(default=None, ge=1, description="Top-N for the `ranked` variant.")
 
     @field_validator("data", mode="before")
     @classmethod

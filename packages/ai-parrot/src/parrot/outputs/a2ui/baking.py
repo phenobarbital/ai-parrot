@@ -213,6 +213,7 @@ def _bake_component(
         The baked component dict (v1.0 shape — top-level props).
     """
     dumped = component.model_dump(by_alias=True, mode="json", exclude_none=True)
+    dumped.pop("interactions", None)  # static lanes are inert; /$event and /$overlay scopes never resolve
     resolved = _resolve_value(
         dumped,
         data_model=data_model,

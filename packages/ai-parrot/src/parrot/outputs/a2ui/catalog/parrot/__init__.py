@@ -22,4 +22,5 @@ from parrot.outputs.a2ui.catalog.parrot import (
     mermaiddiagram,  # noqa: F401
     report,  # noqa: F401
     timeline,  # noqa: F401
+    _interactions,  # noqa: F401
 )

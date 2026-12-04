@@ -125,7 +125,8 @@ def _assert_conformant(envelope: CreateSurface, *, origin: ProducerOrigin = Prod
     (defaults to ``TOOL``, the permissive case — pass ``LLM`` explicitly to
     additionally assert the D10b action gate).
     """
-    validate_envelope(envelope, origin=origin)
+    # FEAT-950 R1: strict props pass — every UNKNOWN_PROP from a deterministic emitter is a gap to describe, never ignore.
+    validate_envelope(envelope, origin=origin, props_mode="raise")
     lowered = _lower_to_basic_components(envelope)
     lowered_envelope = envelope.model_copy(update={"components": lowered})
     message = A2UIAgentMessage(version="v1.0", create_surface=lowered_envelope)

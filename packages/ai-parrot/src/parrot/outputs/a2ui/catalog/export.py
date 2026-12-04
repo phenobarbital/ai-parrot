@@ -19,16 +19,22 @@ G8.
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from jsonschema import Draft202012Validator
 
 from parrot.outputs.a2ui.catalog import (
     catalog_instructions,
     list_components,
     list_functions,
 )
-from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
+from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID, PARROT_CATALOG_VERSION
 from parrot.outputs.a2ui.catalog.basic import (
     BASIC_CATALOG_ID,
     basic_components,
@@ -42,6 +48,7 @@ __all__ = [
     "agent_capabilities",
     "export_catalog_definition",
     "export_functions",
+    "function_document",
     "write_catalog_definition",
 ]
 
@@ -98,7 +105,43 @@ def _sanitize_uax31_name(name: str) -> str:
     return candidate
 
 
-def export_functions(executor: FunctionExecutor) -> dict[str, dict[str, Any]]:
+def function_document(
+    name: str,
+    args_schema: dict[str, Any],
+    *,
+    catalog_id: str,
+    return_type: str,
+    allowed_callers: str,
+    requires_user_activation: bool,
+) -> dict[str, Any]:
+    """Build one catalog function entry (``FunctionCallValidationSchema`` wrapper).
+
+    Shared by :func:`export_functions` and the catalog-function loop of
+    :func:`export_catalog_definition`, so both produce identical entries.
+    ``catalogId`` is optional but, when present, must equal ``catalog_id``;
+    ``args`` is required whenever ``{}`` does not validate against
+    ``args_schema``.
+
+    Raises:
+        ValueError: If ``requires_user_activation`` is set with a caller other
+            than ``rendererOnly``.
+    """
+    if requires_user_activation and allowed_callers != "rendererOnly":
+        raise ValueError(f"{name}: requiresUserActivation forces allowedCallers=rendererOnly")
+    args = dict(args_schema) if args_schema else {"type": "object"}
+    required = ["call"] if Draft202012Validator(args).is_valid({}) else ["call", "args"]
+    return {
+        "type": "object",
+        "properties": {"call": {"const": name}, "catalogId": {"const": catalog_id}, "args": args},
+        "required": required,
+        "additionalProperties": False,
+        "returnType": return_type,
+        "allowedCallers": allowed_callers,
+        "requiresUserActivation": requires_user_activation,
+    }
+
+
+def export_functions(executor: FunctionExecutor, *, catalog_id: str = DEFAULT_CATALOG_ID) -> dict[str, dict[str, Any]]:
     """Export ``executor``'s tools as A2UI ``functions`` (spec §2/G4).
 
     Names are sanitized to UAX #31 identifiers when needed (a warning is
@@ -176,18 +219,14 @@ def export_functions(executor: FunctionExecutor) -> dict[str, dict[str, Any]]:
         # level (verified: `{"type":"object","properties":{"location":...}}}`
         # alone fails `oneOf` — confirmed against the Basic Catalog's own
         # `openUrl`, which wraps its args the same way).
-        functions[sanitized] = {
-            "type": "object",
-            "properties": {
-                "call": {"const": sanitized},
-                "args": dict(definition.args_schema) if definition.args_schema else {"type": "object"},
-            },
-            "required": ["call"],
-            "additionalProperties": False,
-            "returnType": definition.return_type,
-            "allowedCallers": allowed_callers,
-            "requiresUserActivation": definition.requires_user_activation,
-        }
+        functions[sanitized] = function_document(
+            sanitized,
+            definition.args_schema,
+            catalog_id=catalog_id,
+            return_type=definition.return_type,
+            allowed_callers=allowed_callers,
+            requires_user_activation=definition.requires_user_activation,
+        )
 
     return functions
 
@@ -242,6 +281,12 @@ def export_catalog_definition(
         ValueError: If ``executor`` is given and a tool function name
             collides with an existing catalog function.
     """
+    from parrot.outputs.a2ui.catalog.parrot._interactions import (
+        DEFINED_REACTIONS,
+        offered_schema,
+        shipped_reactions,
+    )
+
     components: dict[str, Any] = {}
     functions: dict[str, Any] = {}
 
@@ -261,6 +306,8 @@ def export_catalog_definition(
         if definition.catalog_id != catalog_id or definition.is_primitive:
             continue
         schema: dict[str, Any] = dict(definition.schema_) if definition.schema_ else {"type": "object"}
+        if catalog_id == DEFAULT_CATALOG_ID:
+            schema = offered_schema(definition.name, schema)  # lazy phase gating (D16)
         if definition.allowed_parents is not None:
             schema["allowedParents"] = list(definition.allowed_parents)
         if definition.allowed_children is not None:
@@ -270,23 +317,27 @@ def export_catalog_definition(
     for fn_definition in list_functions():
         if fn_definition.catalog_id != catalog_id:
             continue
-        functions[fn_definition.name] = {
-            **(dict(fn_definition.args_schema) if fn_definition.args_schema else {"type": "object"}),
-            "returnType": fn_definition.return_type,
-            "allowedCallers": fn_definition.allowed_callers,
-            "requiresUserActivation": fn_definition.requires_user_activation,
-        }
+        if fn_definition.name in DEFINED_REACTIONS and fn_definition.name not in shipped_reactions():
+            continue  # defined, not offered (D16)
+        functions[fn_definition.name] = function_document(
+            fn_definition.name,
+            fn_definition.args_schema,
+            catalog_id=catalog_id,
+            return_type=fn_definition.return_type,
+            allowed_callers=fn_definition.allowed_callers,
+            requires_user_activation=fn_definition.requires_user_activation,
+        )
 
     if executor is not None:
-        for name, spec in export_functions(executor).items():
-            if name in functions:
+        for name, spec in export_functions(executor, catalog_id=catalog_id).items():
+            if name in functions or (catalog_id == DEFAULT_CATALOG_ID and name in DEFINED_REACTIONS):
                 raise ValueError(
                     f"A2UI function name collision: tool function {name!r} collides with an "
                     "existing Basic Catalog or parrot-catalog function."
                 )
             functions[name] = spec
 
-    return {
+    document: dict[str, Any] = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "protocolVersion": "1.0",
         "catalogId": catalog_id,
@@ -294,6 +345,9 @@ def export_catalog_definition(
         "components": components,
         "functions": functions,
     }
+    if catalog_id == DEFAULT_CATALOG_ID:
+        document["title"] = f"parrot-catalog@{PARROT_CATALOG_VERSION}"
+    return document
 
 
 def write_catalog_definition(path: Path, *, catalog_id: str = DEFAULT_CATALOG_ID) -> None:
@@ -305,6 +359,58 @@ def write_catalog_definition(path: Path, *, catalog_id: str = DEFAULT_CATALOG_ID
             (FEAT-529 Module 0 — was previously hardcoded to the default;
             now forwarded so a caller can write the viz-core document too).
     """
-    import json
-
     path.write_text(json.dumps(export_catalog_definition(catalog_id=catalog_id), indent=2, sort_keys=True) + "\n")
+
+
+def schema_sha256(document: dict[str, Any]) -> str:
+    """Canonical hash of ``document`` without its ``title`` (the version rides in the title)."""
+    payload = {key: value for key, value in document.items() if key != "title"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def render_artifact(catalog_id: str = DEFAULT_CATALOG_ID) -> tuple[str, str]:
+    """Return the ``(artifact_text, lock_text)`` pair for the current gate state."""
+    document = export_catalog_definition(catalog_id=catalog_id)
+    artifact = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    lock = {"version": PARROT_CATALOG_VERSION, "schema_sha256": schema_sha256(document)}
+    return artifact, json.dumps(lock, indent=2, sort_keys=True) + "\n"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``--write PATH`` writes the artifact + sibling ``version.lock``; ``--check PATH`` returns 1 on drift.
+
+    The two flags are mutually exclusive: a run either writes or checks, never both.
+    """
+    parser = argparse.ArgumentParser(prog="parrot.outputs.a2ui.catalog.export", description=main.__doc__)
+    parser.add_argument("--write", metavar="PATH", help="write the artifact (and the sibling version.lock)")
+    parser.add_argument(
+        "--check", nargs="?", const=True, metavar="PATH", help="compare the committed artifact and lock; 1 on drift"
+    )
+    args = parser.parse_args(argv)
+    if args.write and args.check:
+        parser.error("--write and --check are mutually exclusive (run --write PATH, then --check PATH)")
+    target_arg = args.write or (args.check if isinstance(args.check, str) else None)
+    if target_arg is None:
+        parser.error("a PATH is required (--write PATH or --check PATH)")
+    target = Path(target_arg)
+    lock_path = target.with_name("version.lock")
+    artifact, lock = render_artifact()
+    if args.check:
+        stale = [
+            str(path)
+            for path, text in ((target, artifact), (lock_path, lock))
+            if not path.is_file() or path.read_text(encoding="utf-8") != text
+        ]
+        if stale:
+            logger.error("A2UI catalog artifact out of date: %s (regenerate with --write)", ", ".join(stale))
+            return 1
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(artifact, encoding="utf-8")
+    lock_path.write_text(lock, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry
+    raise SystemExit(main())

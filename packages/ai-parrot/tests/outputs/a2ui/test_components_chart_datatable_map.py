@@ -151,6 +151,7 @@ class TestDataTableComponent:
             "bordered",
             "compact",
             "comparison",
+            "ledger",  # FEAT-950 TASK-5966
         }
 
     def test_datatable_lower_records_style_extension(self):
@@ -197,3 +198,14 @@ class TestMapComponent:
     def test_map_emits_v1_primitives(self):
         comp = Component(id="m1", component="Map", layers=[{"name": "l"}])
         _validates(map_mod.MapComponent().lower(comp, {}))
+
+
+def test_chart_system_a_aliases_in_derived_schema():
+    """FEAT-950 TASK-5967: the derived Chart schema carries the camelCase System A props, never `drill`."""
+    from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
+
+    props = CHART_SCHEMA["properties"]
+    assert {"centerText", "endLabels", "rank", "thresholds", "variant", "limit"} <= set(props)
+    assert "center_text" not in props and "end_labels" not in props
+    assert "drill" not in props
+    assert any(b.get("minimum") == 1 for b in props["limit"]["anyOf"])

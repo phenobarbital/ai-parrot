@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -51,6 +51,9 @@ __all__ = [
 
 #: The Parrot custom catalog id. Extends the A2UI Basic Catalog (spec D2).
 DEFAULT_CATALOG_ID = "https://parrot.dev/catalogs/v1"
+
+#: Version of the Parrot catalog schema; rides in the exported document's ``title`` (FEAT-950 D12).
+PARROT_CATALOG_VERSION: Final[str] = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Validation error codes (spec §2/§7 — v1.0 catalog validation, Module 2)
@@ -99,6 +102,44 @@ MERMAID_SOURCE_TOO_LARGE = "MERMAID_SOURCE_TOO_LARGE"
 MERMAID_UNSAFE_DIRECTIVE = "MERMAID_UNSAFE_DIRECTIVE"
 MERMAID_UNSAFE_INTERACTION = "MERMAID_UNSAFE_INTERACTION"
 MERMAID_DIAGRAM_TYPE_MISMATCH = "MERMAID_DIAGRAM_TYPE_MISMATCH"
+
+# FEAT-950 — conformance codes (props, interactions, reactions, aggregate). Severity in brackets.
+#: [soft] A top-level prop of a Parrot-catalog component is not in its schema.
+UNKNOWN_PROP = "UNKNOWN_PROP"
+#: [soft] A literal outside an enum, inverted thresholds, over-long ``groupBy`` or a length cap exceeded.
+INVALID_PROP_VALUE = "INVALID_PROP_VALUE"
+#: [soft] ``Text`` only: a ``parrot_*`` extension key outside the LLM allow-list.
+UNKNOWN_EXTENSION = "UNKNOWN_EXTENSION"
+#: [hard] ``functionCall.call`` is not one of the defined reactions.
+UNKNOWN_REACTION = "UNKNOWN_REACTION"
+#: [hard] A defined reaction whose feature is not enabled yet.
+REACTION_NOT_YET_AVAILABLE = "REACTION_NOT_YET_AVAILABLE"
+#: [hard] Reaction args fail the reaction's ``args_schema``.
+INVALID_REACTION_ARGS = "INVALID_REACTION_ARGS"
+#: [hard] The reaction is not allowed on that event, or the component does not emit the event.
+REACTION_NOT_ALLOWED_ON_EVENT = "REACTION_NOT_ALLOWED_ON_EVENT"
+#: [hard] The event is not emitted by this chart type/variant/table variant.
+EVENT_NOT_EMITTED_BY_VARIANT = "EVENT_NOT_EMITTED_BY_VARIANT"
+#: [hard] ``interactions`` on a component that emits nothing.
+INTERACTION_NOT_ALLOWED_ON_COMPONENT = "INTERACTION_NOT_ALLOWED_ON_COMPONENT"
+#: [hard] ``Action.event`` inside ``interactions`` (reserved for the server lane).
+INTERACTION_EVENT_RESERVED = "INTERACTION_EVENT_RESERVED"
+#: [hard] A component id named in reaction args does not exist.
+INTERACTION_TARGET_DANGLING = "INTERACTION_TARGET_DANGLING"
+#: [hard] A component id named in reaction args has the wrong component type.
+INTERACTION_TARGET_TYPE = "INTERACTION_TARGET_TYPE"
+#: [hard] A static ``openOverlay`` chain is deeper than the cap.
+OVERLAY_DEPTH_EXCEEDED = "OVERLAY_DEPTH_EXCEEDED"
+#: [hard] A static ``openOverlay`` chain re-opens a content id already on the chain.
+OVERLAY_CYCLE = "OVERLAY_CYCLE"
+#: [hard] ``interactions`` on an inline-authored component.
+INTERACTION_NOT_ALLOWED_INLINE = "INTERACTION_NOT_ALLOWED_INLINE"
+#: [hard] ``KPICard.aggregate.source`` is absent or is not a ``DataTable``/``Chart``.
+AGGREGATE_SOURCE_DANGLING = "AGGREGATE_SOURCE_DANGLING"
+#: [hard] ``KPICard.aggregate`` is malformed.
+AGGREGATE_INVALID = "AGGREGATE_INVALID"
+#: [diagnostic] A partial update was validated without the surface's existing component state.
+VALIDATION_CONTEXT_INCOMPLETE = "VALIDATION_CONTEXT_INCOMPLETE"
 
 
 class ProducerOrigin(str, Enum):
