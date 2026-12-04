@@ -45,6 +45,7 @@ from ..tools.manager import ToolManager, get_toolkit_owner
 from .user_objects import UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
+from .agent_rate_limit import enforce_agent_talk_rate_limit
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
 from .toolkit_persistence import ToolkitConfigService
@@ -1637,6 +1638,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         )
         if pbac_denied is not None:
             return pbac_denied
+
+        await enforce_agent_talk_rate_limit(self.request)
 
         try:
             attachments, data = await self.handle_upload()
