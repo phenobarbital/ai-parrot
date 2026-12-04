@@ -186,56 +186,6 @@ if stream_type == "stream" and has_expiry(stream_key) then
     return {"unavailable", "stream key unexpectedly expires"}
 end
 
-for _, event in ipairs(events) do
-    local event_type = key_type(event["event_key"])
-    if event_type ~= "none" and event_type ~= "string" then
-        return {"unavailable", "event key has type " .. event_type}
-    end
-    if event_type == "string" then
-        if has_expiry(event["event_key"]) then
-            return {"unavailable", "event key unexpectedly expires"}
-        end
-        local record, record_error = decode_json(redis.call("GET", event["event_key"]), "stored event record is invalid")
-        if record_error then
-            return record_error
-        end
-        if record["digest"] ~= event["digest"] or type(record["event"]) ~= "string" then
-            return {"event_conflict", "event_id already identifies different content"}
-        end
-    elseif event["submitted_sequence"] ~= "0" then
-        return {"input_conflict", "a new event must have sequence zero"}
-    end
-
-    local sequence_type = key_type(event["sequence_key"])
-    if sequence_type ~= "none" and sequence_type ~= "string" then
-        return {"unavailable", "sequence key has type " .. sequence_type}
-    end
-    if sequence_type == "string" then
-        if has_expiry(event["sequence_key"]) then
-            return {"unavailable", "sequence key unexpectedly expires"}
-        end
-        local sequence = tonumber(redis.call("GET", event["sequence_key"]))
-        if sequence == nil or sequence < 0 or sequence % 1 ~= 0 then
-            return {"unavailable", "sequence value is not a non-negative integer"}
-        end
-    end
-
-    if event["delivery_mapping"] ~= "" then
-        local delivery_type = key_type(event["delivery_key"])
-        if delivery_type ~= "none" and delivery_type ~= "string" then
-            return {"unavailable", "delivery key has type " .. delivery_type}
-        end
-        if delivery_type == "string" then
-            if has_expiry(event["delivery_key"]) then
-                return {"unavailable", "delivery key unexpectedly expires"}
-            end
-            if redis.call("GET", event["delivery_key"]) ~= event["delivery_mapping"] then
-                return {"delivery_conflict", "delivery_id already identifies a different attempt"}
-            end
-        end
-    end
-end
-
 local submitted_interaction, interaction_error = decode_json(interaction_json, "interaction payload is invalid")
 if interaction_error then
     return interaction_error
@@ -300,6 +250,58 @@ elseif mode == "terminal" then
     end
 else
     return {"unavailable", "transition mode is invalid"}
+end
+
+-- State preconditions come first: a worker that lost the race may reuse a
+-- deterministic event ID with different content and must see that it lost.
+for _, event in ipairs(events) do
+    local event_type = key_type(event["event_key"])
+    if event_type ~= "none" and event_type ~= "string" then
+        return {"unavailable", "event key has type " .. event_type}
+    end
+    if event_type == "string" then
+        if has_expiry(event["event_key"]) then
+            return {"unavailable", "event key unexpectedly expires"}
+        end
+        local record, record_error = decode_json(redis.call("GET", event["event_key"]), "stored event record is invalid")
+        if record_error then
+            return record_error
+        end
+        if record["digest"] ~= event["digest"] or type(record["event"]) ~= "string" then
+            return {"event_conflict", "event_id already identifies different content"}
+        end
+    elseif event["submitted_sequence"] ~= "0" then
+        return {"input_conflict", "a new event must have sequence zero"}
+    end
+
+    local sequence_type = key_type(event["sequence_key"])
+    if sequence_type ~= "none" and sequence_type ~= "string" then
+        return {"unavailable", "sequence key has type " .. sequence_type}
+    end
+    if sequence_type == "string" then
+        if has_expiry(event["sequence_key"]) then
+            return {"unavailable", "sequence key unexpectedly expires"}
+        end
+        local sequence = tonumber(redis.call("GET", event["sequence_key"]))
+        if sequence == nil or sequence < 0 or sequence % 1 ~= 0 then
+            return {"unavailable", "sequence value is not a non-negative integer"}
+        end
+    end
+
+    if event["delivery_mapping"] ~= "" then
+        local delivery_type = key_type(event["delivery_key"])
+        if delivery_type ~= "none" and delivery_type ~= "string" then
+            return {"unavailable", "delivery key has type " .. delivery_type}
+        end
+        if delivery_type == "string" then
+            if has_expiry(event["delivery_key"]) then
+                return {"unavailable", "delivery key unexpectedly expires"}
+            end
+            if redis.call("GET", event["delivery_key"]) ~= event["delivery_mapping"] then
+                return {"delivery_conflict", "delivery_id already identifies a different attempt"}
+            end
+        end
+    end
 end
 
 for _, event in ipairs(events) do

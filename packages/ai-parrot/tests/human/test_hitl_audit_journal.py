@@ -399,6 +399,9 @@ class TestJournalTransitions:
 
         assert sorted(outcomes) == [False, True]
         assert await journal.commit_terminal(interaction=interaction, result=result, events=[winner_event]) is False
+        # A losing worker derives the same terminal event ID with its own content.
+        rival_event = winner_event.model_copy(update={"actor_id": "human:rival"})
+        assert await journal.commit_terminal(interaction=interaction, result=result, events=[rival_event]) is False
         assert await hitl_redis.xlen(journal.stream) == 2
         assert await hitl_redis.ttl("hitl:result:interaction-atomic") > 86000
 
