@@ -34,6 +34,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -212,16 +213,10 @@ HitlEventName = Literal[
     "hitl.notification.failed",
 ]
 
+# Topics which only exist inside a policy tier. Dispatch and response topics also
+# occur on policy-less interactions, where tier evidence is legitimately absent.
 _TIER_EVENT_NAMES = {
     "hitl.tier.entered",
-    "hitl.dispatch.before",
-    "hitl.dispatch.sent",
-    "hitl.dispatch.failed",
-    "hitl.response.received",
-    "hitl.response.ignored",
-    "hitl.response.approved",
-    "hitl.response.rejected",
-    "hitl.response.escalated",
     "hitl.tier.timed_out",
     "hitl.tier.action_before",
     "hitl.tier.action_executed",
@@ -240,17 +235,19 @@ _DELIVERY_EVENT_NAMES = {
     "hitl.dispatch.sent",
     "hitl.dispatch.failed",
 }
-_RESPONSE_EVENT_NAMES = {
+# Topics which must carry the submitted answer. A null answer is still evidence,
+# so the ``value`` key must be supplied but may be ``None``.
+_ANSWER_EVENT_NAMES = {
     "hitl.response.received",
-    "hitl.response.approved",
-    "hitl.response.rejected",
     "hitl.response.escalated",
 }
 _ALLOWED_DETAIL_KEYS = {
     "action_kind",
+    "error",
     "error_code",
     "form",
     "purpose",
+    "question",
     "reason",
     "recipients",
     "requested_targets",
@@ -408,7 +405,7 @@ class HitlLifecycleEvent(BaseModel):
                 raise ValueError("hitl.tier.advanced requires source, destination, and cause")
         if self.event_name == "hitl.response.ignored" and self.cause is None:
             raise ValueError("hitl.response.ignored requires cause")
-        if self.event_name in _RESPONSE_EVENT_NAMES and self.value is None:
+        if self.event_name in _ANSWER_EVENT_NAMES and "value" not in self.model_fields_set:
             raise ValueError(f"{self.event_name} requires value")
         if self.event_name == "hitl.response.approved" and self.value is not True:
             raise ValueError("hitl.response.approved requires value=True")

@@ -62,7 +62,13 @@ class TestLifecycleEvents:
         with pytest.raises(ValidationError, match="actor_id is required"):
             _event(actor_id=None)
         with pytest.raises(ValidationError, match="tier_level and tier_name"):
-            _event(tier_level=None)
+            _event(event_name="hitl.tier.entered", tier_level=None)
+        policy_less = _event(policy_id=None, tier_level=None, tier_name=None)
+        assert (policy_less.policy_id, policy_less.tier_level) == (None, None)
+        unanswered = _event(event_name="hitl.response.received", value=None)
+        assert HitlLifecycleEvent.model_validate(unanswered.model_dump(mode="json")) == unanswered
+        failed = _event(event_name="hitl.tier.action_failed", value=None, details={"error": True})
+        assert failed.details == {"error": True}
         with pytest.raises(ValidationError, match="requires interaction_id"):
             _event(interaction_id=None)
         with pytest.raises(ValidationError, match="requires recipient"):
