@@ -165,7 +165,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "pending",
+      "status": "done-with-issues",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -175,8 +175,9 @@
       "parallelism_notes": "TASK-6052: gated on the ergo deterministic_pass value in benchmarks/coder_seat_compare/results/results.json, which TASK-6052 creates",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6053-ergo-seat-roster.md"
+      "completed_at": "2026-12-04T23:33:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6053-ergo-seat-roster.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6054",

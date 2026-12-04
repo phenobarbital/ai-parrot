@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6052
@@ -187,9 +187,10 @@ The extended `test_bundled_tables_price_the_published_roster_models` is the test
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Gate read**: true | false (results.json: tests <passed>/<total>)
-**Notes**:
+**Completed by**: sdd-worker
+**Date**: 2026-12-05
+**Gate read**: false (results.json: tests 2/61)
+**Notes**: AC13 keeps the seat out, so none of the six files was changed (AC14 applies only when the seat ships).
+See `benchmarks/coder_seat_compare/results/report.md`.
 
 **Deviations from spec**: catalog anchor is `"gpt-5.6-sol",` (catalog.py:358), the last entry of the same tuple the spec cites at :357.
