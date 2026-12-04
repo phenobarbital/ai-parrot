@@ -385,6 +385,8 @@ tests:
 - packages/ai-parrot-server/tests/handlers/test_agenttalk_tenant_metadata.py
 markers: none
 
+### Validation Notes
+
 The first four operands are declared CREATE files and must exist after implementation.
 The others exist and protect current behavior. No real LLM calls or deterministic E2E CLI
 are needed: aiohttp test applications and stub agents suffice. Run with
