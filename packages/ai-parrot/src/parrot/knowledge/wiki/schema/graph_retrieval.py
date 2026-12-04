@@ -390,9 +390,7 @@ def _filter_table(
             "category_ids": tuple(item for item in table.category_ids if item in category_ids),
             "description_evidence": _sanitized(table.description_evidence) if preserve_prose else (),
             "category_evidence": {
-                key: _sanitized(value)
-                for key, value in sorted(table.category_evidence.items())
-                if key in category_ids
+                key: _sanitized(value) for key, value in sorted(table.category_evidence.items()) if key in category_ids
             },
         }
     )

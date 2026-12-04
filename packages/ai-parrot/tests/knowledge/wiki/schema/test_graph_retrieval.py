@@ -507,7 +507,12 @@ async def test_partial_caller_falls_back_when_support_hidden_or_comment_derived(
 
     comment_support = Evidence(kind="comment", source_refs=(visible.node_id,), detail="table comment in prompt")
     comment_derived = visible.model_copy(
-        update={"description_evidence": (hidden_support.model_copy(update={"source_refs": (visible.node_id,)}), comment_support)}
+        update={
+            "description_evidence": (
+                hidden_support.model_copy(update={"source_refs": (visible.node_id,)}),
+                comment_support,
+            )
+        }
     )
     await _publish(store, _snapshot((comment_derived, hidden), revision=2))
 
