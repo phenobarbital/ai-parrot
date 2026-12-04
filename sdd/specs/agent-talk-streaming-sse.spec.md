@@ -925,7 +925,7 @@ User approved amending FEAT-952 to include the claimed streaming-handler group. 
 - **TASK-6021 / issue:8c1cb45ff593**: Drive AgentTalk.post through the real request section with offline bot/session fakes. Verify invalid selector 400 before bot execution; body/Accept precedence; no stream_format or sse kwargs reach ask or ask_stream; non-stream, forced JSON and HITL paths obey the selector validation contract.
 - **TASK-6022 / issue:e88f4459dda8**: Document server-minted event scope versus client-visible turn ID, invalid-selector validation for all requests, and AgentTranscribeOnly overriding post without streaming. Align wiki and handler comments with amended spec.
 
-`StreamHandler._ws_subprotocol_preauth_middleware(self, request, handler)` remains the adapter. `_restrict_ask_kwargs` keeps its synchronous signature and reads the trusted connection bot. `_sse_tool_events(stream_resp, turn_id)` keeps yielding an async flush callable. No dependency manifests change. Timeout cleanup may close the transport; a timed-out stream must not emit a terminal success frame.
+`StreamHandler._ws_subprotocol_preauth_middleware(self, request, handler)` remains the adapter. `_restrict_ask_kwargs` keeps its synchronous signature and reads the trusted connection bot. `_sse_tool_events(stream_resp, turn_id, *, transport: asyncio.Transport | None = None)` keeps yielding an async flush callable. The private `_SSE_PUMP_STOP_TIMEOUT` constant bounds shutdown at five seconds; the request transport is passed by the stream handler. No dependency manifests change. Timeout cleanup may close the transport; a timed-out stream must not emit a terminal success frame.
 
 ### Follow-up edit sites
 

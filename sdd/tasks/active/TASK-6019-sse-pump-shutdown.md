@@ -16,7 +16,7 @@ Approved FEAT-952 ledger follow-up for issue:d41f2951ae7e.
 
 **Ladder**: R7 · reuses existing handler and regression harness · est. 60 LOC
 
-Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
+Extend private _sse_tool_events with keyword-only transport: asyncio.Transport | None = None and pass the current request transport; add a private five-second shutdown timeout constant. Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
 
 **NOT in scope**: unrelated handlers, provider clients, dependencies.
 
@@ -66,7 +66,7 @@ Existing modules already import asyncio, pytest, SimpleNamespace and unittest.mo
 ### Steps (in order)
 
 1. Recheck the listed anchors and existing behavior before editing, because the parent feature already has implementation commits.
-2. Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
+2. Extend private _sse_tool_events with keyword-only transport: asyncio.Transport | None = None and pass the current request transport; add a private five-second shutdown timeout constant. Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
 3. Run the task validation and inspect the wire output and cleanup assertions before committing.
 
 ### `packages/ai-parrot-server/src/parrot/handlers/agent.py` (MODIFY)
@@ -74,7 +74,7 @@ Existing modules already import asyncio, pytest, SimpleNamespace and unittest.mo
 ```text
 Anchor: async def _sse_tool_events(
 Occurrences: 1
-Apply: Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
+Apply: Extend private _sse_tool_events with keyword-only transport: asyncio.Transport | None = None and pass the current request transport; add a private five-second shutdown timeout constant. Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
 ```
 
 **Why**: preserve existing interfaces while covering the reported behavior at the request/wire boundary.
@@ -84,7 +84,7 @@ Apply: Stop normal and error-path pumping with a queue sentinel and a bounded gr
 ```text
 Anchor: class _StalledToolWriteRecorder(_Recorder):
 Occurrences: 1
-Apply: Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
+Apply: Extend private _sse_tool_events with keyword-only transport: asyncio.Transport | None = None and pass the current request transport; add a private five-second shutdown timeout constant. Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
 ```
 
 **Why**: preserve existing interfaces while covering the reported behavior at the request/wire boundary.
@@ -95,7 +95,7 @@ Apply: Stop normal and error-path pumping with a queue sentinel and a bounded gr
 
 ## Acceptance Criteria
 
-- [ ] Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
+- [ ] Extend private _sse_tool_events with keyword-only transport: asyncio.Transport | None = None and pass the current request transport; add a private five-second shutdown timeout constant. Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
 - [ ] Task tests and changed-file lint pass.
 
 ## Validation Commands
