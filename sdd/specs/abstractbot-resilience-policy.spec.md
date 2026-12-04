@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-968
 **Date**: 2026-12-04
 **Author**: Jesus Lara (drafted with Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: next minor release cut from `dev`
 
 **Input.** No brainstorm or proposal. Scope comes from the request "unify timeout, retry and
@@ -64,11 +64,10 @@ All non-streaming bot calls already go through one hook, `AbstractBot.execute_ll
   exposes resumable streams or a product need for mid-stream recovery appears.
 - Deferred: policy-driven `StreamingRetryConfig` defaults for `ask_stream` — build it together
   with the item above.
-- Deferred: a per-HTTP-request timeout unified across provider SDKs — build it if the total
-  call deadline (G2) proves too coarse for tool-heavy agents.
-- Deferred: the common retry model on the budget-enforced attempt paths of the Anthropic,
-  Bedrock and Google clients (see §8 Q1) — build it when a budgeted deployment needs
-  bot-declared retries on those providers.
+- No per-HTTP-request timeout unified across provider SDKs. `timeout` is the only deadline;
+  an agent with many tools declares a large one (§8 Q2).
+- The budget-enforced attempt paths of the Anthropic, Bedrock and Google clients stay exactly
+  as they are in the clients; `resilience.retry` does not govern them (§8 Q1).
 - Deferred: `resilience` columns in the DB-backed bot model (`models/bots.py`) and the agent
   admin UI — build it when DB-configured bots need to set the policy without code.
 - Deferred: the Google tool-loop retry budget (`google/client.py:2404`, `max_retries: int = 3`)
@@ -78,7 +77,7 @@ All non-streaming bot calls already go through one hook, `AbstractBot.execute_ll
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:19a732b4956ac1a69c396770c7994c99d9f5975fa4e927502f8e020dad0a827b evaluation_digest=sha256:ad805dc24d3fd2d1085ca65861e837776982ee47d122edd30162485c71e5e496 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f2f2b4edb6bf69fca4dc4a3767a086436bdb60b4f548959d3a47bc74fe767fd0 evaluation_digest=sha256:4327f315a1e5d29cca2db279cdc38c7489abbbc49d2f779b4f37b61b872affa5 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -207,7 +206,7 @@ agent = Agent(name="x", llm="anthropic:claude-sonnet-5", resilience={"timeout": 
 | M9: streaming | R7 | call site — verified: `bots/base.py:2774`; `asyncio.wait_for` + `anext` (stdlib). Nothing covers it: Does NOT Exist `execute_llm_stream` (query: `grep -rn "execute_llm_stream" --include=*.py packages/*/src`) | G6, AC7 | 1 async generator, 1 call-site change | ~60 |
 | M10: documentation | R7 | wiki section `wiki/bots/features/` exists; `wiki/clients/abstract-client.md` exists. No page covers the policy (query: `grep -rln "ModelSwitchingMixin" wiki` → only `wiki/tools/toolkits/infographic_authoring.md`) | §10 | 1 new page, 1 updated page | — |
 
-Totals: 10 modules — reuse 3 · stdlib/platform 0 · dependency 1 · single change 1 · new 5 · deferred 6 · est. new LOC ~325 (plus ~130 relocated, ~150 deleted)
+Totals: 10 modules — reuse 3 · stdlib/platform 0 · dependency 1 · single change 1 · new 5 · deferred 4 · est. new LOC ~325 (plus ~130 relocated, ~150 deleted)
 
 - This table is binding downstream. A task that needs a public symbol, a file or a dependency
   that is not here goes back to the spec; it is not added during implementation.
@@ -724,7 +723,8 @@ Verified against: `297ee6859c`
   be interrupted, and the secondary attempt may run it again. The wiki page must say so and
   advise a `timeout` sized for the whole tool loop.
 - **Deadline is per client attempt, not per HTTP request.** A long tool-heavy `ask` can hit it
-  even when every provider request is fast.
+  even when every provider request is fast. Decided (§8 Q2): agents with many tools declare a
+  large `timeout`; the wiki page must give that guidance.
 - **Worst-case latency** with everything set is `2 × timeout` (primary + secondary).
 - **Shared client instance.** When a bot receives an already-built client (`llm=<instance>`), the
   bot's `retry` / `fallback_model` are assigned on that instance; two bots sharing one instance
@@ -752,7 +752,7 @@ None. `tenacity` is already a core dependency (`packages/ai-parrot/pyproject.tom
 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
-| M4, M6 | policy applied only on the non-budgeted wire path | under an enforcing token budget, Anthropic and Bedrock keep one attempt per reservation | a budgeted deployment needs bot-declared retries (§8 Q1) |
+| M4, M6 | policy applied only on the non-budgeted wire path | under an enforcing token budget, Anthropic and Bedrock keep one attempt per reservation | not planned — decided in §8 Q1; reopen only with a new spec |
 | M5 | Google keeps its own loop, fed by policy values | `jitter` is not applied; server `retryDelay` overrides backoff | Google's loop is refactored onto `_retry_call` |
 | M9 | no retry inside a stream | a stream that fails after the first chunk is not recovered | providers expose resumable streams |
 
@@ -760,7 +760,7 @@ None. `tenacity` is already a core dependency (`packages/ai-parrot/pyproject.tom
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:19a732b4956ac1a69c396770c7994c99d9f5975fa4e927502f8e020dad0a827b evaluation_digest=sha256:ad805dc24d3fd2d1085ca65861e837776982ee47d122edd30162485c71e5e496 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f2f2b4edb6bf69fca4dc4a3767a086436bdb60b4f548959d3a47bc74fe767fd0 evaluation_digest=sha256:4327f315a1e5d29cca2db279cdc38c7489abbbc49d2f779b4f37b61b872affa5 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -803,10 +803,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/abstractbot-resilience-policy.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:ad805dc24d3fd2d1085ca65861e837776982ee47d122edd30162485c71e5e496",
+  "evaluation_digest": "sha256:4327f315a1e5d29cca2db279cdc38c7489abbbc49d2f779b4f37b61b872affa5",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:19a732b4956ac1a69c396770c7994c99d9f5975fa4e927502f8e020dad0a827b",
+  "input_digest": "sha256:f2f2b4edb6bf69fca4dc4a3767a086436bdb60b4f548959d3a47bc74fe767fd0",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -840,13 +840,15 @@ Coverage:
       unchanged; the policy is opt-in.
 - [x] Is `ask_stream` in scope? — *Resolved by Jesus Lara, 2026-12-04*: only the first-chunk
       timeout and fallback before anything is emitted; no mid-stream retry.
-- [ ] **Q1** Should `resilience.retry` also govern the budget-enforced attempt paths of the
-      Anthropic, Bedrock and Google clients? This spec leaves them as they are (one physical
-      request per reservation). — *Owner: Jesus Lara*
-- [ ] **Q2** Is a total per-attempt deadline enough, or is a per-HTTP-request timeout also
-      needed for tool-heavy agents? Deferred in §1. — *Owner: Jesus Lara*
-- [ ] **Q3** `LLMRetryPolicy.max_attempts` default is 3 and `base_delay` 1.0 s, taken from
-      `StreamingRetryConfig`. Confirm, or pick the OpenAI funnel's 2–10 s window. — *Owner: Jesus Lara*
+- [x] **Q1** Should `resilience.retry` also govern the budget-enforced attempt paths of the
+      Anthropic, Bedrock and Google clients? — *Resolved by Jesus Lara, 2026-12-04*: no; they stay
+      as they are in the clients (one physical request per reservation).
+- [x] **Q2** Is a total per-attempt deadline enough, or is a per-HTTP-request timeout also
+      needed for tool-heavy agents? — *Resolved by Jesus Lara, 2026-12-04*: the total deadline is
+      enough; agents with many tools declare a large `timeout`.
+- [x] **Q3** Defaults of `LLMRetryPolicy`? — *Resolved by Jesus Lara, 2026-12-04*: keep the
+      defaults in §2 Data Models (`max_attempts=3`, `base_delay=1.0`, `max_delay=60.0`,
+      `backoff_factor=2.0`, `jitter=True`).
 
 ---
 
@@ -901,3 +903,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara / Claude | Initial draft |
+| 0.2 | 2026-12-04 | Jesus Lara / Claude | Q1–Q3 resolved; status approved |
