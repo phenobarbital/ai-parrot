@@ -348,10 +348,10 @@ async def resolve_agent_talk_principal(request: web.Request) -> AgentTalkPrincip
         tenant = scope.tenant
         if tenant is not None and not isinstance(tenant, str):
             raise _identity_required()
+        # ``token_tenant`` is the unsigned ``<tenant>:`` prefix of the token, i.e. client input: it may
+        # only cause a rejection, never select a quota.
         if tenant and token_tenant and tenant != token_tenant:
             raise _identity_required()
-        if tenant is None:
-            tenant = token_tenant
         try:
             principal = AgentTalkPrincipal(user_id=user_id, tenant=tenant)
         except (AttributeError, ValueError) as exc:

@@ -141,10 +141,15 @@ or authorization denial during dispatch sends a 401/403 error frame and then clo
 
 ## Gotchas
 
-- **Identity is server-owned.** The key uses the canonical authenticated user and tenant from the installed scope
-  resolver, session, or already validated WebSocket JWT. Payload `user_id`, payload `tenant`, IP address, conversation,
-  agent, socket, and unverified token claims never select a quota. Custom resolvers must normalize the same account to
-  the same principal on HTTP and WebSocket. A tenantless `None` principal is distinct from a tenant named `global`.
+- **Identity is server-owned.** The user comes from the installed scope resolver, the session, or an already validated
+  WebSocket JWT; the tenant comes only from the scope resolver or the session. Payload `user_id`, payload `tenant`, IP
+  address, conversation, agent, socket, and unverified token claims never select a quota. Custom resolvers must
+  normalize the same account to the same principal on HTTP and WebSocket. A tenantless `None` principal is distinct
+  from a tenant named `global`.
+- **The token's tenant prefix is ignored.** The `<tenant>:` prefix on a Navigator token is not signed, so it never
+  selects a quota. JWT-only callers without a session tenant share the tenantless quota of their user ID. Hosts that
+  need tenant separation for them must install a scope resolver backed by server-owned or signed data. A prefix that
+  contradicts a nonempty session tenant is rejected with 401.
 - **Accounting happens at admission.** Every authorized AgentTalk POST counts once, including JSON, multipart,
   streaming, method-name, background, upload-only, HITL resume, malformed-body, unknown-agent, and later-failing
   attempts. Every recognized `stream_request` counts once before `stream_start`. Authentication or PBAC denials before

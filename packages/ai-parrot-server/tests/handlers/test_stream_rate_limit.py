@@ -305,7 +305,8 @@ async def test_ws_preauth_does_not_need_session_storage(monkeypatch: pytest.Monk
     # Downstream of the session middleware the session loads normally (here: no session yet).
     monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", AsyncMock(return_value=None))
     principal = await resolve_agent_talk_principal(request)
-    assert (principal.tenant, principal.user_id) == ("tenant-a", "alice")
+    # The IdP-returned tenant is the unsigned token prefix, so it never becomes the quota tenant.
+    assert (principal.tenant, principal.user_id) == (None, "alice")
 
 
 @pytest.mark.asyncio

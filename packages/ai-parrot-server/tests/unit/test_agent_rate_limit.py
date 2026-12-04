@@ -93,7 +93,13 @@ async def test_trusted_principal_matrix(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", no_session)
     monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_scope_resolver", lambda _: EmptyResolver())
-    assert await resolve_agent_talk_principal(jwt_request) == AgentTalkPrincipal(user_id="42", tenant="tenant-b")
+    assert await resolve_agent_talk_principal(jwt_request) == AgentTalkPrincipal(user_id="42", tenant=None)
+
+    # Rotating the unsigned token prefix must never mint a new quota principal.
+    for prefix in ("evil-1", "evil-2"):
+        rotated = make_mocked_request("GET", "/", app=web.Application())
+        rotated["_agent_talk_validated_token"] = (prefix, {"sub": 42})
+        assert await resolve_agent_talk_principal(rotated) == AgentTalkPrincipal(user_id="42", tenant=None)
 
     conflict = make_mocked_request("POST", "/", app=web.Application())
     conflict["_agent_talk_validated_token"] = ("tenant-b", {"sub": "bob"})

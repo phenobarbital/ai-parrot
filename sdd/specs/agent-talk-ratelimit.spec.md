@@ -108,10 +108,19 @@ session identity is available, resolve the configured ID from the **validated** 
 with `resolve_user_id(None, payload)`, then its nonempty scalar `sub`. Reject containers,
 booleans and empty identifiers. A host-installed scope resolver remains authoritative and
 must resolve JWT users too; it cannot be bypassed by claim fallback. Without a custom
-resolver, use the session scope's tenant, or the IdP-returned tenant when the session has
-none; only `str` or `None` is valid. Conflicting nonempty session/token identities or
-tenants reject with 401. Session loading failures return 503, while a normal absent session
-permits verified-claim fallback. The implementation must distinguish those outcomes.
+resolver, the quota tenant is the session scope's tenant and nothing else; only `str` or
+`None` is valid, and a caller with no session tenant is tenantless. The IdP-returned tenant
+is **not** a fallback: `IdentityProvider.decode_token` reads it from the unsigned
+`<tenant>:` prefix of the token string, so it is client input and rotating it would mint a
+new quota. A host that needs a tenant for JWT-only callers supplies it through its scope
+resolver from server-owned or signed data, never from that prefix. Conflicting nonempty
+session/token identities reject with 401, as does a prefix that contradicts a nonempty
+session tenant. Session loading failures return 503, while a normal absent session
+permits verified-claim fallback for the user ID. The implementation must distinguish those
+outcomes.
+
+*Revised 2026-12-04 after code review (`issue:331e923b97f8`): the earlier IdP-tenant
+fallback contradicted AC2 and AC3.*
 
 Pin the resulting principal under `_agent_talk_rate_limit_principal` for the established
 socket. Resolve it before `ws.prepare` without consuming quota. Reauthentication may renew
@@ -352,7 +361,7 @@ Names below describe tests to create, not existing pytest nodes.
 |---|---|---|
 | Configuration and setup | M1 | Defaults, enabled/disabled, invalid bounds/types, missing Redis, idempotent install, missing installation fail-closed |
 | Disabled fast path | M1 | No Redis, session, scope or JWT resolution; success path unchanged |
-| Trusted principal | M1 | Integer/UUID normalization through canonical helper, custom scope precedence, global tenant, missing identity, conflicting credentials and session/resolver failures |
+| Trusted principal | M1 | Integer/UUID normalization through canonical helper, custom scope precedence, global tenant, unsigned token tenant prefix never selecting a quota, missing identity, conflicting credentials and session/resolver failures |
 | Key construction | M1 | Distinct tenants/users cannot collide through separators; same principal has same key independent of transport/agent/session; no cleartext identities |
 | Backend decisions/failures | M1 | Strict reply validation; 429 delay rounding, one-second timeout, error mapping and cancellation propagation; no fallback |
 | HTTP ordering | M2 | 401/403 precede charging; 429/503 precede handle_upload, bot resolution, ask/ask_stream, resume and task creation |
