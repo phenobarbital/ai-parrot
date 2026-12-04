@@ -533,7 +533,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     await response.prepare(self.request)
 
                     try:
-                        async for event in bot.ask_stream(
+                        events = bot.ask_stream(
                             question=question,
                             session_id=session_id,
                             user_id=user_id,
@@ -545,7 +545,11 @@ class ChatHandler(SafeUploadMixin, BaseView):
                             tenant=tenant,
                             request=self.request,
                             **data
-                        ):
+                        )
+                        # ask_stream is an async generator; some bots return one from a coroutine.
+                        if inspect.isawaitable(events):
+                            events = await events
+                        async for event in events:
                             payload = json_encoder(event)
                             message = f"data: {payload}\n\n"
                             await response.write(message.encode('utf-8'))
