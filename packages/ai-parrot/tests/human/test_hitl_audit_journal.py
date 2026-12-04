@@ -1,0 +1,196 @@
+"""Focused FEAT-951 regression coverage."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+from navigator_eventbus.backends.redis_streams import DefaultCodec
+from redis.asyncio import Redis
+
+from parrot.human.events import HitlLifecycleEvent
+from parrot.human.journal import HitlAuditUnavailable, HitlEventJournal
+
+TIMESTAMP = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+EVENT_ID = "00000000-0000-4000-8000-000000000101"
+
+
+def _event(**overrides: object) -> HitlLifecycleEvent:
+    """Create fixed, valid lifecycle evidence for journal tests."""
+    values: dict[str, object] = {
+        "event_id": EVENT_ID,
+        "event_name": "hitl.response.rejected",
+        "occurred_at": TIMESTAMP,
+        "correlation_id": "correlation-1",
+        "interaction_id": "interaction-1",
+        "policy_id": "policy-1",
+        "tier_level": 1,
+        "tier_name": "support",
+        "actor_kind": "human",
+        "actor_id": "human:ada",
+        "value": False,
+    }
+    values.update(overrides)
+    return HitlLifecycleEvent(**values)
+
+
+class TestJournalAppend:
+    """Verify the task acceptance criteria at public boundaries."""
+
+    @pytest.mark.asyncio
+    async def test_event_id_retries(self, hitl_redis: Redis) -> None:
+        """Verify identical original and assigned event retries append only once."""
+        journal = HitlEventJournal(hitl_redis)
+        event = _event()
+
+        first = await journal.append(event)
+        second = await journal.append(event)
+        recovered = await journal.append(first)
+
+        assert first.sequence == 1
+        assert second == first
+        assert recovered == first
+        assert await hitl_redis.get("hitl:audit:sequence:i:interaction-1") == "1"
+        assert await hitl_redis.xlen(journal.stream) == 1
+
+    @pytest.mark.asyncio
+    async def test_divergent_id_and_wrongtype_leave_no_writes(self, hitl_redis: Redis) -> None:
+        """Verify immutable-ID conflicts and bad key types cannot partially append."""
+        journal = HitlEventJournal(hitl_redis)
+        event = _event()
+        stored = await journal.append(event)
+        event_key = f"hitl:audit:event:{event.event_id}"
+        record_before = await hitl_redis.get(event_key)
+
+        divergent = _event(actor_id="human:grace")
+        with pytest.raises(ValueError, match="different content"):
+            await journal.append(divergent)
+
+        assert await hitl_redis.get(event_key) == record_before
+        assert await hitl_redis.get("hitl:audit:sequence:i:interaction-1") == str(stored.sequence)
+        assert await hitl_redis.xlen(journal.stream) == 1
+
+        wrongtype = _event(
+            event_id="00000000-0000-4000-8000-000000000102",
+            correlation_id="correlation-wrongtype",
+            interaction_id="interaction-wrongtype",
+        )
+        sequence_key = "hitl:audit:sequence:i:interaction-wrongtype"
+        await hitl_redis.rpush(sequence_key, "not-an-integer")
+
+        with pytest.raises(HitlAuditUnavailable, match="sequence key has type list"):
+            await journal.append(wrongtype)
+
+        assert await hitl_redis.lrange(sequence_key, 0, -1) == ["not-an-integer"]
+        assert not await hitl_redis.exists(f"hitl:audit:event:{wrongtype.event_id}")
+        assert await hitl_redis.xlen(journal.stream) == 1
+
+    @pytest.mark.asyncio
+    async def test_group_wire_format_and_sequence(self, hitl_redis: Redis) -> None:
+        """Verify codec-compatible pending entries and aggregate-local sequencing."""
+        journal = HitlEventJournal(hitl_redis)
+        receipt = _event(
+            event_id="00000000-0000-4000-8000-000000000103",
+            event_name="hitl.message.received",
+            interaction_id=None,
+            policy_id=None,
+            tier_level=None,
+            tier_name=None,
+            actor_kind="unknown",
+            actor_id=None,
+            value=None,
+        )
+        dispatched = _event(
+            event_id="00000000-0000-4000-8000-000000000104",
+            event_name="hitl.dispatch.before",
+            actor_kind="agent",
+            actor_id="agent:router",
+            recipient="human:ada",
+            delivery_id="delivery-1",
+            channel="teams",
+            value=None,
+        )
+        decision = _event(event_id="00000000-0000-4000-8000-000000000105")
+
+        stored_receipt = await journal.append(receipt)
+        stored_dispatch = await journal.append(dispatched)
+        stored_decision = await journal.append(decision)
+
+        assert stored_receipt.sequence == 1
+        assert stored_dispatch.sequence == 1
+        assert stored_decision.sequence == 2
+        assert await hitl_redis.get("hitl:audit:sequence:c:correlation-1") == "1"
+        assert await hitl_redis.get("hitl:audit:sequence:i:interaction-1") == "2"
+
+        mapping = json.loads(await hitl_redis.get("hitl:audit:delivery:delivery-1"))
+        assert mapping == {
+            "attempt": "delivery-1",
+            "channel": "teams",
+            "interaction_id": "interaction-1",
+            "recipient": "human:ada",
+            "tier_level": 1,
+        }
+
+        await hitl_redis.xgroup_create(journal.stream, "hitl-audit", id="0-0")
+        deliveries = await hitl_redis.xreadgroup(
+            "hitl-audit",
+            "audit-worker-1",
+            {journal.stream: ">"},
+            count=10,
+            block=1000,
+        )
+        assert len(deliveries) == 1
+        entries = deliveries[0][1]
+        assert len(entries) == 3
+
+        codec = DefaultCodec()
+        envelopes = [codec.decode(fields) for _, fields in entries]
+        assert [envelope.topic for envelope in envelopes] == [
+            "hitl.message.received",
+            "hitl.dispatch.before",
+            "hitl.response.rejected",
+        ]
+        for envelope in envelopes:
+            payload = HitlLifecycleEvent.model_validate(envelope.payload)
+            assert envelope.topic == payload.event_name
+            assert envelope.event_id == payload.event_id
+            assert envelope.timestamp == payload.occurred_at
+            assert envelope.correlation_id == payload.correlation_id
+            assert envelope.schema_version == payload.schema_version
+
+        pending = await hitl_redis.xpending(journal.stream, "hitl-audit")
+        assert pending["pending"] == 3
+
+        socket_path = hitl_redis.connection_pool.connection_kwargs["path"]
+        byte_client = Redis(unix_socket_path=socket_path, decode_responses=False)
+        try:
+            byte_entries = await byte_client.xrange(journal.stream)
+            byte_envelope = codec.decode(byte_entries[0][1])
+        finally:
+            await byte_client.aclose()
+        assert byte_envelope.event_id == receipt.event_id
+
+    @pytest.mark.asyncio
+    async def test_journal_keys_do_not_expire(self, hitl_redis: Redis) -> None:
+        """Verify sequence, event, delivery, and stream keys have no TTL."""
+        journal = HitlEventJournal(hitl_redis)
+        event = _event(
+            event_name="hitl.dispatch.before",
+            actor_kind="agent",
+            actor_id="agent:router",
+            recipient="human:ada",
+            delivery_id="delivery-ttl",
+            channel="teams",
+            value=None,
+        )
+
+        await journal.append(event)
+
+        keys = [
+            "hitl:audit:sequence:i:interaction-1",
+            f"hitl:audit:event:{event.event_id}",
+            "hitl:audit:delivery:delivery-ttl",
+            journal.stream,
+        ]
+        assert [await hitl_redis.ttl(key) for key in keys] == [-1, -1, -1, -1]

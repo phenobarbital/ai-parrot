@@ -1,14 +1,23 @@
 """Shared pytest fixtures for parrot.human tests."""
 from __future__ import annotations
 
+import asyncio
+import os
+import shutil
 import sys
 import types
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
+import asyncpg
 import redis.asyncio as aioredis
-
 import pytest
-
+import pytest_asyncio
+from redis.asyncio import Redis
 
 @pytest.fixture
 def notify_log(monkeypatch):
@@ -131,6 +140,109 @@ class InMemoryRedis:
     async def close(self) -> None:
         """Match the Redis client close interface."""
         return None
+
+
+@pytest_asyncio.fixture
+async def hitl_redis(tmp_path: Path) -> AsyncIterator[Redis]:
+    """Own one isolated redis-server process and client per test."""
+    binary = shutil.which("redis-server")
+    if binary is None:
+        pytest.fail(
+            "redis-server is required for HITL durability tests; install it on the test host PATH",
+            pytrace=False,
+        )
+
+    socket_path = tmp_path / "redis.sock"
+    process = await asyncio.create_subprocess_exec(
+        binary,
+        "--port",
+        "0",
+        "--unixsocket",
+        str(socket_path),
+        "--unixsocketperm",
+        "700",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--dir",
+        str(tmp_path),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    client = Redis(unix_socket_path=str(socket_path), decode_responses=True)
+    try:
+        last_error: Exception | None = None
+        for _ in range(100):
+            if process.returncode is not None:
+                stderr = await process.stderr.read() if process.stderr is not None else b""
+                pytest.fail(
+                    f"isolated redis-server exited with code {process.returncode}: "
+                    f"{stderr.decode('utf-8', errors='replace').strip()}",
+                    pytrace=False,
+                )
+            try:
+                await client.ping()
+                break
+            except Exception as exc:
+                last_error = exc
+                await asyncio.sleep(0.05)
+        else:
+            pytest.fail(
+                f"isolated redis-server did not become ready on {socket_path}: {last_error}",
+                pytrace=False,
+            )
+        yield client
+    finally:
+        await client.aclose()
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=5.0)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+
+
+@pytest_asyncio.fixture
+async def hitl_postgres_dsn() -> AsyncIterator[str]:
+    """Own a disposable UUID-named database on the explicit test server."""
+    admin_dsn = os.environ.get("HITL_TEST_POSTGRES_ADMIN_DSN")
+    if not admin_dsn:
+        pytest.fail(
+            "HITL_TEST_POSTGRES_ADMIN_DSN must point to a dedicated PostgreSQL test server",
+            pytrace=False,
+        )
+
+    parsed = urlsplit(admin_dsn)
+    if parsed.scheme not in {"postgres", "postgresql"}:
+        pytest.fail(
+            "HITL_TEST_POSTGRES_ADMIN_DSN must be a postgres:// or postgresql:// URI",
+            pytrace=False,
+        )
+
+    database_name = f"parrot_hitl_{uuid.uuid4().hex}"
+    database_dsn = urlunsplit(parsed._replace(path=f"/{database_name}"))
+    admin: asyncpg.Connection | None = None
+    try:
+        admin = await asyncpg.connect(admin_dsn)
+        await admin.execute(f'CREATE DATABASE "{database_name}"')
+    except Exception as exc:
+        if admin is not None:
+            await admin.close()
+        pytest.fail(
+            f"cannot create isolated HITL PostgreSQL database on the configured test server: {exc}",
+            pytrace=False,
+        )
+
+    try:
+        yield database_dsn
+    finally:
+        try:
+            await admin.execute(f'DROP DATABASE IF EXISTS "{database_name}" WITH (FORCE)')
+        finally:
+            await admin.close()
 
 
 @pytest.fixture
