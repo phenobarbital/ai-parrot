@@ -73,7 +73,7 @@ turn `data` is usually empty even when a tool produced a result.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:b101acd938e440832ef26ca7ac291dfb3646dedce7d4cf01b0be6b8601270a69 evaluation_digest=sha256:c650f35a09ecd7281ce2f7e5f4eceadcddf5f511e2578bf617661afe9e4d0bdb rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:86c7e69f5eb3b85a1b207f6f1904248c6442fe5cb03d44c1a95afadd9b523a3a evaluation_digest=sha256:044d4cb48df64f0957289863878406622327e102da2b49a40ee0987e3913b815 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -435,7 +435,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:b101acd938e440832ef26ca7ac291dfb3646dedce7d4cf01b0be6b8601270a69 evaluation_digest=sha256:c650f35a09ecd7281ce2f7e5f4eceadcddf5f511e2578bf617661afe9e4d0bdb rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:86c7e69f5eb3b85a1b207f6f1904248c6442fe5cb03d44c1a95afadd9b523a3a evaluation_digest=sha256:044d4cb48df64f0957289863878406622327e102da2b49a40ee0987e3913b815 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -483,10 +483,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:c650f35a09ecd7281ce2f7e5f4eceadcddf5f511e2578bf617661afe9e4d0bdb",
+  "evaluation_digest": "sha256:044d4cb48df64f0957289863878406622327e102da2b49a40ee0987e3913b815",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:b101acd938e440832ef26ca7ac291dfb3646dedce7d4cf01b0be6b8601270a69",
+  "input_digest": "sha256:86c7e69f5eb3b85a1b207f6f1904248c6442fe5cb03d44c1a95afadd9b523a3a",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -511,15 +511,12 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Q1** — `data` is omitted when the turn has none, like the other optional envelope keys, so
-  existing turns keep their exact bytes. The non-streaming response always sends `"data": null`.
-  Should the stream do the same? Default in this spec: omit. — *Owner: Jesus Lara*
-- [ ] **Q2** — Typed `error` frames are deferred. navigator-report-builder's design turn reports
-  domain errors (timeout, version conflict) after the stream opened and today gets only the generic
-  frame. Should that be a follow-up spec now? — *Owner: Jesus Lara*
-- [ ] **Q3** — Should M2 (tool-result data fill in `ask_stream`) stay in this spec, or is `data` on
-  streamed turns only what an agent sets explicitly? Default in this spec: keep M2, for parity with
-  `ask()`. — *Owner: Jesus Lara*
+- [x] **Q1** — `data` is omitted when the turn has none; the stream does not send `"data": null`.
+  **Resolved 2026-12-04 (Jesus Lara): omit the key.**
+- [x] **Q2** — Typed `error` frames. **Resolved 2026-12-04 (Jesus Lara): a follow-up spec now —
+  `sdd/specs/agenttalk-stream-failure-contract.spec.md`.** Not part of this feature.
+- [x] **Q3** — M2 (tool-result data fill in `ask_stream`) stays, for parity with `ask()`.
+  **Resolved 2026-12-04 (Jesus Lara): keep M2.**
 
 ---
 
@@ -552,3 +549,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
+| 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: omit `data` when absent; keep M2; typed error frames moved to their own spec |

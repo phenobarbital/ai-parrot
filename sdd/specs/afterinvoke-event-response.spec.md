@@ -46,6 +46,8 @@ code, which is exactly the coupling the observability events exist to remove.
   fan-out to the event bus and the autonomous ledger keep publishing and storing exactly what they
   do now, plus the turn id.
 - **G4** — Building the fields never fails a turn.
+- **G5** — `InvokeFailedEvent` carries the full question and the turn id, so a subscriber can log a
+  failed or cancelled turn with its prompt.
 
 ### Non-Goals (explicitly out of scope)
 
@@ -54,19 +56,17 @@ code, which is exactly the coupling the observability events exist to remove.
   strict JSON.
 - Changing `BeforeInvokeEvent`. Its `question` stays cut to 512 characters; the full question is on
   `AfterInvokeEvent`.
-- Changing `InvokeFailedEvent`. A failed turn has no response.
+- A `response` on `InvokeFailedEvent`. A failed turn has none.
 - An opt-in or opt-out switch per agent. The fields are always present.
 - OpenTelemetry attributes for the new fields. The attribute builders pick fields by name and do not
   read these.
-- Deferred: the question on `InvokeFailedEvent` — build when a subscriber needs to log the prompt of
-  failed turns (Q2).
 - Deferred: tool-call summaries on the event — `AfterToolCallEvent` already reports each call.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:99c54cdbaf123f99d1891279d38613a5b7790906173b4329c1d0f4c96aaed997 evaluation_digest=sha256:dbbb17ca8e79c40a169040756615084a47698dbbf1a8b8520eb57ee15b8cacc8 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e2f2d4a9c2afac93f28b0c2117f25a49261147818a102fd5e4a521f4a619ce77 evaluation_digest=sha256:64eb5f747b336ad0c7d338b94e5fbc5de2dc0ec164cb6cf3e2912cfae0048a03 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -91,6 +91,11 @@ module-level helper that never raises: any failure to read the message yields `N
 
 `turn_id` is an identifier, not content, and is forwarded and stored.
 
+`InvokeFailedEvent` gains `question` and `turn_id` with the same meaning, at its six emission sites
+(error and cancellation in `conversation`, `ask` and `ask_stream`). `turn_id` is the id assigned to
+the turn when the failure happened after it was assigned, else `None`. The same redaction applies:
+`question` is dropped by both exporters, `turn_id` is kept.
+
 ### Component Diagram
 
 ```
@@ -109,6 +114,8 @@ AfterInvokeEvent(question, response, turn_id, …)
 |---|---|---|
 | `AfterInvokeEvent` | modified | three optional fields with `None` defaults; positional order unchanged for existing fields |
 | `BaseBot.conversation` / `ask` / `ask_stream` | modified | pass the three fields at the existing emission |
+| `InvokeFailedEvent` | modified | two optional fields with `None` defaults |
+| the six `InvokeFailedEvent` emissions in `BaseBot` | modified | pass `question` and `turn_id` |
 | `FORWARD_DENYLIST` | modified | gains the content field names |
 | `LedgerEvent.from_lifecycle` | modified | strips the content fields from `event_data` |
 | `build_after_invoke_attrs` | unchanged | picks fields by name |
@@ -122,6 +129,12 @@ class AfterInvokeEvent(LifecycleEvent):
     question: Optional[str] = None   # full question of the turn
     response: Optional[str] = None   # text of the response
     turn_id: Optional[str] = None    # turn identifier for correlation
+
+@dataclass(frozen=True)
+class InvokeFailedEvent(LifecycleEvent):
+    # ... existing fields unchanged ...
+    question: Optional[str] = None   # full question of the failed turn
+    turn_id: Optional[str] = None    # turn identifier, when one was assigned before the failure
 ```
 
 ### New Public Interfaces
@@ -143,8 +156,9 @@ INVOKE_CONTENT_FIELDS: frozenset[str] = frozenset({"question", "response"})
 | M2: Emission | R7 | the three emission sites — verified: `packages/ai-parrot/src/parrot/bots/base.py:823`, `packages/ai-parrot/src/parrot/bots/base.py:2248`, `packages/ai-parrot/src/parrot/bots/base.py:2919`; `AIMessage.to_text` — verified: `packages/ai-parrot/src/parrot/models/responses.py:263`. Nothing extracts turn content for an event: Does NOT Exist `_invoke_content` (query: `grep -n "_invoke_content" packages/ai-parrot/src/parrot/bots/base.py`) | G1, G2, G4, AC2–AC6 | 1 module-level function, 3 call sites | ~25 |
 | M3: Exporter redaction | R6 | `FORWARD_DENYLIST` — verified: `packages/ai-parrot/src/parrot/observability/fanout.py:28`; `LedgerEvent.from_lifecycle` — verified: `packages/ai-parrot-server/src/parrot/autonomous/ledger.py:139` | G3, AC7–AC9 | one denylist union, one dict filter | ~6 |
 | M4: Documentation | R6 | `wiki/architecture/10-observability.md` exists | §10 | one section | ~0 |
+| M5: Failed-turn fields | R6 | `InvokeFailedEvent` — verified: `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py:61`; its six emissions — verified: `packages/ai-parrot/src/parrot/bots/base.py:867`, `packages/ai-parrot/src/parrot/bots/base.py:887`, `packages/ai-parrot/src/parrot/bots/base.py:2269`, `packages/ai-parrot/src/parrot/bots/base.py:2291`, `packages/ai-parrot/src/parrot/bots/base.py:2948`, `packages/ai-parrot/src/parrot/bots/base.py:2968` | G5, AC13–AC15 | two dataclass fields, two keyword arguments at six sites, one local initialised per method | ~22 |
 
-Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 1 · deferred 2 · est. new LOC ~39
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 1 · deferred 1 · est. new LOC ~61
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -160,6 +174,7 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M2: Emission | yes | Helper signature, the value rule per field and the three sites fixed | — |
 | M3: Exporter redaction | yes | Both edit sites and the exact keys fixed | — |
 | M4: Documentation | yes | Page and required content fixed in §10 | — |
+| M5: Failed-turn fields | yes | Fields, the six sites and the unassigned-id rule fixed | — |
 
 ### Module 1: Event fields
 - **Path**: `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py`
@@ -199,7 +214,20 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 4: Documentation
 - **Path**: `wiki/architecture/10-observability.md`
 - **Responsibility**: document the fields and where they do and do not travel (§10).
-- **Depends on**: M1–M3.
+- **Depends on**: M1–M3, M5.
+
+### Module 5: Failed-turn fields
+- **Path**: `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py`,
+  `packages/ai-parrot/src/parrot/bots/base.py`
+- **Responsibility**: declare `question` and `turn_id` on `InvokeFailedEvent` (after `session_id`) and
+  pass them at the six emissions.
+- **Depends on**: M1 (same file), M2 (same file; run after it).
+- **Interface Skeleton**: no new function. Each emission gains `question=str(question)` (or `None`
+  when the question is `None`) and `turn_id=<the method's turn id>`. `ask` and `ask_stream` assign
+  their turn id inside the guarded block (`turn_id` at `base.py:1593`, `_turn_id` at `base.py:2460`),
+  so each method binds that local to `None` before the block; an emission must never raise
+  `NameError`. `conversation` already assigns it before (`base.py:562`). The id may be one the
+  caller supplied through the `turn_id` keyword.
 
 ---
 
@@ -216,6 +244,10 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_invoke_content_never_raises` | M2 | a message whose `response` and `to_text` raise yields `response=None`; a `None` message yields three `None` values |
 | `test_after_invoke_event_serializes` | M1 | `to_dict()` of an event with the three fields passes the strict JSON validation |
 | `test_fanout_drops_invoke_content` | M3 | `redact_usage_event(AfterInvokeEvent(question=…, response=…, turn_id="t"))` has no `question` and no `response`, and has `turn_id == "t"` |
+| `test_invoke_failed_carries_question_and_turn_id` | M5 | parametrized over `ask`, `ask_stream`, `conversation`: an LLM error emits `InvokeFailedEvent` with the full question and the turn id passed as `turn_id=` |
+| `test_invoke_cancelled_carries_question` | M5 | a cancelled `ask` emits `InvokeFailedEvent` with the question |
+| `test_invoke_failed_before_turn_id_is_none` | M5 | a failure raised before the turn id is assigned emits the event with `turn_id=None` and no `NameError` |
+| `test_exporters_drop_failed_question` | M5 | fan-out payload and ledger `event_data` of an `InvokeFailedEvent` have no `question` and keep `turn_id` |
 | `test_ledger_event_drops_invoke_content` | M3 | `LedgerEvent.from_lifecycle(AfterInvokeEvent(…)).event_data` has no `question` and no `response`, and has `turn_id` |
 
 ### Integration Tests
@@ -256,6 +288,11 @@ markers: none
 - [ ] **AC9** — Both exporters carry `turn_id`.
 - [ ] **AC10** — The tests in the Validation Contract pass; `ruff check` is clean on the touched files.
 - [ ] **AC11** — `wiki/architecture/10-observability.md` documents the fields (`parrot sdd techwiki check`).
+- [ ] **AC13** — A failed `ask`, `ask_stream` or `conversation` emits an `InvokeFailedEvent` whose
+      `question` is the complete question and whose `turn_id` is the turn's id.
+- [ ] **AC14** — A cancelled invocation does the same; a failure before the id is assigned yields
+      `turn_id=None` and the original exception still propagates.
+- [ ] **AC15** — Neither exporter carries the `question` of an `InvokeFailedEvent`; both carry its `turn_id`.
 - [ ] **AC12** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies (the §3 Necessity Ladder holds).
 
@@ -265,7 +302,7 @@ markers: none
 
 > **CRITICAL — Anti-Hallucination Anchor**
 > Verified against `0ce525994c` (`dev`, 2026-12-04). `bots/base.py` is also modified by FEAT-968 and
-> FEAT-970; `/sdd-task` MUST re-run every anchor.
+> FEAT-970; `/sdd-task` MUST re-run every anchor. The M5 anchors were verified against `d0e2193f47`.
 
 ### Verified Imports
 
@@ -292,7 +329,12 @@ class AfterInvokeEvent(LifecycleEvent):                     # line 34
     user_id: Optional[str] = None
     session_id: Optional[str] = None  # FEAT-710: per-session correlation   # line 57
 @dataclass(frozen=True)
-class InvokeFailedEvent(LifecycleEvent):                    # line 61  (NOT modified)
+class InvokeFailedEvent(LifecycleEvent):                    # line 61
+    error_type: str = ""
+    error_message: str = ""
+    tenant: Optional[str] = None
+    user_id: Optional[str] = None
+    session_id: Optional[str] = None                         # line 84  (last field)
 
 # navigator_eventbus.lifecycle.base (installed dependency)
 class LifecycleEvent(ABC):
@@ -349,6 +391,8 @@ Verified against: `0ce525994c`
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                            method="conversation",` preceded by `                        AfterInvokeEvent(` | `base.py:823` | 1 (with context) |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                        method="ask",` preceded by `                    AfterInvokeEvent(` | `base.py:2248` | 1 (with context) |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                            method="ask_stream",` preceded by `                        AfterInvokeEvent(` | `base.py:2919` | 1 (with context) |
+| `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py` | MODIFY | `    session_id: Optional[str] = None` (the one inside `InvokeFailedEvent`) | `invoke.py:84` | 2 (with context: the second) |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                InvokeFailedEvent(` / `                    InvokeFailedEvent(` | `base.py:867`, `:887`, `:2269`, `:2291`, `:2948`, `:2968` | 6 (all are edited) |
 | `packages/ai-parrot/src/parrot/observability/fanout.py` | MODIFY | `FORWARD_DENYLIST: frozenset[str] = frozenset({"error_message"})` | `fanout.py:28` | 1 |
 | `packages/ai-parrot-server/src/parrot/autonomous/ledger.py` | MODIFY | `        d = evt.to_dict()` | `ledger.py:139` | 1 |
 | `packages/ai-parrot/tests/unit/bots/test_invoke_event_content.py` | CREATE | — | — | — |
@@ -407,8 +451,9 @@ entries:
 ## Worktree Strategy
 
 - **Isolation**: one feature worktree for this spec.
-- **Module dependency graph**: M2 → M1; M3 → M1; M4 → M1–M3. M2 and M3 can run concurrently after M1.
-- **Shared files**: `bots/base.py` only by M2.
+- **Module dependency graph**: M2 → M1; M3 → M1; M5 → M1, M2; M4 → M1–M3, M5. M2 and M3 can run
+  concurrently after M1.
+- **Shared files**: `bots/base.py` and `invoke.py` by M1/M2 and M5; M5 runs after M2.
 - **Exclusive resources**: none.
 - **Cross-feature dependencies**: none must merge first. FEAT-968 and FEAT-970 also modify
   `bots/base.py` (different lines); rebase M2 on the current `dev` before starting it.
@@ -417,7 +462,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:99c54cdbaf123f99d1891279d38613a5b7790906173b4329c1d0f4c96aaed997 evaluation_digest=sha256:dbbb17ca8e79c40a169040756615084a47698dbbf1a8b8520eb57ee15b8cacc8 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e2f2d4a9c2afac93f28b0c2117f25a49261147818a102fd5e4a521f4a619ce77 evaluation_digest=sha256:64eb5f747b336ad0c7d338b94e5fbc5de2dc0ec164cb6cf3e2912cfae0048a03 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -464,10 +509,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:dbbb17ca8e79c40a169040756615084a47698dbbf1a8b8520eb57ee15b8cacc8",
+  "evaluation_digest": "sha256:64eb5f747b336ad0c7d338b94e5fbc5de2dc0ec164cb6cf3e2912cfae0048a03",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:99c54cdbaf123f99d1891279d38613a5b7790906173b4329c1d0f4c96aaed997",
+  "input_digest": "sha256:e2f2d4a9c2afac93f28b0c2117f25a49261147818a102fd5e4a521f4a619ce77",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -492,10 +537,10 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Q1** — The spec keeps question and response out of the event bus and out of the autonomous
-  ledger, so neither starts carrying conversation content. Is that the wanted default for both? — *Owner: Jesus Lara*
-- [ ] **Q2** — Should `InvokeFailedEvent` carry the question too, so a subscriber can log the prompt of
-  a failed turn? Default in this spec: no. — *Owner: Jesus Lara*
+- [x] **Q1** — Question and response stay out of the event bus and out of the autonomous ledger.
+  **Resolved 2026-12-04 (Jesus Lara): yes, excluded from both.**
+- [x] **Q2** — `InvokeFailedEvent` carries the question and the turn id.
+  **Resolved 2026-12-04 (Jesus Lara): yes — added as G5 / M5.**
 
 ---
 
@@ -528,3 +573,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
+| 0.2 | 2026-12-04 | Jesus Lara | Q1 confirmed; `InvokeFailedEvent` gains `question` and `turn_id` (M5) |
