@@ -61,3 +61,30 @@ class TestProfileBoundUnchanged:
         """The le=32768 bound must survive — clamping replaced widening."""
         field = LLMCodeDispatchProfile.model_fields["max_tokens"]
         assert any(getattr(m, "le", None) == 32_768 for m in field.metadata)
+
+
+class TestErgoFloor:
+    """FEAT-964: bare-id lookup and output floor."""
+
+    def test_bare_model_id_strips_only_profile_prefixes(self):
+        from parrot.flows.dev_loop.models.nova import bare_model_id
+
+        assert bare_model_id("global.amazon.ergo-1.0") == "amazon.ergo-1.0"
+        assert bare_model_id("us.amazon.ergo-1.0") == "amazon.ergo-1.0"
+        assert bare_model_id("amazon.ergo-1.0") == "amazon.ergo-1.0"
+        assert bare_model_id("qwen.qwen3-coder-480b-a35b-instruct") == "qwen.qwen3-coder-480b-a35b-instruct"
+        assert bare_model_id("zai.glm-5") == "zai.glm-5"
+
+    def test_ergo_floor_raises_small_request(self, logger):
+        assert effective_max_tokens("global.amazon.ergo-1.0", 4096, logger) == 8192
+
+    def test_ergo_request_above_floor_unchanged(self, logger):
+        assert effective_max_tokens("global.amazon.ergo-1.0", 16_384, logger) == 16_384
+
+    def test_floor_does_not_touch_other_models(self, logger, caplog):
+        with caplog.at_level(logging.INFO):
+            assert effective_max_tokens("minimax.minimax-m2.5", 4096, logger) == 4096
+        assert not caplog.records
+
+    def test_map_contains_ergo_ceiling(self):
+        assert MODEL_MAX_OUTPUT_TOKENS["amazon.ergo-1.0"] == 131_072
