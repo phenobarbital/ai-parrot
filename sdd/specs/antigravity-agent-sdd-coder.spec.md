@@ -19,7 +19,7 @@ docs:
 **Feature ID**: FEAT-966
 **Date**: 2026-12-04
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 Source: `sdd/proposals/antigravity-agent-sdd-coder.brainstorm.md` (Recommended Option A).
