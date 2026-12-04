@@ -50,9 +50,7 @@ def _run_ruff(work: Path) -> bool:
     except OSError:
         result = None
 
-    if result is not None and not (
-        result.returncode != 0 and "No module named ruff" in result.stderr
-    ):
+    if result is not None and not (result.returncode != 0 and "No module named ruff" in result.stderr):
         return result.returncode == 0
 
     ruff = shutil.which("ruff")
