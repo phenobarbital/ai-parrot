@@ -129,6 +129,18 @@ class _Client:
         return SimpleNamespace(output={"descriptions": dict.fromkeys(ids, "Sales metadata"), "categories": {}})
 
 
+class _ScriptedClient:
+    """Return a fixed structured output and record calls."""
+
+    def __init__(self, output: dict) -> None:
+        self.output = output
+        self.calls: list[dict] = []
+
+    async def ask(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(output=self.output)
+
+
 @pytest.mark.asyncio
 async def test_sales_category_and_llm_failure() -> None:
     """Fuzzy category matching survives a bounded invalid LLM response."""
@@ -311,3 +323,158 @@ async def test_new_rival_revokes_an_earlier_eligible_inference() -> None:
 
     assert len(after.relations) == 2
     assert {relation.state for relation in after.relations} == {"ambiguous"}
+
+
+@pytest.mark.asyncio
+async def test_taxonomy_version_change_recomputes_non_human_categories() -> None:
+    """A taxonomy refresh drops obsolete non-human categories for unchanged tables."""
+    orders = _table("orders", (("id", "integer"),))
+    prior = await GraphEnricher(_taxonomy(), _limits(), None, None).enrich(_snapshot((orders,)), None)
+    operations = CategoryRecord(
+        category_id="operations",
+        label="Operations",
+        aliases=("orders",),
+        description="Order operations",
+        evidence=(Evidence(kind="catalog", source_refs=("fixture",), detail="fixture"),),
+    )
+    taxonomy = Taxonomy(version="tax-2", categories=(operations,))
+
+    refreshed = await GraphEnricher(taxonomy, _limits(), None, None).enrich(_snapshot((orders,)), prior)
+
+    assert refreshed.tables[0].category_ids == ("operations",)
+    assert tuple(category.category_id for category in refreshed.categories) == ("operations",)
+
+
+@pytest.mark.asyncio
+async def test_llm_output_records_model_and_prompt_digest() -> None:
+    """Accepted LLM descriptions and categories record the sent-prompt digest."""
+    sales = _table("sales", (("id", "integer"),))
+    client = _ScriptedClient(
+        {
+            "descriptions": {sales.node_id: "A sales table."},
+            "categories": {sales.node_id: ["sales"]},
+        }
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((sales,)), None)
+
+    digest = hashlib.sha256(client.calls[0]["prompt"].encode("utf-8")).hexdigest()
+    table = result.tables[0]
+    assert table.description_evidence[0].kind == "llm"
+    assert table.description_evidence[0].model == "test-model"
+    assert table.description_evidence[0].prompt_digest == digest
+    assert table.category_evidence["sales"][0].kind == "llm"
+    assert table.category_evidence["sales"][0].prompt_digest == digest
+
+
+@pytest.mark.asyncio
+async def test_comment_in_prompt_marks_description_comment_derived() -> None:
+    """Descriptions generated from a commented prompt carry comment provenance too."""
+    orders = _table("orders", (("id", "integer"),), comment="Orders submitted by customers")
+    client = _ScriptedClient({"descriptions": {orders.node_id: "Customer order records."}})
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((orders,)), None)
+
+    evidence = result.tables[0].description_evidence
+    assert [item.kind for item in evidence] == ["llm", "comment"]
+    assert evidence[1].detail == "table comment in prompt"
+
+
+@pytest.mark.asyncio
+async def test_human_description_and_categories_survive_structural_and_taxonomy_change() -> None:
+    """Human values remain authoritative despite changed structure, taxonomy, and LLM output."""
+    original = _table("orders", (("id", "integer"),))
+    human_category = CategoryRecord(
+        category_id="human_orders",
+        label="Human orders",
+        aliases=(),
+        description="Curated order records",
+        evidence=(Evidence(kind="human", source_refs=(original.node_id,), detail="host"),),
+    )
+    human_table = original.model_copy(
+        update={
+            "description": "Human-curated description.",
+            "description_evidence": (Evidence(kind="human", source_refs=(original.node_id,), detail="host"),),
+            "category_ids": ("human_orders",),
+            "category_evidence": {
+                "human_orders": (Evidence(kind="human", source_refs=(original.node_id,), detail="host"),)
+            },
+            "enrichment_state": "enriched",
+        }
+    )
+    previous = _snapshot((original,)).model_copy(
+        update={"tables": (human_table,), "categories": (*_taxonomy().categories, human_category)}
+    )
+    changed = _table("orders", (("id", "integer"), ("customer_id", "integer")), structural_hash="changed")
+    fresh_category = CategoryRecord(
+        category_id="fresh",
+        label="Fresh",
+        aliases=(),
+        description="Fresh taxonomy category",
+        evidence=(Evidence(kind="catalog", source_refs=("fixture",), detail="fixture"),),
+    )
+    taxonomy = Taxonomy(version="tax-2", categories=(fresh_category,))
+    client = _ScriptedClient(
+        {
+            "descriptions": {changed.node_id: "Machine replacement."},
+            "categories": {changed.node_id: ["fresh"]},
+        }
+    )
+    candidate = _snapshot((changed,)).model_copy(update={"categories": (*_taxonomy().categories, human_category)})
+
+    result = await GraphEnricher(taxonomy, _limits(), client, "test-model").enrich(candidate, previous)
+
+    table = result.tables[0]
+    assert table.description == "Human-curated description."
+    assert table.category_ids == ("fresh", "human_orders")
+    assert table.category_evidence["human_orders"][0].kind == "human"
+
+
+@pytest.mark.asyncio
+async def test_proposed_categories_are_normalized_deduplicated_and_capped() -> None:
+    """Valid proposals normalize, reuse aliases, and retain only the first eight new categories."""
+    orders = _table("orders", (("id", "integer"),))
+    proposals = [
+        {"label": "Orders", "description": "Duplicate sales category", "aliases": ()},
+        *(
+            {
+                "label": f"Category {index}",
+                "description": f"Category {index} records",
+                "aliases": (f"Alias {index}",),
+            }
+            for index in range(9)
+        ),
+        {"label": "", "description": "Invalid category", "aliases": ()},
+        {"label": "Invalid description", "description": "", "aliases": ()},
+    ]
+    requested = ["Orders", *(f"Category {index}" for index in range(9))]
+    client = _ScriptedClient(
+        {"categories": {orders.node_id: requested}, "new_categories": proposals}
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((orders,)), None)
+
+    category_ids = {category.category_id for category in result.categories}
+    assert "sales" in category_ids
+    assert {f"category_{index}" for index in range(8)} <= category_ids
+    assert "category_8" not in category_ids
+    assert set(result.tables[0].category_ids) == {"sales", *(f"category_{index}" for index in range(8))}
+    assert next(category for category in result.categories if category.category_id == "category_0").evidence[0].kind == "llm"
+
+
+@pytest.mark.asyncio
+async def test_unreferenced_llm_category_is_dropped_from_snapshot() -> None:
+    """An accepted proposal is not published until a table references it."""
+    sales = _table("sales", (("id", "integer"),))
+    client = _ScriptedClient(
+        {
+            "descriptions": {sales.node_id: "Sales records."},
+            "new_categories": [
+                {"label": "Unreferenced category", "description": "No table uses this category", "aliases": ()}
+            ],
+        }
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((sales,)), None)
+
+    assert "unreferenced_category" not in {category.category_id for category in result.categories}

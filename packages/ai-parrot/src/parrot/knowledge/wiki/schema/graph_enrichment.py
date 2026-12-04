@@ -27,13 +27,17 @@ from parrot.knowledge.wiki.schema.graph_models import (
     RelationRecord,
     TableNode,
     Taxonomy,
+    encode_column_id,
 )
 
 _COMMUNITY_ALGORITHM_VERSION = "louvain-v1"
 _MAX_REPAIR_CALLS = 2
 _MAX_DESCRIPTION_CHARS = 240
 _MAX_COMPOSITE_OPTIONS = 64
-_PROMPT_VERSION = "enrichment-v2"
+_PROMPT_VERSION = "enrichment-v3"
+_MAX_NEW_CATEGORIES = 8
+_MAX_CATEGORY_TEXT = 64
+_MAX_ALIASES = 5
 _REPAIR_PREFIX = "Repair the previous metadata-only response.\n"
 _GENERIC_KEY_NAMES = frozenset({"id", "key", "code", "uuid", "pk"})
 _TYPE_ALIASES = {
@@ -47,6 +51,16 @@ _TYPE_ALIASES = {
 }
 
 
+class _ProposedCategory(BaseModel):
+    """A category the LLM proposes; validated and deduplicated before use."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    description: str
+    aliases: tuple[str, ...] = ()
+
+
 class _EnrichmentOutput(BaseModel):
     """Private structured response accepted from the optional LLM call."""
 
@@ -54,6 +68,7 @@ class _EnrichmentOutput(BaseModel):
 
     descriptions: dict[str, str] = Field(default_factory=dict)
     categories: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    new_categories: tuple[_ProposedCategory, ...] = ()
 
 
 class _RelationCandidate:
@@ -113,13 +128,26 @@ class GraphEnricher:
         if cached is not None:
             return cached
 
-        tables = _deterministic_tables(candidate.tables, self.taxonomy, previous)
-        targets = _tables_needing_enrichment(tables, self.taxonomy, previous)
+        tables = _deterministic_tables(candidate.tables, self.taxonomy, previous, self.model)
+        targets = _tables_needing_enrichment(tables, self.taxonomy, previous, self.model)
         prompt, prompted = _enrichment_prompt(
             targets, self.taxonomy, samples, self.limits.max_context_chars - len(_REPAIR_PREFIX)
         )
-        llm_output, llm_failed = await self._request_enrichment(prompt) if prompted else (None, False)
-        tables = _apply_llm_output(tables, targets, prompted, self.taxonomy, llm_output, samples)
+        llm_output, llm_failed, sent_prompt = (
+            await self._request_enrichment(prompt) if prompted else (None, False, None)
+        )
+        tables, proposed = _apply_llm_output(
+            tables,
+            targets,
+            prompted,
+            self.taxonomy,
+            llm_output,
+            samples,
+            candidate.categories,
+            model=self.model,
+            prompt_digest=_prompt_digest(sent_prompt),
+            commented=_commented(targets, prompted),
+        )
 
         inferred = infer_relations(tables, self.taxonomy, self.limits)
         relations, stale = _merge_relations(tables, candidate.relations, inferred, previous)
@@ -141,7 +169,7 @@ class GraphEnricher:
             update={
                 "tables": tables,
                 "relations": relations,
-                "categories": _merge_categories(candidate.categories, self.taxonomy.categories),
+                "categories": _merge_categories(candidate.categories, self.taxonomy.categories, tables, proposed),
                 "communities": (),
                 "taxonomy_version": self.taxonomy.version,
                 "failed_objects": failed_objects,
@@ -157,15 +185,16 @@ class GraphEnricher:
             self._cache[cache_key] = enriched
         return enriched
 
-    async def _request_enrichment(self, prompt: str) -> tuple[_EnrichmentOutput | None, bool]:
+    async def _request_enrichment(self, prompt: str) -> tuple[_EnrichmentOutput | None, bool, str | None]:
         """Make at most one structured request and one bounded repair request."""
         if self.client is None or self.model is None or self.limits.max_llm_calls <= 0:
-            return None, False
+            return None, False, None
 
         for attempt in range(min(_MAX_REPAIR_CALLS, self.limits.max_llm_calls)):
+            sent = prompt if attempt == 0 else _REPAIR_PREFIX + prompt
             try:
                 response = await self.client.ask(
-                    prompt=prompt if attempt == 0 else _REPAIR_PREFIX + prompt,
+                    prompt=sent,
                     model=self.model,
                     max_tokens=self.limits.max_llm_output_tokens,
                     structured_output=_EnrichmentOutput,
@@ -174,11 +203,11 @@ class GraphEnricher:
                 )
                 parsed = _parse_enrichment_response(response)
                 if parsed is not None:
-                    return parsed, False
+                    return parsed, False, sent
             except Exception as exc:  # noqa: BLE001 - provider failures degrade to deterministic metadata
                 # Only the exception type is logged: messages may echo prompt metadata.
                 self.logger.warning("Graph enrichment LLM call failed: %s", type(exc).__name__)
-        return None, True
+        return None, True, None
 
 
 def infer_relations(
@@ -326,42 +355,135 @@ def build_communities(snapshot: GraphSnapshot) -> tuple[CommunityRecord, ...]:
     return tuple(sorted(records, key=lambda community: community.community_id))
 
 
+def _prompt_digest(prompt: str | None) -> str | None:
+    """Return the SHA-256 hex digest of the exact prompt sent, or None without one."""
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest() if prompt is not None else None
+
+
+def _commented(targets: tuple[TableNode, ...], prompted: frozenset[str]) -> frozenset[str]:
+    """Return prompted table IDs whose prompt line included a non-empty table comment."""
+    return frozenset(table.node_id for table in targets if table.node_id in prompted and table.comment and table.comment.strip())
+
+
+def _human_evidence(evidence: tuple[Evidence, ...]) -> bool:
+    """Return whether a value was written by a human and must not be replaced."""
+    return any(item.kind == "human" for item in evidence)
+
+
+def _llm_evidence(table: TableNode, model: str | None, prompt_digest: str | None) -> Evidence:
+    """Build provenance for an LLM value from the table and columns it received."""
+    source_refs = tuple(sorted((table.node_id, *(encode_column_id(column.ref) for column in table.columns))))
+    return Evidence(
+        kind="llm",
+        source_refs=source_refs,
+        detail=f"prompt={_PROMPT_VERSION}",
+        model=model,
+        prompt_digest=prompt_digest,
+    )
+
+
+def _enrichment_current(prior: TableNode, taxonomy: Taxonomy, previous: GraphSnapshot, model: str | None) -> bool:
+    """Return whether non-human enrichment was produced under the current inputs."""
+    if previous.taxonomy_version != taxonomy.version:
+        return False
+    evidence = (
+        *prior.description_evidence,
+        *(item for category_id in sorted(prior.category_evidence) for item in prior.category_evidence[category_id]),
+    )
+    return all(
+        item.model == model and item.detail == f"prompt={_PROMPT_VERSION}"
+        for item in evidence
+        if item.kind == "llm"
+    )
+
+
 def _deterministic_tables(
-    tables: tuple[TableNode, ...], taxonomy: Taxonomy, previous: GraphSnapshot | None
+    tables: tuple[TableNode, ...], taxonomy: Taxonomy, previous: GraphSnapshot | None, model: str | None
 ) -> tuple[TableNode, ...]:
-    """Apply deterministic categories and descriptions, carrying over unchanged prior enrichment."""
+    """Apply deterministic values while carrying human and current prior enrichment."""
     previous_by_id = {table.node_id: table for table in previous.tables} if previous is not None else {}
     result: list[TableNode] = []
     for table in sorted(tables, key=lambda item: item.node_id):
         prior = previous_by_id.get(table.node_id)
-        if prior is not None and prior.structural_hash == table.structural_hash:
-            update = {
-                "category_ids": prior.category_ids,
-                "description": prior.description,
-                "enrichment_state": prior.enrichment_state,
+        human_categories = (
+            {
+                category_id: prior.category_evidence.get(category_id, ())
+                for category_id in prior.category_ids
+                if _human_evidence(prior.category_evidence.get(category_id, ()))
             }
+            if prior is not None
+            else {}
+        )
+        carry_prior = (
+            prior is not None
+            and previous is not None
+            and prior.structural_hash == table.structural_hash
+            and _enrichment_current(prior, taxonomy, previous, model)
+        )
+
+        if carry_prior:
+            category_ids = set(prior.category_ids)
+            category_evidence = {
+                category_id: prior.category_evidence.get(category_id, ()) for category_id in prior.category_ids
+            }
+            description = prior.description
+            description_evidence = prior.description_evidence
+            enrichment_state = prior.enrichment_state
         else:
-            categories = table.category_ids or _matching_categories(table, taxonomy)
-            update = {
-                "category_ids": tuple(sorted(set(categories))),
-                "description": table.description.strip() or _deterministic_description(table),
+            category_ids = set(_matching_categories(table, taxonomy))
+            category_evidence = {
+                category_id: (
+                    Evidence(kind="name", source_refs=(table.node_id,), detail="taxonomy match"),
+                )
+                for category_id in category_ids
             }
-        result.append(table.model_copy(update=update))
+            description = _deterministic_description(table)
+            description_evidence = (
+                Evidence(
+                    kind="comment" if table.comment and table.comment.strip() else "name",
+                    source_refs=(table.node_id,),
+                    detail="table comment" if table.comment and table.comment.strip() else "table name",
+                ),
+            )
+            enrichment_state = table.enrichment_state
+
+        category_ids.update(human_categories)
+        category_evidence.update(human_categories)
+        if prior is not None and _human_evidence(prior.description_evidence):
+            description = prior.description
+            description_evidence = prior.description_evidence
+        ordered_category_ids = tuple(sorted(category_ids))
+        result.append(
+            table.model_copy(
+                update={
+                    "category_ids": ordered_category_ids,
+                    "category_evidence": {
+                        category_id: category_evidence.get(category_id, ()) for category_id in ordered_category_ids
+                    },
+                    "description": description,
+                    "description_evidence": description_evidence,
+                    "enrichment_state": enrichment_state,
+                }
+            )
+        )
     return tuple(result)
 
 
 def _tables_needing_enrichment(
-    tables: tuple[TableNode, ...], taxonomy: Taxonomy, previous: GraphSnapshot | None
+    tables: tuple[TableNode, ...], taxonomy: Taxonomy, previous: GraphSnapshot | None, model: str | None
 ) -> tuple[TableNode, ...]:
-    """Select new, structurally changed, pending, or re-taxonomized tables."""
+    """Select new, changed, pending, re-taxonomized, or stale-provenance tables."""
     if previous is None or previous.taxonomy_version != taxonomy.version:
         return tables
-    settled = {
-        table.node_id: table.structural_hash
-        for table in previous.tables
-        if table.enrichment_state != "enrichment_pending"
-    }
-    return tuple(table for table in tables if settled.get(table.node_id) != table.structural_hash)
+    previous_by_id = {table.node_id: table for table in previous.tables}
+    return tuple(
+        table
+        for table in tables
+        if (prior := previous_by_id.get(table.node_id)) is None
+        or prior.enrichment_state == "enrichment_pending"
+        or prior.structural_hash != table.structural_hash
+        or not _enrichment_current(prior, taxonomy, previous, model)
+    )
 
 
 def _apply_llm_output(
@@ -371,10 +493,16 @@ def _apply_llm_output(
     taxonomy: Taxonomy,
     output: _EnrichmentOutput | None,
     samples: dict[str, list[dict[str, Any]]] | None,
-) -> tuple[TableNode, ...]:
-    """Apply validated taxonomy IDs and short descriptions; unanswered targets stay pending."""
+    existing: tuple[CategoryRecord, ...],
+    *,
+    model: str | None,
+    prompt_digest: str | None,
+    commented: frozenset[str],
+) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]:
+    """Apply validated LLM values with provenance and return accepted proposed categories."""
+    mapping, proposed_categories = _accept_proposals(output, taxonomy, existing, model, prompt_digest, samples)
     target_ids = {table.node_id for table in targets}
-    valid_category_ids = {category.category_id for category in taxonomy.categories}
+    valid_category_ids = {category.category_id for category in taxonomy.categories} | set(mapping.values())
     result: list[TableNode] = []
     for table in tables:
         if table.node_id not in target_ids:
@@ -388,16 +516,117 @@ def _apply_llm_output(
         if not answered:
             result.append(table.model_copy(update={"enrichment_state": "enrichment_pending"}))
             continue
-        proposed = set(output.categories.get(table.node_id, ())) & valid_category_ids
+
+        human_categories = {
+            category_id: evidence
+            for category_id, evidence in table.category_evidence.items()
+            if _human_evidence(evidence)
+        }
+        deterministic_categories = {
+            category_id
+            for category_id in table.category_ids
+            if category_id not in human_categories
+            and not any(item.kind == "llm" for item in table.category_evidence.get(category_id, ()))
+        }
+        llm_categories = {
+            mapping.get(_normalise(category_id).replace(" ", "_"), category_id)
+            for category_id in output.categories.get(table.node_id, ())
+        }
+        llm_categories.intersection_update(valid_category_ids)
+        category_ids = tuple(sorted(set(human_categories) | deterministic_categories | llm_categories))
+        category_evidence = {
+            category_id: human_categories.get(category_id, (_llm_evidence(table, model, prompt_digest),))
+            if category_id in llm_categories
+            else table.category_evidence.get(category_id, ())
+            for category_id in category_ids
+        }
         updates: dict[str, Any] = {
-            "category_ids": tuple(sorted(set(table.category_ids) | proposed)),
+            "category_ids": category_ids,
+            "category_evidence": category_evidence,
             "enrichment_state": "enriched",
         }
         description = _clean_description(output.descriptions.get(table.node_id), samples)
-        if description:
+        if description and not _human_evidence(table.description_evidence):
             updates["description"] = description
+            updates["description_evidence"] = (
+                _llm_evidence(table, model, prompt_digest),
+                *(
+                    (Evidence(kind="comment", source_refs=(table.node_id,), detail="table comment in prompt"),)
+                    if table.node_id in commented
+                    else ()
+                ),
+            )
         result.append(table.model_copy(update=updates))
-    return tuple(result)
+    return tuple(result), proposed_categories
+
+
+def _accept_proposals(
+    output: _EnrichmentOutput | None,
+    taxonomy: Taxonomy,
+    existing: tuple[CategoryRecord, ...],
+    model: str | None,
+    prompt_digest: str | None,
+    samples: dict[str, list[dict[str, Any]]] | None,
+) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]:
+    """Validate, deduplicate, and cap LLM-proposed categories."""
+    if output is None:
+        return {}, ()
+
+    records = {category.category_id: category for category in existing}
+    records.update({category.category_id: category for category in taxonomy.categories})
+    known: dict[str, str] = {}
+    for category_id in sorted(records):
+        category = records[category_id]
+        for value in (category.category_id, category.label, *category.aliases):
+            normalized = _normalise(value).replace(" ", "_")
+            if normalized:
+                known.setdefault(normalized, category.category_id)
+
+    mapping: dict[str, str] = {}
+    accepted: list[CategoryRecord] = []
+    for proposal in output.new_categories:
+        category_id = _normalise(proposal.label).replace(" ", "_")
+        description = _clean_description(proposal.description, samples)
+        if (
+            not category_id
+            or len(category_id) > _MAX_CATEGORY_TEXT
+            or description is None
+            or len(proposal.aliases) > _MAX_ALIASES
+            or any(len(alias) > _MAX_CATEGORY_TEXT for alias in proposal.aliases)
+        ):
+            continue
+        matches = {
+            known[normalized]
+            for value in (category_id, proposal.label, *proposal.aliases)
+            if (normalized := _normalise(value).replace(" ", "_")) in known
+        }
+        if matches:
+            mapping[category_id] = sorted(matches)[0]
+            continue
+        if len(accepted) >= _MAX_NEW_CATEGORIES:
+            continue
+        record = CategoryRecord(
+            category_id=category_id,
+            label=proposal.label,
+            aliases=proposal.aliases,
+            description=description,
+            evidence=(
+                Evidence(
+                    kind="llm",
+                    source_refs=("taxonomy:proposal",),
+                    detail=f"prompt={_PROMPT_VERSION}",
+                    model=model,
+                    prompt_digest=prompt_digest,
+                ),
+            ),
+        )
+        accepted.append(record)
+        mapping[category_id] = category_id
+        for value in (record.category_id, record.label, *record.aliases):
+            normalized = _normalise(value).replace(" ", "_")
+            if normalized:
+                known.setdefault(normalized, record.category_id)
+    return mapping, tuple(accepted)
 
 
 def _is_human(relation: RelationRecord) -> bool:
@@ -689,6 +918,7 @@ def _parse_enrichment_response(response: Any) -> _EnrichmentOutput | None:
                 for entry in table_entries
                 if isinstance(entry.get("table_id"), str) and isinstance(entry.get("category_ids", ()), (list, tuple))
             },
+            "new_categories": value.get("new_categories", ()),
         }
     try:
         parsed = _EnrichmentOutput.model_validate(value)
@@ -708,6 +938,7 @@ def _enrichment_prompt(
     lines = [
         "Classify database tables from metadata only. Return JSON with descriptions and categories keyed by table id.",
         f"Allowed category ids: {categories}",
+        "You may propose new categories in new_categories (label, description, aliases); reference them in categories by their label.",
     ]
     size = len("\n".join(lines))
     included: set[str] = set()
@@ -727,12 +958,22 @@ def _enrichment_prompt(
 
 
 def _merge_categories(
-    existing: tuple[CategoryRecord, ...], taxonomy: tuple[CategoryRecord, ...]
+    existing: tuple[CategoryRecord, ...],
+    taxonomy: tuple[CategoryRecord, ...],
+    tables: tuple[TableNode, ...],
+    proposed: tuple[CategoryRecord, ...],
 ) -> tuple[CategoryRecord, ...]:
-    """Deduplicate category records by ID while retaining supplied evidence."""
-    categories = {category.category_id: category for category in existing}
-    categories.update({category.category_id: category for category in taxonomy})
-    return tuple(categories[key] for key in sorted(categories))
+    """Publish taxonomy records and referenced non-taxonomy records only."""
+    taxonomy_by_id = {category.category_id: category for category in taxonomy}
+    records = {category.category_id: category for category in existing}
+    records.update({category.category_id: category for category in proposed})
+    records.update(taxonomy_by_id)
+    referenced = {category_id for table in tables for category_id in table.category_ids}
+    return tuple(
+        records[category_id]
+        for category_id in sorted(records)
+        if category_id in taxonomy_by_id or category_id in referenced
+    )
 
 
 def _cache_key(
