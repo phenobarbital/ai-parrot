@@ -22,7 +22,6 @@ from scripts.sdd.brief_meta import (
     write_brief_index,
 )
 
-
 def _meta(**overrides: object) -> BriefMeta:
     data = {
         "kind": "brief",
