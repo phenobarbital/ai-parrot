@@ -560,6 +560,29 @@ class AgentTalk(SafeUploadMixin, BaseView):
         else:
             return "json"
 
+    def _resolve_stream_format(self, stream_format: Any) -> str:
+        """Return the stream framing for this request: ``"chunked"`` or ``"sse"``.
+
+        ``stream_format`` is the value popped from the request body. A string is compared
+        case-insensitively: ``"sse"`` → ``"sse"``, ``"chunked"`` → ``"chunked"``. ``None`` falls back to
+        the ``Accept`` header: ``text/event-stream`` → ``"sse"``, otherwise ``"chunked"``. The body
+        value wins over the header.
+
+        Raises:
+            ValueError: ``stream_format`` is neither ``None`` nor one of the two names (request input —
+                the caller answers HTTP 400).
+        """
+        if stream_format is None:
+            accept = self.request.headers.get("Accept", "") or ""
+            return "sse" if "text/event-stream" in accept.lower() else "chunked"
+
+        if isinstance(stream_format, str):
+            normalized = stream_format.strip().lower()
+            if normalized in {"chunked", "sse"}:
+                return normalized
+
+        raise ValueError(f"Invalid stream_format {stream_format!r}: expected 'chunked' or 'sse'")
+
     def _get_output_mode(self, request: web.Request) -> OutputMode:
         """
         Determine output mode from request headers and parameters.
@@ -1634,6 +1657,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
         - When ``stream=true``: HTTP chunked ``text/plain`` response.  Text
           chunks arrive progressively; the final chunk (after a ``\\n\\x00``
           separator) is a JSON object with the AIMessage metadata envelope.
+        - ``stream_format`` (``"chunked"`` default | ``"sse"``, case-insensitive) or
+          ``Accept: text/event-stream`` selects Server-Sent Events (``X-Parrot-Stream: sse``) with the events
+          chunk, tool_event, message, auth_required, suggestions, done / error; the body field wins; any other
+          value → HTTP 400.
         """
         qs = self.query_parameters(self.request)
         method_name = self.request.match_info.get("method_name", None)
@@ -1815,8 +1842,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
         query = data.pop("query", None)
         # task background:
         use_background = data.pop("background", False)
-        # Chunked HTTP streaming (no SSE/WS/NDJSON):
+        # HTTP streaming: chunked text/plain (default) or Server-Sent Events (FEAT-952):
         use_stream = data.pop("stream", False)
+        # FEAT-952: framing selector, popped unconditionally so it never reaches the bot; a client "sse" key would
+        # collide with the explicit sse= keyword passed to _handle_stream_response next to **data.
+        stream_format = data.pop("stream_format", None)
+        data.pop("sse", None)
+        try:
+            stream_framing = self._resolve_stream_format(stream_format)
+        except ValueError as exc:
+            return self.error(str(exc), status=400)
 
         # Determine output mode
         # output_mode = self._get_output_mode(self.request)
@@ -2038,6 +2073,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         client_message_id=client_message_id,
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
+                        sse=(stream_framing == "sse"),
                         tenant=tenant,
                         **data,
                     )
