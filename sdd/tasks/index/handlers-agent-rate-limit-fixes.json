@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T02:31:51+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T02:41:54+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,17 +39,18 @@
       "feature_id": "FEAT-959",
       "feature": "handlers-agent-rate-limit-fixes",
       "spec": "sdd/specs/handlers-agent-rate-limit-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies; sole owner of agent_rate_limit.py and tests/unit/test_agent_rate_limit.py",
-      "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
+      "assigned_to": "agent:sdd-fix:0b572177",
+      "started_at": "2026-12-04T02:32:31+00:00",
+      "completed_at": "2026-12-04T02:35:24+00:00",
       "discovered_from": "issue:505ba5bfc33e",
-      "file": "sdd/tasks/active/TASK-6023-lazy-claim-identity-precedence.md"
+      "file": "sdd/tasks/completed/TASK-6023-lazy-claim-identity-precedence.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6024",
@@ -58,17 +59,18 @@
       "feature_id": "FEAT-959",
       "feature": "handlers-agent-rate-limit-fixes",
       "spec": "sdd/specs/handlers-agent-rate-limit-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies: creates no symbol TASK-6023 needs and shares no file with it; only edits wiki/bots/agent-talk-rate-limiting.md",
-      "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
+      "assigned_to": "agent:sdd-fix:0b572177",
+      "started_at": "2026-12-04T02:35:50+00:00",
+      "completed_at": "2026-12-04T02:36:14+00:00",
       "discovered_from": "issue:505ba5bfc33e",
-      "file": "sdd/tasks/active/TASK-6024-rate-limit-identity-docs.md"
+      "file": "sdd/tasks/completed/TASK-6024-rate-limit-identity-docs.md",
+      "verification": "verified"
     }
   ]
 }

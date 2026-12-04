@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-959 — AgentTalk rate-limit identity precedence fixes
 **Spec**: `sdd/specs/handlers-agent-rate-limit-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -136,10 +136,10 @@ No new tests: the existing documentation-contract test and the techwiki gate cov
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: agent:sdd-fix:0b572177 (Claude Opus 5.5, /sdd-fix session)
+**Date**: 2026-12-04
+**Notes**: Appended the precedence sentence to the existing "Identity is server-owned" gotcha (no new section;
+required phrases untouched). The documentation-contract test passed (1 passed) and
+`parrot sdd techwiki check --spec sdd/specs/handlers-agent-rate-limit-fixes.spec.md` reported `Docs: required — ok`.
 
 **Deviations from spec**: none

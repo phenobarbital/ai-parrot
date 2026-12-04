@@ -144,17 +144,40 @@ def _claimed_user_value(payload: dict[str, Any]) -> Any:
     return raw
 
 
-def _token_user_id(payload: dict[str, Any] | None) -> str | None:
-    """Resolve a validated-token identity while rejecting malformed scalar claims."""
+def _configured_claim_user_id(payload: dict[str, Any] | None) -> str | None:
+    """Return the validated token's configured ID claim, ``None`` when absent; reject malformed claims."""
     if payload is None:
         return None
+    # ``_claimed_user_value`` mirrors the canonical truthiness fallback, which would read ``False``/``[]``/``{}``
+    # as an absent claim. Validate every present candidate first so a malformed claim always rejects.
+    userid_attr = getattr(auth_conf, "AUTH_USERID_ATTRIBUTE", "user_id")
+    nested = payload.get(getattr(auth_conf, "AUTH_SESSION_OBJECT", "session"))
+    for source in (payload, nested) if isinstance(nested, dict) else (payload,):
+        for key in (userid_attr, "user_id"):
+            candidate = source.get(key)
+            if candidate is None or (isinstance(candidate, str) and not candidate):
+                continue
+            try:
+                _normalized_identifier(candidate)
+            except ValueError as exc:
+                raise _identity_required() from exc
     raw = _claimed_user_value(payload)
+    if raw is None or (isinstance(raw, str) and not raw):
+        return None
     try:
-        if raw in (None, ""):
-            return _normalized_identifier(payload.get("sub"))
         # Reject containers and booleans before the canonical helper stringifies them.
         _normalized_identifier(raw)
         return _normalized_identifier(resolve_user_id(None, payload))
+    except ValueError as exc:
+        raise _identity_required() from exc
+
+
+def _subject_user_id(payload: dict[str, Any] | None) -> str | None:
+    """Return the validated token's ``sub``: the last-resort fallback when no other identity exists."""
+    if payload is None:
+        return None
+    try:
+        return _normalized_identifier(payload.get("sub"))
     except ValueError as exc:
         raise _identity_required() from exc
 
@@ -297,7 +320,6 @@ async def resolve_agent_talk_principal(request: web.Request) -> AgentTalkPrincip
 
     app = request.app
     token_tenant, token_payload = _token_context(request)
-    token_user_id = _token_user_id(token_payload)
 
     if has_installed_resolver(app):
         try:
@@ -340,11 +362,16 @@ async def resolve_agent_talk_principal(request: web.Request) -> AgentTalkPrincip
                 session_user_id = _normalized_identifier(session_user_id)
             except ValueError as exc:
                 raise _identity_required() from exc
-        if session_user_id and token_user_id and session_user_id != token_user_id:
+        # Token claims are resolved only here: a custom resolver above is authoritative and never consults them.
+        claim_user_id = _configured_claim_user_id(token_payload)
+        # Only the configured ID claim can conflict; ``sub`` is a fallback, never a comparison operand.
+        if session_user_id and claim_user_id and session_user_id != claim_user_id:
             raise _identity_required()
-        if scope.user_id and token_user_id and str(scope.user_id) != token_user_id:
+        if scope.user_id and claim_user_id and str(scope.user_id) != claim_user_id:
             raise _identity_required()
-        user_id = scope.user_id or session_user_id or token_user_id
+        user_id = scope.user_id or session_user_id or claim_user_id
+        if not user_id:
+            user_id = _subject_user_id(token_payload)
         tenant = scope.tenant
         if tenant is not None and not isinstance(tenant, str):
             raise _identity_required()
