@@ -704,3 +704,81 @@ async def test_partial_caller_never_sees_hidden_refs_in_category_evidence(store:
     assert described.category_ids == ("sales",)
     assert [item.kind for item in described.category_evidence["sales"]] == ["name"]
     assert hidden_id not in described.model_dump_json()
+
+
+async def test_partial_caller_never_sees_comment_derived_model_categories(store: SchemaStore) -> None:
+    """A model category drawn from a commented prompt needs the full partition view, like the prose."""
+    visible = _table("public_orders")
+    hidden = _table("private_accounts")
+    support = (visible.node_id, *(encode_column_id(column.ref) for column in visible.columns))
+    evidence = (
+        Evidence(kind="llm", source_refs=support, detail="prompt=enrichment-v3", model="model-v1"),
+        Evidence(kind="comment", source_refs=(visible.node_id,), detail="table comment in prompt"),
+    )
+    category = CategoryRecord(
+        category_id="secret_pipeline", label="Secret pipeline", aliases=(), description="Pipeline", evidence=evidence
+    )
+    sales = CategoryRecord(category_id="sales", label="Sales", aliases=(), description="Sales data", evidence=())
+    plain = _snapshot((visible, hidden))
+    visible = visible.model_copy(
+        update={
+            "category_ids": ("sales", "secret_pipeline"),
+            "category_evidence": {"sales": evidence, "secret_pipeline": evidence},
+        }
+    )
+    await _publish(store, plain.model_copy(update={"tables": (visible, hidden), "categories": (sales, category)}))
+    retriever = GraphRetriever(store, _limits())
+
+    partial = await retriever.describe(visible.node_id, _access((visible,)))
+    complete = await retriever.describe(visible.node_id, _access((visible, hidden)))
+
+    assert partial.category_ids == ()
+    assert "pipeline" not in partial.model_dump_json()
+    assert complete.category_ids == ("sales", "secret_pipeline")
+
+
+async def test_category_assigned_only_from_hidden_columns_is_withheld(store: SchemaStore) -> None:
+    """An assignment whose whole support is hidden is dropped, not shown without evidence."""
+    table = _table("public_orders", columns=("id", "secret_margin"))
+    visible_id, hidden_id = (encode_column_id(column.ref) for column in table.columns)
+    wide = Evidence(
+        kind="llm", source_refs=(table.node_id, visible_id, hidden_id), detail="prompt=enrichment-v3", model="m"
+    )
+    category = CategoryRecord(category_id="sales", label="Sales", aliases=(), description="Sales data", evidence=())
+    plain = _snapshot((table,))
+    table = table.model_copy(update={"category_ids": ("sales",), "category_evidence": {"sales": (wide,)}})
+    await _publish(store, plain.model_copy(update={"tables": (table,), "categories": (category,)}))
+    partial = _access((table,)).model_copy(
+        update={"table_grants": {table.node_id: {visible_id: ColumnGrant(project=True, use=True)}}}
+    )
+
+    described = await GraphRetriever(store, _limits()).describe(table.node_id, partial)
+
+    assert described.category_ids == ()
+    assert described.category_evidence == {}
+
+
+@pytest.mark.parametrize("shrink", [0, 900], ids=["path-limit", "narrowed"])
+async def test_eligible_alternative_survives_the_path_limit_and_narrowing(store: SchemaStore, shrink: int) -> None:
+    """Unverified candidates never push the only usable alternative out of the offer."""
+    names = ("a_id", "b_id", "c_id", "d_id", "z_id")
+    documents = _table("documents", columns=("id", *names))
+    users = _table("users")
+    relations = tuple(
+        _relation(f"{name[0]}-join", documents, users, source_column=index).model_copy(
+            update={"state": "eligible" if name == "z_id" else "ambiguous"}
+        )
+        for index, name in enumerate(names, start=1)
+    )
+    snapshot = _snapshot((documents, users), relations)
+    await _publish(store, snapshot)
+    request = RetrievalRequest(question="", connection_id="warehouse", table_ids=(documents.node_id, users.node_id))
+    access = _access(snapshot.tables)
+    full = await GraphRetriever(store, _limits()).retrieve(request, access)
+    limits = _limits(max_context_chars=len(full.model_dump_json()) - shrink) if shrink else _limits()
+
+    result = await GraphRetriever(store, limits).retrieve(request, access)
+
+    assert ("z-join",) in result.alternatives
+    assert len(result.alternatives) == (2 if shrink else 4)
+    assert result.clarification == "Specify which authorized join path to use."

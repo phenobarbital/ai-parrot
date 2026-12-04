@@ -153,6 +153,7 @@ class GraphRetriever:
         candidates = candidates[:cap]
 
         adjacency = _adjacency(view)
+        unverified = frozenset(key for key, relation in view.relations.items() if relation.state != "eligible")
         paths: dict[tuple[str, str], _Path] = {}
         ambiguous: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {}
         for left, right in itertools.combinations(candidates, 2):
@@ -161,7 +162,7 @@ class GraphRetriever:
                 continue
             if path.ambiguous:
                 ambiguous[left, right] = _shortest_paths(
-                    adjacency, left, right, self.limits.max_hops, _MAX_ALTERNATIVE_PATHS
+                    adjacency, left, right, self.limits.max_hops, _MAX_ALTERNATIVE_PATHS, unverified=unverified
                 )
                 continue
             paths[left, right] = path
@@ -355,21 +356,22 @@ def _build_view(snapshot: GraphSnapshot, access: GraphAccess) -> _View:
             grants[table.node_id] = visible
 
     support, hidden = _support_refs(snapshot, grants)
-    categories = {
-        category.category_id: category
-        for category in snapshot.categories
-        if all(item.kind != "sample" for item in category.evidence)
-        and not _depends_on_hidden(category.evidence, support, hidden)
-    }
-    # Stored prose without provenance may summarize any table of the partition.
+    # Stored prose without provenance, or drawn from a comment, may summarize any table of the partition.
     full_view = all(
         column.ref in grants.get(table.node_id, {}) and grants[table.node_id][column.ref].project
         for table in snapshot.tables
         for column in table.columns
     )
+    categories = {
+        category.category_id: category
+        for category in snapshot.categories
+        if all(item.kind != "sample" for item in category.evidence)
+        and (full_view or not _comment_prompted(category.evidence))
+        and not _depends_on_hidden(category.evidence, support, hidden)
+    }
     tables = {
         table.node_id: _filter_table(
-            _without_hidden_category_evidence(table, support, hidden),
+            _without_hidden_categories(table, support, hidden, full_view=full_view),
             grants[table.node_id],
             frozenset(categories),
             preserve_prose=full_view or _prose_supported(table, support, hidden),
@@ -445,14 +447,29 @@ def _prose_supported(table: TableNode, support: set[str], hidden: set[str]) -> b
     )
 
 
-def _without_hidden_category_evidence(table: TableNode, support: set[str], hidden: set[str]) -> TableNode:
-    """Withhold category evidence whose support references name objects hidden from the caller."""
+def _comment_prompted(evidence: tuple[Evidence, ...]) -> bool:
+    """Whether a model value was drawn from a prompt that included a table comment."""
+    kinds = {item.kind for item in evidence}
+    return {"llm", "comment"} <= kinds
+
+
+def _without_hidden_categories(table: TableNode, support: set[str], hidden: set[str], *, full_view: bool) -> TableNode:
+    """Withhold category evidence the caller may not rely on, and assignments left without any."""
+    evidence: dict[str, tuple[Evidence, ...]] = {}
+    withdrawn: set[str] = set()
+    for category_id, items in table.category_evidence.items():
+        kept = items
+        if not full_view and _comment_prompted(items):
+            kept = tuple(item for item in items if item.kind not in {"llm", "comment"})
+        kept = tuple(item for item in kept if not _depends_on_hidden((item,), support, hidden))
+        if items and not kept:
+            withdrawn.add(category_id)
+        else:
+            evidence[category_id] = kept
     return table.model_copy(
         update={
-            "category_evidence": {
-                key: tuple(item for item in value if not _depends_on_hidden((item,), support, hidden))
-                for key, value in table.category_evidence.items()
-            }
+            "category_ids": tuple(item for item in table.category_ids if item not in withdrawn),
+            "category_evidence": evidence,
         }
     )
 
@@ -646,7 +663,13 @@ def _adjacency(view: _View) -> dict[str, list[tuple[str, str]]]:
 
 
 def _shortest_paths(
-    adjacency: dict[str, list[tuple[str, str]]], source: str, target: str, max_hops: int, limit: int
+    adjacency: dict[str, list[tuple[str, str]]],
+    source: str,
+    target: str,
+    max_hops: int,
+    limit: int,
+    *,
+    unverified: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, ...], ...]:
     """Enumerate up to ``limit`` shortest relation-id paths between two tables within ``max_hops``.
 
@@ -656,9 +679,10 @@ def _shortest_paths(
         target: Right table node id.
         max_hops: Maximum path length in relations.
         limit: Maximum number of paths returned.
+        unverified: Relation ids no query may use; paths avoiding them come first.
 
     Returns:
-        Paths sorted by length then relation ids; empty when the tables are not connected.
+        Fully usable paths first, each part sorted by relation ids; empty when the tables are not connected.
     """
     if limit <= 0 or source == target:
         return ()
@@ -684,19 +708,20 @@ def _shortest_paths(
 
     paths_by_node: dict[str, tuple[tuple[str, ...], ...]] = {source: ((),)}
 
+    def preference(path: tuple[str, ...]) -> tuple[bool, tuple[str, ...]]:
+        """Order usable paths before those holding an unverified relation."""
+        return not unverified.isdisjoint(path), path
+
     def paths_to(node: str) -> tuple[tuple[str, ...], ...]:
-        """Return the bounded lexicographically first paths to one BFS node."""
+        """Return the bounded most preferred paths to one BFS node."""
         if node in paths_by_node:
             return paths_by_node[node]
-        paths = tuple(
-            sorted((prefix + (relation_id,) for parent, relation_id in parents[node] for prefix in paths_to(parent)))[
-                :limit
-            ]
-        )
+        extended = (prefix + (relation_id,) for parent, relation_id in parents[node] for prefix in paths_to(parent))
+        paths = tuple(sorted(extended, key=preference)[:limit])
         paths_by_node[node] = paths
         return paths
 
-    return tuple(sorted(paths_to(target), key=lambda path: (len(path), path))[:limit])
+    return paths_to(target)
 
 
 def _shortest_path(

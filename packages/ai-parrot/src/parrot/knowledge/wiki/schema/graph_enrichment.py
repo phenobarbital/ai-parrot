@@ -139,6 +139,8 @@ class GraphEnricher:
         self.client = client
         self.model = model
         self._cache: dict[str, GraphSnapshot] = {}
+        # How often each table was asked without an answer, so failing tables cannot starve the rest.
+        self._unanswered: dict[str, int] = {}
         self.logger = logging.getLogger(__name__)
 
     async def enrich(
@@ -219,7 +221,7 @@ class GraphEnricher:
         calls_left = self.limits.max_llm_calls
         repairs_left = _MAX_REPAIR_CALLS
         provider_failures = 0
-        for table in targets:
+        for table in sorted(targets, key=lambda item: self._unanswered.get(item.node_id, 0)):
             prompt = _enrichment_prompt(
                 table,
                 self.taxonomy,
@@ -241,6 +243,10 @@ class GraphEnricher:
                 run.failed = True
             else:
                 run.replies[table.node_id] = (output, _prompt_digest(sent))
+            if output is not None and _answers(output, table.node_id):
+                self._unanswered.pop(table.node_id, None)
+            else:
+                self._unanswered[table.node_id] = self._unanswered.get(table.node_id, 0) + 1
         return run
 
     async def _request_enrichment(self, prompt: str, attempts: int) -> tuple[_EnrichmentOutput | None, str, int, bool]:
@@ -422,6 +428,18 @@ def _prompt_digest(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
+def _answers(output: _EnrichmentOutput, table_id: str) -> bool:
+    """Whether a reply says anything about the table that was asked."""
+    return table_id in output.descriptions or table_id in output.categories
+
+
+def _comment_evidence(table: TableNode) -> tuple[Evidence, ...]:
+    """Mark model values drawn from a commented prompt, which retrieval treats as partition-sensitive."""
+    if not (table.comment and table.comment.strip()):
+        return ()
+    return (Evidence(kind="comment", source_refs=(table.node_id,), detail="table comment in prompt"),)
+
+
 def _table_refs(table: TableNode) -> tuple[str, ...]:
     """Return the support references of everything one table's prompt line shows."""
     return tuple(sorted((table.node_id, *(encode_column_id(column.ref) for column in table.columns))))
@@ -588,6 +606,7 @@ def _apply_llm_output(
             digest,
             samples,
             source_refs=_table_refs(table),
+            extra_evidence=_comment_evidence(table),
             capacity=_MAX_NEW_CATEGORIES - len(proposed),
         )
         proposed.extend(accepted)
@@ -602,7 +621,7 @@ def _apply_llm_output(
             result.append(table)
             continue
         output, prompt_digest = replies.get(table.node_id, (None, ""))
-        if output is None or (table.node_id not in output.descriptions and table.node_id not in output.categories):
+        if output is None or not _answers(output, table.node_id):
             result.append(table.model_copy(update={"enrichment_state": "enrichment_pending"}))
             continue
         mapping = mappings[table.node_id]
@@ -625,14 +644,18 @@ def _apply_llm_output(
         }
         llm_categories.intersection_update(valid_category_ids)
         category_ids = tuple(sorted(set(human_categories) | deterministic_categories | llm_categories))
-        category_evidence = {
-            category_id: (
-                human_categories.get(category_id, (_llm_evidence(table, model, prompt_digest),))
-                if category_id in llm_categories
-                else table.category_evidence.get(category_id, ())
-            )
-            for category_id in category_ids
-        }
+        model_evidence = (_llm_evidence(table, model, prompt_digest), *_comment_evidence(table))
+        category_evidence = {}
+        for category_id in category_ids:
+            current = table.category_evidence.get(category_id, ())
+            if category_id in human_categories:
+                category_evidence[category_id] = human_categories[category_id]
+            elif category_id in llm_categories:
+                # An independent match stays, so withholding the model support does not withdraw it.
+                independent = tuple(item for item in current if item.kind not in {"llm", "comment"})
+                category_evidence[category_id] = (*model_evidence, *independent)
+            else:
+                category_evidence[category_id] = current
         updates: dict[str, Any] = {
             "category_ids": category_ids,
             "category_evidence": category_evidence,
@@ -641,14 +664,7 @@ def _apply_llm_output(
         description = _clean_description(output.descriptions.get(table.node_id), samples)
         if description and not _human_evidence(table.description_evidence):
             updates["description"] = description
-            updates["description_evidence"] = (
-                _llm_evidence(table, model, prompt_digest),
-                *(
-                    (Evidence(kind="comment", source_refs=(table.node_id,), detail="table comment in prompt"),)
-                    if table.comment and table.comment.strip()
-                    else ()
-                ),
-            )
+            updates["description_evidence"] = model_evidence
         result.append(table.model_copy(update=updates))
     return tuple(result), tuple(proposed)
 
@@ -662,6 +678,7 @@ def _accept_proposals(
     samples: dict[str, list[dict[str, Any]]] | None,
     *,
     source_refs: tuple[str, ...],
+    extra_evidence: tuple[Evidence, ...],
     capacity: int,
 ) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]:
     """Validate, deduplicate, and cap the categories one reply proposes."""
@@ -711,6 +728,7 @@ def _accept_proposals(
                     model=model,
                     prompt_digest=prompt_digest,
                 ),
+                *extra_evidence,
             ),
         )
         accepted.append(record)

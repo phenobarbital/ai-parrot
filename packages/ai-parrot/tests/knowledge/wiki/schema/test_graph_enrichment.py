@@ -634,3 +634,50 @@ async def test_unreferenced_llm_category_is_dropped_from_snapshot() -> None:
     result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((sales,)), None)
 
     assert "unreferenced_category" not in {category.category_id for category in result.categories}
+
+
+@pytest.mark.asyncio
+async def test_commented_prompt_marks_model_categories_comment_derived() -> None:
+    """A category proposed or assigned from a commented prompt carries comment provenance."""
+    orders = _table("orders", (("id", "integer"),), comment="Secret pipeline")
+    client = _ScriptedClient(
+        {
+            "categories": {orders.node_id: ["Pipeline", "sales"]},
+            "new_categories": [{"label": "Pipeline", "description": "Pipeline records", "aliases": ()}],
+        }
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((orders,)), None)
+
+    record = next(category for category in result.categories if category.category_id == "pipeline")
+    assert [item.kind for item in record.evidence] == ["llm", "comment"]
+    assert [item.kind for item in result.tables[0].category_evidence["pipeline"]] == ["llm", "comment"]
+    # The configured category was also matched by name; that independent evidence is kept.
+    assert [item.kind for item in result.tables[0].category_evidence["sales"]] == ["llm", "comment", "name"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raising", [True, False], ids=["provider-raises", "no-entry-for-table"])
+async def test_failing_tables_do_not_starve_the_others(raising: bool) -> None:
+    """Tables that failed before are asked after the ones not yet tried."""
+    tables = tuple(
+        sorted((_table(f"table_{index}", (("id", "integer"),)) for index in range(6)), key=lambda item: item.node_id)
+    )
+    broken = {table.node_id for table in tables[:3]}
+
+    class _Partly(_Client):
+        async def ask(self, **kwargs):
+            (table_id,) = _prompted_ids(kwargs["prompt"])
+            if table_id not in broken:
+                return await super().ask(**kwargs)
+            if raising:
+                raise ValueError("provider")
+            return SimpleNamespace(output={"descriptions": {"other": "Text"}})
+
+    enricher = GraphEnricher(_taxonomy(), _limits(max_llm_calls=4 if raising else 3), _Partly(), "test-model")
+    first = await enricher.enrich(_snapshot(tables), None)
+
+    second = await enricher.enrich(_snapshot(tables).model_copy(update={"revision": 2}), first)
+
+    enriched = {table.node_id for table in second.tables if table.enrichment_state == "enriched"}
+    assert enriched == {table.node_id for table in tables[3:]}

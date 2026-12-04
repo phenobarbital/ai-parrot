@@ -240,7 +240,9 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   `Evidence(kind="llm", source_refs=(node_id, *column ids of the table), detail=f"prompt={_PROMPT_VERSION}", model=self.model, prompt_digest=<sha256 hex of that table's prompt sent>)`.
   When the prompt line included a non-empty comment, an additional
   `Evidence(kind="comment", source_refs=(node_id,), detail="table comment in prompt")` is appended to
-  the description evidence (retrieval treats comment-derived prose as partition-sensitive, R-R1).
+  the description evidence, to each LLM category assignment and to each category record proposed from
+  that prompt (retrieval treats comment-derived values as partition-sensitive, R-R1). A deterministic
+  match the LLM confirms keeps its own evidence entry.
   Besides the taxonomy ids, a prompt lists only the model-created snapshot categories whose support
   references all belong to that table: any other category would carry another table's metadata into
   the prompt. A reply may still assign any existing model-created category by id; the category record
@@ -248,7 +250,8 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
 - **R-E4b Call budget.** `GraphLimits.max_llm_calls` bounds one enrichment run: one call per table plus
   at most one structural repair per run. Targets beyond the budget stay `enrichment_pending`
   (`failed_objects["enrichment"] = "llm_budget_exhausted"`) and are picked up by later refreshes. A run
-  stops calling after 3 consecutive tables whose every call raised.
+  stops calling after 3 consecutive tables whose every call raised. Tables asked before without an
+  answer are asked after the others (remembered for the enricher's lifetime).
 - **R-E5 Categories are replaced, not unioned.** A target table's categories become
   `human ∪ deterministic ∪ accepted LLM`, never the union with stale prior categories.
 - **R-E6 Proposed categories.** `new_categories` entries are accepted only when the label normalizes
@@ -287,7 +290,8 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   `comment` field keeps the existing full-view rule. Evidence returned to the caller is sanitized like
   relation evidence (`detail` replaced, `model`/`prompt_digest` cleared) for both `description_evidence`
   and `category_evidence`, and their `source_refs` are cleared once visibility is decided so that ids do
-  not consume the context budget.
+  not consume the context budget. Without the full view, `llm` support of a comment-derived category
+  assignment or record is not usable; an assignment whose evidence is entirely withheld is dropped.
 
 ### Module 5: Ambiguous-pair alternatives (`graph_retrieval.py`)
 
@@ -303,6 +307,7 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   narrowed to two per pair and then whole pairs are dropped, keeping both end tables and every
   unambiguous path. The clarification is `_PATH_CLARIFICATION` when at least one offered path is fully
   eligible, otherwise it says the candidates are unverified, or that the options did not fit.
+  Paths made only of eligible relations are preferred, both under the path limit and when narrowing.
 - **R-J4** Hidden tables and relations never appear in alternatives (they are already removed by
   `_build_view`).
 
