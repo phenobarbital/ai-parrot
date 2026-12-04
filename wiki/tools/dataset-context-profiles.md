@@ -256,20 +256,26 @@ uses the active context of the session, if there is one, and otherwise the defau
 - **Stale profile.** A context catalog held in memory by a session is not rebuilt when the agent's
   configuration changes. A rebuilt catalog picks up the edited profile.
 - **Tolerant registration.** A descriptor that fails validation is logged by name and skipped. The
-  activation still returns 200 with a partial catalog, and an empty catalog is also a 200. A partial
-  catalog is not cached, so the next request retries it.
+  activation still returns 200 with a partial catalog, and an empty catalog is also a 200. A valid
+  descriptor that failed to register is retried on later requests that reuse the catalog; an invalid one
+  is not retried.
 - **Stale pointer.** A session pointer that names a context the agent no longer declares is cleared, and
   the default catalog is used. This is not an error.
 - **Dataset PBAC.** At the start of every turn the access filter checks every registered dataset, loaded
   or not, and removes the denied ones from the session catalog.
 - **Dataset tools follow the bound catalog.** During a turn, including a human-in-the-loop resume, the
   agent's `dataset_*` tools and the Python REPL read the session catalog, for the default catalog as well
-  as for a context. A resume reads the active context unless the body names `dataset_context`.
+  as for a context. A resume reads the context of the suspended turn of the same `session_id`, unless the
+  body names `dataset_context`.
+- **Default catalog.** It receives the agent's datasets, filter definitions and loaded files. A context
+  catalog receives none of them.
+- **Access to the dataset endpoints.** They apply the agent's access policy and answer `403` to a denied
+  caller.
 - **Tool keys in the same body.** A `PATCH` that carries both dataset keys and tool keys is authorized with
   `agent:configure`, and the tool branch runs as well as the dataset branch. The dataset part is applied
-  only if the tool part succeeds.
+  only if the tool part succeeds. Such a body may carry the other keys the tool branch reads.
 - **Errors.** An undeclared context returns `404`. An invalid context name or an invalid `query_slugs`
-  payload, or an unknown top-level key, returns `400`. A `PATCH` on an agent that is not a `PandasAgent` returns `400`. On `POST` the
+  payload, or an unknown top-level key in a dataset-only body, returns `400`. A `PATCH` on an agent that is not a `PandasAgent` returns `400`. On `POST` the
   `dataset_context` key is dropped silently for agents that are not `PandasAgent`. Errors do not echo the
   submitted slugs or any credentials.
 

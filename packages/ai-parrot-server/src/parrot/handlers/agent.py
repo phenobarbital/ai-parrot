@@ -1100,7 +1100,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
             The validated request, or an HTTP error response.
         """
         raw = {key: data.pop(key) for key in ("dataset_context", "query_slugs") if key in data}
-        unknown = sorted(str(key) for key in data if key not in ("tools", "mcp_servers", "tool_config"))
+        # A body that also configures tools may carry the keys the tool branch reads (session_id, ...).
+        has_tool_keys = any(key in data for key in ("tools", "mcp_servers", "tool_config"))
+        unknown = [] if has_tool_keys else sorted(str(key) for key in data)
         if unknown:
             return self.json_response(
                 {"error": "Invalid dataset context request", "detail": f"Unknown keys: {', '.join(unknown)}"},
@@ -1222,12 +1224,54 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return None
         return active
 
+    def _turn_dataset_context(
+        self,
+        agent: AbstractBot,
+        dataset_context: Optional[str],
+        request_session: Any,
+        session_id: Optional[str],
+        *,
+        resume: bool,
+        explicit: bool,
+    ) -> Optional[str]:
+        """Record the context of a turn, or recover it for the resume of a suspended turn.
+
+        Args:
+            agent: Agent receiving the turn.
+            dataset_context: Context resolved from this request.
+            request_session: Request-scoped session storage.
+            session_id: Conversation the turn belongs to.
+            resume: Whether this request resumes a suspended turn.
+            explicit: Whether the request body named the context.
+
+        Returns:
+            The context the turn must use.
+        """
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None)
+        if request_session is None or not isinstance(declared, dict) or not declared:
+            return dataset_context
+        key = f"{agent.name}_dataset_turn_contexts"
+        records = dict(request_session.get(key) or {})
+        conversation = str(session_id)
+        if resume:
+            if explicit or conversation not in records:
+                return dataset_context
+            recorded = records[conversation]
+            return recorded if recorded in declared else None
+        records.pop(conversation, None)
+        records[conversation] = dataset_context
+        # Bounded: only the most recent conversations can still have a suspended turn.
+        request_session[key] = dict(list(records.items())[-50:])
+        return dataset_context
+
     async def _bind_session_datasets(
         self,
         agent: AbstractBot,
         request_session: Any,
         dataset_context: Optional[str],
         turn_scope: contextlib.ExitStack,
+        *,
+        evict_tables: bool = True,
     ) -> None:
         """Bind this request's session datasets and REPL to a PandasAgent until ``turn_scope`` closes.
 
@@ -1238,6 +1282,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             request_session: Request-scoped session storage.
             dataset_context: Effective dataset context, or ``None`` for the default catalog.
             turn_scope: Exit stack that unbinds the catalog and restores the REPL tool.
+            evict_tables: Drop table frames left by the previous turn; ``False`` when resuming a turn.
         """
         # Import PandasAgent here to avoid circular imports
         from ..bots.data import PandasAgent
@@ -1260,7 +1305,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # Table sources hold query-specific data (columns/filters vary
             # per SQL) so the LLM must call fetch_dataset again with a
             # fresh SQL appropriate to the new question.
-            evicted = user_dataset_manager.evict_table_sources()
+            evicted = user_dataset_manager.evict_table_sources() if evict_tables else 0
             self.logger.debug(
                 "Bound session DatasetManager to this request on agent '%s' "
                 "(%d datasets, evicted %d stale table sources).",
@@ -1992,12 +2037,21 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
+        explicit_context = data.get("dataset_context") is not None
         try:
             dataset_context = await self._resolve_dataset_context(agent, data, request_session)
         except UnknownDatasetContextError as exc:
             return self.error(str(exc), status=404)
         except ValueError as exc:
             return self.error(str(exc), status=400)
+        dataset_context = self._turn_dataset_context(
+            agent,
+            dataset_context,
+            request_session,
+            session_id,
+            resume=data.get("hitl_response") is not None,
+            explicit=explicit_context,
+        )
         tenant = await resolve_request_tenant(app, self.request)
 
         # Load user's tool_manager from session (configured via PATCH).
@@ -2086,7 +2140,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if hitl_response is not None:
             # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
             with contextlib.ExitStack() as resume_scope:
-                await self._bind_session_datasets(agent, request_session, dataset_context, resume_scope)
+                await self._bind_session_datasets(
+                    agent, request_session, dataset_context, resume_scope, evict_tables=False
+                )
                 return await self._handle_hitl_resume(
                     hitl_response=hitl_response,
                     agent=agent,

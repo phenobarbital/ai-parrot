@@ -11,9 +11,10 @@ Provides REST endpoints for dataset operations:
 """
 from __future__ import annotations
 
+import inspect
 import re
 from io import BytesIO
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from aiohttp import web
@@ -65,25 +66,29 @@ def _clone_agent_dm(agent: object, logger: object) -> DatasetManager | None:
     if not agent_dm or not agent_dm._datasets:
         return None
 
+    def clone_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
+        cloned_entry = DatasetEntry(
+            name=name,
+            description=entry.description,
+            source=request_scoped_copy(entry.source) if entry.source else None,
+            metadata=dict(entry.metadata or {}),
+            is_active=entry.is_active,
+            auto_detect_types=entry.auto_detect_types,
+            cache_ttl=entry.cache_ttl,
+            no_cache=entry.no_cache,
+            computed_columns=list(entry._computed_columns),
+            usage_guidance={k: list(v) for k, v in (entry.usage_guidance or {}).items()},
+            protected=entry.protected,
+        )
+        governed = bool(entry.source is not None and getattr(entry.source, "self_governed", False))
+        if not governed and entry.loaded and entry.df is not None:
+            cloned_entry._df = entry.df.copy(deep=True)
+        if not governed and entry.column_types:
+            cloned_entry._column_types = dict(entry.column_types)
+        return cloned_entry
+
     user_dm = UserObjectsHandler.new_session_dataset_manager(agent_dm)
-    for name, entry in agent_dm._datasets.items():
-        try:
-            cloned_entry = DatasetEntry(
-                name=name,
-                source=request_scoped_copy(entry.source) if entry.source else None,
-                metadata=dict(entry.metadata or {}),
-                is_active=entry.is_active,
-                auto_detect_types=entry.auto_detect_types,
-                cache_ttl=entry.cache_ttl,
-            )
-            governed = bool(entry.source is not None and getattr(entry.source, "self_governed", False))
-            if not governed and entry.loaded and entry.df is not None:
-                cloned_entry._df = entry.df.copy(deep=True)
-            if not governed and entry.column_types:
-                cloned_entry._column_types = dict(entry.column_types)
-            user_dm._datasets[name] = cloned_entry
-        except Exception as exc:
-            logger.warning("Failed to clone dataset '%s' from agent: %s", name, exc)
+    UserObjectsHandler(logger=logger).inherit_agent_state(user_dm, agent_dm, clone_entry)
 
     logger.debug(
         "Cloned %d datasets from agent into user DatasetManager",
@@ -131,10 +136,13 @@ async def _resolve_dataset_manager(
         raise KeyError(agent_id)
 
     # Seed from agent's catalog (may be empty for a freshly-configured agent).
-    dm = _clone_agent_dm(agent, logger) or UserObjectsHandler.new_session_dataset_manager(
-        getattr(agent, "_dataset_manager", None)
-    )
-    UserObjectsHandler(logger=logger).restore_query_slugs(dm, request_session, agent_id)
+    handler = UserObjectsHandler(logger=logger)
+    dm = _clone_agent_dm(agent, logger)
+    if dm is None:
+        agent_dm = getattr(agent, "_dataset_manager", None)
+        dm = handler.new_session_dataset_manager(agent_dm)
+        handler.inherit_agent_state(dm, agent_dm, handler._share_entry)
+    handler.restore_query_slugs(dm, request_session, agent_id)
     request_session[session_key] = dm
     return dm
 
@@ -188,17 +196,7 @@ class DatasetManagerHandler(BaseView):
         if context is not None and not re.fullmatch(CONTEXT_NAME_PATTERN, context):
             raise ValueError(f"Invalid dataset_context '{context}'.")
 
-        bot_manager = self.request.app.get("bot_manager")
-        agent = bot_manager._bots.get(agent_id) if bot_manager else None
-        get_bot = getattr(bot_manager, "get_bot", None)
-        if agent is None and get_bot is not None:
-            # Not instantiated yet: contexts live on the agent, so build it (get_bot applies agent PBAC).
-            try:
-                agent = await get_bot(agent_id, request=self.request)
-            except web.HTTPException:
-                raise
-            except Exception as exc:  # noqa: BLE001 - an agent that cannot be built is handled as not found.
-                self.logger.error("Could not build agent '%s' for a dataset request: %s", agent_id, exc)
+        agent = await self._authorized_agent(agent_id)
         self._dataset_catalog = (agent_id, None)
         if context is None and agent is not None:
             request_session = await get_session(self.request)
@@ -224,6 +222,39 @@ class DatasetManagerHandler(BaseView):
             self.request, agent_id, session_key, self.logger
         )
 
+    async def _authorized_agent(self, agent_id: str) -> Any:
+        """Return the agent after its access policy accepts the caller, building it when needed.
+
+        Returns:
+            The agent, or ``None`` when BotManager does not know it.
+
+        Raises:
+            PermissionError: The agent's policy denies the caller (``AgentAccessDenied``).
+            KeyError: The agent could not be resolved; fails closed.
+        """
+        bot_manager = self.request.app.get("bot_manager")
+        if bot_manager is None:
+            return None
+        get_bot = getattr(bot_manager, "get_bot", None)
+        if not inspect.iscoroutinefunction(get_bot):
+            return bot_manager._bots.get(agent_id)
+        try:
+            # get_bot applies agent PBAC, to built and not-yet-built agents alike.
+            agent = await get_bot(agent_id, request=self.request)
+        except (web.HTTPException, PermissionError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - never fall back to an agent whose access check did not run.
+            self.logger.error("Could not resolve agent '%s' for a dataset request: %s", agent_id, exc)
+            raise KeyError(agent_id) from exc
+        return agent if agent is not None else bot_manager._bots.get(agent_id)
+
+    async def _forget_query_slug(self, name: str) -> None:
+        """Drop the recorded slug of ``name`` so a rebuilt catalog does not bring it back."""
+        catalog_agent, context = self._dataset_catalog
+        self.user_objects_handler.forget_query_slug(
+            await get_session(self.request), catalog_agent, context, name
+        )
+
     async def _remember_query_slug(self, name: str, slug: str, metadata: dict) -> None:
         """Record a query slug added through this endpoint against the catalog the request resolved."""
         catalog_agent, context = self._dataset_catalog
@@ -241,6 +272,8 @@ class DatasetManagerHandler(BaseView):
         """Map unknown agents or contexts to 404, and bad names to 400."""
         try:
             return await self._get_dataset_manager(agent_id)
+        except PermissionError:
+            return self.json_response({"error": f"Access to agent '{agent_id}' is denied"}, status=403)
         except UnknownDatasetContextError as exc:
             return self.json_response({"error": str(exc)}, status=404)
         except KeyError:
@@ -436,6 +469,7 @@ class DatasetManagerHandler(BaseView):
             if isinstance(dm, web.Response):
                 return dm
             dm.add_dataframe(dataset_name, df)
+            await self._forget_query_slug(dataset_name)
 
             response = DatasetUploadResponse(
                 name=dataset_name,
@@ -573,6 +607,9 @@ class DatasetManagerHandler(BaseView):
                     dm.add_dataframe(request_body.name, df, metadata=metadata)
                 else:
                     return self.json_response({"error": f"Unsupported datasource type '{ds_type}'"}, status=400)
+
+                if ds_type != "query_slug":
+                    await self._forget_query_slug(request_body.name)
 
                 if ds.get("refresh"):
                     # Only support automatic refresh for datasource types that can

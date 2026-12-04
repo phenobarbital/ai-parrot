@@ -799,6 +799,10 @@ class DatasetManager(AbstractToolkit):
         # FEAT-949: context name -> datasource descriptors (models or dicts); activated per session by the
         # server, never replayed by the constructor.
         self.contexts: Dict[str, List[Any]] = dict(contexts or {})
+        # FEAT-949: state of a session catalog built by the server from an agent's manager.
+        self._inherited_names: set[str] = set()  # agent datasets already offered to this catalog
+        self._pending_descriptors: List[Any] = []  # context descriptors still to register
+        self._redis_owner: Optional["DatasetManager"] = None  # manager whose Redis client is reused
         self._datasets: Dict[str, DatasetEntry] = {}
         self._query_loader: Optional[Any] = None
         self._on_change_callback: Optional[Callable[[], None]] = None
@@ -4580,6 +4584,8 @@ class DatasetManager(AbstractToolkit):
 
     async def _get_redis_connection(self) -> aioredis.Redis:
         """Get or create a pooled Redis connection (binary mode for Parquet)."""
+        if self._redis_owner is not None:
+            return await self._redis_owner._get_redis_connection()
         if self._redis is None:
             self._redis = aioredis.Redis.from_url(REDIS_DATASET_URL, decode_responses=False)
         return self._redis

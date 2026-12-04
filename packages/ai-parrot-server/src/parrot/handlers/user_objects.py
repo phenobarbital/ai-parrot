@@ -7,7 +7,7 @@ Extracted from AgentTalk to reduce complexity and centralize user object
 configuration logic.
 """
 from __future__ import annotations
-from typing import Dict, Any, List, Optional, Sequence, Union, TYPE_CHECKING
+from typing import Callable, Dict, Any, List, Optional, Sequence, Union, TYPE_CHECKING
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from navconfig.logging import logging
@@ -120,6 +120,8 @@ class UserObjectsHandler:
         query_loader = getattr(agent_dm, "_query_loader", None)
         if query_loader is not None:
             session_dm.set_query_loader(query_loader)
+        if isinstance(agent_dm, DatasetManager):
+            session_dm._redis_owner = agent_dm
         return session_dm
 
     def _query_slugs_key(self, agent_name: str, context: Optional[str]) -> str:
@@ -434,6 +436,8 @@ class UserObjectsHandler:
         if request_session is not None:
             existing_dm = request_session.get(session_key)
             if existing_dm and isinstance(existing_dm, DatasetManager):
+                # Offer datasets the agent gained since this catalog was built; removed ones stay removed.
+                self.inherit_agent_state(existing_dm, getattr(agent, "_dataset_manager", None), self._share_entry)
                 self.logger.debug(
                     "Using existing DatasetManager from session: %s",
                     session_key
@@ -450,41 +454,7 @@ class UserObjectsHandler:
         # behaviour) caused fetch_dataset on table sources to operate on the
         # original DM while the sync callback read from the user DM, leading
         # to missing variables in the REPL namespace.
-        if agent_dm:
-            try:
-                for name, entry in agent_dm._datasets.items():
-                    # Share the same DatasetEntry reference — the entry
-                    # holds a source object (TableSource, InMemorySource, …)
-                    # and optionally a loaded DataFrame.  Sharing the entry
-                    # means fetches in the user DM see the same cache/source.
-                    if getattr(entry.source, "self_governed", False):
-                        # FEAT-880: never share a governed entry or its rows across sessions.
-                        user_dm._datasets[name] = DatasetEntry(
-                            name=name,
-                            description=entry.description,
-                            source=request_scoped_copy(entry.source),
-                            metadata=dict(entry.metadata or {}),
-                            is_active=entry.is_active,
-                            auto_detect_types=entry.auto_detect_types,
-                            cache_ttl=entry.cache_ttl,
-                            no_cache=entry.no_cache,
-                            computed_columns=list(entry._computed_columns),
-                            usage_guidance={k: list(v) for k, v in (entry.usage_guidance or {}).items()},
-                            protected=entry.protected,
-                        )
-                    else:
-                        user_dm._datasets[name] = entry
-                    self.logger.debug(
-                        "Copied dataset entry '%s' (%s, loaded=%s) "
-                        "from agent to user DatasetManager",
-                        name,
-                        type(entry.source).__name__,
-                        entry.loaded,
-                    )
-            except Exception as e:
-                self.logger.warning(
-                    "Failed to copy datasets from agent DatasetManager: %s", e
-                )
+        self.inherit_agent_state(user_dm, agent_dm, self._share_entry)
 
         self.restore_query_slugs(user_dm, request_session, agent_name or getattr(agent, "name", None))
 
@@ -494,6 +464,60 @@ class UserObjectsHandler:
             self.logger.debug("Saved DatasetManager to session: %s", session_key)
 
         return user_dm
+
+    @staticmethod
+    def _share_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
+        """Return the entry a default chat catalog holds for one of the agent's datasets."""
+        # Share the same DatasetEntry reference — the entry holds a source object (TableSource,
+        # InMemorySource, …) and optionally a loaded DataFrame, so fetches see the same cache/source.
+        if not getattr(entry.source, "self_governed", False):
+            return entry
+        # FEAT-880: never share a governed entry or its rows across sessions.
+        return DatasetEntry(
+            name=name,
+            description=entry.description,
+            source=request_scoped_copy(entry.source),
+            metadata=dict(entry.metadata or {}),
+            is_active=entry.is_active,
+            auto_detect_types=entry.auto_detect_types,
+            cache_ttl=entry.cache_ttl,
+            no_cache=entry.no_cache,
+            computed_columns=list(entry._computed_columns),
+            usage_guidance={k: list(v) for k, v in (entry.usage_guidance or {}).items()},
+            protected=entry.protected,
+        )
+
+    def inherit_agent_state(
+        self,
+        dataset_manager: DatasetManager,
+        agent_dm: Optional[DatasetManager],
+        copy_entry: Callable[[str, DatasetEntry], DatasetEntry],
+    ) -> None:
+        """Give a default session catalog the agent's datasets, filter definitions and files.
+
+        Context catalogs never call this: they hold only what their profile and the user add.
+
+        Args:
+            dataset_manager: The default session catalog.
+            agent_dm: The agent's DatasetManager, if any.
+            copy_entry: Builds the session entry for one agent dataset.
+        """
+        if agent_dm is None:
+            return
+        try:
+            for name, entry in list(agent_dm._datasets.items()):
+                if name in dataset_manager._inherited_names:
+                    continue
+                dataset_manager._inherited_names.add(name)
+                if name not in dataset_manager._datasets:
+                    dataset_manager._datasets[name] = copy_entry(name, entry)
+                    self.logger.debug("Copied dataset entry '%s' from agent to user DatasetManager", name)
+            for attribute in ("_filter_defs", "_file_entries"):
+                own = getattr(dataset_manager, attribute)
+                for key, value in dict(getattr(agent_dm, attribute, None) or {}).items():
+                    own.setdefault(key, value)
+        except Exception as exc:  # noqa: BLE001 - a partial copy must not fail the request.
+            self.logger.warning("Failed to copy datasets from agent DatasetManager: %s", exc)
 
     async def _configure_context_dataset_manager(
         self, request_session: Any, agent: "PandasAgent", agent_name: Optional[str], context: str
@@ -513,22 +537,28 @@ class UserObjectsHandler:
         if request_session is not None:
             existing = request_session.get(session_key)
             if isinstance(existing, DatasetManager):
+                if existing._pending_descriptors:
+                    # Retry only what failed, keeping whatever the user changed in this catalog.
+                    pending = [d for d in existing._pending_descriptors if d.name not in existing._datasets]
+                    failed: List[Any] = []
+                    await self._register_context_datasources(existing, pending, context, failed)
+                    existing._pending_descriptors = failed
                 return existing
 
         user_dm = self.new_session_dataset_manager(agent_dm)
-        failed: List[str] = []
-        registered = await self._register_context_datasources(user_dm, profiles[context], context, failed)
+        registered = await self._register_context_datasources(
+            user_dm, profiles[context], context, user_dm._pending_descriptors
+        )
         self.restore_query_slugs(user_dm, request_session, name, context)
         self.logger.debug(
             "Built DatasetManager for context '%s' (%d datasets): %s", context, len(registered), session_key
         )
-        # A partial catalog is not cached, so a transient failure is retried on the next request.
-        if request_session is not None and not failed:
+        if request_session is not None:
             request_session[session_key] = user_dm
         return user_dm
 
     async def _register_context_datasources(
-        self, dataset_manager: DatasetManager, profile: Sequence[Any], context: str, failed: Optional[List[str]] = None
+        self, dataset_manager: DatasetManager, profile: Sequence[Any], context: str, failed: Optional[List[Any]] = None
     ) -> List[str]:
         """Register a context profile, retaining query slugs as lazy DatasetManager entries.
 
@@ -536,7 +566,8 @@ class UserObjectsHandler:
             dataset_manager: The context catalog being built.
             profile: Datasource descriptors of the context.
             context: Context name, for logging.
-            failed: When supplied, receives the name of every descriptor that did not register.
+            failed: When supplied, receives every valid descriptor that did not register, to retry later.
+                Invalid descriptors are permanent failures and are not collected.
 
         Returns:
             The names registered.
@@ -545,6 +576,7 @@ class UserObjectsHandler:
         registered: List[str] = []
         for raw in profile:
             descriptor_name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", None)
+            descriptor = None
             try:
                 descriptor = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
                 descriptor_name = descriptor.name
@@ -563,13 +595,13 @@ class UserObjectsHandler:
                     registered.extend(replayed)
                     # replay_datasources reports an isolated failure by leaving the name out.
                     if not replayed and failed is not None:
-                        failed.append(descriptor_name)
+                        failed.append(descriptor)
             except Exception as exc:  # noqa: BLE001 - malformed individual descriptors are isolated by design.
                 self.logger.warning(
                     "Dataset context '%s': skipped '%s' (%s)", context, descriptor_name, type(exc).__name__
                 )
-                if failed is not None:
-                    failed.append(str(descriptor_name))
+                if failed is not None and descriptor is not None:
+                    failed.append(descriptor)
         return registered
 
     def add_query_slugs(
