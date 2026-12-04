@@ -53,13 +53,12 @@ def test_strip_semantics():
 def test_strip_gate_leaves_other_components():
     comps = [
         _comp(id="a", component="Timeline", bogus=1),
-        _comp(id="b", component="FilterBar", bogus=1),
         _comp(id="c", component="Map", bogus=1),
         _comp(id="d", component="Column", bogus=1, children=["a"]),
     ]
     out, warns = _strip(comps)
     assert warns == [] and all(o is c for o, c in zip(out, comps))
-    assert STRIP_COMPONENTS == {"KPICard", "InfoCard", "DataTable", "Chart"}
+    assert STRIP_COMPONENTS == {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar"}
 
 
 def test_unknown_prop_message_and_hint():

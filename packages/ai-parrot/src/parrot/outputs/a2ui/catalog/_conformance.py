@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import re
 from typing import Any, Final, Literal, Mapping, Sequence
 
 import jsonschema
@@ -87,7 +88,7 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 )
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
-STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "DataTable", "Chart"})
+STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar"})
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
 _TEXT_ALLOWED_EXTENSIONS: Final[frozenset[str]] = frozenset({"parrot_tone", "parrot_optional"})
@@ -233,6 +234,69 @@ def _check_caps(name: str, comp: dict[str, Any], findings: list[_Finding]) -> No
             )
 
 
+def _check_filter_items(comp: dict[str, Any], schema: Mapping[str, Any], findings: list[_Finding]) -> None:
+    """Drop ``filters[i]`` keys that the offered item schema does not declare (soft ``UNKNOWN_PROP``).
+
+    Bindings and non-dict items are left alone; only the analysed copy is mutated.
+    """
+    filters = comp.get("filters")
+    if not isinstance(filters, list):
+        return
+    filters_schema = (schema.get("properties") or {}).get("filters") or {}
+    allowed = ((filters_schema.get("items") or {}).get("properties") or {}) if isinstance(filters_schema, dict) else {}
+    for index, item in enumerate(filters):
+        if not isinstance(item, dict):
+            continue
+        for key in [k for k in item if k not in allowed]:
+            item.pop(key)
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"FilterBar (id={comp.get('id')!r}) filters[{index}] has unknown key {key!r}. "
+                    f"Allowed keys: {_allowed_listing(allowed)}",
+                    comp,
+                    f"filters.{index}.{key}",
+                    "dropped",
+                )
+            )
+
+
+def _check_column_date_format(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Gate closed: drop ``columns[i].dateFormat``. Gate open: drop a value that is not a recipe pattern."""
+    columns = comp.get("columns")
+    if not isinstance(columns, list):
+        return
+    gate_open = _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES
+    for index, column in enumerate(columns):
+        if not isinstance(column, dict) or "dateFormat" not in column:
+            continue
+        value = column["dateFormat"]
+        prop = f"columns.{index}.dateFormat"
+        if not gate_open:
+            column.pop("dateFormat")
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"DataTable (id={comp.get('id')!r}) columns[{index}] has unknown key 'dateFormat'.",
+                    comp,
+                    prop,
+                    "dropped",
+                )
+            )
+        elif not isinstance(value, str) or not re.match(_ix.DATE_RECIPE_PATTERN, value):
+            column.pop("dateFormat")
+            findings.append(
+                _finding(
+                    INVALID_PROP_VALUE,
+                    f"DataTable columns[{index}].dateFormat has value {value!r}; it must be a date recipe "
+                    "built from YYYY, YY, M, MM, D, DD, MMM, e.g. M/D/YYYY.",
+                    comp,
+                    prop,
+                    "dropped",
+                )
+            )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -312,6 +376,10 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
                                 "dropped",
                             )
                         )
+    if name == "FilterBar":
+        _check_filter_items(comp, schema, findings)
+    elif name == "DataTable":
+        _check_column_date_format(comp, findings)
     _check_caps(name, comp, findings)
 
 
