@@ -1,9 +1,9 @@
 ---
-title: "A2UI catalog — System A variants and the interaction vocabulary (FEAT-950)"
+title: "A2UI catalog: System A variants and the interaction vocabulary (FEAT-950)"
 summary: "Agent-authorable System A props, seven phase-gated interaction reactions, the conformance validator, the guide, the version-locked catalog artifact and the closed-gate rollout."
 ---
 
-# A2UI catalog — System A variants and the interaction vocabulary (FEAT-950)
+# A2UI catalog: System A variants and the interaction vocabulary (FEAT-950)
 
 ## Purpose
 
