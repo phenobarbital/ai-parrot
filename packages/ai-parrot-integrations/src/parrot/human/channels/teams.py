@@ -327,8 +327,7 @@ class TeamsHumanChannel(HumanChannel):
 
         if tombstone and delivery_id is None:
             await turn_context.send_activity(
-                "Esta solicitud ya ha vencido o fue resuelta. "
-                "No se registrará esta respuesta."
+                "Esta solicitud ya ha vencido o fue resuelta. " "No se registrará esta respuesta."
             )
             return
 
