@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import shutil
+import socket
 import sys
 import types
 import uuid
@@ -144,9 +146,19 @@ class InMemoryRedis:
         return None
 
 
-_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _HITL_KEY_PATTERNS = ("hitl:*", "parrot:hitl:*")
 _HITL_TEST_LOCK = "parrot-test-lock:hitl"
+
+
+def _is_loopback(host: str | None) -> bool:
+    """Return whether every address of *host* is a loopback address."""
+    if not host:
+        return False
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
+        return False
+    return all(ipaddress.ip_address(address.split("%")[0]).is_loopback for address in addresses)
 
 
 async def _hitl_keys(client: Redis) -> list[str]:
@@ -161,7 +173,7 @@ async def _loopback_redis() -> AsyncIterator[Redis]:
     to start when HITL keys already exist, so it only ever deletes test-made keys.
     """
     url = os.environ.get("HITL_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-    if urlsplit(url).hostname not in _LOOPBACK_HOSTS:
+    if not _is_loopback(urlsplit(url).hostname):
         pytest.fail("HITL_TEST_REDIS_URL must point to a loopback Redis server", pytrace=False)
     client = Redis.from_url(url, decode_responses=True)
     token = uuid.uuid4().hex
@@ -261,7 +273,7 @@ def _loopback_admin_dsn() -> str:
     password = config.get("DBPWD")
     host = config.get("DBHOST", fallback="localhost")
     port = config.get("DBPORT", fallback=5432)
-    if not user or host not in _LOOPBACK_HOSTS:
+    if not user or not _is_loopback(str(host)):
         pytest.fail(
             "set HITL_TEST_POSTGRES_ADMIN_DSN, or configure DBUSER/DBPWD for a loopback PostgreSQL server",
             pytrace=False,
