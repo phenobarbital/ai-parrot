@@ -435,6 +435,11 @@ def _selector(accept: str | None) -> Any:
         (None, "text/event-streamx", "chunked"),
         (None, "*/*", "chunked"),
         (None, "text/event-stream;q=0, text/event-stream;q=1", "sse"),
+        (None, 'text/event-stream;note="a,b";q=0', "chunked"),
+        (None, 'text/event-stream;note="a;q=1";q=0', "chunked"),
+        (None, 'text/event-stream;note="x\\",y";q=0', "chunked"),
+        (None, 'application/json;note="text/event-stream"', "chunked"),
+        (None, 'text/event-stream;note="a,b";q=0.3', "sse"),
     ],
 )
 def test_resolve_stream_format(value: Any, accept: str | None, expected: str) -> None:

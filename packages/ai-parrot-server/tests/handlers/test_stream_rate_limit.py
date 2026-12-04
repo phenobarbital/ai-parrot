@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -459,6 +460,64 @@ async def test_ws_rejected_reauth_restores_session_keys(
     assert all((key in request) is (before[key] is not None) for key in session_keys)
     assert request["_agent_talk_rate_limit_principal"] == pinned
     assert await handler._validate_token(request, "alice-2") is True
+    assert request["_agent_talk_rate_limit_principal"] == pinned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["rejected", "cancelled"])
+@pytest.mark.parametrize("existing", [False, True])
+async def test_ws_failed_reauth_restores_overwritten_identity(
+    monkeypatch: pytest.MonkeyPatch, existing: bool, outcome: str
+) -> None:
+    """A rejected or cancelled reauth that overwrote the session keys restores them exactly.
+
+    Keys that existed get their previous values back, keys that did not are removed. The token context and
+    pinned principal are restored too, and a cancellation still propagates.
+    """
+    session_keys = (SESSION_OBJECT, SESSION_REQUEST_KEY, SESSION_KEY, SESSION_ID)
+    tokens = {"alice": (None, {"user_id": "alice"}), "bob": (None, {"user_id": "bob"})}
+    app = web.Application()
+    app["auth"] = _token_auth(tokens)
+    app["redis"] = Mock()
+    monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", "true")
+    install_agent_talk_rate_limit(app)
+    request = _ws_request(app)
+    handler = StreamHandler()
+    monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", AsyncMock(return_value=None))
+    monkeypatch.setattr("parrot.handlers.scope.get_session", AsyncMock(return_value=None))
+    assert await handler._validate_token(request, "alice") is True
+    pinned = await resolve_agent_talk_principal(request)
+    trusted_context = request["_agent_talk_validated_token"]
+    alice_session = {"user_id": "alice"}
+    if existing:
+        for key in session_keys:
+            request[key] = alice_session if key in (SESSION_OBJECT, SESSION_REQUEST_KEY) else f"alice-{key}"
+    before = {key: request[key] for key in session_keys if key in request}
+    bob_session = {"user_id": "bob"}
+
+    async def overwriting_load(request_to_load: web.Request, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Load bob's session over whatever is cached, then return it or get cancelled."""
+        for key in session_keys:
+            request_to_load[key] = bob_session if key in (SESSION_OBJECT, SESSION_REQUEST_KEY) else f"bob-{key}"
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        return bob_session
+
+    async def cached_session(request_to_load: web.Request, *args: Any, **kwargs: Any) -> Any:
+        """Return whatever session is cached on the request, as navigator-session does."""
+        return request_to_load.get(SESSION_OBJECT)
+
+    monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", overwriting_load)
+    monkeypatch.setattr("parrot.handlers.scope.get_session", cached_session)
+
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await handler._validate_token(request, "bob")
+    else:
+        assert await handler._validate_token(request, "bob") is False
+
+    assert {key: request[key] for key in session_keys if key in request} == before
+    assert request["_agent_talk_validated_token"] == trusted_context
     assert request["_agent_talk_rate_limit_principal"] == pinned
 
 

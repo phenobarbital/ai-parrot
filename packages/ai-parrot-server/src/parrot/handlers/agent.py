@@ -738,9 +738,30 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 the caller answers HTTP 400). The message never repeats the client value.
         """
         if stream_format is None:
+
+            def split_unquoted(text: str, separator: str) -> list[str]:
+                """Split ``text`` on ``separator`` outside double-quoted strings (RFC 9110 §5.6.4)."""
+                parts: list[str] = []
+                current: list[str] = []
+                quoted = escaped = False
+                for char in text:
+                    if escaped:
+                        escaped = False
+                    elif quoted and char == "\\":
+                        escaped = True
+                    elif char == '"':
+                        quoted = not quoted
+                    elif char == separator and not quoted:
+                        parts.append("".join(current))
+                        current = []
+                        continue
+                    current.append(char)
+                parts.append("".join(current))
+                return parts
+
             accept = self.request.headers.get("Accept", "") or ""
-            for media_range in accept.split(","):
-                media_type, *params = (part.strip() for part in media_range.split(";"))
+            for media_range in split_unquoted(accept, ","):
+                media_type, *params = (part.strip() for part in split_unquoted(media_range, ";"))
                 if media_type.lower() != "text/event-stream":
                     continue
                 quality = 1.0
