@@ -19,15 +19,17 @@ from pydantic import BaseModel, Field
 
 from parrot.knowledge.wiki.ledger.events import SEVERITY_ORDER, IssueKind, IssueSeverity
 
-PLANNER_VERSION: Final[str] = "1"  # S2 — bump on ANY change to the contract shape or the ordering/lane rules
+PLANNER_VERSION: Final[str] = "2"  # S2 — bump on ANY change to the contract shape or the ordering/lane rules
 FAST_LANE_MAX_FILES: Final[int] = 1
-FAST_LANE_KINDS: Final[frozenset[str]] = frozenset({"tech_debt"})
+FAST_LANE_KINDS: Final[frozenset[str]] = frozenset({"tech_debt", "lint"})
 FAST_LANE_SEVERITIES: Final[frozenset[str]] = frozenset({"minor", "low"})
 ALWAYS_SDD_KINDS: Final[frozenset[str]] = frozenset({"vulnerability"})
+INLINE_KINDS: Final[frozenset[str]] = frozenset({"lint"})
 CODE_PATH_EXCLUDE_PREFIXES: Final[tuple[str, ...]] = ("sdd/", "docs/")
 _SYM_PREFIX: Final[str] = "sym:"
 
 Lane = Literal["fast", "sdd"]
+Execution = Literal["inline", "delegated"]
 
 
 class FixIssue(BaseModel):
@@ -64,6 +66,8 @@ class FixGroup(BaseModel):
     max_severity: IssueSeverity
     lane: Lane = "sdd"  # filled by decide_lane (TASK-3390); "sdd" is the safe default
     lane_reason: str = ""
+    execution: Execution = "delegated"  # filled by decide_execution; "delegated" is the safe default
+    execution_reason: str = ""
     suggested_slug: str = ""  # filled by suggest_slug (TASK-3390)
     parents: list[ParentFeature] = Field(default_factory=list)
 
@@ -188,6 +192,20 @@ def decide_lane(group: FixGroup, *, override: Lane | None = None) -> tuple[Lane,
     return "sdd", "does not meet fast-lane criteria"
 
 
+def decide_execution(group: FixGroup) -> tuple[Execution, str]:
+    """Return how the group's fix is built, plus a one-line reason (FEAT-965).
+
+    "inline" only when ``group.lane == "fast"`` AND every issue kind is in ``INLINE_KINDS``;
+    "delegated" otherwise (any SDD-lane group, any Fast-lane group holding a non-lint issue).
+    Pure; reads ``group.lane``, so it runs after ``decide_lane``.
+    """
+    if group.lane != "fast":
+        return "delegated", "sdd lane"
+    if all(issue.kind in INLINE_KINDS for issue in group.issues):
+        return "inline", "fast-lane group of lint issues only"
+    return "delegated", "fast-lane group holds a non-lint issue"
+
+
 def suggest_slug(group: FixGroup) -> str:
     """Deterministic kebab-case slug from the group's dominant file (pure; NOT unique — the CLI de-duplicates)."""
     if not group.files:
@@ -262,6 +280,7 @@ def plan_fix_batch(
     groups = group_issues(selected)
     for group in groups:
         group.lane, group.lane_reason = decide_lane(group, override=lane_override)
+        group.execution, group.execution_reason = decide_execution(group)
         group.suggested_slug = suggest_slug(group)
         group.parents = _parents_for(group, status)
     return FixPlan(
