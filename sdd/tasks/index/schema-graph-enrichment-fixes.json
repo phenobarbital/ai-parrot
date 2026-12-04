@@ -80,7 +80,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -90,8 +90,9 @@
       "parallelism_notes": "Reads the llm Evidence format (detail=prompt=<_PROMPT_VERSION>, model) and the bumped _PROMPT_VERSION written by TASK-6033 (graph_enrichment.py).",
       "assigned_to": null,
       "started_at": "2026-12-04T11:02:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6034-service-reenrich-annotate.md"
+      "completed_at": "2026-12-04T11:37:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6034-service-reenrich-annotate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6035",
