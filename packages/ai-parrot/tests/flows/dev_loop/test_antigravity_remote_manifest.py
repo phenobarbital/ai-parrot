@@ -32,9 +32,7 @@ def _baseline(tmp_path: Path) -> RemoteManifest:
     return build_baseline(str(tmp_path), writable=WRITABLE, read_only=[CONTRACT, TASK_FILE])
 
 
-def _entry(
-    path: str, content: str = "changed", *, kind: Literal["file", "link", "other"] = "file"
-) -> RemoteEntry:
+def _entry(path: str, content: str = "changed", *, kind: Literal["file", "link", "other"] = "file") -> RemoteEntry:
     data = content.encode()
     return RemoteEntry(path=path, sha256=hashlib.sha256(data).hexdigest(), size=len(data), writable=False, kind=kind)
 

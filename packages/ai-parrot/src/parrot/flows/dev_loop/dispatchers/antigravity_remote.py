@@ -163,7 +163,8 @@ def diff_manifests(baseline: RemoteManifest, remote: RemoteManifest) -> RemoteDi
     return RemoteDiff(
         added=sorted(key for key in project if key not in baseline.entries),
         modified=sorted(
-            key for key, entry in project.items()
+            key
+            for key, entry in project.items()
             if key in baseline.entries and baseline.entries[key].sha256 != entry.sha256
         ),
         deleted=sorted(key for key in baseline.entries if key not in project),
