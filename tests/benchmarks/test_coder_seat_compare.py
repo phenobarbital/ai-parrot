@@ -190,3 +190,55 @@ def test_codex_argv_shape(tmp_path):
     argv = codex_argv(tmp_path, "do it")
     assert argv[:2] == ["codex", "exec"] and "--skip-git-repo-check" in argv
     assert argv[argv.index("-m") + 1] == CODEX_MODEL and argv[-1] == "do it"
+
+
+async def test_timeout_kills_descendants_holding_the_pipes(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    from benchmarks.coder_seat_compare import arms
+
+    monkeypatch.setattr(arms, "ARM_TIMEOUT_S", 1.0)
+    workdir = tmp_path / "codex"
+    workdir.mkdir()
+    script = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "time.sleep(30)\n"
+    )
+    started = time.monotonic()
+    run = await arms.run_cli_arm("codex", [sys.executable, "-c", script], workdir)
+    assert time.monotonic() - started < 8
+    assert run.failure_reason is not None and run.failure_reason.startswith("timed out")
+
+
+def test_live_run_reports_an_arm_without_models_py(tmp_path, monkeypatch):
+    import json
+
+    from benchmarks.coder_seat_compare import arms, judge
+    from benchmarks.coder_seat_compare.__main__ import main
+    from benchmarks.coder_seat_compare.models import ArmRun
+
+    async def fake_cli(arm, argv, workdir):
+        if arm == "codex":
+            (workdir / "models.py").unlink()
+        return ArmRun(arm=arm, launched=True)
+
+    async def fake_ergo(workdir, prompt):
+        return ArmRun(arm="ergo", launched=True)
+
+    async def fake_judge(packet):
+        raise ValueError("offline test")
+
+    monkeypatch.setenv("WORKTREE_BASE_PATH", "restored-after-test")
+    monkeypatch.setattr(arms, "run_cli_arm", fake_cli)
+    monkeypatch.setattr(arms, "run_ergo_arm", fake_ergo)
+    monkeypatch.setattr(judge, "judge", fake_judge)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["--live", "--output-dir", "out"]) == 0
+    report = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    scores = {score["arm"]: score for score in report["scores"]}
+    assert set(scores) == {"reference", "ergo", "codex", "agy"}
+    assert not scores["codex"]["deterministic_pass"]
+    assert any("codex arm left no readable models.py" in limit for limit in report["limits"])

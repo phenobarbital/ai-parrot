@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from benchmarks.coder_seat_compare.models import ArmRun, CompareReport
+from benchmarks.coder_seat_compare.models import ArmRun, CompareReport, Score
 from benchmarks.coder_seat_compare.score import score_candidate
 from benchmarks.coder_seat_compare.task import SOURCE_FILE, materialize
 
@@ -64,10 +64,26 @@ async def _amain(args: argparse.Namespace) -> CompareReport:
             else:
                 run = await run_cli_arm(arm, agy_argv(_ARM_PROMPT), workdir)
             runs.append(run)
-            scores.append(await asyncio.to_thread(score_candidate, arm, workdir / "models.py", pristine))
-            candidates[arm] = (workdir / "models.py").read_text(encoding="utf-8")
             if run.failure_reason:
                 limits.append(f"{arm} arm failed: {run.failure_reason}")
+            try:
+                candidates[arm] = (workdir / "models.py").read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                # A broken workspace is that arm's result; it must not discard the other (paid) arms.
+                limits.append(f"{arm} arm left no readable models.py: {type(exc).__name__}")
+                candidates[arm] = ""
+                scores.append(
+                    Score(
+                        arm=arm,
+                        tests_passed=0,
+                        tests_total=0,
+                        lint_clean=False,
+                        changed_lines=0,
+                        deterministic_pass=False,
+                    )
+                )
+            else:
+                scores.append(await asyncio.to_thread(score_candidate, arm, workdir / "models.py", pristine))
 
         packet, label_map = build_packet(candidates, scores, args.seed)
         try:
@@ -89,6 +105,8 @@ async def _amain(args: argparse.Namespace) -> CompareReport:
 def main(argv: list[str] | None = None) -> int:
     """Run the comparison and write its report, returning zero on success."""
     args = _build_parser().parse_args(argv)
+    # Resolved now: `import parrot` (navconfig) changes the working directory during a live run.
+    args.output_dir = args.output_dir.resolve()
     try:
         report = asyncio.run(_amain(args))
     except Exception as exc:  # noqa: BLE001 - CLI boundary

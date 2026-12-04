@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
 import time
 import uuid
 from pathlib import Path
@@ -17,6 +19,7 @@ CODEX_MODEL = "gpt-5.6-luna"
 AGY_MODEL = "gemini-4-hydrogen"
 ERGO_MODEL = "global.amazon.ergo-1.0"
 ARM_TIMEOUT_S = 900.0
+_DRAIN_TIMEOUT_S = 10.0
 
 _ARM_PROMPT = "Read TASK.md in the current directory and do what it says."
 _PROVIDERS = {
@@ -172,6 +175,14 @@ def _parse_usage(stdout: bytes) -> tuple[Optional[int], Optional[int], Optional[
     )
 
 
+def _kill_group(process: asyncio.subprocess.Process) -> None:
+    """Kill the arm's whole process group, so descendants cannot outlive the timeout."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 async def run_cli_arm(arm: str, argv: list[str], workdir: Path) -> ArmRun:
     """Run one CLI arm without a shell and capture failures, logs, usage, and elapsed time."""
     started = time.monotonic()
@@ -184,6 +195,7 @@ async def run_cli_arm(arm: str, argv: list[str], workdir: Path) -> ArmRun:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
     except OSError as exc:
         (workdir.parent / f"{arm}.stdout.log").write_bytes(stdout)
@@ -200,9 +212,15 @@ async def run_cli_arm(arm: str, argv: list[str], workdir: Path) -> ArmRun:
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=ARM_TIMEOUT_S)
     except TimeoutError:
-        process.kill()
-        stdout, stderr = await process.communicate()
+        _kill_group(process)
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=_DRAIN_TIMEOUT_S)
+        except TimeoutError:
+            pass  # a detached descendant still holds the pipes; give up on its output
         failure_reason = f"timed out after {ARM_TIMEOUT_S:g} seconds"
+    except asyncio.CancelledError:
+        _kill_group(process)
+        raise
     else:
         if process.returncode != 0:
             detail = stderr.decode("utf-8", errors="replace").strip()[:300]
