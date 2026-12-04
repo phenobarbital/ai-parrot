@@ -175,7 +175,9 @@ async def _sse_tool_events(
     async def _pump() -> None:
         while True:
             try:
-                data = await asyncio.wait_for(queue.get(), timeout=KEEPALIVE_SECONDS)
+                # Not asyncio.wait_for: on Python 3.11 it can swallow this task's cancellation.
+                async with asyncio.timeout(KEEPALIVE_SECONDS):
+                    data = await queue.get()
             except TimeoutError:
                 try:
                     await stream_resp.write(b": keep-alive\n\n")
@@ -209,23 +211,23 @@ async def _sse_tool_events(
         for _ in range(3):
             await asyncio.sleep(0)
         join = asyncio.create_task(queue.join())
-        _, pending = await asyncio.wait({join, pump}, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        for task in pending:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        try:
+            await asyncio.wait({join, pump}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            # Also on client cancellation: asyncio.wait never cancels the tasks it waits for.
+            join.cancel()
+            pump.cancel()
+            await asyncio.gather(join, pump, return_exceptions=True)
 
     try:
         with lifecycle_turn_scope(turn_id):
             yield flush
     finally:
-        if not pump.done():
-            pump.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await pump
         for sid in sub_ids:
             registry.unsubscribe(sid)
+        pump.cancel()
+        # gather absorbs the pump's cancellation but still propagates one aimed at the stream itself.
+        await asyncio.gather(pump, return_exceptions=True)
 
 
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:

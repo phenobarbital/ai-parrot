@@ -511,3 +511,35 @@ async def test_tool_event_subscriptions_released(monkeypatch: pytest.MonkeyPatch
         "_sse_tool_events.<locals>._pump" in task.get_coro().__qualname__ and not task.done()
         for task in asyncio.all_tasks()
     )
+
+
+class _StalledToolWriteRecorder(_Recorder):
+    """Recorder whose ``tool_event`` writes never complete, like a client that stopped reading."""
+
+    async def write(self, data: bytes) -> None:
+        """Block forever on tool frames; record everything else."""
+        if data.startswith(b"event: tool_event"):
+            await asyncio.Event().wait()
+        await super().write(data)
+
+
+def _stream_helper_tasks() -> list[str]:
+    """Name the still-running helper tasks of the tool-event stream."""
+    names = (task.get_coro().__qualname__ for task in asyncio.all_tasks() if not task.done())
+    return [name for name in names if name == "Queue.join" or "_sse_tool_events.<locals>" in name]
+
+
+async def test_cancel_during_flush_leaves_no_helper_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling while the flush waits on queued events cancels the writer and the queue wait (AC14)."""
+    gate = asyncio.Event()
+    gate.set()
+    task = asyncio.create_task(
+        _stream(monkeypatch, _ToolBot(gate), response_factory=_StalledToolWriteRecorder, sse=True)
+    )
+
+    await _wait_until(lambda: "Queue.join" in _stream_helper_tasks())
+    task.cancel()
+    await asyncio.wait_for(task, timeout=2)
+    await asyncio.sleep(0)
+
+    assert _stream_helper_tasks() == []
