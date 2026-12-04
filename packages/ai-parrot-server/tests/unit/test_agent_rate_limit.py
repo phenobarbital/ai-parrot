@@ -125,7 +125,9 @@ async def test_atomic_call_contract_and_rejections(monkeypatch: pytest.MonkeyPat
     assert "alice" not in first_call.args[2] and "tenant-a" not in first_call.args[2]
     assert first_call.args[-1] != second_call.args[-1]
 
-    malformed = AgentTalkRateLimiter(type("Redis", (), {"eval": AsyncMock(return_value=[1, "0"])})(), AgentTalkRateLimitConfig())
+    malformed = AgentTalkRateLimiter(
+        type("Redis", (), {"eval": AsyncMock(return_value=[1, "0"])})(), AgentTalkRateLimitConfig()
+    )
     with pytest.raises(ValueError):
         await malformed.acquire(principal)
 
@@ -141,7 +143,9 @@ async def test_atomic_call_contract_and_rejections(monkeypatch: pytest.MonkeyPat
         type("Redis", (), {"eval": AsyncMock(return_value=[0, 4])})(), AgentTalkRateLimitConfig()
     )
     request = make_mocked_request("POST", "/", app=app)
-    monkeypatch.setattr("parrot.handlers.agent_rate_limit.resolve_agent_talk_principal", AsyncMock(return_value=principal))
+    monkeypatch.setattr(
+        "parrot.handlers.agent_rate_limit.resolve_agent_talk_principal", AsyncMock(return_value=principal)
+    )
     with pytest.raises(web.HTTPTooManyRequests) as limited:
         await enforce_agent_talk_rate_limit(request)
     assert json.loads(limited.value.text) == {

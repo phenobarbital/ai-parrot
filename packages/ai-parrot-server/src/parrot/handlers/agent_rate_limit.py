@@ -247,7 +247,9 @@ class AgentTalkRateLimiter:
 
     async def acquire(self, principal: AgentTalkPrincipal) -> AgentTalkRateLimitDecision:
         """Perform one bounded atomic admission; propagate errors and cancellation."""
-        identity = json.dumps([principal.tenant, principal.user_id], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        identity = json.dumps([principal.tenant, principal.user_id], ensure_ascii=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
         key = f"{_RATE_LIMIT_KEY_PREFIX}{hashlib.sha256(identity).hexdigest()}"
         member = str(uuid.uuid4())
         reply = await asyncio.wait_for(
