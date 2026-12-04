@@ -323,7 +323,10 @@ the ledger issues of the brief (all of them, not one).
    URL. An issue that fails a key is unclaimed with the reason.
 7. **Inline exception.** A group whose finding a configured linter fixes by
    itself (for example `ruff check --fix`) is fixed inline as today — no brief,
-   no worker. Every other Fast-lane group is delegated.
+   no worker. Every other Fast-lane group is delegated. The decision is
+   kind-driven and made by the fix planner, not by the command: the planner
+   already derives `lane` from each issue's `kind`, severity and files
+   (`fix_planner.decide_lane`), and reports inline vs delegated the same way.
 
 ### Edge Cases & Error Handling
 
@@ -388,6 +391,7 @@ the ledger issues of the brief (all of them, not one).
 | `sdd/templates/brief.md` | modifies | New frontmatter keys |
 | `parrot/flows/dev_loop/feature_launcher.py` / `parrot/sdd/launch_cli.py` | extends | Live-worker count for the cap; profile signal to the worker (env) |
 | `sdd/config.json` (+ `parrot/sdd/config.py`) | extends | Cap setting (default 3) |
+| `parrot/knowledge/wiki/ledger/events.py`, `fix_planner.py` | extends | Kind-driven inline/delegated decision per group (pending: new kind value) |
 | `docs/sdd/WORKFLOW.md`, `sdd/WORKFLOW.md`, `CLAUDE.md` | modifies | Fix-lane description; `/sdd-fix` no longer opens the Fast-lane PR itself |
 | Release smoke (`smoke-sdd-foreign` scenarios) | depends on | Any new `parrot sdd` helper needs a scenario entry |
 
@@ -482,6 +486,9 @@ from parrot.flows.dev_loop import feature_launcher   # used at launch_cli.py:67
 - Fast-lane and `/sdd-brief` worktrees use the same call: `parrot sdd worktree ensure --json --slug <slug> --brief-key <KEY> --base-branch <base>`
 - Coder task-id pattern accepts `HOTFIX-<KEY>-<n>` (`sdd_coder/models.py:114-116`)
 - `sdd/config.json`: `base_branch: dev`, `hotfix_base: main`, `reviewer: codex`
+- `IssueKind = Literal["bug", "tech_debt", "feature_gap", "vulnerability"]` (`packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:22`)
+- `decide_lane(group: FixGroup, *, override: Lane | None = None) -> tuple[Lane, str]` (`packages/ai-parrot/src/parrot/knowledge/wiki/ledger/fix_planner.py:165`) — fast only for minor/low `tech_debt` confined to one file
+- `sdd-worker` files deferred findings with `--kind bug|tech_debt|feature_gap|vulnerability` (`.claude/agents/sdd-worker.md:721`)
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`--inline` / `--coder` flag on `/sdd-fix` or `/sdd-brief`~~ — no such flag today
@@ -489,6 +496,8 @@ from parrot.flows.dev_loop import feature_launcher   # used at launch_cli.py:67
 - ~~a concurrency / max-workers setting in `feature_launcher.py` or `sdd/config.json`~~ — not present
 - ~~a "light" / single-task review profile in `sdd-worker.md`~~ — one profile only
 - ~~`BriefMeta.actor`, `BriefMeta.ledger_issues` (plural)~~ — the model has a single `ledger_issue` and no actor
+- ~~an issue kind `lint` (or any kind meaning "linter-autofixable")~~ — `IssueKind` has four values only
+- ~~an inline/delegated field in the FixPlan~~ — groups carry `lane` and `lane_reason` only
 - ~~`parrot sdd fix run`~~ — `parrot sdd launch fix` only opens an interactive `/sdd-fix` session
 - ~~`scripts/sdd/brief_meta.py` in this repo~~ — here it is `packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py` (the wiki lists the `scripts/sdd/` copy of sibling repos)
 
@@ -519,4 +528,5 @@ from parrot.flows.dev_loop import feature_launcher   # used at launch_cli.py:67
 - [x] Is a mini-brief worth it for a pure `ruff`-autofixable finding, or should that class stay inline automatically? — *Owner: Jesus Lara*: it probably stays inline — a linter-autofixable group is fixed inline without a brief or a worker. Tentative: the spec defines the exact test for "autofixable".
 - [x] Claim ownership across the hand-off: record the `/sdd-fix` actor in the brief, or re-claim under a stable actor? — *Owner: Jesus Lara*: record the claiming actor (and the group's issue list) in the brief frontmatter; `/sdd-done` closes or unclaims with that actor. The claim is never released in between.
 - [x] Can an auto-mode session run `parrot sdd launch worker … --tmux --detach` itself, or must the command always print the line for the user? — *Owner: Jesus Lara*: the session launches the worker itself; printing the line is only the fallback when the launch fails.
-- [ ] How is "linter-autofixable" detected for the inline exception (issue `kind`, a dry `ruff check --fix` that clears the finding, or a planner field)? — *Owner: spec author*
+- [x] How is "linter-autofixable" detected for the inline exception? — *Owner: Jesus Lara*: by the ledger issue `kind`, the same mechanism that already routes lanes — `sdd-worker` assigns `kind` when it files a finding and `fix_planner.decide_lane` reads it. No ad-hoc detection in the command (no dry `ruff` run).
+- [ ] The four existing kinds (`bug|tech_debt|feature_gap|vulnerability`) cannot tell a linter-autofixable finding from any other `tech_debt`, and the Fast lane is already exactly "minor/low `tech_debt` in one file". Proposed: add a kind value (e.g. `lint`) to `IssueKind`, have `sdd-worker` file such findings with it, and let the planner emit the inline/delegated decision per group next to `lane`. Issues already filed as `tech_debt` stay delegated. Confirm the new kind value and its name. — *Owner: Jesus Lara*
