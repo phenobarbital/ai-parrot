@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import types
 import uuid
@@ -264,3 +265,42 @@ async def test_chunked_default_unchanged(monkeypatch: pytest.MonkeyPatch) -> Non
     assert recorder.body.startswith(b"Hello\nworld\n\x00")
     assert b"event:" not in recorder.body
     assert json.loads(recorder.body.split(b"\n\x00", maxsplit=1)[1])["output"] == "world"
+
+
+def _selector(accept: str | None) -> Any:
+    """Build a minimal handler for stream framing selection tests."""
+    handler = object.__new__(AgentTalk)
+    headers = {} if accept is None else {"Accept": accept}
+    handler._request = SimpleNamespace(headers=headers)
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("value", "accept", "expected"),
+    [
+        ("sse", None, "sse"),
+        ("SSE", None, "sse"),
+        ("chunked", None, "chunked"),
+        (None, "text/event-stream", "sse"),
+        (None, "application/json", "chunked"),
+        ("chunked", "text/event-stream", "chunked"),
+    ],
+)
+def test_resolve_stream_format(value: Any, accept: str | None, expected: str) -> None:
+    """Body selection takes precedence over Accept-header negotiation."""
+    assert _selector(accept)._resolve_stream_format(value) == expected
+
+
+@pytest.mark.parametrize("value", ["ndjson", 1, ""])
+def test_resolve_stream_format_rejects_unknown(value: Any) -> None:
+    """Unknown request values are rejected before agent dispatch."""
+    with pytest.raises(ValueError):
+        _selector("text/event-stream")._resolve_stream_format(value)
+
+
+def test_voice_endpoint_inherits_stream_path() -> None:
+    """The voice endpoint delegates streaming dispatch to AgentTalk."""
+    agent_voice = pytest.importorskip("parrot.handlers.agent_voice")
+    assert agent_voice.AgentVoiceTalk._handle_stream_response is AgentTalk._handle_stream_response
+    assert "_handle_stream_response" not in agent_voice.AgentVoiceTalk.__dict__
+    assert "super().post()" in inspect.getsource(agent_voice.AgentVoiceTalk.post)
