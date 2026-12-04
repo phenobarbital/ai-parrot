@@ -68,6 +68,12 @@ same dependency-created public symbols named here, not pre-existing exports.
 - `:107`: `_extract_stream_params` consumes `prompt`, not the docstring's query.
 - `packages/ai-parrot-server/tests/handlers/test_stream_cli_roundtrip.py:54`: aiohttp TestServer fixture mounts the real StreamHandler with a fake bot manager; imports TestServer at :10.
 - M1 signatures are dependency-created; preserve exact spec signatures and error mapping.
+- Verified after TASK-6003 landed (`handlers/agent_rate_limit.py`): `resolve_agent_talk_principal(request)` reads
+  `request["_agent_talk_validated_token"]` as `(tenant, payload)`, pins its result in
+  `request["_agent_talk_rate_limit_principal"]` and returns that pinned value WITHOUT re-reading the token on later
+  calls. Validating a replacement `auth` frame therefore has to set the candidate token, remove the pin, resolve,
+  compare, and restore both the previous token and pin on rejection. The enabled limiter is
+  `request.app["agent_talk_rate_limiter"]` (`None` when disabled).
 
 ### Does NOT Exist
 
