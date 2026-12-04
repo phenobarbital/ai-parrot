@@ -36,7 +36,6 @@ from parrot.human.models import (
 from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionStore
 from parrot.handlers.agent import AgentTalk, PausedEnvelope
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -198,6 +197,7 @@ async def sus_store(fake_redis):
 @pytest.fixture
 def view():
     """Minimal fake AgentTalk view for testing _handle_hitl_resume."""
+
     class _FakeView:
         logger = MagicMock()
 
@@ -214,6 +214,7 @@ def view():
             client_message_id=None,
         ):
             from aiohttp import web
+
             return web.json_response({"status": "success", "content": str(ai_message)})
 
         _handle_hitl_resume = AgentTalk._handle_hitl_resume
@@ -301,6 +302,7 @@ async def test_e2e_suspend_returns_paused(manager, sus_store, fake_redis):
     """
     # 1. Create and persist a rich interaction via manager.
     from parrot.human.models import ChoiceOption
+
     interaction = _make_interaction(
         interaction_id="iid-suspend-1",
         interaction_type=InteractionType.SINGLE_CHOICE,
@@ -399,6 +401,7 @@ async def test_e2e_resume_to_success(manager, sus_store, fake_redis, view):
         )
 
     import json as _json
+
     data = _json.loads(response.body)
     assert data["status"] == "success"
     # receive_response must have persisted a result in Redis
@@ -407,6 +410,49 @@ async def test_e2e_resume_to_success(manager, sus_store, fake_redis, view):
     assert observed_context[0].correlation_id == "correlation-original"
     assert observed_context[0].source_message_id == "message-original"
     assert observed_context[0].session_id == "sess-original"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [InteractionStatus.TIMEOUT, InteractionStatus.COMPLETED])
+async def test_resume_skipped_when_another_outcome_wins(status, manager, sus_store, fake_redis, view):
+    """A submission that loses the terminal race never resumes the suspended agent."""
+    interaction = _make_interaction(interaction_id="iid-race")
+    ttl = manager._compute_ttl(interaction)
+    await fake_redis.setex("hitl:interaction:iid-race", ttl, interaction.model_dump_json())
+    await sus_store.save(_make_suspended("iid-race"), ttl=ttl)
+    winner = HumanResponse(
+        interaction_id="iid-race",
+        response_id="response-winner",
+        respondent="user-1",
+        response_type=InteractionType.FREE_TEXT,
+        value="first",
+    )
+
+    async def lose_the_race(response: HumanResponse) -> None:
+        """Store an outcome that does not contain the submitted response."""
+
+        result = InteractionResult(
+            interaction_id="iid-race",
+            status=status,
+            responses=[winner] if status == InteractionStatus.COMPLETED else [],
+        )
+        await fake_redis.setex("hitl:result:iid-race", ttl, result.model_dump_json())
+
+    manager.receive_response = lose_the_race
+    agent = MagicMock()
+
+    with patch("parrot.human.get_default_human_manager", return_value=manager):
+        response = await view._handle_hitl_resume(
+            hitl_response={"turn_id": "iid-race", "value": "late", "response_id": "response-late"},
+            agent=agent,
+            session_id="sess-1",
+            user_id="user-1",
+            request_session={"user_id": "user-1"},
+        )
+
+    assert json.loads(response.body)["status"] == "already_answered"
+    agent.session.assert_not_called()
+    assert await sus_store.load("iid-race") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +478,7 @@ async def test_resume_expired(manager, view):
         )
 
     import json
+
     data = json.loads(response.body)
     assert data["status"] == "expired"
     agent.session.assert_not_called()
@@ -472,6 +519,7 @@ async def test_resume_already_answered(manager, fake_redis, view):
         )
 
     import json
+
     data = json.loads(response.body)
     assert data["status"] == "already_answered"
     agent.session.assert_not_called()  # tool-loop NOT re-run

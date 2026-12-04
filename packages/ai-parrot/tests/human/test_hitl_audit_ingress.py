@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -474,7 +475,8 @@ class TestAgentTalkIngress:
             _resolve_bot=AsyncMock(return_value=(agent, False)),
             _run_agent_request=run_request,
         )
-        handler.post = AgentTalk.post.__wrapped__.__wrapped__.__get__(handler)
+        # Other suites may stub the auth decorators, which then add no wrapper.
+        handler.post = inspect.unwrap(AgentTalk.post).__get__(handler)
         return handler
 
     @staticmethod

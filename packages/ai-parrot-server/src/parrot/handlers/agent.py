@@ -1413,7 +1413,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
         # Lazy imports — keep module-level free of parrot.human dependency.
         from parrot.human import get_default_human_manager as _gm  # noqa: PLC0415
-        from parrot.human.models import HumanResponse, InteractionType  # noqa: PLC0415
+        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType  # noqa: PLC0415
         from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
 
         # ── 1. Parse hitl_response body ──────────────────────────────────
@@ -1527,10 +1527,21 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # A recorded submission is not necessarily a winning answer. Partial,
         # ignored, and escalating responses must leave the suspended tool loop
         # available for the eventual terminal result.
-        if await hitl_manager.get_result(interaction_id) is None:
+        result = await hitl_manager.get_result(interaction_id)
+        if result is None:
             return web.json_response(
                 {"status": "pending", "interaction_id": interaction_id},
                 status=202,
+            )
+        # Another outcome (a timeout, or a concurrent responder) may have won
+        # between the tombstone check above and this submission.
+        lost = result.status != InteractionStatus.COMPLETED or (
+            bool(result.responses) and all(item.response_id != human_response.response_id for item in result.responses)
+        )
+        if lost:
+            return web.json_response(
+                {"status": "already_answered", "interaction_id": interaction_id},
+                status=200,
             )
 
         # ── 7. Load suspended state and resume the agent ──────────────────
@@ -1728,6 +1739,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             agent_name = self._get_agent_name(data) or "<unknown>"
             return self.error(f"Agent '{agent_name}' not found.", status=404)
         agent: AbstractBot = agent_or_response
+
         async def continue_request() -> web.Response:
             """Run the parsed request while preserving its ingress context."""
 
