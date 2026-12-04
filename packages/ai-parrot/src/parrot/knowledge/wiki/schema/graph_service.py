@@ -157,7 +157,11 @@ class DatabaseGraphService:
 
         allowed_refs = {item.node_id for item in previous.tables}
         allowed_refs.update(encode_column_id(column.ref) for item in previous.tables for column in item.columns)
-        refs = support_refs if support_refs is not None else (table_id, *(encode_column_id(column.ref) for column in table.columns))
+        refs = (
+            support_refs
+            if support_refs is not None
+            else (table_id, *(encode_column_id(column.ref) for column in table.columns))
+        )
         if any(reference not in allowed_refs for reference in refs):
             raise GraphError("invalid_request", "A support reference is not in the published graph.")
 
@@ -167,17 +171,21 @@ class DatabaseGraphService:
             detail=f"host annotation by {author}",
         )
         updated_categories = (
-            tuple(sorted(set(table.category_ids) | set(category_ids))) if category_ids is not None else table.category_ids
+            tuple(sorted(set(table.category_ids) | set(category_ids)))
+            if category_ids is not None
+            else table.category_ids
         )
         updated_evidence = (
-            {**table.category_evidence, **{category_id: (evidence,) for category_id in category_ids}}
+            {**table.category_evidence, **dict.fromkeys(category_ids, (evidence,))}
             if category_ids is not None
             else table.category_evidence
         )
         updated_table = table.model_copy(
             update={
                 "description": normalized_description if normalized_description is not None else table.description,
-                "description_evidence": (evidence,) if normalized_description is not None else table.description_evidence,
+                "description_evidence": (
+                    (evidence,) if normalized_description is not None else table.description_evidence
+                ),
                 "category_ids": updated_categories,
                 "category_evidence": updated_evidence,
             }
@@ -393,7 +401,10 @@ class DatabaseGraphService:
             return False
         prompt = f"prompt={_PROMPT_VERSION}"
         for table in snapshot.tables:
-            evidence = (*table.description_evidence, *(item for values in table.category_evidence.values() for item in values))
+            evidence = (
+                *table.description_evidence,
+                *(item for values in table.category_evidence.values() for item in values),
+            )
             if any(
                 item.kind == "llm" and (item.model != self.enricher.model or item.detail != prompt) for item in evidence
             ):
