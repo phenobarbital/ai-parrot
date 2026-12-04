@@ -233,6 +233,11 @@ if isinstance(DOCKER_FILE_LOCATION, str):
 # on_cleanup. A timeout is logged as a warning and does not block others.
 BOT_CLEANUP_TIMEOUT = config.getint("BOT_CLEANUP_TIMEOUT", fallback=20)
 
+# AgentTalk scoped agent instances (FEAT-969): one instance per (tenant, agent, user, session).
+AGENT_TALK_SCOPED_AGENTS = config.getboolean("AGENT_TALK_SCOPED_AGENTS", fallback=True)
+AGENT_TALK_SCOPED_IDLE_TTL = config.getint("AGENT_TALK_SCOPED_IDLE_TTL", fallback=1800)
+AGENT_TALK_SCOPED_MAX_PER_USER = config.getint("AGENT_TALK_SCOPED_MAX_PER_USER", fallback=8)
+
 # MCP Server defaults
 MCP_SERVER_TRANSPORT = config.get("MCP_SERVER_TRANSPORT", fallback="http")
 MCP_SERVER_HOST = config.get("MCP_SERVER_HOST", fallback="127.0.0.1")
