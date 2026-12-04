@@ -33,7 +33,7 @@ Choose SSE when you want a standard stream with tool events; choose chunked when
 
 ### Accept header negotiation
 
-- An `Accept` header containing `text/event-stream` selects SSE when `stream_format` is absent.
+- An `Accept` header containing `text/event-stream` selects SSE when `stream_format` is absent, unless that media range carries `q=0` (or an unparsable `q`). Wildcards such as `*/*` do not select SSE.
 - Without it, the framing is chunked.
 
 ### Not streamed

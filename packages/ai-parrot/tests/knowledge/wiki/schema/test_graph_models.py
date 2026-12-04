@@ -612,3 +612,63 @@ def test_configuration_denies_unbounded_limits() -> None:
             generation=1,
             unexpected=True,
         )
+
+
+def test_table_node_loads_without_provenance_fields() -> None:
+    """Payloads written before FEAT-962 validate with empty provenance."""
+    node = _table_node("orders")
+    payload = node.model_dump(mode="json")
+    payload.pop("description_evidence")
+    payload.pop("category_evidence")
+
+    restored = models.TableNode.model_validate(payload)
+
+    assert restored.description_evidence == ()
+    assert restored.category_evidence == {}
+
+
+def test_table_node_rejects_category_evidence_for_unassigned_category() -> None:
+    """Evidence may only describe a category the table actually carries."""
+    node = _table_node("orders", category_ids=("sales",))
+    evidence = models.Evidence(kind="name", source_refs=(node.node_id,), detail="table name")
+    payload = node.model_dump(mode="json")
+
+    with pytest.raises(ValueError, match="assigned category"):
+        models.TableNode.model_validate({**payload, "category_evidence": {"missing": [evidence]}})
+
+    restored = models.TableNode.model_validate({**payload, "category_evidence": {"sales": [evidence]}})
+
+    assert restored.category_evidence == {"sales": (evidence,)}
+
+
+def test_graph_context_alternatives_require_clarification_and_known_relations() -> None:
+    """Alternatives need a clarification status, non-empty paths and context relations."""
+    orders = _table_node("orders")
+    customers = _table_node("customers")
+    relation = _relation(orders, customers)
+    context = {
+        "connection_id": "warehouse",
+        "generation": 1,
+        "revision": 2,
+        "tables": (orders, customers),
+        "relations": (relation,),
+        "communities": (),
+        "join_paths": (),
+        "clarification": "Choose a relationship.",
+        "truncated": False,
+    }
+
+    with pytest.raises(ValueError, match="clarification"):
+        models.GraphContext(**context, status="ready", alternatives=((relation.relation_id,),))
+    with pytest.raises(ValueError, match="empty paths"):
+        models.GraphContext(**context, status="needs_clarification", alternatives=((),))
+    with pytest.raises(ValueError, match="context relations"):
+        models.GraphContext(**context, status="needs_clarification", alternatives=(("missing",),))
+
+    clarified = models.GraphContext(
+        **context,
+        status="needs_clarification",
+        alternatives=((relation.relation_id,),),
+    )
+
+    assert clarified.alternatives == ((relation.relation_id,),)

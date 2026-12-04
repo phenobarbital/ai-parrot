@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_OBJECT, SESSION_STORAGE
+from navigator_session.data import SessionData
 from pydantic import ValidationError
 
 from parrot.handlers.agent_rate_limit import (
@@ -101,13 +103,18 @@ async def test_trusted_principal_matrix(monkeypatch: pytest.MonkeyPatch) -> None
         rotated["_agent_talk_validated_token"] = (prefix, {"sub": 42})
         assert await resolve_agent_talk_principal(rotated) == AgentTalkPrincipal(user_id="42", tenant=None)
 
-    conflict = make_mocked_request("POST", "/", app=web.Application())
-    conflict["_agent_talk_validated_token"] = ("tenant-b", {"sub": "bob"})
-
     async def alice_session(req, *args, **kwargs):
         return {"user_id": "alice"}
 
     monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", alice_session)
+    # ``sub`` is only the no-session fallback: a different subject never conflicts with the session identity.
+    subject_only = make_mocked_request("POST", "/", app=web.Application())
+    subject_only["_agent_talk_validated_token"] = ("tenant-b", {"sub": "bob"})
+    assert await resolve_agent_talk_principal(subject_only) == AgentTalkPrincipal(user_id="alice", tenant=None)
+
+    # The configured ID claim is the comparison operand, and a mismatch still rejects.
+    conflict = make_mocked_request("POST", "/", app=web.Application())
+    conflict["_agent_talk_validated_token"] = ("tenant-b", {"user_id": "bob"})
     with pytest.raises(web.HTTPUnauthorized):
         await resolve_agent_talk_principal(conflict)
 
@@ -213,6 +220,153 @@ async def test_token_claims_follow_canonical_attribute(monkeypatch: pytest.Monke
         denied["_agent_talk_validated_token"] = (None, payload)
         with pytest.raises(web.HTTPUnauthorized):
             await resolve_agent_talk_principal(denied)
+
+
+class _KeyRecordingRedis:
+    """Borrowed-client double that admits every call and records the single quota key it was asked about."""
+
+    def __init__(self) -> None:
+        """Start with no recorded admissions."""
+        self.keys: list[str] = []
+
+    async def eval(self, script: str, numkeys: int, key: str, *args: object) -> list[int]:
+        """Record the hashed quota key and admit."""
+        self.keys.append(key)
+        return [1, 0]
+
+
+class _SessionStorage:
+    """navigator-session storage double: HTTP loads by a test header, a validated JWT loads by its user claim."""
+
+    def __init__(self, sessions: dict[str, dict]) -> None:
+        """Keep the per-account session payloads this storage can load."""
+        self._sessions = sessions
+
+    async def load_session(self, request, userdata=None, new=False, ignore_cookie=True):
+        """Return the account's ``SessionData`` or ``None`` for a normal absent session."""
+        key = request.headers.get("X-Test-Session") if userdata is None else str(userdata.get("user_id"))
+        data = self._sessions.get(key)
+        return None if data is None else SessionData(data=data, new=False)
+
+
+@pytest.mark.asyncio
+async def test_custom_resolver_is_authoritative_over_token_claims() -> None:
+    """A host resolver alone decides; claimless or conflicting validated tokens never 401 on that path."""
+
+    class Resolver:
+        async def resolve(self, req):
+            return RequestScope(user_id="alice", tenant="tenant-a", groups=frozenset())
+
+    for payload in ({}, {"user_id": "bob", "sub": "bob"}, {"user_id": ["malformed"], "sub": ""}):
+        app = web.Application()
+        app["scope_resolver"] = Resolver()
+        request = make_mocked_request("POST", "/", app=app)
+        request["_agent_talk_validated_token"] = (None, payload)
+        assert await resolve_agent_talk_principal(request) == AgentTalkPrincipal(user_id="alice", tenant="tenant-a")
+
+
+@pytest.mark.asyncio
+async def test_session_identity_needs_no_token_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default path: a session user suffices; only a mismatching or malformed configured claim rejects."""
+
+    async def session_seven(req, *args, **kwargs):
+        return {"user_id": 7}
+
+    class SessionScope:
+        async def resolve(self, req):
+            return RequestScope(user_id="7", tenant=None, groups=frozenset())
+
+    monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", session_seven)
+    monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_scope_resolver", lambda _: SessionScope())
+
+    for payload in ({}, {"sub": "jdoe"}, {"sub": {"id": 1}}, {"user_id": 7}, {"user_id": "7", "sub": "jdoe"}):
+        admitted = make_mocked_request("POST", "/", app=web.Application())
+        admitted["_agent_talk_validated_token"] = (None, payload)
+        assert await resolve_agent_talk_principal(admitted) == AgentTalkPrincipal(user_id="7", tenant=None)
+
+    # A present but malformed configured claim is rejected even when falsy, never mistaken for an absent claim.
+    malformed = (
+        {"user_id": 8},
+        {"user_id": ["7"]},
+        {"user_id": True},
+        {"user_id": False},
+        {"user_id": []},
+        {"user_id": {}},
+        {"session": {"user_id": False}},
+    )
+    for payload in malformed:
+        denied = make_mocked_request("POST", "/", app=web.Application())
+        denied["_agent_talk_validated_token"] = (None, payload)
+        with pytest.raises(web.HTTPUnauthorized):
+            await resolve_agent_talk_principal(denied)
+
+    monkeypatch.setattr("navigator_auth.conf.AUTH_USERID_ATTRIBUTE", "login", raising=False)
+    for payload in ({"login": False}, {"login": []}, {"login": {}}):
+        denied = make_mocked_request("POST", "/", app=web.Application())
+        denied["_agent_talk_validated_token"] = (None, payload)
+        with pytest.raises(web.HTTPUnauthorized):
+            await resolve_agent_talk_principal(denied)
+
+
+@pytest.mark.asyncio
+async def test_jwt_only_and_http_charge_the_same_key() -> None:
+    """Real principal resolver, navigator ``get_session`` and default scope resolver: HTTP and JWT share one key."""
+    storage = _SessionStorage(
+        {
+            "7": {"user_id": 7, "session": {"programs": ["acme"]}},
+            "cookie-7": {"user_id": 7, "session": {"programs": ["acme"]}},
+            "cookie-9": {"user_id": 9},
+        }
+    )
+    redis = _KeyRecordingRedis()
+    app = web.Application()
+    app["agent_talk_rate_limiter"] = AgentTalkRateLimiter(redis, AgentTalkRateLimitConfig(enabled=True))
+
+    def request(*, cookie: str | None = None, token: tuple[str | None, dict] | None = None) -> web.Request:
+        req = make_mocked_request("POST", "/", app=app, headers={"X-Test-Session": cookie} if cookie else {})
+        req[SESSION_STORAGE] = storage
+        if token is not None:
+            req["_agent_talk_validated_token"] = token
+        return req
+
+    # (a) The same account over a session cookie and over a JWT whose session loads the same data.
+    await enforce_agent_talk_rate_limit(request(cookie="cookie-7"))
+    await enforce_agent_talk_rate_limit(request(token=("acme", {"user_id": 7})))
+    # (b) A tenantless HTTP session and a JWT-only caller with no session but the same configured claim.
+    await enforce_agent_talk_rate_limit(request(cookie="cookie-9"))
+    jwt_only = request(token=("acme", {"user_id": 9, "sub": "someone-else"}))
+    await enforce_agent_talk_rate_limit(jwt_only)
+    # The storage has no session for that token, so the principal came from the configured-claim fallback.
+    assert jwt_only.get(SESSION_OBJECT) is None
+
+    http_a, jwt_a, http_b, jwt_b = redis.keys
+    assert http_a == jwt_a
+    assert http_b == jwt_b
+    assert http_a != http_b
+
+
+@pytest.mark.asyncio
+async def test_quota_keys_isolate_tenant_none_global_and_separators() -> None:
+    """Tenant ``None`` vs ``"global"`` and separator-colliding pairs never share a key; one principal is stable."""
+    redis = _KeyRecordingRedis()
+    limiter = AgentTalkRateLimiter(redis, AgentTalkRateLimitConfig(enabled=True))
+    principals = [
+        AgentTalkPrincipal(user_id="u", tenant=None),
+        AgentTalkPrincipal(user_id="u", tenant="global"),
+        AgentTalkPrincipal(user_id="u", tenant=""),
+        AgentTalkPrincipal(user_id="c", tenant="a:b"),
+        AgentTalkPrincipal(user_id="b:c", tenant="a"),
+        AgentTalkPrincipal(user_id="bc", tenant="a"),
+        AgentTalkPrincipal(user_id="c", tenant="ab"),
+        AgentTalkPrincipal(user_id='c"', tenant='a",'),
+        AgentTalkPrincipal(user_id='",c', tenant="a"),
+    ]
+    for principal in principals:
+        await limiter.acquire(principal)
+    assert len(set(redis.keys)) == len(principals)
+
+    await limiter.acquire(AgentTalkPrincipal(user_id="u", tenant=None))
+    assert redis.keys[-1] == redis.keys[0]
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,253 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "managers"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "columns": [
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/managers"
+        },
+        "id": "managers",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "contentId": "ov_1"
+              },
+              "call": "openOverlay"
+            }
+          }
+        },
+        "style": "ledger",
+        "title": "Managers"
+      },
+      {
+        "columns": [
+          {
+            "name": "visitor",
+            "title": "Visitor",
+            "type": "string"
+          },
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/visitors"
+        },
+        "id": "ov_1",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "contentId": "ov_2"
+              },
+              "call": "openOverlay"
+            }
+          }
+        },
+        "style": "ledger",
+        "title": "Visitors"
+      },
+      {
+        "columns": [
+          {
+            "name": "visitor",
+            "title": "Visitor",
+            "type": "string"
+          },
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/visitors"
+        },
+        "id": "ov_2",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "contentId": "ov_3"
+              },
+              "call": "openOverlay"
+            }
+          }
+        },
+        "style": "ledger",
+        "title": "Visitors"
+      },
+      {
+        "columns": [
+          {
+            "name": "visitor",
+            "title": "Visitor",
+            "type": "string"
+          },
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/visitors"
+        },
+        "id": "ov_3",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "contentId": "ov_4"
+              },
+              "call": "openOverlay"
+            }
+          }
+        },
+        "style": "ledger",
+        "title": "Visitors"
+      },
+      {
+        "columns": [
+          {
+            "name": "visitor",
+            "title": "Visitor",
+            "type": "string"
+          },
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/visitors"
+        },
+        "id": "ov_4",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "contentId": "ov_5"
+              },
+              "call": "openOverlay"
+            }
+          }
+        },
+        "style": "ledger",
+        "title": "Visitors"
+      },
+      {
+        "columns": [
+          {
+            "name": "visitor",
+            "title": "Visitor",
+            "type": "string"
+          },
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/visitors"
+        },
+        "id": "ov_5",
+        "style": "ledger",
+        "title": "Visitors"
+      }
+    ],
+    "dataModel": {
+      "managers": [
+        {
+          "manager": "Ana",
+          "miles": 900
+        },
+        {
+          "manager": "Raj",
+          "miles": 650
+        }
+      ],
+      "trips": [
+        {
+          "date": "2026-11-02",
+          "miles": 120,
+          "visitor": "V1"
+        },
+        {
+          "date": "2026-11-03",
+          "miles": 280,
+          "visitor": "V1"
+        }
+      ],
+      "visitors": [
+        {
+          "manager": "Ana",
+          "miles": 400,
+          "visitor": "V1"
+        },
+        {
+          "manager": "Ana",
+          "miles": 500,
+          "visitor": "V2"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

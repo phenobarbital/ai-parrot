@@ -156,6 +156,8 @@ class TableNode(BaseModel):
     description: str
     category_ids: tuple[str, ...]
     enrichment_state: str
+    description_evidence: tuple[Evidence, ...] = ()
+    category_evidence: dict[str, tuple[Evidence, ...]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_column_partitions(self) -> "TableNode":
@@ -169,6 +171,8 @@ class TableNode(BaseModel):
             raise ValueError("Table metadata references must belong to the node table.")
         if self.node_id != encode_table_id(self.ref):
             raise ValueError("Table node_id must be the canonical identity of its table.")
+        if any(category_id not in self.category_ids for category_id in self.category_evidence):
+            raise ValueError("Category evidence must reference an assigned category.")
         return self
 
 
@@ -482,6 +486,7 @@ class GraphContext(BaseModel):
     status: Literal["ready", "needs_clarification", "empty"]
     clarification: str | None
     truncated: bool
+    alternatives: tuple[tuple[str, ...], ...] = ()
 
     @model_validator(mode="after")
     def _validate_partition_and_copy_members(self) -> "GraphContext":
@@ -521,6 +526,12 @@ class GraphContext(BaseModel):
             raise ValueError("Context relations must reference context tables.")
 
         relation_id_set = set(relation_ids)
+        if self.alternatives and self.status != "needs_clarification":
+            raise ValueError("Join alternatives are only offered with a clarification.")
+        if any(not path for path in self.alternatives):
+            raise ValueError("Join alternatives cannot be empty paths.")
+        if any(relation_id not in relation_id_set for path in self.alternatives for relation_id in path):
+            raise ValueError("Context join alternatives must reference context relations.")
         if any(relation_id not in relation_id_set for path in self.join_paths for relation_id in path):
             raise ValueError("Context join paths must reference context relations.")
         if any(member_id not in table_ids for community in self.communities for member_id in community.member_ids):

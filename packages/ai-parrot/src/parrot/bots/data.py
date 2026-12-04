@@ -695,7 +695,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         Every read of ``self._dataset_manager``, ``self.dataframes`` and ``self.df_metadata`` in the current
         context (the per-request data tool bundle, the prompt catalog, Prophet, drained artifacts) reads ``dm``
-        until the block exits; other requests keep their own. The caller wires ``dm``'s change callbacks.
+        until the block exits; other requests keep their own. The ``dataset_*`` tools already registered from
+        the agent's own DatasetManager are served by ``dm`` too. The caller wires ``dm``'s change callbacks.
         Nothing on the shared agent is written while ``dm`` is bound, so exit only unbinds it, unless
         :meth:`attach_dm` replaced the agent's own DatasetManager meanwhile: then the agent-level state is
         synced from the new one.
@@ -708,8 +709,14 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         """
         own_dm = self.__dict__.get("_agent_dataset_manager")
         token = self._session_dataset_manager_var.set(dm)
+        redirect = (
+            own_dm._redirect_tools(dm)
+            if isinstance(own_dm, DatasetManager) and own_dm is not dm
+            else contextlib.nullcontext()
+        )
         try:
-            yield dm
+            with redirect:
+                yield dm
         finally:
             self._session_dataset_manager_var.reset(token)
             if self.__dict__.get("_agent_dataset_manager") is not own_dm:
@@ -2391,7 +2398,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     # fast-path JSON addendum below) makes it reliably emit the
                     # config + embedded data rows.
                     if output_mode == OutputMode.A2UI and component_hint:
-                        _forced_output_type = component_model(component_hint)
+                        _forced_output_type = component_model(component_hint, exclude=("interactions",))
                     elif output_mode == OutputMode.STRUCTURED_CHART:
                         _forced_output_type = StructuredChartConfig
                     else:

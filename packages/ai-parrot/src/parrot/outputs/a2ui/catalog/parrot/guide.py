@@ -1,0 +1,173 @@
+"""Agent guide for the Parrot A2UI catalog (FEAT-950, Module 4).
+
+:func:`build_guide` composes the guide from the phase functions on **every call**: there is no
+guide constant and nothing is cached, so a test (or the gate-opening task) that flips
+``ENABLED_FEATURES`` sees the guide change with the schema, the validator and the artifact.
+It never offers a reaction, event, prop or group depth the renderer does not ship; the only
+mention of an unavailable capability is the separately labelled diagnostic section.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Final
+
+from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
+from parrot.outputs.a2ui.catalog.parrot.guide_examples import EXAMPLES
+
+__all__ = ["GUIDE_MAX_CHARS", "build_guide"]
+
+GUIDE_MAX_CHARS: Final[int] = 9_000
+
+DIAGNOSTIC_TITLE: Final[str] = "Unavailable-capability diagnostic"
+
+_RULE_ZERO = (
+    "Rule zero: use only the props and reactions listed here. Unknown interaction vocabulary makes the "
+    "surface invalid (you redo it); unknown cosmetic props are silently dropped."
+)
+
+_REACTION_TEXT: Final[dict[str, str]] = {
+    "setFilter": (
+        "`setFilter` {column, values:[binding], mode, excludeSelf, targets?}: narrows other widgets. mode "
+        "'replace' (default) is single-select: clicking the same mark again clears it; 'toggle' is "
+        "multi-select. excludeSelf defaults true."
+    ),
+    "clear": "`clear` {scope:'filters'|'all', column?}: a 'show all' click; never clears FilterBar filters.",
+    "select": "`select` {scope, key}: records the selected entity.",
+    "openOverlay": (
+        "`openOverlay` {contentId (literal id of detached content), presentation, title, filters, context}: "
+        "overlay, at most 4 deep."
+    ),
+    "drillInto": "`drillInto` {value, widget?}: one level down a chart with `drill`.",
+    "selectTab": "`selectTab` {tabs, index}.",
+    "back": "`back` {widget?}: one drill level up, else closes the top overlay.",
+}
+
+_EVENT_PAYLOAD: Final[dict[str, str]] = {
+    "pointClick": "{category, series, value, dataIndex}",
+    "blankClick": "{}",
+    "rowClick": "{row, rowKey, index}",
+    "cellClick": "{row, column, value}",
+    "kpiClick": "{metric, value, period}",
+    "featureClick": "{properties, id}",
+}
+
+
+def _reactions_for(enabled: frozenset[str]) -> list[str]:
+    out: set[str] = set()
+    for feature in enabled:
+        out |= _ix.FEATURE_REACTIONS.get(feature, frozenset())
+    return [name for name in _ix.DEFINED_REACTIONS if name in out]
+
+
+def _events_for(enabled: frozenset[str]) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for component, events in _ix.EVENT_REACTIONS.items():
+        offered = [e for e in events if _ix.EVENT_FEATURE.get((component, e)) in enabled]
+        if offered:
+            result[component] = offered
+    return result
+
+
+def _variants(enabled: frozenset[str], levels: int) -> str:
+    aggregate = (
+        " `aggregate` {source: table/chart id, column, fn} when it must follow a cross-filter on a report page "
+        "or static canvas (`value` stays the initial figure; a linked canvas ignores it)."
+        if "cross-filter" in enabled
+        else ""
+    )
+    lines = [
+        "Variants:",
+        "- KPICard: one headline number." + aggregate + " `sub` for the count behind it (<= 80 chars); "
+        "`thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
+        "only for a fixed colour, never both; `tag` for provisional metrics.",
+        f"- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= {levels} "
+        "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.",
+        "- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card "
+        "frame. The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
+        "- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.",
+        "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; "
+        "horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; "
+        "'split' for status proportions; 'ranked' for top-N.",
+        "- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.",
+    ]
+    return "\n".join(lines)
+
+
+def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
+    lines = ["Interactions (`interactions` maps an event to one action or up to 3 in order):"]
+    lines.extend(f"- {_REACTION_TEXT[name]}" for name in reactions)
+    events = _events_for(enabled)
+    listing = "; ".join(f"{comp}: {', '.join(evs)}" for comp, evs in events.items())
+    payloads = "; ".join(f"{e} {_EVENT_PAYLOAD[e]}" for evs in events.values() for e in evs)
+    lines.append(f"- Events: {listing}. Bind the clicked datum under /$event ({payloads}); never hard-code it.")
+    lines.append(
+        "- Only listed events exist: unclickable charts (gauge, split, ranked, funnel, treemap, ...) and "
+        "grouped, pivot or paged tables take none. Never use `event` actions."
+    )
+    if "cross-filter" in enabled:
+        lines.append(
+            "- A KPI follows a filter only through `aggregate`; a literal `value` alone does not narrow."
+        )
+    missing = [
+        label
+        for label, feature in (("overlays", "overlays"), ("drill", "drill"), ("tabs", "tabs"), ("selection", "selection"))
+        if feature not in enabled
+    ]
+    if missing:
+        lines.append(f"- Not available yet: {', '.join(missing)}. Put detail in the page instead.")
+    return "\n".join(lines)
+
+
+#: Examples at or below this feature set are printed as full documents; later-phase examples omit
+#: their sample ``dataModel`` (the fixtures keep it) so the guide fits its budget in every phase.
+_FULL_DOCUMENT_FEATURES: Final[frozenset[str]] = frozenset({"cross-filter"})
+
+
+def _printable(example: dict) -> tuple[str, str]:
+    surface = example["surface"]
+    if example["requires"] <= _FULL_DOCUMENT_FEATURES:
+        return "", json.dumps(surface, separators=(",", ":"))
+    create = {k: v for k, v in surface["createSurface"].items() if k != "dataModel"}
+    return " (dataModel omitted)", json.dumps({**surface, "createSurface": create}, separators=(",", ":"))
+
+
+def _examples_section(enabled: frozenset[str]) -> str:
+    parts = ["Canonical examples (createSurface documents):"]
+    for name, example in EXAMPLES.items():
+        if example["requires"] <= enabled:
+            note, text = _printable(example)
+            parts.append(f"{name}{note}: {text}")
+    return "\n".join(parts)
+
+
+def _diagnostic_section(reactions: list[str]) -> str:
+    listing = ", ".join(reactions)
+    return (
+        f"{DIAGNOSTIC_TITLE} (not an offer; shows a rejection): a surface whose chart uses "
+        '{"functionCall":{"call":"openOverlay","args":{"contentId":"detail"}}} is rejected with '
+        f"REACTION_NOT_YET_AVAILABLE: available reactions: {listing}."
+    )
+
+
+def build_guide(enabled: frozenset[str] | None = None) -> str:
+    """Compose the Parrot catalog guide from the phase functions (no constant, no cache).
+
+    Args:
+        enabled: Features to build the guide for. ``None`` (the default) reads the current
+            ``ENABLED_FEATURES`` of :mod:`parrot.outputs.a2ui.catalog.parrot._interactions`.
+
+    Returns:
+        The guide text; at most :data:`GUIDE_MAX_CHARS` characters in every phase. With the
+        gate closed it holds no interaction section and no diagnostic.
+    """
+    features = frozenset(_ix.ENABLED_FEATURES if enabled is None else enabled)
+    levels = 4 if "nested-grouping" in features else 2
+    reactions = _reactions_for(features)
+    sections = ["Parrot catalog guide.", _RULE_ZERO, _variants(features, levels)]
+    if reactions:
+        sections.append(_reaction_section(features, reactions))
+    sections.append(_examples_section(features))
+    if reactions and "openOverlay" not in reactions:
+        sections.append(_diagnostic_section(reactions))
+    return "\n\n".join(sections)

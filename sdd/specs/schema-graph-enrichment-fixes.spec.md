@@ -234,11 +234,24 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   from `_matching_categories` gets `Evidence(kind="name", ...)` (or `"comment"` when only the comment
   matched — implementation may record `"name"` for both if the matcher cannot tell them apart; record
   the choice in the Completion Note).
-- **R-E4 LLM evidence.** Each accepted LLM description/category gets
-  `Evidence(kind="llm", source_refs=(node_id, *column ids of the table), detail=f"prompt={_PROMPT_VERSION}", model=self.model, prompt_digest=<sha256 hex of the prompt sent>)`.
-  When the prompt line for that table included a non-empty comment, an additional
+- **R-E4 LLM evidence, one table per prompt.** (Amended 2026-12-04 after code review.) Every enrichment
+  prompt describes exactly one target table, and only that table's entry of the reply is applied. Each
+  accepted LLM description/category gets
+  `Evidence(kind="llm", source_refs=(node_id, *column ids of the table), detail=f"prompt={_PROMPT_VERSION}", model=self.model, prompt_digest=<sha256 hex of that table's prompt sent>)`.
+  When the prompt line included a non-empty comment, an additional
   `Evidence(kind="comment", source_refs=(node_id,), detail="table comment in prompt")` is appended to
-  the description evidence (retrieval treats comment-derived prose as partition-sensitive, R-R1).
+  the description evidence, to each LLM category assignment and to each category record proposed from
+  that prompt (retrieval treats comment-derived values as partition-sensitive, R-R1). A deterministic
+  match the LLM confirms keeps its own evidence entry.
+  Besides the taxonomy ids, a prompt lists only the model-created snapshot categories whose support
+  references all belong to that table: any other category would carry another table's metadata into
+  the prompt. A reply may still assign any existing model-created category by id; the category record
+  keeps its own support, so retrieval hides it from callers who cannot see that support.
+- **R-E4b Call budget.** `GraphLimits.max_llm_calls` bounds one enrichment run: one call per table plus
+  at most one structural repair per run. Targets beyond the budget stay `enrichment_pending`
+  (`failed_objects["enrichment"] = "llm_budget_exhausted"`) and are picked up by later refreshes. A run
+  stops calling after 3 consecutive tables whose every call raised. Tables asked before without an
+  answer are asked after the others (remembered for the enricher's lifetime).
 - **R-E5 Categories are replaced, not unioned.** A target table's categories become
   `human ∪ deterministic ∪ accepted LLM`, never the union with stale prior categories.
 - **R-E6 Proposed categories.** `new_categories` entries are accepted only when the label normalizes
@@ -247,7 +260,8 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   characters. A proposal whose normalized id, label or alias matches an existing taxonomy/snapshot
   category id, label or alias (normalized) maps to that existing id instead of creating one. At most
   `_MAX_NEW_CATEGORIES = 8` new categories per enrichment run; extra ones are dropped. A created
-  category is a `CategoryRecord` with `Evidence(kind="llm", ...)` as in R-E4. The prompt states that
+  category is a `CategoryRecord` with `Evidence(kind="llm", ...)` as in R-E4 (support: the one table
+  whose prompt proposed it). The prompt states that
   new categories may be proposed in `new_categories` and referenced by their label's normalized id.
 - **R-E7 Snapshot categories.** The published `categories` are the taxonomy categories plus every
   non-taxonomy category still referenced by at least one table's `category_ids`; an unreferenced LLM
@@ -275,7 +289,9 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   or `comment` kind, and `_depends_on_hidden(description_evidence, support, hidden)` is false. The table
   `comment` field keeps the existing full-view rule. Evidence returned to the caller is sanitized like
   relation evidence (`detail` replaced, `model`/`prompt_digest` cleared) for both `description_evidence`
-  and `category_evidence`.
+  and `category_evidence`, and their `source_refs` are cleared once visibility is decided so that ids do
+  not consume the context budget. Without the full view, `llm` support of a comment-derived category
+  assignment or record is not usable; an assignment whose evidence is entirely withheld is dropped.
 
 ### Module 5: Ambiguous-pair alternatives (`graph_retrieval.py`)
 
@@ -285,9 +301,13 @@ Totals: 5 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   assembled exactly as today; for each ambiguous pair the result carries the pair's tables, the
   relations of its alternative paths, and the alternatives in `GraphContext.alternatives`; the
   ambiguous relations are not added to `join_paths`.
-- **R-J3** When any pair is ambiguous the status is `needs_clarification` with `_PATH_CLARIFICATION`;
-  table/column caps and `_fit_context` budgeting apply as for a ready context, and an alternative path
-  is kept whole or dropped whole (never cut).
+- **R-J3** When any pair is ambiguous the status is `needs_clarification`; table/column caps and
+  `_fit_context` budgeting apply as for a ready context, and an alternative path is kept whole or dropped
+  whole (never cut). When the column or character budget cannot hold every alternative, alternatives are
+  narrowed to two per pair and then whole pairs are dropped, keeping both end tables and every
+  unambiguous path. The clarification is `_PATH_CLARIFICATION` when at least one offered path is fully
+  eligible, otherwise it says the candidates are unverified, or that the options did not fit.
+  Paths made only of eligible relations are preferred, both under the path limit and when narrowing.
 - **R-J4** Hidden tables and relations never appear in alternatives (they are already removed by
   `_build_view`).
 
@@ -772,3 +792,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Claude (`/sdd-fix`) | Initial spec from the four FEAT-938 ledger issues |
+| 0.2 | 2026-12-04 | Claude (`sdd-worker`), decided by Jesus Lara | Code review: R-E4 one table per prompt, R-E4b call budget, R-E6 support, R-R1 `source_refs` cleared, R-J3 alternatives over budget and clarification wording |

@@ -1,0 +1,115 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "by_state",
+          "accounts"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "component": "Chart",
+        "data": {
+          "path": "/headcount"
+        },
+        "endLabels": "value",
+        "id": "by_state",
+        "interactions": {
+          "blankClick": {
+            "functionCall": {
+              "args": {
+                "scope": "filters"
+              },
+              "call": "clear"
+            }
+          },
+          "pointClick": {
+            "functionCall": {
+              "args": {
+                "value": {
+                  "path": "/$event/category"
+                }
+              },
+              "call": "drillInto"
+            }
+          }
+        },
+        "rank": true,
+        "type": "horizontalBar",
+        "x": "state",
+        "y": [
+          "headcount"
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "account",
+            "title": "Account",
+            "type": "string"
+          },
+          {
+            "name": "state",
+            "title": "State",
+            "type": "string"
+          },
+          {
+            "name": "headcount",
+            "title": "Headcount",
+            "type": "integer"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/accounts"
+        },
+        "id": "accounts",
+        "style": "ledger",
+        "title": "Accounts"
+      }
+    ],
+    "dataModel": {
+      "accounts": [
+        {
+          "account": "Acme",
+          "headcount": 70,
+          "state": "TX"
+        },
+        {
+          "account": "Birch",
+          "headcount": 50,
+          "state": "TX"
+        },
+        {
+          "account": "Cobalt",
+          "headcount": 95,
+          "state": "CA"
+        },
+        {
+          "account": "Dune",
+          "headcount": 60,
+          "state": "NY"
+        }
+      ],
+      "headcount": [
+        {
+          "headcount": 120,
+          "state": "TX"
+        },
+        {
+          "headcount": 95,
+          "state": "CA"
+        },
+        {
+          "headcount": 60,
+          "state": "NY"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

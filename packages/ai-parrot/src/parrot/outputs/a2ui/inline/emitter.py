@@ -215,11 +215,26 @@ def emit_inline_component(
 
             config = {**config, "catalogId": VIZ_CORE_CATALOG_ID}
         try:
+            # FEAT-950 D14/D18: strip cosmetic findings at DICT level (``config`` is a dict, not
+            # ``Component``s; the caller's dict is preserved) and forbid interactions: inline
+            # surfaces are static.
+            from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props
+            from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
+
+            wrapped, strip_warnings = strip_unknown_props(
+                [{"id": "root", "component": component, **config}],
+                origin=ProducerOrigin.LLM,
+                surface_catalog_id=DEFAULT_CATALOG_ID,
+            )
+            if strip_warnings:
+                logger.warning("Inline A2UI stripped cosmetic findings for %s: %s", component, strip_warnings)
+                config = {k: v for k, v in wrapped[0].items() if k not in ("id", "component")}
             surface = build_surface(
                 component,
                 config,
                 surface_id=sid,
                 origin=ProducerOrigin.LLM,
+                allow_interactions=False,
                 surface_metadata=SurfaceMetadata(
                     extensions=Extensions(root={PRESENTATION_EXTENSION: presentation_extension(component)})
                 ),

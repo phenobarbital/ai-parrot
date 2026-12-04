@@ -22,6 +22,7 @@ from parrot.models.outputs import StructuredTableConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
+from parrot.outputs.a2ui.catalog.parrot._interactions import TONE_THRESHOLDS_SCHEMA, interactions_schema
 from parrot.outputs.a2ui.models import ChildTemplate, Component
 
 DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
@@ -36,15 +37,103 @@ DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
 # mirror `parrot.models.infographic.TableStyle`.
 DATATABLE_SCHEMA["properties"]["style"] = {
     "type": "string",
-    "enum": ["default", "striped", "bordered", "compact", "comparison"],
-    "description": "Visual style variant (FEAT-527).",
+    "enum": ["default", "striped", "bordered", "compact", "comparison", "ledger"],
+    "description": "Visual style variant (FEAT-527); `ledger` = navy-header ledger table.",
 }
+
+# FEAT-950: report variants and interactions. SCHEMA keeps the full contract
+# (`groupBy.maxItems` 4); `offered_schema` narrows it lazily (D16).
+DATATABLE_SCHEMA["properties"].update(
+    {
+        "title": {"type": "string", "description": "Table title."},
+        "variant": {
+            "type": "string",
+            "enum": ["grouped", "pivot", "formatted"],
+            "description": "Report variants: grouped (nested subtotals), pivot, formatted (per-column `formats`).",
+        },
+        "groupBy": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 4,
+            "description": "Grouped variant; column names, levels outermost first.",
+        },
+        "measures": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["field", "aggregate"],
+                "additionalProperties": False,
+                "properties": {
+                    "field": {"type": "string"},
+                    "aggregate": {"enum": ["sum", "count", "avg", "min", "max"]},
+                    "label": {"type": "string"},
+                },
+            },
+            "description": "One subtotal column per measure (grouped variant).",
+        },
+        "pivot": {
+            "type": "object",
+            "required": ["rows", "column", "measure"],
+            "additionalProperties": False,
+            "properties": {
+                "rows": {"type": "string", "description": "Column providing the row labels."},
+                "column": {"type": "string", "description": "Column providing the pivot headers."},
+                "measure": {"type": "string", "description": "Column aggregated in each cell."},
+                "aggregate": {"enum": ["sum", "count", "avg", "min", "max"]},
+            },
+            "description": "Pivot variant definition.",
+        },
+        "formats": {
+            "type": "object",
+            "description": "Map of column name -> cell format.",
+            "additionalProperties": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "kind": {"const": "badge"},
+                            "tones": {"type": "object", "additionalProperties": {"type": "string"}},
+                        },
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {"kind": {"const": "bar"}, "max": {"type": "number"}},
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind", "thresholds"],
+                        "additionalProperties": False,
+                        "properties": {"kind": {"const": "threshold"}, "thresholds": TONE_THRESHOLDS_SCHEMA},
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {"kind": {"const": "heat"}},
+                    },
+                ]
+            },
+        },
+        "interactions": interactions_schema("DataTable", enabled_only=False),
+    }
+)
 
 DATATABLE_INSTRUCTIONS = (
     "Use DataTable to present tabular rows. Declare `columns` (each with `name` and "
     'optional `type`/`title`/`format`). Bind rows with `data: {"path": "/pointer"}`. '
     "Set `totalRows`/`truncated` when the row set is capped. Optional `style` "
-    "(default/striped/bordered/compact/comparison). Display-only."
+    "(default/striped/bordered/compact/comparison/`ledger` navy-header ledger table), `title`. "
+    "Report variants: `variant` grouped (with `groupBy` column names outermost first and `measures` "
+    "[{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) "
+    "or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes "
+    "{goodAt, warnAt, direction})."
+    "⟦cross-filter| `interactions` takes `rowClick` only; it is emitted by the flat grid "
+    "and by `variant` formatted; grouped and pivot emit nothing, nor does a server-paged or capped table "
+    "(`truncated` or `totalRows` present).⟧ Display-only."
 )
 
 

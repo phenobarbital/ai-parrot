@@ -1,4 +1,5 @@
 """Tests for SuspendedExecution + SuspendedExecutionStore (FEAT-204 / TASK-1380)."""
+
 from __future__ import annotations
 
 import pytest
@@ -7,7 +8,6 @@ import fakeredis.aioredis
 from datetime import datetime, timezone
 
 from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionStore
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -49,7 +49,7 @@ def _make_record(**overrides) -> SuspendedExecution:
 
 
 def test_suspended_execution_has_required_fields():
-    """SuspendedExecution has exactly the 7 specified fields."""
+    """SuspendedExecution has exactly the 7 original fields plus FEAT-949's optional pair."""
     fields = set(SuspendedExecution.model_fields.keys())
     assert fields == {
         "interaction_id",
@@ -59,6 +59,9 @@ def test_suspended_execution_has_required_fields():
         "tool_call_id",
         "messages",
         "created_at",
+        # FEAT-949: the resume path restores the turn's dataset context and the bot that ran it.
+        "dataset_context",
+        "bot_name",
     }
 
 

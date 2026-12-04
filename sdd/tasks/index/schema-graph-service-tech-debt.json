@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T02:40:10+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T02:54:41+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -38,16 +38,17 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "first task: no dependency; owns the relation filters in graph_adapters.py and _merged_relations in graph_service.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6026-targeted-refresh-declared-keys.md"
+      "started_at": "2026-12-04T02:41:04+00:00",
+      "completed_at": "2026-12-04T02:42:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6026-targeted-refresh-declared-keys.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6027",
@@ -56,7 +57,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -65,9 +66,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6026 also modifies graph_service.py and test_graph_runtime.py (file overlap, serialized)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6027-refuse-graph-sampling.md"
+      "started_at": "2026-12-04T02:43:00+00:00",
+      "completed_at": "2026-12-04T02:44:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6027-refuse-graph-sampling.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6028",
@@ -76,7 +78,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -85,9 +87,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6027 also modifies test_graph_runtime.py; graph_adapters.py/test_graph_adapters.py overlap TASK-6026 (transitive)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6028-comment-aware-hash-and-cancellation.md"
+      "started_at": "2026-12-04T02:44:24+00:00",
+      "completed_at": "2026-12-04T02:46:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6028-comment-aware-hash-and-cancellation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6029",
@@ -96,7 +99,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -105,9 +108,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6028 also modifies graph_adapters.py and test_graph_adapters.py (file overlap, serialized)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6029-postgres-saturation-grants-paging.md"
+      "started_at": "2026-12-04T02:46:26Z",
+      "completed_at": "2026-12-04T02:52:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6029-postgres-saturation-grants-paging.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6030",
@@ -116,7 +120,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -127,9 +131,10 @@
       "parallel": true,
       "parallelism_notes": "documents the sampling refusal of TASK-6027, the comment-aware hash of TASK-6028 and the PostgreSQL codes of TASK-6029",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6030-docs-graph-database-toolkit.md"
+      "started_at": "2026-12-04T02:53:42Z",
+      "completed_at": "2026-12-04T02:54:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6030-docs-graph-database-toolkit.md",
+      "verification": "verified"
     }
   ]
 }

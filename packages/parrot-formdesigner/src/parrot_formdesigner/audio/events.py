@@ -374,6 +374,9 @@ class AnswerRejected(_Wire):
     error: str
     code: str | None = None
     value: Any = None  # FEAT-653: best-effort candidate of a rejected spoken value (v2 only; never for sensitive)
+    audio_keys: list[str] | None = None  # NAV-10726: segments to play (already sent as audio_segment)
+    # NAV-10726: the error a v1 client gets when it differs from ``error``; never on the wire itself.
+    v1_error: str | None = Field(default=None, exclude=True)
 
 
 class CommandAck(_Wire):
@@ -421,6 +424,7 @@ class ReviewItem(_Wire):
 class ReviewPrompt(_Wire):
     type: Literal["review_prompt"] = "review_prompt"
     text: str | None = None
+    audio_keys: list[str] | None = None  # NAV-10726: review segments in reading order, ending with review:close
 
 
 class PlausibilityResult(_Wire):
@@ -450,6 +454,7 @@ class FormComplete(_Wire):
     answers: dict[str, Any] = Field(default_factory=dict)  # v1; sensitive values masked (S8)
     stored_in: str | None = None
     plausibility_summary: dict[str, Any] | None = None
+    audio_keys: list[str] | None = None  # NAV-10726: the spoken success line (sys:submitted), v2 only
 
 
 class AnswersReady(_Wire):

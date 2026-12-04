@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from parrot.knowledge.wiki.schema.graph_models import (
+    CategoryRecord,
     ColumnFact,
     ColumnGrant,
     ColumnRef,
@@ -260,7 +261,7 @@ async def test_hidden_support_never_leaks(store: SchemaStore) -> None:
 
 
 async def test_ambiguous_connection_and_paths(store: SchemaStore) -> None:
-    """Multiple plausible partitions or equal paths return sanitized clarification only."""
+    """Connections stay sanitized while equal paths return authorized alternatives."""
     first = _table("orders", connection_id="first")
     await _publish(store, _snapshot((first,)))
     second = _table("orders", connection_id="second")
@@ -302,10 +303,147 @@ async def test_ambiguous_connection_and_paths(store: SchemaStore) -> None:
     )
 
     assert path_result.status == "needs_clarification"
-    assert path_result.tables == ()
     assert path_result.clarification == "Specify which authorized join path to use."
-    assert "bridge_a" not in path_result.model_dump_json()
-    assert "bridge_b" not in path_result.model_dump_json()
+    assert {table.ref.table for table in path_result.tables} == {"left", "bridge_a", "bridge_b", "right"}
+    assert path_result.alternatives == (("left-a", "a-right"), ("left-b", "b-right"))
+    assert path_result.join_paths == ()
+
+
+async def test_two_valid_join_paths_return_alternatives(store: SchemaStore) -> None:
+    """Two eligible joins between the same tables are returned as authorized alternatives."""
+    documents = _table("documents", columns=("id", "created_by_id", "updated_by_id"))
+    users = _table("users")
+    created_by = _relation("documents-created-by", documents, users, source_column=1)
+    updated_by = _relation("documents-updated-by", documents, users, source_column=2)
+    snapshot = _snapshot((documents, users), (created_by, updated_by))
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits()).retrieve(
+        RetrievalRequest(
+            question="",
+            connection_id="warehouse",
+            table_ids=(documents.node_id, users.node_id),
+        ),
+        _access(snapshot.tables),
+    )
+
+    assert result.status == "needs_clarification"
+    assert {table.ref.table for table in result.tables} == {"documents", "users"}
+    assert {relation.relation_id for relation in result.relations} == {"documents-created-by", "documents-updated-by"}
+    assert result.alternatives == (("documents-created-by",), ("documents-updated-by",))
+    assert result.join_paths == ()
+
+
+async def test_unambiguous_paths_survive_an_ambiguous_pair(store: SchemaStore) -> None:
+    """An ambiguous pair does not discard another accepted unambiguous join."""
+    documents = _table("documents", columns=("id", "created_by_id", "updated_by_id"))
+    users = _table("users")
+    revisions = _table("revisions", columns=("id", "document_id"))
+    created_by = _relation("documents-created-by", documents, users, source_column=1)
+    updated_by = _relation("documents-updated-by", documents, users, source_column=2)
+    document_revision = _relation("documents-revisions", documents, revisions, target_column=1)
+    snapshot = _snapshot((documents, users, revisions), (created_by, updated_by, document_revision))
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits()).retrieve(
+        RetrievalRequest(
+            question="",
+            connection_id="warehouse",
+            table_ids=(documents.node_id, users.node_id, revisions.node_id),
+        ),
+        _access(snapshot.tables),
+    )
+
+    assert result.status == "needs_clarification"
+    assert ("documents-created-by",) in result.alternatives
+    assert ("documents-updated-by",) in result.alternatives
+    assert result.join_paths == (("documents-revisions",),)
+    assert {relation.relation_id for relation in result.relations} == {
+        "documents-created-by",
+        "documents-revisions",
+        "documents-updated-by",
+    }
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"max_columns_per_table": 2}, {"max_context_chars": "tight"}],
+    ids=["column-cap", "character-budget"],
+)
+async def test_alternatives_over_budget_are_dropped_without_losing_other_joins(
+    store: SchemaStore, overrides: dict
+) -> None:
+    """Whole alternative paths are dropped; the unambiguous join and the clarification remain."""
+    documents = _table("documents", columns=("id", "created_by_id", "updated_by_id", "folder_id"))
+    users = _table("users")
+    folders = _table("folders")
+    relations = (
+        _relation("documents-created-by", documents, users, source_column=1),
+        _relation("documents-updated-by", documents, users, source_column=2),
+        _relation("documents-folder", documents, folders, source_column=3),
+    )
+    snapshot = _snapshot((documents, users, folders), relations)
+    await _publish(store, snapshot)
+    request = RetrievalRequest(
+        question="", connection_id="warehouse", table_ids=(documents.node_id, users.node_id, folders.node_id)
+    )
+    access = _access(snapshot.tables)
+    if overrides.get("max_context_chars") == "tight":
+        full = await GraphRetriever(store, _limits()).retrieve(request, access)
+        overrides = {"max_context_chars": len(full.model_dump_json()) - 400}
+
+    result = await GraphRetriever(store, _limits(**overrides)).retrieve(request, access)
+
+    assert (result.status, result.truncated) == ("needs_clarification", True)
+    assert result.join_paths == (("documents-folder",),)
+    assert {table.ref.table for table in result.tables} == {"documents", "users", "folders"}
+    assert len(result.model_dump_json()) <= _limits(**overrides).max_context_chars
+    offered = {relation_id for path in result.alternatives for relation_id in path}
+    assert {relation.relation_id for relation in result.relations} == offered | {"documents-folder"}
+    if not result.alternatives:
+        assert result.clarification == "The ambiguous join options do not fit the context budget; request fewer tables."
+
+
+async def test_lone_unverified_candidate_is_not_offered_as_a_choice(store: SchemaStore) -> None:
+    """A single ambiguous relation cannot be executed, so the clarification says so."""
+    orders = _table("orders", columns=("id", "account_id"))
+    accounts = _table("accounts")
+    relation = _relation("orders-accounts", orders, accounts, source_column=1).model_copy(update={"state": "ambiguous"})
+    snapshot = _snapshot((orders, accounts), (relation,))
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits()).retrieve(
+        RetrievalRequest(question="", connection_id="warehouse", table_ids=(orders.node_id, accounts.node_id)),
+        _access(snapshot.tables),
+    )
+
+    assert result.status == "needs_clarification"
+    assert result.clarification == (
+        "The join candidates are unverified and cannot be queried until the host confirms a relation."
+    )
+
+
+async def test_ambiguous_pair_over_the_table_cap_is_never_reported_ready(store: SchemaStore) -> None:
+    """Alternatives that exceed the table cap empty the context instead of silently dropping the pair."""
+    alpha = _table("alpha", columns=("id", "left_id", "right_id"))
+    left = _table("zz_left", columns=("id", "omega_id"))
+    right = _table("zz_right", columns=("id", "omega_id"))
+    omega = _table("omega")
+    relations = (
+        _relation("alpha-left", alpha, left, source_column=1),
+        _relation("alpha-right", alpha, right, source_column=2),
+        _relation("left-omega", left, omega, source_column=1),
+        _relation("right-omega", right, omega, source_column=1),
+    )
+    snapshot = _snapshot((alpha, left, right, omega), relations)
+    await _publish(store, snapshot)
+    request = RetrievalRequest(question="alpha omega", connection_id="warehouse")
+
+    result = await GraphRetriever(store, _limits(max_context_tables=3, max_candidates_per_table=1)).retrieve(
+        request, _access(snapshot.tables)
+    )
+
+    assert (result.status, result.truncated) == ("empty", True)
 
 
 async def test_budget_and_order(store: SchemaStore) -> None:
@@ -459,3 +597,188 @@ async def test_join_support_requires_use_and_visible_evidence(store: SchemaStore
         await _publish(store, _snapshot((left, right), (candidate,), revision=revision))
         context = await GraphRetriever(store, _limits()).retrieve(request, caller)
         assert len(context.relations) == expected
+
+
+async def test_partial_caller_keeps_supported_prose(store: SchemaStore) -> None:
+    """A partial caller keeps stored prose whose complete support is visible."""
+    visible = _table("public_orders", columns=("id", "account_id"), description="Supported business prose")
+    hidden = _table("private_accounts")
+    evidence = Evidence(
+        kind="llm",
+        source_refs=(visible.node_id, *(encode_column_id(column.ref) for column in visible.columns)),
+        detail="prompt=enrichment-v3",
+        model="model-v1",
+        prompt_digest="private-digest",
+    )
+    visible = visible.model_copy(update={"description_evidence": (evidence,)})
+    snapshot = _snapshot((visible, hidden))
+    await _publish(store, snapshot)
+
+    described = await GraphRetriever(store, _limits()).describe(visible.node_id, _access((visible,)))
+
+    assert described.description == "Supported business prose"
+    assert described.comment is None
+    assert len(described.description_evidence) == 1
+    returned_evidence = described.description_evidence[0]
+    assert returned_evidence.detail == "Visible llm metadata support."
+    assert returned_evidence.model is None
+    assert returned_evidence.prompt_digest is None
+    assert returned_evidence.source_refs == ()
+
+
+async def test_partial_caller_falls_back_when_support_hidden_or_comment_derived(store: SchemaStore) -> None:
+    """Hidden support and comment-derived prose both use deterministic visible prose."""
+    visible = _table("public_orders", description="Stored private prose")
+    hidden = _table("private_accounts")
+    access = _access((visible,))
+    retriever = GraphRetriever(store, _limits())
+    hidden_support = Evidence(
+        kind="llm",
+        source_refs=(visible.node_id, encode_column_id(hidden.columns[0].ref)),
+        detail="prompt=enrichment-v3",
+        model="model-v1",
+        prompt_digest="private-digest",
+    )
+    hidden_derived = visible.model_copy(update={"description_evidence": (hidden_support,)})
+    await _publish(store, _snapshot((hidden_derived, hidden)))
+
+    hidden_result = await retriever.describe(visible.node_id, access)
+
+    comment_support = Evidence(kind="comment", source_refs=(visible.node_id,), detail="table comment in prompt")
+    comment_derived = visible.model_copy(
+        update={
+            "description_evidence": (
+                hidden_support.model_copy(update={"source_refs": (visible.node_id,)}),
+                comment_support,
+            )
+        }
+    )
+    await _publish(store, _snapshot((comment_derived, hidden), revision=2))
+
+    comment_result = await retriever.describe(visible.node_id, access)
+
+    expected = "Visible table public.public_orders; columns: id."
+    assert hidden_result.description == expected
+    assert hidden_result.description_evidence == ()
+    assert comment_result.description == expected
+    assert comment_result.description_evidence == ()
+    assert comment_result.comment is None
+
+
+async def test_partial_caller_never_sees_prose_without_support_refs(store: SchemaStore) -> None:
+    """Prose whose evidence names no support cannot be proven visible, so it is withheld."""
+    visible = _table("public_orders", description="Unsupported private prose")
+    hidden = _table("private_accounts")
+    unsupported = Evidence(kind="human", source_refs=(), detail="host annotation by operator")
+    visible = visible.model_copy(update={"description_evidence": (unsupported,)})
+    await _publish(store, _snapshot((visible, hidden)))
+
+    described = await GraphRetriever(store, _limits()).describe(visible.node_id, _access((visible,)))
+
+    assert described.description == "Visible table public.public_orders; columns: id."
+
+
+async def test_partial_caller_never_sees_hidden_refs_in_category_evidence(store: SchemaStore) -> None:
+    """Category evidence naming a hidden column is withheld, so the column identity cannot leak."""
+    table = _table("public_orders", columns=("id", "secret_margin"))
+    visible_id, hidden_id = (encode_column_id(column.ref) for column in table.columns)
+    wide = Evidence(
+        kind="llm",
+        source_refs=(table.node_id, visible_id, hidden_id),
+        detail="prompt=enrichment-v3",
+        model="model-v1",
+        prompt_digest="private-digest",
+    )
+    narrow = Evidence(kind="name", source_refs=(table.node_id,), detail="taxonomy match")
+    category = CategoryRecord(category_id="sales", label="Sales", aliases=(), description="Sales data", evidence=())
+    plain = _snapshot((table,))
+    table = table.model_copy(update={"category_ids": ("sales",), "category_evidence": {"sales": (wide, narrow)}})
+    await _publish(store, plain.model_copy(update={"tables": (table,), "categories": (category,)}))
+    access = _access((table,))
+    partial = access.model_copy(
+        update={"table_grants": {table.node_id: {visible_id: ColumnGrant(project=True, use=True)}}}
+    )
+
+    described = await GraphRetriever(store, _limits()).describe(table.node_id, partial)
+
+    assert described.category_ids == ("sales",)
+    assert [item.kind for item in described.category_evidence["sales"]] == ["name"]
+    assert hidden_id not in described.model_dump_json()
+
+
+async def test_partial_caller_never_sees_comment_derived_model_categories(store: SchemaStore) -> None:
+    """A model category drawn from a commented prompt needs the full partition view, like the prose."""
+    visible = _table("public_orders")
+    hidden = _table("private_accounts")
+    support = (visible.node_id, *(encode_column_id(column.ref) for column in visible.columns))
+    evidence = (
+        Evidence(kind="llm", source_refs=support, detail="prompt=enrichment-v3", model="model-v1"),
+        Evidence(kind="comment", source_refs=(visible.node_id,), detail="table comment in prompt"),
+    )
+    category = CategoryRecord(
+        category_id="secret_pipeline", label="Secret pipeline", aliases=(), description="Pipeline", evidence=evidence
+    )
+    sales = CategoryRecord(category_id="sales", label="Sales", aliases=(), description="Sales data", evidence=())
+    plain = _snapshot((visible, hidden))
+    visible = visible.model_copy(
+        update={
+            "category_ids": ("sales", "secret_pipeline"),
+            "category_evidence": {"sales": evidence, "secret_pipeline": evidence},
+        }
+    )
+    await _publish(store, plain.model_copy(update={"tables": (visible, hidden), "categories": (sales, category)}))
+    retriever = GraphRetriever(store, _limits())
+
+    partial = await retriever.describe(visible.node_id, _access((visible,)))
+    complete = await retriever.describe(visible.node_id, _access((visible, hidden)))
+
+    assert partial.category_ids == ()
+    assert "pipeline" not in partial.model_dump_json()
+    assert complete.category_ids == ("sales", "secret_pipeline")
+
+
+async def test_category_assigned_only_from_hidden_columns_is_withheld(store: SchemaStore) -> None:
+    """An assignment whose whole support is hidden is dropped, not shown without evidence."""
+    table = _table("public_orders", columns=("id", "secret_margin"))
+    visible_id, hidden_id = (encode_column_id(column.ref) for column in table.columns)
+    wide = Evidence(
+        kind="llm", source_refs=(table.node_id, visible_id, hidden_id), detail="prompt=enrichment-v3", model="m"
+    )
+    category = CategoryRecord(category_id="sales", label="Sales", aliases=(), description="Sales data", evidence=())
+    plain = _snapshot((table,))
+    table = table.model_copy(update={"category_ids": ("sales",), "category_evidence": {"sales": (wide,)}})
+    await _publish(store, plain.model_copy(update={"tables": (table,), "categories": (category,)}))
+    partial = _access((table,)).model_copy(
+        update={"table_grants": {table.node_id: {visible_id: ColumnGrant(project=True, use=True)}}}
+    )
+
+    described = await GraphRetriever(store, _limits()).describe(table.node_id, partial)
+
+    assert described.category_ids == ()
+    assert described.category_evidence == {}
+
+
+@pytest.mark.parametrize("shrink", [0, 900], ids=["path-limit", "narrowed"])
+async def test_eligible_alternative_survives_the_path_limit_and_narrowing(store: SchemaStore, shrink: int) -> None:
+    """Unverified candidates never push the only usable alternative out of the offer."""
+    names = ("a_id", "b_id", "c_id", "d_id", "z_id")
+    documents = _table("documents", columns=("id", *names))
+    users = _table("users")
+    relations = tuple(
+        _relation(f"{name[0]}-join", documents, users, source_column=index).model_copy(
+            update={"state": "eligible" if name == "z_id" else "ambiguous"}
+        )
+        for index, name in enumerate(names, start=1)
+    )
+    snapshot = _snapshot((documents, users), relations)
+    await _publish(store, snapshot)
+    request = RetrievalRequest(question="", connection_id="warehouse", table_ids=(documents.node_id, users.node_id))
+    access = _access(snapshot.tables)
+    full = await GraphRetriever(store, _limits()).retrieve(request, access)
+    limits = _limits(max_context_chars=len(full.model_dump_json()) - shrink) if shrink else _limits()
+
+    result = await GraphRetriever(store, limits).retrieve(request, access)
+
+    assert ("z-join",) in result.alternatives
+    assert len(result.alternatives) == (2 if shrink else 4)
+    assert result.clarification == "Specify which authorized join path to use."

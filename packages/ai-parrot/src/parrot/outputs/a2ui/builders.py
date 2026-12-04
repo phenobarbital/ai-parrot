@@ -21,7 +21,7 @@ import logging
 
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -88,6 +88,8 @@ def build_surface(
     component_id: str = _ROOT_COMPONENT_ID,
     data_model: dict[str, Any] | None = None,
     origin: ProducerOrigin = ProducerOrigin.LLM,
+    props_mode: Literal["report", "raise"] = "report",
+    allow_interactions: bool = True,
     metadata: ComponentMetadata | None = None,
     surface_metadata: SurfaceMetadata | None = None,
 ) -> CreateSurface:
@@ -103,6 +105,10 @@ def build_surface(
     satisfies the v1.0 wire's root requirement (spec G6) out of the box.
 
     Args:
+        props_mode: ``"report"`` (default) only logs cosmetic prop findings, so every
+            deterministic wrapper keeps working; tests pass ``"raise"`` (FEAT-950 D8).
+        allow_interactions: ``False`` for inline-authored surfaces: ``interactions`` is
+            rejected with ``INTERACTION_NOT_ALLOWED_INLINE`` (D14).
         metadata: Optional component-level metadata (e.g. carrying
             ``extensions.parrot_optional``) to attach to the root component
             (FEAT-499). Wins over any ``"metadata"`` key inside
@@ -127,7 +133,7 @@ def build_surface(
         dataModel=data_model or {},
         metadata=surface_metadata,
     )
-    validate_envelope(envelope, origin=origin)
+    validate_envelope(envelope, origin=origin, props_mode=props_mode, allow_interactions=allow_interactions)
     return envelope
 
 

@@ -1,0 +1,132 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "total",
+          "by_state",
+          "accounts"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "aggregate": {
+          "column": "headcount",
+          "fn": "sum",
+          "source": "accounts"
+        },
+        "component": "KPICard",
+        "format": "number",
+        "id": "total",
+        "interactions": {
+          "kpiClick": {
+            "functionCall": {
+              "args": {
+                "scope": "filters"
+              },
+              "call": "clear"
+            }
+          }
+        },
+        "label": "Headcount",
+        "sparkline": true,
+        "value": 225
+      },
+      {
+        "component": "Chart",
+        "data": {
+          "path": "/headcount"
+        },
+        "id": "by_state",
+        "interactions": {
+          "pointClick": {
+            "functionCall": {
+              "args": {
+                "column": "state",
+                "values": [
+                  {
+                    "path": "/$event/category"
+                  }
+                ]
+              },
+              "call": "setFilter"
+            }
+          }
+        },
+        "type": "bar",
+        "x": "state",
+        "y": [
+          "headcount"
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "account",
+            "title": "Account",
+            "type": "string"
+          },
+          {
+            "name": "state",
+            "title": "State",
+            "type": "string"
+          },
+          {
+            "name": "headcount",
+            "title": "Headcount",
+            "type": "integer"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/accounts"
+        },
+        "id": "accounts",
+        "style": "ledger",
+        "title": "Accounts"
+      }
+    ],
+    "dataModel": {
+      "accounts": [
+        {
+          "account": "Acme",
+          "headcount": 70,
+          "state": "TX"
+        },
+        {
+          "account": "Birch",
+          "headcount": 50,
+          "state": "TX"
+        },
+        {
+          "account": "Cobalt",
+          "headcount": 95,
+          "state": "CA"
+        },
+        {
+          "account": "Dune",
+          "headcount": 60,
+          "state": "NY"
+        }
+      ],
+      "headcount": [
+        {
+          "headcount": 120,
+          "state": "TX"
+        },
+        {
+          "headcount": 95,
+          "state": "CA"
+        },
+        {
+          "headcount": 60,
+          "state": "NY"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

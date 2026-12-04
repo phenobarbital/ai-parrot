@@ -13,6 +13,7 @@ from sqlglot import exp, parse_one
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
 from parrot.knowledge.wiki.schema.graph_models import (
     CatalogScan,
+    CategoryRecord,
     ColumnFact,
     ColumnGrant,
     ColumnRef,
@@ -345,31 +346,32 @@ async def test_refresh_partial_failure_and_idempotence(store: SchemaStore) -> No
     assert current.failed_objects[beta.node_id] == "catalog_read_failed"
 
 
-async def test_no_sampling_without_explicit_grants(store: SchemaStore) -> None:
-    """Default build reads no rows; explicit sampling requires project and sample grants."""
+async def test_sampling_is_refused_before_any_io(store: SchemaStore) -> None:
+    """A disabled policy builds; an enabled one is refused, even with full grants, before any scan or sample."""
     table = _table("orders", ("id", "customer_id"))
     adapter = _BuildAdapter([_scan((table,))])
     service = DatabaseGraphService(store, (_connection(),), _limits(), _Enricher())  # type: ignore[arg-type]
     service._adapters["warehouse"] = adapter  # type: ignore[assignment]
 
     await service.build("warehouse", sample_policy=_sample_policy(), access=_access((table,)))
-    assert adapter.sample_calls == 0
+    scans = adapter.scan_calls
+    policy = _sample_policy(table.columns[1].ref, enabled=True)
+    granted = _access((table,), sample={("orders", "customer_id")})
 
-    changed = _table("orders", ("id", "customer_id", "label"), structural_hash="changed")
-    adapter.scans.append(_scan((changed,)))
-    policy = _sample_policy(changed.columns[1].ref, enabled=True)
-    with pytest.raises(GraphError, match="Sampling") as denied:
-        await service.refresh("warehouse", sample_policy=policy, access=_access((changed,)))
-    assert denied.value.code == "sampling_denied"
-    granted = _access((changed,), sample={("orders", "customer_id")})
-    report = await service.refresh("warehouse", sample_policy=policy, access=granted)
-    assert report.new_revision == 2
-    assert adapter.sample_calls == 1
+    with pytest.raises(GraphError, match="Sampling") as built:
+        await service.build("warehouse", sample_policy=policy, access=granted)
+    assert built.value.code == "sampling_denied"
+    with pytest.raises(GraphError, match="Sampling") as refreshed:
+        await service.refresh("warehouse", sample_policy=policy, access=granted)
+    assert refreshed.value.code == "sampling_denied"
+    assert (adapter.scan_calls, adapter.sample_calls) == (scans, 0)
+    assert (await store.read_graph("warehouse")).revision == 1
+
     with pytest.raises(GraphError) as anonymous:
         await service.build(
             "warehouse",
             sample_policy=_sample_policy(),
-            access=_access((changed,)).model_copy(update={"connection_ids": frozenset()}),
+            access=_access((table,)).model_copy(update={"connection_ids": frozenset()}),
         )
     assert anonymous.value.code == "access_denied"
 
@@ -484,6 +486,29 @@ async def test_capacity_and_unknown_job(store: SchemaStore) -> None:
     assert capacity.value.code == "capacity_exceeded"
     adapter.release.set()
     assert (await first).rows == ((1,),)
+
+
+async def test_cancelled_execution_releases_capacity(store: SchemaStore) -> None:
+    """Cancelling an in-flight execution frees its capacity slot for the next request."""
+    orders = _table("orders", ("id",))
+    await _publish(store, _snapshot((orders,)))
+    access = _access((orders,))
+    runtime = GraphQueryRuntime(store, (_connection(),), _limits(max_concurrency=1), lambda: _return(access))
+    adapter = _ExecutionAdapter()
+    adapter.block = True
+    runtime._adapters["warehouse"] = adapter  # type: ignore[assignment]
+    task = asyncio.create_task(runtime.execute(_request("SELECT id FROM public.orders")))
+    await adapter.started.wait()
+    assert runtime._active["warehouse"] == 1
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert runtime._active["warehouse"] == 0
+
+    adapter.block = False
+    assert (await runtime.execute(_request("SELECT id FROM public.orders"))).rows == ((1,),)
+    assert adapter.calls == 2
 
 
 async def _return(access: GraphAccess) -> GraphAccess:
@@ -735,8 +760,33 @@ async def test_context_and_describe_reauthorize(store: SchemaStore) -> None:
         await runtime.context(RetrievalRequest(question="orders", connection_id="warehouse"))
 
 
+async def test_two_valid_join_paths_return_alternatives(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runtime preserves retriever join alternatives for an authorized snapshot."""
+    documents = _table("documents", ("id", "created_by_id", "updated_by_id"))
+    users = _table("users", ("id",))
+    created_by = _relation(documents, users, (("created_by_id", "id"),), relation_id="documents-created-by")
+    updated_by = _relation(documents, users, (("updated_by_id", "id"),), relation_id="documents-updated-by")
+    snapshot = _snapshot((documents, users), (created_by, updated_by))
+    await _publish(store, snapshot)
+    access = _access(snapshot.tables)
+    runtime, _ = _pg_runtime(store, access, monkeypatch)
+
+    context = await runtime.context(
+        RetrievalRequest(
+            question="",
+            connection_id="warehouse",
+            table_ids=(documents.node_id, users.node_id),
+        )
+    )
+
+    assert context.status == "needs_clarification"
+    assert {table.ref.table for table in context.tables} == {"documents", "users"}
+    assert {relation.relation_id for relation in context.relations} == {"documents-created-by", "documents-updated-by"}
+    assert context.alternatives == (("documents-created-by",), ("documents-updated-by",))
+
+
 async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> None:
-    """A failed facet preserves the table; a targeted change cannot silently drop a declared key."""
+    """A failed facet preserves the table; a targeted rescan keeps live keys, drops removed ones, adds new ones."""
     orders = _table("orders", ("id", "customer_id"))
     customers = _table("customers", ("id",))
     relation = _relation(orders, customers, (("customer_id", "id"),))
@@ -747,8 +797,17 @@ async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> No
         }
     )
     changed = _table("orders", ("id", "customer_id"), structural_hash="changed")
+    # Targeted scans see only orders; their keys still point at customers, which stays unscanned.
+    relation_on_changed = _relation(changed, customers, (("customer_id", "id"),))
+    again = _table("orders", ("id", "customer_id"), structural_hash="again")
+    new_key = _relation(again, customers, (("id", "id"),), relation_id="orders-id-customers")
     adapter = _BuildAdapter(
-        [_scan((orders, customers), (relation,)), _scan((broken, customers)), _scan((changed,), complete=())]
+        [
+            _scan((orders, customers), (relation,)),
+            _scan((broken, customers)),
+            _scan((changed,), (relation_on_changed,), complete=()),
+            _scan((again,), (new_key,), complete=()),
+        ]
     )
     service = DatabaseGraphService(store, (_connection(),), _limits(), _Enricher())  # type: ignore[arg-type]
     service._adapters["warehouse"] = adapter  # type: ignore[assignment]
@@ -762,8 +821,12 @@ async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> No
 
     await service.refresh("warehouse", table_ids=(orders.node_id,), sample_policy=_sample_policy(), access=access)
     after = await store.read_graph("warehouse")
-    assert [item.state for item in after.relations] == ["stale"]
+    assert [(item.relation_id, item.state) for item in after.relations] == [("orders-customers", "eligible")]
     assert orders.node_id not in after.failed_objects
+
+    await service.refresh("warehouse", table_ids=(orders.node_id,), sample_policy=_sample_policy(), access=access)
+    redeclared = await store.read_graph("warehouse")
+    assert [(item.relation_id, item.state) for item in redeclared.relations] == [("orders-id-customers", "eligible")]
 
 
 @pytest.mark.parametrize(
@@ -876,3 +939,103 @@ async def test_identical_refresh_keeps_revision_with_pending_enrichment(
 
     assert [report.new_revision for report in reports] == [1, 1, 1]
     assert enricher.calls == calls
+
+
+async def test_refresh_reenriches_on_taxonomy_or_model_change(store: SchemaStore) -> None:
+    """Unchanged physical facts publish a re-enriched revision after taxonomy or model changes."""
+    table = _table("orders", ("id", "customer_id"))
+    await _publish(store, _snapshot((table,)))
+    taxonomy_enricher = _Enricher()
+    taxonomy_enricher.taxonomy = SimpleNamespace(version="taxonomy-v2")
+    taxonomy_service = DatabaseGraphService(store, (_connection(),), _limits(), taxonomy_enricher)  # type: ignore[arg-type]
+    taxonomy_service._adapters["warehouse"] = _BuildAdapter([_scan((table,))])  # type: ignore[assignment]
+
+    taxonomy_report = await taxonomy_service.refresh(
+        "warehouse", sample_policy=_sample_policy(), access=_access((table,))
+    )
+    assert taxonomy_report.new_revision == 2
+    assert taxonomy_enricher.calls == 1
+
+    current = await store.read_graph("warehouse")
+    prior_table = table.model_copy(
+        update={
+            "description_evidence": (
+                Evidence(kind="llm", source_refs=(table.node_id,), detail="prompt=enrichment-v3", model="m-old"),
+            )
+        }
+    )
+    prior = current.model_copy(update={"revision": 3, "tables": (prior_table,), "taxonomy_version": "taxonomy-v1"})
+    await store.publish_graph(prior, expected_revision=current.revision)
+    model_enricher = _Enricher()
+    model_enricher.model = "m-new"
+    model_service = DatabaseGraphService(store, (_connection(),), _limits(), model_enricher)  # type: ignore[arg-type]
+    model_service._adapters["warehouse"] = _BuildAdapter([_scan((table,))])  # type: ignore[assignment]
+
+    model_report = await model_service.refresh("warehouse", sample_policy=_sample_policy(), access=_access((table,)))
+    assert model_report.new_revision == 4
+    assert model_enricher.calls == 1
+
+
+async def test_annotate_table_publishes_human_evidence(store: SchemaStore) -> None:
+    """A host annotation publishes one revision with human provenance and no LLM invocation."""
+    table = _table("orders", ("id", "customer_id"))
+    category = CategoryRecord(
+        category_id="sales",
+        label="Sales",
+        aliases=(),
+        description="Sales data.",
+        evidence=(Evidence(kind="catalog", source_refs=(table.node_id,), detail="fixture"),),
+    )
+    snapshot = _snapshot((table,)).model_copy(update={"categories": (category,)})
+    await _publish(store, snapshot)
+    enricher = _Enricher()
+    enricher.taxonomy = SimpleNamespace(version="taxonomy-v1", categories=(category,))
+    service = DatabaseGraphService(store, (_connection(),), _limits(), enricher)  # type: ignore[arg-type]
+
+    report = await service.annotate_table(
+        "warehouse",
+        table.node_id,
+        author="operator",
+        description="  Host maintained orders.  ",
+        category_ids=(category.category_id,),
+    )
+
+    annotated = await store.read_graph("warehouse")
+    assert report.new_revision == 2
+    assert annotated.tables[0].description == "Host maintained orders."
+    assert annotated.tables[0].description_evidence[0].kind == "human"
+    assert all(evidence[0].kind == "human" for evidence in annotated.tables[0].category_evidence.values())
+    assert enricher.calls == 0
+
+
+async def test_annotate_table_rejects_invalid_input(store: SchemaStore) -> None:
+    """Invalid annotations do not publish a revision or expose supplied prose in errors."""
+    table = _table("orders", ("id", "customer_id"))
+    foreign = _table("customers", ("id",))
+    category = CategoryRecord(
+        category_id="sales",
+        label="Sales",
+        aliases=(),
+        description="Sales data.",
+        evidence=(Evidence(kind="catalog", source_refs=(table.node_id,), detail="fixture"),),
+    )
+    await _publish(store, _snapshot((table,)).model_copy(update={"categories": (category,)}))
+    enricher = _Enricher()
+    enricher.taxonomy = SimpleNamespace(version="taxonomy-v1", categories=(category,))
+    service = DatabaseGraphService(store, (_connection(),), _limits(), enricher)  # type: ignore[arg-type]
+
+    invalid = (
+        {"table_id": foreign.node_id, "description": "Known description."},
+        {"table_id": table.node_id},
+        {"table_id": table.node_id, "category_ids": ("unknown",)},
+        {"table_id": table.node_id, "description": ""},
+        {"table_id": table.node_id, "description": "x" * 241},
+        {"table_id": table.node_id, "description": "Known description.", "support_refs": (foreign.node_id,)},
+        {"table_id": table.node_id, "description": "Known description.", "support_refs": ()},
+    )
+    for request in invalid:
+        with pytest.raises(GraphError) as caught:
+            await service.annotate_table("warehouse", author="operator", **request)
+        assert caught.value.code == "invalid_request"
+        assert "Known description." not in str(caught.value)
+        assert (await store.read_graph("warehouse")).revision == 1

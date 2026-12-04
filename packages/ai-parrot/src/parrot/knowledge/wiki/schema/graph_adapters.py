@@ -323,6 +323,8 @@ class PgGraphAdapter:
             raise GraphError("execution_timeout", "The query exceeded its time budget.") from None
         except (pg_errors.UndefinedTableError, pg_errors.UndefinedColumnError):
             raise GraphError("schema_changed", "A referenced object is no longer available.") from None
+        except pg_errors.InsufficientPrivilegeError:
+            raise GraphError("access_denied", "The database role cannot read a referenced object.") from None
         except Exception as exc:
             self.logger.warning("PostgreSQL execution failed: %s", type(exc).__name__)
             raise GraphError("query_failed", "The PostgreSQL query failed.") from None
@@ -442,7 +444,7 @@ class PgGraphAdapter:
             if any(facet.state == "failed" for facet in node.facets.values()):
                 failures[f"{node.node_id}:facets"] = "catalog_read_failed"
                 complete.discard(reference.schema_name)
-        by_ref = {table.ref: table for table in tables}
+        # A key may target a table this pass did not scan; the service decides whether that target is known.
         relations = [
             _relation(
                 table,
@@ -454,7 +456,7 @@ class PgGraphAdapter:
             )
             for table in tables
             for schema, name, source_columns, target_columns, validated in foreign_keys[table.node_id]
-            if self._reference(schema, name) in by_ref
+            if schema in self.connection.schemas
         ]
         return CatalogScan(
             connection_id=self.connection.connection_id,
@@ -556,11 +558,13 @@ class PgGraphAdapter:
         structural_hash = _stable_hash(
             [
                 object_kind,
-                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default) for c in columns],
+                # Comments feed descriptions and inference, so an edit must count as a structural change.
+                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default, c.comment) for c in columns],
                 [ref.path for ref in primary],
                 [[ref.path for ref in key] for key in unique],
                 keys,
                 sorted(key for key, facet in facets.items() if facet.state == "failed"),
+                comment,
             ]
         )
         node = TableNode(
@@ -601,6 +605,9 @@ class PgGraphAdapter:
         self, sql: str, values: tuple[Any, ...], tables: list[TableNode]
     ) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], bool]:
         """Lock, verify, read and verify again inside one READ COMMITTED READ ONLY session."""
+        if self._lock.locked():
+            # One unpooled session per adapter: waiting would only turn saturation into a timeout.
+            raise GraphError("capacity_exceeded", "The connection has no free execution capacity.")
         async with self._lock:
             self._assert_open()
             await self._toolkit.start()
@@ -626,20 +633,33 @@ class PgGraphAdapter:
     async def _read_pg_rows(
         self, raw: Any, sql: str, values: tuple[Any, ...]
     ) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], bool]:
-        """Stream a prepared statement through a cursor under row and byte caps."""
+        """Page a prepared statement through a cursor; pages never outgrow the remaining row and byte budget."""
         statement = await raw.prepare(sql)
         columns = tuple(attribute.name for attribute in statement.get_attributes())
         rows: list[tuple[Any, ...]] = []
         released = 0
-        prefetch = min(self.limits.max_rows + 1, _CURSOR_PREFETCH)
-        async for record in statement.cursor(*values, prefetch=prefetch):
-            row = tuple(record.values())
-            size = _json_size(row)
-            if len(rows) >= self.limits.max_rows or released + size > self.limits.max_result_bytes:
-                return columns, tuple(rows), True
-            rows.append(row)
-            released += size
-        return columns, tuple(rows), False
+        largest = 0
+        cursor = await statement.cursor(*values)
+        while True:
+            if not rows:
+                # Nothing is known about row size yet, so the first page holds exactly one row.
+                page = 1
+            else:
+                rows_left = self.limits.max_rows - len(rows)
+                budget_left = self.limits.max_result_bytes - released
+                # +1 fetches the row that proves truncation without buffering past either cap.
+                page = max(1, min(rows_left + 1, _CURSOR_PREFETCH, budget_left // largest + 1))
+            records = await cursor.fetch(page)
+            for record in records:
+                row = tuple(record.values())
+                size = _json_size(row)
+                if len(rows) >= self.limits.max_rows or released + size > self.limits.max_result_bytes:
+                    return columns, tuple(rows), True
+                rows.append(row)
+                released += size
+                largest = max(largest, size)
+            if len(records) < page:
+                return columns, tuple(rows), False
 
 
 class BigQueryGraphAdapter:
@@ -722,7 +742,7 @@ class BigQueryGraphAdapter:
                 continue
             tables.append(node)
             foreign_keys[node.node_id] = keys
-        known = {table.ref for table in tables}
+        # A key may target a table this pass did not scan; the service decides whether that target is known.
         relations = [
             _relation(
                 table,
@@ -734,7 +754,7 @@ class BigQueryGraphAdapter:
             )
             for table in tables
             for target, source_columns, target_columns in foreign_keys[table.node_id]
-            if target in known
+            if target.schema_name in self.connection.schemas
         ]
         return CatalogScan(
             connection_id=self.connection.connection_id,
@@ -955,9 +975,11 @@ class BigQueryGraphAdapter:
         structural_hash = _stable_hash(
             [
                 object_kind,
-                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default) for c in columns],
+                # Comments feed descriptions and inference, so an edit must count as a structural change.
+                [(c.ref.path, c.data_type, c.nullable, c.ordinal, c.default, c.comment) for c in columns],
                 [ref.path for ref in primary],
                 [(encode_table_id(target), source, destination) for target, source, destination in keys],
+                raw.get("description"),
             ]
         )
         node = TableNode(

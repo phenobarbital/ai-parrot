@@ -75,6 +75,39 @@ Endpoints generally require a valid session (navigator-auth). Provide session co
 - POST `/api/v1/chat/{chatbot_name}/{method_name}` — Invoke a public bot method. Missing required parameters will be reported with `required_params`.
 
 ---
+## AgentTalk — dataset contexts (FEAT-949)
+
+A dataset context is a server-declared catalog profile of a `PandasAgent` (declared under `contexts` in the
+agent's `dataset_manager` configuration). The client selects a context by name; it never sends the context's
+datasource definitions. See [Dataset Context Profiles](../tools/dataset-context-profiles.md) for the full
+contract.
+
+### PATCH /api/v1/agents/chat/{agent_id} — dataset-context keys
+- Body keys: `dataset_context` (string, or `null` to clear the active context) and `query_slugs` (list of at
+  most 20 items; each `{"slug": ..., "name": ..., "description": ...}` or a bare slug string). Extra slugs are
+  added to the context catalog and never overwrite an existing dataset name.
+- Response (200): `agent`, `dataset_context`, `datasets`, `added_query_slugs`, `skipped_query_slugs`, `message`.
+- Authorization: `agent:chat` when the body carries only dataset keys. A body with a tool/MCP key
+  (`tools`, `mcp_servers`, `tool_config`), or an empty body, requires `agent:configure`.
+- Status codes: `400` for an invalid payload (bad context name, bad slug, more than 20 slugs, unknown item key, or
+  unknown top-level key in a dataset-only body) or an agent that is not a `PandasAgent`; `403` when the access check denies the action; `404` for a context
+  the agent does not declare.
+
+### POST /api/v1/agents/chat/{agent_id} — `dataset_context`
+- Optional body key `dataset_context` selects the context for this turn, overriding the session's active
+  context. It is consumed by the server and is not forwarded to the agent.
+- Status codes: `503` when the configured dataset policy cannot be evaluated (also for dataset-context `PATCH`);
+  `400` for a name that does not match `^[a-z][a-z0-9_-]{0,63}$`; `404` for a context the agent
+  does not declare. A session pointer to an undeclared context is cleared and the default catalog is used.
+
+### GET|PATCH|PUT|POST|DELETE /api/v1/agents/datasets/{agent_id}?dataset_context=
+- Optional query parameter `dataset_context` selects the catalog the endpoint reads or mutates. Without it,
+  the session's active context applies, if one is set.
+- Status codes: `400` for an invalid context name; `403` when the agent's policy denies the caller; `404` for a
+  context the agent does not declare; `503` when the configured dataset policy cannot be evaluated.
+- Datasets the dataset policy denies the caller are removed from the catalog before the request is served.
+
+---
 ## Agents (NextStop)
 Base: `/api/v1/agents/nextstop` (registered in `app.py`).
 
