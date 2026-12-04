@@ -8,6 +8,7 @@ The tests exercise the component interfaces (SuspendedExecutionStore,
 _handle_hitl_resume, SuspendingWebHumanTool) together, providing end-to-end
 coverage of the FEAT-204 contract without requiring a live HTTP server.
 """
+
 from __future__ import annotations
 
 import json
