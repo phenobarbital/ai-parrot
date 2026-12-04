@@ -38,3 +38,24 @@ async def test_list_environment_files_strict(monkeypatch: pytest.MonkeyPatch) ->
         await client.list_environment_files("env", strict=True)
 
     assert await client.list_environment_files("env") == [{"path": "default-1"}, {"path": "default-2"}]
+
+
+@pytest.mark.parametrize(
+    ("pages", "reason"),
+    [
+        ([{"files": [], "next_page_token": "same"}, {"files": [], "next_page_token": "same"}], "repeated"),
+        ([{"unexpected": True}], "no file list"),
+    ],
+)
+async def test_list_environment_files_strict_rejects_incomplete(pages: list, reason: str) -> None:
+    """A repeated page token or a response without a file list raises under strict=True."""
+    pytest.importorskip("parrot.clients.google")
+    from parrot.clients.google.gemini4 import GeminiClient
+
+    client = GeminiClient(api_key="test-key")
+    sdk = MagicMock()
+    sdk.aio.environments.files.list = AsyncMock(side_effect=pages)
+    client.get_client = AsyncMock(return_value=sdk)
+
+    with pytest.raises(RuntimeError, match=reason):
+        await client.list_environment_files("env", strict=True)

@@ -406,7 +406,8 @@ class Gemini4AgentsMixin:
 
         Args:
             environment_id: The sandbox id.
-            strict: Raise ``RuntimeError`` when the page cap is reached instead of returning a truncated list.
+            strict: Raise ``RuntimeError`` instead of returning a list that may be incomplete: the page cap is
+                reached, a page token repeats, or a response carries no file list.
         """
         self._validate_environment_id(environment_id)
         client = await self._ensure_client()
@@ -420,8 +421,14 @@ class Gemini4AgentsMixin:
             items = response.get("files") if isinstance(response, dict) else response
             if isinstance(items, list):
                 files.extend(item if isinstance(item, dict) else {"value": item} for item in items)
+            elif strict:
+                raise RuntimeError("Gemini environment file listing returned no file list; listing incomplete")
             token = response.get("next_page_token") if isinstance(response, dict) else None
-            if not token or token in seen:
+            if not token:
+                return files
+            if token in seen:
+                if strict:
+                    raise RuntimeError("Gemini environment file listing repeated a page token; listing incomplete")
                 return files
             seen.add(token)
             page = {"page_token": token}
