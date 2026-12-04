@@ -323,6 +323,8 @@ class PgGraphAdapter:
             raise GraphError("execution_timeout", "The query exceeded its time budget.") from None
         except (pg_errors.UndefinedTableError, pg_errors.UndefinedColumnError):
             raise GraphError("schema_changed", "A referenced object is no longer available.") from None
+        except pg_errors.InsufficientPrivilegeError:
+            raise GraphError("access_denied", "The database role cannot read a referenced object.") from None
         except Exception as exc:
             self.logger.warning("PostgreSQL execution failed: %s", type(exc).__name__)
             raise GraphError("query_failed", "The PostgreSQL query failed.") from None
@@ -603,6 +605,9 @@ class PgGraphAdapter:
         self, sql: str, values: tuple[Any, ...], tables: list[TableNode]
     ) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], bool]:
         """Lock, verify, read and verify again inside one READ COMMITTED READ ONLY session."""
+        if self._lock.locked():
+            # One unpooled session per adapter: waiting would only turn saturation into a timeout.
+            raise GraphError("capacity_exceeded", "The connection has no free execution capacity.")
         async with self._lock:
             self._assert_open()
             await self._toolkit.start()
@@ -628,20 +633,33 @@ class PgGraphAdapter:
     async def _read_pg_rows(
         self, raw: Any, sql: str, values: tuple[Any, ...]
     ) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], bool]:
-        """Stream a prepared statement through a cursor under row and byte caps."""
+        """Page a prepared statement through a cursor; pages never outgrow the remaining row and byte budget."""
         statement = await raw.prepare(sql)
         columns = tuple(attribute.name for attribute in statement.get_attributes())
         rows: list[tuple[Any, ...]] = []
         released = 0
-        prefetch = min(self.limits.max_rows + 1, _CURSOR_PREFETCH)
-        async for record in statement.cursor(*values, prefetch=prefetch):
-            row = tuple(record.values())
-            size = _json_size(row)
-            if len(rows) >= self.limits.max_rows or released + size > self.limits.max_result_bytes:
-                return columns, tuple(rows), True
-            rows.append(row)
-            released += size
-        return columns, tuple(rows), False
+        largest = 0
+        cursor = await statement.cursor(*values)
+        while True:
+            if not rows:
+                # Nothing is known about row size yet, so the first page holds exactly one row.
+                page = 1
+            else:
+                rows_left = self.limits.max_rows - len(rows)
+                budget_left = self.limits.max_result_bytes - released
+                # +1 fetches the row that proves truncation without buffering past either cap.
+                page = max(1, min(rows_left + 1, _CURSOR_PREFETCH, budget_left // largest + 1))
+            records = await cursor.fetch(page)
+            for record in records:
+                row = tuple(record.values())
+                size = _json_size(row)
+                if len(rows) >= self.limits.max_rows or released + size > self.limits.max_result_bytes:
+                    return columns, tuple(rows), True
+                rows.append(row)
+                released += size
+                largest = max(largest, size)
+            if len(records) < page:
+                return columns, tuple(rows), False
 
 
 class BigQueryGraphAdapter:

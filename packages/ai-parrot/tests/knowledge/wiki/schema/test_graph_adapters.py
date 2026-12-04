@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 import googleapiclient
 import pytest
 from aiogoogle.resource import GoogleAPI
+from asyncpg import exceptions as pg_errors
 
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
 from parrot.knowledge.wiki.schema.graph_models import (
@@ -102,8 +103,21 @@ class _Context:
         return None
 
 
+class _Cursor:
+    """Asyncpg-shaped cursor double that records each requested page size."""
+
+    def __init__(self, connection: "_PgConnection", records: list[dict[str, Any]]) -> None:
+        self.connection = connection
+        self.records = records
+
+    async def fetch(self, count: int) -> list[dict[str, Any]]:
+        self.connection.pages.append(count)
+        page, self.records = self.records[:count], self.records[count:]
+        return page
+
+
 class _Statement:
-    """Prepared-statement double returning three rows."""
+    """Prepared-statement double returning the connection's configured rows."""
 
     def __init__(self, connection: "_PgConnection") -> None:
         self.connection = connection
@@ -111,12 +125,17 @@ class _Statement:
     def get_attributes(self) -> tuple[Any, ...]:
         return (SimpleNamespace(name="number"),)
 
-    async def cursor(self, *args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        """Record the bound values and return an awaitable cursor, as asyncpg does inside a transaction."""
         self.connection.calls.append(("cursor", args))
         if self.connection.drift_on_read:
             self.connection.data_type = "text"
-        for number in (1, 2, 3):
-            yield {"number": number}
+        records = [{"number": number} for number in self.connection.numbers]
+
+        async def _open() -> _Cursor:
+            return _Cursor(self.connection, records)
+
+        return _open()
 
 
 class _PgConnection:
@@ -130,6 +149,8 @@ class _PgConnection:
         self.deny_primary = False
         self.comment: str | None = None
         self.column_comment: str | None = None
+        self.pages: list[int] = []
+        self.numbers: list[Any] = [1, 2, 3]
 
     def transaction(self, **kwargs: Any) -> _Context:
         self.calls.append(("transaction", (kwargs,)))
@@ -453,6 +474,63 @@ async def test_pg_same_session_and_bounds(monkeypatch: pytest.MonkeyPatch) -> No
     assert await _code(adapter.execute(request(sql), snapshot)) == "schema_changed"
     del raw.tables[("public", "t")]
     assert await _code(adapter.execute(request(sql), snapshot)) == "schema_changed"
+
+
+class _DeniedPgConnection(_PgConnection):
+    """Connection double whose role lacks SELECT on every table it is asked to lock."""
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        await super().execute(sql, *args)
+        if sql.startswith("LOCK TABLE"):
+            raise pg_errors.InsufficientPrivilegeError("permission denied for table t")
+
+
+@pytest.mark.asyncio
+async def test_pg_busy_session_rejects_and_grant_denial_maps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy session rejects at once without opening a statement; a privilege error maps to access_denied."""
+    adapter, raw, toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"),))
+    snapshot = _snapshot(adapter.connection, await adapter.scan())
+    query = QueryRequest(connection_id="pg", sql="SELECT a FROM public.t", revision=1, generation=1)
+    raw.calls.clear()
+
+    async with adapter._lock:
+        assert await _code(adapter.execute(query, snapshot)) == "capacity_exceeded"
+    assert raw.calls == []
+    assert (await adapter.execute(query, snapshot)).rows == ((1,), (2,))
+
+    toolkit.connection = _DeniedPgConnection((("public", "t", "BASE TABLE"),))
+    assert await _code(adapter.execute(query, snapshot)) == "access_denied"
+    assert not any(call[0] == "prepare" for call in toolkit.connection.calls)
+
+
+@pytest.mark.asyncio
+async def test_pg_pages_follow_the_byte_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first page holds one row; later pages never outgrow the remaining row and byte budget."""
+    adapter, raw, _toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"),))
+    snapshot = _snapshot(adapter.connection, await adapter.scan())
+    query = QueryRequest(connection_id="pg", sql="SELECT a FROM public.t", revision=1, generation=1)
+
+    # Every row "[1nn]" is 5 bytes. After the first row 35 bytes are left: room for 7 rows plus one probe row,
+    # so the second page asks for 8, releases 7 and withholds the probe — 8 rows fill the 40-byte budget exactly.
+    adapter.limits = _limits(max_rows=50, max_result_bytes=40)
+    raw.numbers = list(range(100, 130))
+    result = await adapter.execute(query, snapshot)
+    assert raw.pages == [1, 8]
+    assert result.rows == tuple((number,) for number in range(100, 108)) and result.truncated is True
+
+    # A short result: the prefetch constant caps the second page and nothing is withheld.
+    adapter.limits = _limits(max_rows=50, max_result_bytes=1000)
+    raw.numbers, raw.pages = [1, 2, 3], []
+    result = await adapter.execute(query, snapshot)
+    assert raw.pages == [1, 10]
+    assert result.rows == ((1,), (2,), (3,)) and result.truncated is False
+
+    # Exactly max_rows rows exist: the extra probe row finds nothing, so the result is not truncated.
+    adapter.limits = _limits(max_rows=2, max_result_bytes=1000)
+    raw.numbers, raw.pages = [1, 2], []
+    result = await adapter.execute(query, snapshot)
+    assert raw.pages == [1, 2]
+    assert result.rows == ((1,), (2,)) and result.truncated is False
 
 
 @pytest.mark.asyncio
