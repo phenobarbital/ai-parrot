@@ -155,6 +155,30 @@ def _sse_frame(event: str, data: Any) -> bytes:
     return f"event: {event}\ndata: {json_encoder(data)}\n\n".encode("utf-8")
 
 
+def _stream_data_payload(message: Any) -> tuple[Any, Optional[str]]:
+    """Return ``(payload, omitted_reason)`` for the final stream envelope (FEAT-970).
+
+    ``(None, None)`` when ``message.data`` is None. A DataFrame becomes a list of records and a
+    Pydantic model its ``model_dump(mode="json")``; any other value is returned as is. The payload
+    is trial-encoded with ``json_encoder``; when that raises, returns
+    ``(None, "not_serializable")``. Never raises.
+    """
+    data = getattr(message, "data", None)
+    if data is None:
+        return None, None
+    try:
+        if isinstance(data, pd.DataFrame):
+            payload: Any = data.to_dict(orient="records")
+        elif isinstance(data, BaseModel):
+            payload = data.model_dump(mode="json")
+        else:
+            payload = data
+        json_encoder(payload)
+    except Exception:  # noqa: BLE001 - a bad data value must never break a streamed turn
+        return None, "not_serializable"
+    return payload, None
+
+
 _SSE_PUMP_STOP_TIMEOUT = 5.0
 
 
@@ -3630,6 +3654,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 # {"version": "v1.0", "createSurface": {...}}) or a list of sobres;
                 # this handler is envelope-agnostic and forwards it verbatim — v1.0-ness
                 # is guaranteed upstream by parrot.outputs.a2ui.emission.finalize_a2ui_response.
+                # FEAT-970: carry AIMessage.data in the final envelope (both framings).
+                _data_payload, _data_omitted = _stream_data_payload(ai_message)
+                if _data_payload is not None:
+                    envelope["data"] = _data_payload
+                if _data_omitted is not None:
+                    envelope["data_omitted"] = _data_omitted
+                    self.logger.warning(
+                        "AgentTalk stream: data of type %s for agent %s turn %s is not serializable; omitted",
+                        type(getattr(ai_message, "data", None)).__name__,
+                        agent_name,
+                        getattr(ai_message, "turn_id", None),
+                    )
                 a2ui_envelope = getattr(ai_message, "a2ui_envelope", None)
                 if a2ui_envelope is not None:
                     envelope["a2ui_envelope"] = a2ui_envelope
