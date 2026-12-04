@@ -53,6 +53,7 @@ from ..memory import (
 )
 from ..memory.hydration import (
     HydrationError,
+    HydrationInvalidError,
     HydrationNotReadyError,
     HydrationSource,
     HydrationUnavailableError,
@@ -353,6 +354,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     hydration_source: Optional[HydrationSource] = None
     sequence_allocator: Optional[SequenceAllocator] = None
     """All three default to None and are also accepted as constructor kwargs (FEAT-886)."""
+    durable_floor_timeout_s: float = 5.0
+    """Seconds a save waits for the durable sequence floor before using the local allocator (0 = unbounded)."""
 
     def __init__(
         self,
@@ -626,6 +629,11 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             from .prompts.presets import get_preset
 
             self._prompt_builder = get_preset(prompt_preset)
+        # FEAT-956: HTTP callers may pick this bot's provider/model only when it opts in
+        # (constructor kwarg or a subclass class attribute); superusers always may.
+        self.allow_custom_llm: bool = (
+            kwargs.get("allow_custom_llm", getattr(type(self), "allow_custom_llm", False)) is True
+        )
         # FEAT-181: Provider-Agnostic Prompt Caching
         self._prompt_caching: bool = kwargs.get("prompt_caching", False)
         if self._prompt_caching and self._prompt_builder is not None:
@@ -687,6 +695,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self.turn_publisher = kwargs.get("turn_publisher", self.turn_publisher)
         self.hydration_source = kwargs.get("hydration_source", self.hydration_source)
         self.sequence_allocator = kwargs.get("sequence_allocator", self.sequence_allocator)
+        self.durable_floor_timeout_s = float(kwargs.get("durable_floor_timeout_s", self.durable_floor_timeout_s))
 
         # Conversation settings
         # FEAT-525: default changed from 50 to None. `None` means "use
@@ -3141,10 +3150,28 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         session_id: str,
         existing: Optional[ConversationHistory],
     ) -> ConversationHistory:
-        """Load the newest window, install it atomically, recheck the guard, return the history."""
+        """Load the newest window, install it atomically, recheck the guard, return the history.
+
+        ``HydrationInvalidError`` is terminal: one WARNING is logged and later rounds are history hits. A new
+        history is installed (NX) with ``metadata['hydration'] = {'state': 'invalid'}``; an existing pending
+        history has its pending marker cleared by the same atomic install, which keeps every turn it holds.
+        Not-ready / unavailable stay ``pending`` and are retried.
+        """
         key = self.memory_key_id
         try:
             turns = await source.load_turns(self.name, user_id, session_id, self._hydration_window())
+        except HydrationInvalidError as exc:
+            # Terminal: the stored data must be repaired first, so do not retry on every round (issue:d92d8b354d1e).
+            self.logger.warning("hydration disabled for %s/%s: %s", user_id, session_id, exc)
+            # One atomic install covers both cases: no history -> installed with the "invalid" marker; a pending
+            # history -> merged in place (nothing to prepend), which clears its pending marker without rewriting
+            # turns another worker may have added meanwhile.
+            await memory.install_history(
+                user_id, session_id, [], chatbot_id=key, metadata={"hydration": {"state": "invalid"}}
+            )
+            return await memory.get_history(user_id, session_id, chatbot_id=key) or await memory.create_history(
+                user_id, session_id, chatbot_id=key
+            )
         except (HydrationNotReadyError, HydrationUnavailableError) as exc:
             self.logger.warning("hydration pending for %s/%s: %s", user_id, session_id, exc)
             if existing is not None:
@@ -3194,6 +3221,28 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             allocator = self._fallback_sequence_allocator = LocalSequenceAllocator()
         return allocator
 
+    async def _read_durable_floor(self, source: HydrationSource, user_id: str, session_id: str) -> int:
+        """Read the durable maximum sequence, bounded by ``durable_floor_timeout_s`` (issue:f6f1ae2ad07d).
+
+        The read runs inside the per-session save lock, so an unreachable durable store must not hold the turn
+        for the driver's own timeout. A timed-out read is remembered for ``_FALLBACK_FLOOR_RETRY_S`` seconds, so
+        ``_fallback_sequence`` does not wait on the same dead store again for the same turn.
+
+        Raises:
+            asyncio.TimeoutError: the store did not answer within ``durable_floor_timeout_s``.
+        """
+        timeout = self.durable_floor_timeout_s
+        if not timeout or timeout <= 0:
+            return await source.max_sequence(self.name, user_id, session_id)
+        try:
+            return await asyncio.wait_for(source.max_sequence(self.name, user_id, session_id), timeout)
+        except asyncio.TimeoutError:
+            floors: Dict[Tuple[str, str], float] = self.__dict__.setdefault("_fallback_floor_state", {})
+            if len(floors) >= _FALLBACK_FLOOR_CACHE_MAX:
+                floors.clear()
+            floors[(user_id, session_id)] = time.monotonic() + _FALLBACK_FLOOR_RETRY_S
+            raise asyncio.TimeoutError(f"durable sequence floor read timed out after {timeout:g}s") from None
+
     async def _fallback_sequence(self, user_id: str, session_id: str) -> int:
         """Sequence from the local allocator, starting ABOVE the durable maximum when that can be read.
 
@@ -3213,7 +3262,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             if len(floors) >= _FALLBACK_FLOOR_CACHE_MAX:
                 floors.clear()  # bounded: a cleared entry only costs one more durable read
             try:
-                durable = max(0, int(await source.max_sequence(self.name, user_id, session_id)))
+                durable = max(0, int(await self._read_durable_floor(source, user_id, session_id)))
                 floors[key] = float("inf")  # known: never read again for this session in this process
             except Exception:  # noqa: BLE001 - best effort; ordering falls back to the timestamp
                 durable = None
@@ -3243,7 +3292,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         if allocator is None:
             allocator = self._local_sequence_allocator()
         source = self.hydration_source
-        floor = None if source is None else (lambda: source.max_sequence(self.name, user_id, session_id))
+        floor = None if source is None else (lambda: self._read_durable_floor(source, user_id, session_id))
         try:
             turn.sequence = await allocator.next(self.name, user_id, session_id, floor=floor)
         except Exception as exc:  # noqa: BLE001 - a counter/floor outage must not lose the user's answer
@@ -3521,7 +3570,10 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         ``response.response`` is what ``to_text`` (the caller-visible and stored text) prefers. It is either an
         alias of the pre-pipeline ``output`` or a formatter-wrapped string that embeds it: either way an
         unredacted copy must not survive there. An alias is replaced; a wrapped string goes through the same
-        pipeline (its report is discarded, only the rewritten text is used). That holds when ``output`` passed
+        pipeline, and the FLAG reports of that run are merged into ``metadata['guardrails']``. If that run BLOCKs,
+        the wrapper is replaced by the answer that passed and the response is not blocked;
+        ``metadata['output_wrapper_blocked'] = True`` (and ``block_reason`` when given) and a WARNING record it
+        (issue:eabc58316d0a). That holds when ``output`` passed
         too: a wrapper can carry text ``output`` does not, such as ``get_response``'s echoed question and source
         titles. A missing, empty or non-string ``response.response``, or one equal to ``output``, costs no second
         run.
@@ -3535,8 +3587,18 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             response.response = response.output
         else:
             wrapped = await pipeline.run(alias, ctx)
+            if wrapped.flag_reports:
+                response.metadata.setdefault("guardrails", {}).update(wrapped.flag_reports)
             if wrapped.blocked:
+                # The answer itself passed: serve it without the wrapper, and leave a trace (issue:eabc58316d0a).
                 response.response = response.output
+                response.metadata["output_wrapper_blocked"] = True
+                if wrapped.reason:
+                    response.metadata["block_reason"] = wrapped.reason
+                self.logger.warning(
+                    "OUTPUT guardrails blocked the presentation wrapper (reason=%s); serving the answer that passed",
+                    wrapped.reason,
+                )
             else:
                 response.response = wrapped.content if wrapped.content is not None else alias
 

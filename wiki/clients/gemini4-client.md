@@ -17,14 +17,14 @@ migration layer for the legacy client.
 
 ## Public API
 
-- [GeminiClient](ref:parrot.clients.google.gemini4.GeminiClient) — asynchronous Gemini 4 Interactions client.
-- [Gemini4Model](ref:parrot.clients.google.models.Gemini4Model) — active Gemini 4 model catalogue.
-- [ManagedAgent](ref:parrot.clients.google.models.ManagedAgent) — Google-hosted agent selectors.
-- [MediaInput](ref:parrot.clients.google.gemini4_io.MediaInput) — typed local or URI-based multimodal input.
-- [EnvironmentConfig](ref:parrot.clients.google.gemini4_io.EnvironmentConfig) — remote sandbox configuration.
-- [EnvironmentSource](ref:parrot.clients.google.gemini4_io.EnvironmentSource) — inline sandbox source file.
-- [ManagedAgentConfig](ref:parrot.clients.google.gemini4_io.ManagedAgentConfig) — managed-agent configuration.
-- [InteractionHandle](ref:parrot.clients.google.gemini4_io.InteractionHandle) — background interaction snapshot.
+- [GeminiClient](ref:parrot.clients.google.gemini4) — asynchronous Gemini 4 Interactions client.
+- [Gemini4Model](ref:parrot.clients.google.models) — active Gemini 4 model catalogue.
+- [ManagedAgent](ref:parrot.clients.google.models) — Google-hosted agent selectors.
+- [MediaInput](ref:parrot.clients.google.gemini4_io) — typed local or URI-based multimodal input.
+- [EnvironmentConfig](ref:parrot.clients.google.gemini4_io) — remote sandbox configuration.
+- [EnvironmentSource](ref:parrot.clients.google.gemini4_io) — inline sandbox source file.
+- [ManagedAgentConfig](ref:parrot.clients.google.gemini4_io) — managed-agent configuration.
+- [InteractionHandle](ref:parrot.clients.google.gemini4_io) — background interaction snapshot.
 
 ## Configuration & Parameters
 

@@ -91,7 +91,7 @@ X-Parrot-Stream: chunked-aimessage+suggestions
 
 #### Error frame
 
-When the stream fails, the final frame is `b"\n\x00"` + JSON with key `error` (string). In chunked mode that string is the exception text, and it is also logged. Only the SSE framing replaces it with a fixed message.
+When the stream fails, the final frame is `b"\n\x00"` + JSON with key `error` (string). That string is the fixed message `"Internal streaming error"` in both framings; the exception text and traceback are logged only, never sent to the client.
 
 ### Server-Sent Events framing
 
