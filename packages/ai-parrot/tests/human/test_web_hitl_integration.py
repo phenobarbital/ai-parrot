@@ -218,19 +218,14 @@ class TestE2EHumanToolOverWeb:
         interaction_id = "e2e-uuid-tool-001"
         user_answer = "Paris"
 
-        # Pre-populate the interaction in fake redis so receive_response can find it
         interaction = _make_interaction(
             interaction_id=interaction_id,
             question="Where do you want to fly?",
             session_id=session_id,
             interaction_type=InteractionType.FREE_TEXT,
         )
-        await real_manager._persist_interaction(interaction)
-
-        # Register a future manually (mirrors what request_human_input does)
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future = loop.create_future()
-        real_manager._pending_futures[interaction_id] = future
+        # Dispatch for real: an answer is attributed through its delivery record.
+        waiting = asyncio.create_task(real_manager.request_human_input(interaction, channel="web"))
 
         # Simulate user's POST: receive_response should resolve the future
         response = HumanResponse(
@@ -248,7 +243,7 @@ class TestE2EHumanToolOverWeb:
         # Await the future while concurrently delivering the response
         delivery_task = asyncio.create_task(_deliver_response())
         try:
-            result = await asyncio.wait_for(future, timeout=2.0)
+            result = await asyncio.wait_for(waiting, timeout=2.0)
         finally:
             await delivery_task
 
