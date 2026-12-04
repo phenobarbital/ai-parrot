@@ -1,0 +1,290 @@
+{
+  "feature": "a2ui-filterbar-catalog-gate",
+  "feature_id": "FEAT-967",
+  "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T18:47:24+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_filterbar_gate.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_filterbar.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_callsites.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_validation_v1.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_components_filterbar.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_filterbar_parrot_param.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_validate_filterbar_params.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_components_chart_datatable_map.py",
+          "packages/ai-parrot-visualizations/tests/outputs/a2ui_renderers/test_filterbar_interactive.py",
+          "packages/ai-parrot-visualizations/tests/outputs/a2ui_renderers/test_filterbar_degradation.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d06f4680ae6fd54158fac9dc2fde72955ab6b31af388190c1faa03578adeb96f"
+  },
+  "operator_launch_rule": {
+    "TASK-6098": {
+      "blocked_until": "navigator-svelte FEAT-1078 merged to its dev, including the source normalisation (parity P1-P5, P10, P11 in filter-sources.test.ts), and FEAT-967 parity cases P1-P12 agreeing with that revision (R, R2)",
+      "rule": "The operator launches this task only after navigator-svelte FEAT-1078 has merged to its dev and source-resolution parity cases pass against that revision; the commit message names the merge SHA, renderer test files and parity evidence.",
+      "source": "spec §2 Prerequisites and start rule (R, R2); AC17"
+    }
+  },
+  "tasks": [
+    {
+      "id": "TASK-6088",
+      "slug": "filterbar-v2-contract-and-gate",
+      "title": "FilterBar v2 contract, filterbar-v2 gate narrowing and DataTable.columns[].dateFormat (M1 contract + M2)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py (adds filterbar_v2/filterbar_v2_disabled, widens enable_all_features), loaded by every a2ui test. No dependencies: first task, creates FILTERBAR_V2, DATE_RECIPE_*, FILTERBAR_LEGACY_ITEM_SCHEMA and the immutable baseline.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6088-filterbar-v2-contract-and-gate.md"
+    },
+    {
+      "id": "TASK-6089",
+      "slug": "filterbar-v2-lowering-metadata",
+      "title": "FilterBar v2 lowering: control, descriptor and bar metadata (M1 lowering)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6088"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6088: imports FILTERBAR_V2_BAR_PROPS/Final from catalog/parrot/filterbar.py and modifies the same files (filterbar.py, test_filterbar_gate.py) that TASK-6088 creates/edits.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6089-filterbar-v2-lowering-metadata.md"
+    },
+    {
+      "id": "TASK-6090",
+      "slug": "filterbar-strip-set-and-soft-passes",
+      "title": "FilterBar joins the D18 strip set: item and column soft passes (M3 soft)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6088"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6088: needs offered_schema FilterBar/DataTable narrowing, _ix.FILTERBAR_V2 and _ix.DATE_RECIPE_PATTERN (_interactions.py) and the filterbar_v2 fixtures (conftest.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6090-filterbar-strip-set-and-soft-passes.md"
+    },
+    {
+      "id": "TASK-6091",
+      "slug": "filterbar-hard-codes",
+      "title": "FilterBar hard codes: _is_opted_in, _check_filterbar and the eight codes (M3 hard)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6090"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6090: same files _conformance.py and test_conformance_filterbar.py (created by TASK-6090); relies on its soft item pass (soft-before-hard). TASK-6088 transitively (FILTER_CONTROLS, offered item schema).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6091-filterbar-hard-codes.md"
+    },
+    {
+      "id": "TASK-6092",
+      "slug": "filterbar-source-and-date-range-param-checks",
+      "title": "FilterBar source checks, date-range params and parity cases P1-P12 (M4)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6091"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6091: imports _is_opted_in from _conformance.py and FILTER_SOURCE_AMBIGUOUS/FILTER_COLUMN_ABSENT/FILTER_DATE_RANGE_SOURCE from catalog/base.py; appends to test_conformance_filterbar.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6092-filterbar-source-and-date-range-param-checks.md"
+    },
+    {
+      "id": "TASK-6093",
+      "slug": "filterbar-guide-and-golden-example",
+      "title": "Guide line and golden example filterbar_derived (M5)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6088"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6088: the example needs the v2 FilterBar schema and _ix.FILTERBAR_V2 to validate under enable_all_features (which TASK-6088 widens); guide line reads _ix.FILTERBAR_V2.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6093-filterbar-guide-and-golden-example.md"
+    },
+    {
+      "id": "TASK-6094",
+      "slug": "filterbar-interactive-html-implement-or-degrade",
+      "title": "Interactive HTML: implement or degrade each FilterBar v2 control (M6 interactive)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6089",
+        "TASK-6093"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6089: reads parrot_filter_control/parrot_filter_descriptor/parrot_filterbar_props produced by filterbar.py lowering. TASK-6093: test imports EXAMPLES['filterbar_derived'] (guide_examples.py) for the shared-golden case.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6094-filterbar-interactive-html-implement-or-degrade.md"
+    },
+    {
+      "id": "TASK-6095",
+      "slug": "filterbar-ssr-static-summary",
+      "title": "SSR/PDF: FilterBar v2 static summary per control (M6 SSR)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6089"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6089: reads parrot_filter_control/parrot_filter_descriptor from the lowered ChoicePicker children (filterbar.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6095-filterbar-ssr-static-summary.md"
+    },
+    {
+      "id": "TASK-6096",
+      "slug": "revendor-svelte-filterbar-golden",
+      "title": "Re-vendor the FilterBar golden to svelte with an equality check (M7)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6093"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6093: filterbar_golden() reads EXAMPLES['filterbar_derived'] from guide_examples.py; report-builder case needs its rendered valid/filterbar_derived.json.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6096-revendor-svelte-filterbar-golden.md"
+    },
+    {
+      "id": "TASK-6097",
+      "slug": "documentation-filterbar-v2-wiki",
+      "title": "Documentation: wiki/outputs/a2ui-system-a-and-interactions.md FilterBar v2 section",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6088",
+        "TASK-6089",
+        "TASK-6090",
+        "TASK-6091",
+        "TASK-6092",
+        "TASK-6093",
+        "TASK-6094",
+        "TASK-6095",
+        "TASK-6096"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents symbols each dependency creates: TASK-6088 FILTERBAR_V2/DATE_RECIPE_PATTERN (_interactions.py); TASK-6089 parrot_filter_control/parrot_filter_descriptor (filterbar.py); TASK-6090 STRIP_COMPONENTS change (_conformance.py); TASK-6091 _check_filterbar and the eight codes (_conformance.py, base.py); TASK-6092 _validate_filter_sources (catalog/__init__.py); TASK-6093 EXAMPLES['filterbar_derived'] (guide_examples.py); TASK-6094 interactive degrade rules (interactive_html.py); TASK-6095 SSR summary rules (ssr_html.py); TASK-6096 SVELTE_FILTERBAR_GOLDEN (revendor.py). Last in the graph per FEAT-801.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6097-documentation-filterbar-v2-wiki.md"
+    },
+    {
+      "id": "TASK-6098",
+      "slug": "open-filterbar-v2-gate",
+      "title": "Open the filterbar-v2 gate: version bump, regenerated artifact and lock, re-vendor (M8)",
+      "feature_id": "FEAT-967",
+      "feature": "a2ui-filterbar-catalog-gate",
+      "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6088",
+        "TASK-6089",
+        "TASK-6090",
+        "TASK-6091",
+        "TASK-6092",
+        "TASK-6093",
+        "TASK-6094",
+        "TASK-6095",
+        "TASK-6096"
+      ],
+      "parallel": false,
+      "parallelism_notes": "EXCLUSIVE: regenerates the shared parrot_catalog.json + version.lock read by other tests and re-vendors into other checkouts. Edges: TASK-6088 (_interactions.py ENABLED_FEATURES, test_filterbar_gate.py); TASK-6089 (test_filterbar_gate.py); TASK-6091 (base.py); TASK-6090/TASK-6092/TASK-6093 (their tests run in this task's validation); TASK-6094 (interactive_html.py) and TASK-6095 (ssr_html.py): spec M8 opens the gate only after every HTML lane implements or degrades v2 (AC15/AC17); TASK-6096 (revendor.py, run in step 6). OPERATOR-GATED: see blocked_until.",
+      "assigned_to": "operator-launched only",
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6098-open-filterbar-v2-gate.md",
+      "blocked_until": "navigator-svelte FEAT-1078 merged to its dev, including the source normalisation (parity P1-P5, P10, P11 in filter-sources.test.ts), and FEAT-967 parity cases P1-P12 agreeing with that revision (R, R2)"
+    }
+  ]
+}
