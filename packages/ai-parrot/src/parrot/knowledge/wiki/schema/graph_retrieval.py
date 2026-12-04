@@ -263,14 +263,20 @@ def _build_view(snapshot: GraphSnapshot, access: GraphAccess) -> _View:
         if all(item.kind != "sample" for item in category.evidence)
         and not _depends_on_hidden(category.evidence, support, hidden)
     }
-    # Stored prose carries no provenance and may summarize any table of the partition.
+    # Stored prose without provenance may summarize any table of the partition.
     full_view = all(
         column.ref in grants.get(table.node_id, {}) and grants[table.node_id][column.ref].project
         for table in snapshot.tables
         for column in table.columns
     )
     tables = {
-        table.node_id: _filter_table(table, grants[table.node_id], frozenset(categories), preserve_prose=full_view)
+        table.node_id: _filter_table(
+            table,
+            grants[table.node_id],
+            frozenset(categories),
+            preserve_prose=full_view or _prose_supported(table, support, hidden),
+            preserve_comment=full_view,
+        )
         for table in snapshot.tables
         if table.node_id in grants
     }
@@ -331,12 +337,34 @@ def _depends_on_hidden(evidence: tuple[Evidence, ...], support: set[str], hidden
     )
 
 
+def _prose_supported(table: TableNode, support: set[str], hidden: set[str]) -> bool:
+    """Whether every support reference of a table's stored description is visible to the caller."""
+    evidence = table.description_evidence
+    return (
+        bool(evidence)
+        and all(item.kind not in {"sample", "comment"} for item in evidence)
+        and not _depends_on_hidden(evidence, support, hidden)
+    )
+
+
+def _sanitized(evidence: tuple[Evidence, ...]) -> tuple[Evidence, ...]:
+    """Strip detail text, model and prompt digest from evidence shown to a caller."""
+    return tuple(
+        item.model_copy(
+            update={"detail": f"Visible {item.kind} metadata support.", "model": None, "prompt_digest": None}
+        )
+        for item in evidence
+        if item.kind != "sample"
+    )
+
+
 def _filter_table(
     table: TableNode,
     grants: dict[ColumnRef, ColumnGrant],
     category_ids: frozenset[str],
     *,
     preserve_prose: bool,
+    preserve_comment: bool,
 ) -> TableNode:
     """Filter columns, keys, comments, facets and prose from one table."""
     visible = sorted((c for c in table.columns if c.ref in grants), key=lambda c: (c.ordinal, c.ref.path))
@@ -357,9 +385,15 @@ def _filter_table(
             "facets": {
                 name: status.model_copy(update={"reason": None}) for name, status in sorted(table.facets.items())
             },
-            "comment": table.comment if preserve_prose else None,
+            "comment": table.comment if preserve_comment else None,
             "description": table.description if preserve_prose else _visible_description(table, columns),
             "category_ids": tuple(item for item in table.category_ids if item in category_ids),
+            "description_evidence": _sanitized(table.description_evidence) if preserve_prose else (),
+            "category_evidence": {
+                key: _sanitized(value)
+                for key, value in sorted(table.category_evidence.items())
+                if key in category_ids
+            },
         }
     )
 
