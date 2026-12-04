@@ -159,7 +159,7 @@ None — documentation.
 
 **Completed by**: sdd-worker (written by hand, with the user's approval)
 **Date**: 2026-12-05
-**Notes**: Both pages updated (6df9eb6493); `parrot sdd techwiki check` reports `Docs: required — ok`.
+**Notes**: Both pages updated (e7e358a5cd); `parrot sdd techwiki check` reports `Docs: required — ok`.
 
 **Deviations from spec**:
 - Not dispatched to a coder: the engine refused it (`task_not_in_plan`) because it does not treat TASK-6053's
