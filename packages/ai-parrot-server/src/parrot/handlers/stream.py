@@ -70,7 +70,7 @@ _ASK_PASSTHROUGH_KEYS = _STREAM_BODY_KEYS - {
     "turn_id",
     "output_mode",
 }
-# Only a superuser may redirect a bot to another provider or model.
+# Provider/model selection requires a superuser or the bot's explicit opt-in.
 _SUPERUSER_ASK_KEYS = ("llm", "model")
 _MAX_CLIENT_TOKENS = 32768
 _MAX_CLIENT_ID_LENGTH = 128
@@ -264,9 +264,10 @@ class StreamHandler(BaseHandler):
             raise web.HTTPBadRequest(reason="Invalid max_tokens.")
         if connection.is_superuser:
             return
-        for key in _SUPERUSER_ASK_KEYS:
-            if ask_kwargs.pop(key, None) is not None:
-                self.logger.warning("Ignoring client-supplied %s for stream bot %s", key, bot_id)
+        if getattr(connection.bot, "allow_custom_llm", False) is not True:
+            for key in _SUPERUSER_ASK_KEYS:
+                if ask_kwargs.pop(key, None) is not None:
+                    self.logger.warning("Ignoring client-supplied %s for stream bot %s", key, bot_id)
         ask_kwargs.pop("max_tokens", None)
         if max_tokens is not None:
             ask_kwargs["max_tokens"] = min(max_tokens, _MAX_CLIENT_TOKENS)

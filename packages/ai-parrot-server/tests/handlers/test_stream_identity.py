@@ -183,6 +183,25 @@ async def test_non_superuser_cannot_override_identity_or_server_context(monkeypa
     assert bot.sessions[0]["session_id"] == "session-a"
 
 
+@pytest.mark.parametrize("opt_in", [True, False, "true", 1, None])
+@pytest.mark.parametrize("transport", ["stream_sse", "stream_ndjson", "stream_chunked", "websocket"])
+async def test_bot_opt_in_controls_model_overrides(opt_in: Any, transport: str, monkeypatch) -> None:
+    """Only exact True opts ordinary callers in; token limits still apply."""
+    payload = {"prompt": "hello", "llm": "openai:test", "model": "test", "max_tokens": 999999}
+    handler, request, bot, _ = _handler_request(payload)
+    bot.allow_custom_llm = opt_in
+    monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
+    if transport == "websocket":
+        connection = await handler._resolve_connection(request)
+        await handler._handle_message(_WebSocket(), {"type": "stream_request", **payload}, request, connection, "s")
+    else:
+        await getattr(handler, transport)(request)
+    call = bot.calls[0]
+    assert (call.get("llm") == "openai:test") is (opt_in is True)
+    assert (call.get("model") == "test") is (opt_in is True)
+    assert call["max_tokens"] == 32768
+
+
 async def test_superuser_can_supply_user_id_and_generated_session_is_returned(monkeypatch) -> None:
     """A superuser override remains explicit while missing sessions are generated."""
     handler, request, bot, _ = _handler_request({"prompt": "hello", "user_id": "delegated"}, superuser=True)
