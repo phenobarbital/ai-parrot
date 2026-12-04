@@ -96,6 +96,21 @@ class HumanChannel(ABC):
 
     # ── Outbound ──────────────────────────────────────────────────────────
 
+    async def is_recipient_identity(self, recipient: str, respondent: str) -> bool:
+        """Whether an authenticated respondent is the dispatched recipient.
+
+        Override when a platform addresses people differently from how it
+        identifies them in a submission.
+
+        Args:
+            recipient: Address the interaction was dispatched to.
+            respondent: Platform-authenticated identity of the submitter.
+
+        Returns:
+            ``True`` only when both denote the same person.
+        """
+        return recipient == respondent
+
     @abstractmethod
     async def send_interaction(
         self,

@@ -14,6 +14,7 @@ import pandas as pd
 from google.genai import errors as genai_errors
 from pydantic import BaseModel
 
+from parrot.human.journal import HitlAuditUnavailable
 from parrot.clients.base import AbstractClient
 from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.exceptions import InvokeError
@@ -648,6 +649,8 @@ class Gemini4RuntimeMixin:
                     ),
                 }
                 exc.tool_call_id = call_id
+                raise
+            except HitlAuditUnavailable:
                 raise
             except Exception as exc:
                 tool_call.error = str(self._maybe_scrub(str(exc), tool_name=name))

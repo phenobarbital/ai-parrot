@@ -2614,6 +2614,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             # Update tool call objects
             for tc, result in zip(tool_call_objects, tool_results, strict=False):
                 tc.execution_time = execution_time / len(tool_call_objects)
+                from parrot.human.journal import HitlAuditUnavailable
+
+                if isinstance(result, HitlAuditUnavailable):
+                    raise result
+
                 if isinstance(result, HumanInteractionInterrupt):
                     result.session_id = session_id
                     result.messages = messages.copy() if messages else []
@@ -5178,6 +5183,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             tool_call_objects, collected_function_calls, tool_results, strict=False
                         ):
                             tc.execution_time = execution_time / len(tool_call_objects) if tool_call_objects else 0
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(result, HitlAuditUnavailable):
+                                raise result
+
                             if isinstance(result, HumanInteractionInterrupt):
                                 result.session_id = current_session_id.get()
                                 result.messages = messages.copy() if messages else []

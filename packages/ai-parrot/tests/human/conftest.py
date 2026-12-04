@@ -180,6 +180,10 @@ class _RecordingHitlJournal:
             stored = HumanInteraction.model_validate_json(raw)
         return stored
 
+    async def get(self, event_id: str) -> HitlLifecycleEvent | None:
+        """Return previously recorded evidence."""
+        return self._event_by_id.get(event_id)
+
     async def append(self, event: HitlLifecycleEvent) -> HitlLifecycleEvent:
         """Record immutable evidence once and assign aggregate-local sequence."""
         existing = self._event_by_id.get(event.event_id)

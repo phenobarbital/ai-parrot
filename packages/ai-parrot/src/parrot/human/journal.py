@@ -415,6 +415,20 @@ return {"committed", ""}
         except Exception as exc:
             raise HitlAuditUnavailable("Redis returned invalid stored HITL evidence") from exc
 
+    async def get(self, event_id: str) -> HitlLifecycleEvent | None:
+        """Return the stored event for ``event_id``, if it was ever appended.
+
+        Raises:
+            HitlAuditUnavailable: If Redis cannot be read or the record is invalid.
+        """
+        try:
+            raw = await self.redis.get(f"hitl:audit:event:{event_id}")
+            if raw is None:
+                return None
+            return HitlLifecycleEvent.model_validate_json(json.loads(raw)["event"])
+        except Exception as exc:
+            raise HitlAuditUnavailable("Redis failed to read durable HITL evidence") from exc
+
     async def commit_progress(
         self,
         *,
