@@ -20,6 +20,8 @@ unconstrained (``value: []``, meaning "all").
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Mapping
 from typing import Any, Final
 
 from parrot.outputs.a2ui.catalog import register_component
@@ -222,6 +224,17 @@ FILTERBAR_INSTRUCTIONS = (
 )
 
 
+_V2_FILTER_KEYS: Final[tuple[str, ...]] = ("control", "optionsFrom", "boundsFrom", "default")
+
+
+def _bar_opted_in(props: dict[str, Any]) -> bool:
+    """Spec §2 opted-in rule (FEAT-1078): a v2 filter key, or `cascade`/`collapsible`/`targets` on the bar."""
+    filters = props.get("filters") if isinstance(props.get("filters"), list) else []
+    if any(isinstance(f, dict) and any(k in f for k in _V2_FILTER_KEYS) for f in filters):
+        return True
+    return any(k in props for k in ("cascade", "collapsible", "targets"))
+
+
 def _lower_filter(
     *,
     column: str,
@@ -230,6 +243,9 @@ def _lower_filter(
     multiple: bool,
     node_id: str,
     param: dict[str, Any] | None = None,
+    control: str | None = None,
+    default: Any = None,
+    descriptor: Mapping[str, Any] | None = None,
 ) -> BasicNode:
     """Lower one declared filter to a ``ChoicePicker`` primitive.
 
@@ -242,19 +258,32 @@ def _lower_filter(
             from the parent component's own id, never minted with ``uuid``
             (the golden test lowers twice and compares byte-for-byte).
         param: Optional {"source", "name"} (FEAT-598) — lowered to parrot_param.
+        control: The v2 ``control``; ``None`` for a legacy filter.
+        default: The descriptor's ``default`` (a toggle is selected only when it is ``True``).
+        descriptor: The filter dict, preserved as ``parrot_filter_descriptor`` when it carries any v2 key.
 
     Returns:
         A ``ChoicePicker`` :class:`BasicNode` carrying
-        ``parrot_role: "filter"`` and ``parrot_filter_column: column``.
+        ``parrot_role: "filter"`` and ``parrot_filter_column: column``; byte-identical to the legacy
+        lowering when ``control``, ``default`` and ``descriptor`` are all ``None``.
     """
-    choice_options = [{"label": o.get("label", ""), "value": o.get("value", "")} for o in options]
-    # Exactly one option -> unambiguous, pre-selected; zero or multiple
-    # options -> unconstrained ("all") until TASK-2716's client-side
-    # behaviour (or a future recipe binding) narrows it.
-    value = [choice_options[0]["value"]] if len(choice_options) == 1 else []
+    if control == "toggle":
+        raw = descriptor.get("value") if descriptor is not None else None
+        choice_options = [{"label": label, "value": raw if isinstance(raw, str) else ""}]
+        # A toggle is on only when the descriptor says ``default: true``.
+        value = [choice_options[0]["value"]] if default is True else []
+    else:
+        choice_options = [{"label": o.get("label", ""), "value": o.get("value", "")} for o in options]
+        # Exactly one option -> unambiguous, pre-selected (legacy filters only); zero or multiple
+        # options -> unconstrained ("all"). Explicit v2 controls always start unconstrained.
+        value = [choice_options[0]["value"]] if control is None and len(choice_options) == 1 else []
     extensions: dict[str, Any] = {"parrot_role": "filter", "parrot_filter_column": column}
     if isinstance(param, dict) and param.get("source") and param.get("name"):
         extensions["parrot_param"] = {"source": param["source"], "name": param["name"]}
+    if control is not None:
+        extensions["parrot_filter_control"] = control
+    if descriptor is not None:
+        extensions["parrot_filter_descriptor"] = copy.deepcopy(dict(descriptor))
     return BasicNode(
         id=node_id,
         component="ChoicePicker",
@@ -285,13 +314,19 @@ class FilterBarComponent:
                 multiple=bool(f.get("multiple")),
                 node_id=f"{component.id}-f{i}",
                 param=f.get("param"),
+                control=f.get("control") if isinstance(f.get("control"), str) else None,
+                default=f.get("default"),
+                descriptor=f if any(k in f for k in _V2_FILTER_KEYS) else None,
             )
             for i, f in enumerate(filters)
             if isinstance(f, dict)
         ]
+        bar_ext: dict[str, Any] = {"parrot_variant": "filter-bar"}
+        if _bar_opted_in(props):
+            bar_ext["parrot_filterbar_props"] = copy.deepcopy({k: props[k] for k in FILTERBAR_V2_BAR_PROPS if k in props})
         return BasicNode(
             id=component.id,
             component="Row",
             children=children,
-            metadata={"extensions": {"parrot_variant": "filter-bar"}},
+            metadata={"extensions": bar_ext},
         )

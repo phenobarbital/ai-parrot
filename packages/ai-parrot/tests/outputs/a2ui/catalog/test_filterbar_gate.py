@@ -210,3 +210,60 @@ def test_component_model_builds_under_flag(filterbar_v2, monkeypatch):
     assert component_model("FilterBar") is not None
     monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"filterbar-v2"})
     assert component_model("FilterBar") is not None
+
+
+# --- TASK-6089: lowering metadata ---------------------------------------------------------------------------
+from parrot.outputs.a2ui.models import Component  # noqa: E402
+
+
+def _lower(**props):
+    comp = Component.model_validate({"id": "fb", "component": "FilterBar", **props})
+    return get_component("FilterBar").component_cls().lower(comp, {})
+
+
+def _ext(node) -> dict:
+    return node.metadata.extensions.root
+
+
+def test_lowering_legacy_unchanged_and_control_extension():
+    one = [{"label": "A", "value": "a"}]
+    # (1) legacy bar: no new keys, single option pre-selected
+    tree = _lower(filters=[{"column": "c", "label": "L", "options": one}])
+    assert _ext(tree) == {"parrot_variant": "filter-bar"}
+    child = tree.children[0]
+    assert child.value == ["a"]
+    assert set(_ext(child)) == {"parrot_role", "parrot_filter_column"}
+    # (2) explicit select with literal options starts unconstrained even with one option
+    child = _lower(filters=[{"control": "select", "column": "c", "label": "L", "options": one}]).children[0]
+    assert _ext(child)["parrot_filter_control"] == "select"
+    assert child.value == []
+    assert _ext(child)["parrot_filter_descriptor"]["options"] == one
+    # (3) optionsFrom {} survives and is distinguishable from options []
+    derived = _lower(filters=[{"control": "chips", "column": "c", "label": "L", "optionsFrom": {}}]).children[0]
+    literal = _lower(filters=[{"control": "chips", "column": "c", "label": "L", "options": []}]).children[0]
+    assert derived.options == [] and literal.options == []
+    assert _ext(derived)["parrot_filter_descriptor"]["optionsFrom"] == {}
+    assert "optionsFrom" not in _ext(literal)["parrot_filter_descriptor"]
+    # legacy filter opted in via optionsFrom keeps the legacy pre-select rule and the descriptor
+    keyless = _lower(filters=[{"column": "c", "label": "L", "options": one, "optionsFrom": {}}]).children[0]
+    assert keyless.value == ["a"] and "parrot_filter_control" not in _ext(keyless)
+    assert _ext(keyless)["parrot_filter_descriptor"]["optionsFrom"] == {}
+    # (4) toggle: one option, unselected unless default is True
+    off = _lower(filters=[{"control": "toggle", "column": "c", "label": "T", "value": "y"}]).children[0]
+    assert off.options == [{"label": "T", "value": "y"}] and off.value == []
+    on = _lower(filters=[{"control": "toggle", "column": "c", "label": "T", "value": "y", "default": True}]).children[0]
+    assert on.value == ["y"]
+    # (5) bar props only for opted-in bars; summary alone never opts in
+    assert _ext(_lower(filters=[], targets=[]))["parrot_filterbar_props"] == {"targets": []}
+    assert "parrot_filterbar_props" not in _ext(_lower(filters=[{"column": "c", "label": "L", "options": one}], summary=False))
+    full = _lower(filters=[{"control": "chips", "column": "c", "label": "L", "options": one}], summary=False, cascade=True)
+    assert _ext(full)["parrot_filterbar_props"] == {"cascade": True, "summary": False}
+    # (6) deep copy: mutating the input afterwards does not change the lowered metadata
+    src = {"control": "chips", "column": "c", "label": "L", "options": [{"label": "A", "value": "a"}], "default": ["a"]}
+    node = _lower(filters=[src], targets=["t"])
+    src["default"].append("b")
+    comp = Component.model_validate({"id": "fb", "component": "FilterBar", "filters": [src], "targets": ["t"]})
+    lowered = get_component("FilterBar").component_cls().lower(comp, {})
+    comp.model_extra["filters"][0]["default"].append("z")
+    assert _ext(lowered.children[0])["parrot_filter_descriptor"]["default"] == ["a", "b"]
+    assert _ext(node.children[0])["parrot_filter_descriptor"]["default"] == ["a"]
