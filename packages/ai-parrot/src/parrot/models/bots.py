@@ -129,6 +129,7 @@ class BotModel(Model):
 
         -- LLM configuration
         llm VARCHAR DEFAULT 'google',
+        allow_custom_llm BOOLEAN NOT NULL DEFAULT FALSE,
         model_config JSONB DEFAULT '{}'::JSONB,
 
         -- Tool and agent configuration
@@ -240,6 +241,11 @@ class BotModel(Model):
     )
 
     # LLM configuration
+    allow_custom_llm: bool = Field(
+        default=False,
+        required=False,
+        ui_help="Allow chat users to choose a different provider or model for this bot.",
+    )
     llm: str = Field(default="google", required=False, ui_help="Large Language Model powering the bot. ")
     model_config: dict = Field(
         default_factory=dict,
@@ -387,6 +393,7 @@ class BotModel(Model):
             "pre_instructions": self.pre_instructions,
             "prompt_config": self.prompt_config,
             "llm": self.llm,
+            "allow_custom_llm": self.allow_custom_llm is True,
             "model_config": self.model_config,
             "tools_enabled": self.tools_enabled,
             "auto_tool_detection": self.auto_tool_detection,

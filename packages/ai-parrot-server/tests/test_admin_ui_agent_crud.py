@@ -32,11 +32,12 @@ Every response body is validated against the codegen descriptors in
 `parrot.server.ui.models` (`BotMutationResponse`, `BotsListResponse`) —
 the exact shapes the Admin UI's `$lib/api/agents.ts` wrappers expect.
 """
+
 from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -109,9 +110,7 @@ def app_with_bots(monkeypatch, db_store):
     async def _fake_register_bot(self, bot_data, app):
         return SimpleNamespace(store=None)
 
-    monkeypatch.setattr(
-        ChatbotHandler, "_register_bot_into_manager", _fake_register_bot
-    )
+    monkeypatch.setattr(ChatbotHandler, "_register_bot_into_manager", _fake_register_bot)
     # No registry-backed agent in this test — every existence/delete check
     # against the registry short-circuits.
     monkeypatch.setattr(ChatbotHandler, "_registry", property(lambda self: None))
@@ -119,9 +118,7 @@ def app_with_bots(monkeypatch, db_store):
     async def _fake_get_session(request, new=False):
         return {"session": {}}
 
-    monkeypatch.setattr(
-        "navigator.views.abstract.get_session", _fake_get_session
-    )
+    monkeypatch.setattr("navigator.views.abstract.get_session", _fake_get_session)
 
     @web.middleware
     async def _mark_authenticated(request: web.Request, handler):
@@ -207,9 +204,7 @@ async def test_create_slugifies_and_returns_final_name(aiohttp_client, app_with_
     (`/admin/agents/<response.name>`), not the raw typed name."""
     client = await aiohttp_client(app_with_bots)
 
-    resp = await client.put(
-        "/api/v1/bots", json={**CREATE_PAYLOAD, "name": "  Weird!!  Name  "}
-    )
+    resp = await client.put("/api/v1/bots", json={**CREATE_PAYLOAD, "name": "  Weird!!  Name  "})
     assert resp.status == 201
     body = await resp.json()
     assert body["name"] == "weird-name"
@@ -230,3 +225,33 @@ async def test_create_deduplicates_a_colliding_slug(aiohttp_client, app_with_bot
     body = await resp.json()
     assert body["name"] == "my-bot-2"
     assert set(db_store.keys()) == {"my-bot", "my-bot-2"}
+
+
+async def test_custom_llm_opt_in_roundtrip(aiohttp_client, app_with_bots):
+    """Create, enable and disable the opt-in through the real HTTP CRUD path."""
+    app_with_bots["scope_resolver"] = SimpleNamespace(
+        resolve=AsyncMock(return_value=SimpleNamespace(is_superuser=False))
+    )
+    client = await aiohttp_client(app_with_bots)
+    response = await client.put("/api/v1/bots", json=CREATE_PAYLOAD)
+    assert response.status == 201
+    for allow in (False, True, False):
+        response = await client.post("/api/v1/bots/my-bot", json={"allow_custom_llm": allow})
+        assert response.status == 200
+        response = await client.get("/api/v1/bots/my-bot")
+        assert response.status == 200
+        data = await response.json()
+        assert data["allow_custom_llm"] is allow
+        assert data["can_override_llm"] is allow
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, None])
+async def test_custom_llm_rejects_non_boolean(aiohttp_client, app_with_bots, value):
+    """Reject coercible values on both writes before they can become an opt-in."""
+    client = await aiohttp_client(app_with_bots)
+    response = await client.put("/api/v1/bots", json={**CREATE_PAYLOAD, "allow_custom_llm": value})
+    assert response.status == 400
+    response = await client.put("/api/v1/bots", json=CREATE_PAYLOAD)
+    assert response.status == 201
+    response = await client.post("/api/v1/bots/my-bot", json={"allow_custom_llm": value})
+    assert response.status == 400

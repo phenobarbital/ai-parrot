@@ -119,10 +119,11 @@ On a working-memory miss, `AbstractBot._load_or_hydrate_history` consults the in
 |---|---|---|
 | `None` | active session with no retained turns | empty history installed |
 | `HydrationNotReadyError` | the chronological index is not backfilled | a `pending` history; retried and merged on a later round |
+| `HydrationInvalidError` | the chronological index is invalid (a turn with a missing or unparseable timestamp) | an `invalid` history; the round proceeds, and hydration is not retried until that history expires |
 | `HydrationUnavailableError` | the source could not be read | a `pending` history; retried on a later round |
 | `SessionDeletedError` | the identity is tombstoned | raised; nothing is created |
 
-The three errors derive from `HydrationError`. A backend failure, a deleted session and a not-ready index are never converted into `None` or an empty list.
+The four errors derive from `HydrationError`; `HydrationInvalidError` is a subclass of `HydrationNotReadyError`. A backend failure, a deleted session and a not-ready index are never converted into `None` or an empty list.
 
 ## Deletion protocol
 

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-02T18:07:26+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T01:53:57+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -52,16 +52,17 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent baseline work; no newly created symbol/file is consumed.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5881-graph-identities.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:14:19+00:00",
+      "file": "sdd/tasks/completed/TASK-5881-graph-identities.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5882",
@@ -70,7 +71,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -79,9 +80,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5881: serialize writes to packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py, packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py; Same declared models/test files are extended; preserve preceding contracts and serialize the writers.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5882-graph-physical-contracts.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:21:37+00:00",
+      "file": "sdd/tasks/completed/TASK-5882-graph-physical-contracts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5883",
@@ -90,7 +92,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -99,9 +101,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5882: serialize writes to packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py, packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py; Same declared models/test files are extended; preserve preceding contracts and serialize the writers.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5883-graph-snapshot-contracts.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:30:01+00:00",
+      "file": "sdd/tasks/completed/TASK-5883-graph-snapshot-contracts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5884",
@@ -110,7 +113,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -119,9 +122,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5883: serialize writes to packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py, packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py; Same declared models/test files are extended; preserve preceding contracts and serialize the writers.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5884-graph-access-contracts.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:46:29+00:00",
+      "file": "sdd/tasks/completed/TASK-5884-graph-access-contracts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5885",
@@ -130,16 +134,17 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Exclusive: dependency resolution/lockfile mutation affects the shared environment; only this task owns both manifests for M3/M6.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5885-graph-dependencies.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:01:25+00:00",
+      "file": "sdd/tasks/completed/TASK-5885-graph-dependencies.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5886",
@@ -148,7 +153,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -157,9 +162,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5885: consume packages/ai-parrot/pyproject.toml, uv.lock",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5886-graph-sql-analysis.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:14:12+00:00",
+      "file": "sdd/tasks/completed/TASK-5886-graph-sql-analysis.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5887",
@@ -168,7 +174,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -177,9 +183,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5883: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5887-graph-sqlite-publication.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:51:05+00:00",
+      "file": "sdd/tasks/completed/TASK-5887-graph-sqlite-publication.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5888",
@@ -188,7 +195,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -198,9 +205,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5884: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5885: consume packages/ai-parrot/pyproject.toml, uv.lock",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5888-graph-engine-adapters.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T16:19:10+00:00",
+      "file": "sdd/tasks/completed/TASK-5888-graph-engine-adapters.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5889",
@@ -209,7 +217,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -218,9 +226,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5883: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5889-graph-enrichment.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T15:51:07+00:00",
+      "file": "sdd/tasks/completed/TASK-5889-graph-enrichment.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5890",
@@ -229,7 +238,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -239,9 +248,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5884: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5887: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/store.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5890-graph-retrieval.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T16:19:12+00:00",
+      "file": "sdd/tasks/completed/TASK-5890-graph-retrieval.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5891",
@@ -250,7 +260,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -262,9 +272,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5888: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py; TASK-5889: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py; TASK-5890: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py; TASK-5886: consume packages/ai-parrot/src/parrot/security/sql_analysis.py, packages/ai-parrot-semantic/src/parrot/semantic/governance/lineage.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5891-graph-build-runtime.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T16:47:54+00:00",
+      "file": "sdd/tasks/completed/TASK-5891-graph-build-runtime.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5892",
@@ -273,7 +284,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -282,9 +293,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5891: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5892-graph-tool-facade.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T16:54:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5892-graph-tool-facade.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5893",
@@ -293,7 +305,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -302,9 +314,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5892: consume packages/ai-parrot-tools/src/parrot_tools/graph_database.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5893-graph-agent-mode.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T17:28:13+00:00",
+      "file": "sdd/tasks/completed/TASK-5893-graph-agent-mode.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5894",
@@ -313,7 +326,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -322,9 +335,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5887: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/store.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5894-graph-migration.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T16:19:14+00:00",
+      "file": "sdd/tasks/completed/TASK-5894-graph-migration.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5895",
@@ -333,7 +347,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -343,9 +357,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5893: consume packages/ai-parrot/src/parrot/bots/database/agent.py; TASK-5894: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_migration.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5895-graph-navigator-demo.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T17:50:42+00:00",
+      "file": "sdd/tasks/completed/TASK-5895-graph-navigator-demo.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5896",
@@ -354,7 +369,7 @@
       "feature_id": "FEAT-938",
       "feature": "graph-databasetoolkit",
       "spec": "sdd/specs/graph-databasetoolkit.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -377,9 +392,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-5881: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5882: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5883: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5884: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py; TASK-5885: consume packages/ai-parrot/pyproject.toml, uv.lock; TASK-5886: consume packages/ai-parrot/src/parrot/security/sql_analysis.py, packages/ai-parrot-semantic/src/parrot/semantic/governance/lineage.py; TASK-5887: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/store.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py; TASK-5888: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py; TASK-5889: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py; TASK-5890: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py; TASK-5891: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py; TASK-5892: consume packages/ai-parrot-tools/src/parrot_tools/graph_database.py; TASK-5893: consume packages/ai-parrot/src/parrot/bots/database/agent.py; TASK-5894: consume packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_migration.py; TASK-5895: consume packages/ai-parrot/examples/database/navigator_graph_agent.py, packages/ai-parrot/examples/database/postgres_agent.py; Required docs task consumes every documented symbol/config/fixture delivered above; direct dependencies are intentional per sdd-task documentation rule.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5896-graph-documentation.md"
+      "started_at": "2026-12-03T14:54:31+00:00",
+      "completed_at": "2026-12-03T17:55:59+00:00",
+      "file": "sdd/tasks/completed/TASK-5896-graph-documentation.md",
+      "verification": "verified"
     }
   ]
 }

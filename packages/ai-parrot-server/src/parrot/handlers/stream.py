@@ -1,12 +1,19 @@
-from typing import Any, Dict, Set
 import asyncio
-import logging
+import contextlib
 import uuid
+from dataclasses import dataclass
+from typing import Any, AsyncIterator, Dict, Set
+
 from aiohttp import web
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611 # noqa
+from navigator_session import get_session
+from navigator_session.conf import SESSION_OBJECT
 from navigator.views import BaseHandler
+from parrot.auth.eval_context import build_eval_context
+from parrot.auth.session_identity import resolve_user_id
 from parrot.bots import AbstractBot
 from parrot.models.responses import AIMessage
+from parrot.outputs import OutputMode
 from parrot.core.events.lifecycle import (
     AfterToolCallEvent,
     BeforeToolCallEvent,
@@ -20,8 +27,84 @@ from .agent_rate_limit import (
     install_agent_talk_rate_limit,
     resolve_agent_talk_principal,
 )
+from .client_input import sanitize_search_params
+from .scope import get_scope_resolver, has_installed_resolver
 
-logger = logging.getLogger(__name__)
+try:
+    from navigator_auth.abac.policies.resources import ResourceType
+
+    _PBAC_AVAILABLE = True
+except ImportError:
+    ResourceType = None
+    _PBAC_AVAILABLE = False
+
+# Session resolved from the WebSocket subprotocol token, kept for the URI policy check.
+_WS_TOKEN_SESSION_KEY = "_stream_ws_token_session"
+
+# AgentTalk rate-limit state shared with ``agent_rate_limit`` (FEAT-953).
+_RATE_LIMITER_APP_KEY = "agent_talk_rate_limiter"
+_RATE_LIMIT_PRINCIPAL_KEY = "_agent_talk_rate_limit_principal"
+_RATE_LIMIT_TOKEN_KEY = "_agent_talk_validated_token"
+
+_STREAM_BODY_KEYS = frozenset(
+    {
+        "prompt",
+        "query",
+        "session_id",
+        "user_id",
+        "message_id",
+        "turn_id",
+        "search_type",
+        "search_kwargs",
+        "metric_type",
+        "limit",
+        "score_threshold",
+        "ensemble_config",
+        "return_sources",
+        "use_vector_context",
+        "use_conversation_history",
+        "use_tools",
+        "output_mode",
+        "llm",
+        "model",
+        "temperature",
+        "max_tokens",
+    }
+)
+_ASK_PASSTHROUGH_KEYS = _STREAM_BODY_KEYS - {
+    "prompt",
+    "query",
+    "session_id",
+    "user_id",
+    "message_id",
+    "turn_id",
+    "output_mode",
+}
+# Only a superuser may redirect a bot to another provider or model.
+_SUPERUSER_ASK_KEYS = ("llm", "model")
+_MAX_CLIENT_TOKENS = 32768
+_MAX_CLIENT_ID_LENGTH = 128
+
+
+@dataclass(frozen=True)
+class _StreamConnection:
+    """Trusted request values shared by one HTTP stream or WS connection."""
+
+    bot: AbstractBot
+    user_id: str
+    is_superuser: bool
+    tenant: str | None
+
+
+@dataclass(frozen=True)
+class _StreamRequest:
+    """Validated request values used to invoke one bot streaming turn."""
+
+    connection: _StreamConnection
+    prompt: str
+    ask_kwargs: Dict[str, Any]
+    session_id: str
+    turn_id: str
 
 
 def _tool_event_frame(event: Any, *, turn_id: str, seq: int) -> Dict[str, Any]:
@@ -56,9 +139,18 @@ def _tool_event_frame(event: Any, *, turn_id: str, seq: int) -> Dict[str, Any]:
             event="failed",
             duration_ms=event.duration_ms,
             error_type=event.error_type,
-            error_message=event.error_message,
+            error_message="Tool execution failed",
         )
     return {"type": "tool_event", "data": data}
+
+
+def _public_message(message: AIMessage) -> Dict[str, Any]:
+    """Serialize a final ``AIMessage`` for a client, hiding raw tool exception text."""
+    data = message.to_dict()
+    for call in data.get("tool_calls") or []:
+        if call.get("error"):
+            call["error"] = "Tool execution failed"
+    return data
 
 
 async def _drain(queue: "asyncio.Queue[Dict[str, Any]]", response: web.StreamResponse) -> None:
@@ -102,29 +194,195 @@ class StreamHandler(BaseHandler):
             raise web.HTTPInternalServerError(reason="Bot manager not found in application.") from e
 
     async def _get_bot(self, request: web.Request) -> AbstractBot:
-        """Retrieve the bot instance based on bot_id from the request."""
+        """Resolve a user bot before the system bot for ``request``."""
         bot_manager = self._get_botmanager(request)
         bot_id = request.match_info.get("bot_id")
-        bot = await bot_manager.get_bot(bot_id)
+        try:
+            bot = await bot_manager.get_user_bot(request, bot_id)
+        except Exception as exc:  # noqa: BLE001 - system bot is the documented fallback
+            self.logger.warning("Unable to resolve user bot %s: %s", bot_id, exc)
+            bot = None
+        if bot is None:
+            bot = await bot_manager.get_bot(bot_id)
         if bot is None:
             raise web.HTTPNotFound(reason=f"Bot with ID '{bot_id}' not found.")
         return bot
 
-    def _extract_stream_params(self, payload: Dict[str, Any], *extra_ignored_keys: str):
-        """Split incoming payload into prompt and kwargs for ask_stream."""
-        ignored_keys = {"prompt", *extra_ignored_keys}
-        prompt = payload.get("prompt", "")
-        kwargs = {k: v for k, v in payload.items() if k not in ignored_keys}
-        return prompt, kwargs
+    async def _resolve_connection(self, request: web.Request) -> _StreamConnection:
+        """Resolve identity, authorization, tenant, and bot before streaming starts."""
+        request_session = getattr(request, "session", None)
+        if request_session is None:
+            with contextlib.suppress(Exception):
+                request_session = await get_session(request)
+        user_id = resolve_user_id(request, request_session)
+        if user_id is None:
+            raise web.HTTPUnauthorized(reason="Authentication is required.")
+
+        bot_id = request.match_info.get("bot_id")
+        await self._check_pbac_agent_access(request, bot_id)
+        scope = await get_scope_resolver(request.app).resolve(request)
+        tenant = (scope.tenant or None) if has_installed_resolver(request.app) else None
+        return _StreamConnection(
+            bot=await self._get_bot(request),
+            user_id=user_id,
+            is_superuser=scope.is_superuser,
+            tenant=tenant,
+        )
+
+    async def _check_pbac_agent_access(self, request: web.Request, bot_id: str | None) -> None:
+        """Raise 403 when PBAC denies ``agent:chat``; remain fail-open when absent."""
+        if request.app.get("security") is None or not _PBAC_AVAILABLE:
+            return
+        try:
+            pdp = request.app.get("abac")
+            evaluator = getattr(pdp, "_evaluator", None)
+            if evaluator is None:
+                return
+            eval_ctx = await build_eval_context(request)
+            if eval_ctx is None:
+                return
+            from navigator_auth.abac.policies.environment import Environment
+
+            result = evaluator.check_access(
+                ctx=eval_ctx,
+                resource_type=ResourceType.AGENT,
+                resource_name=bot_id,
+                action="agent:chat",
+                env=Environment(),
+            )
+            if not result.allowed:
+                raise web.HTTPForbidden(reason="Access denied.")
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - AgentTalk-compatible PBAC fail-open
+            self.logger.warning("PBAC agent access check failed (fail-open): %s", exc)
+
+    @staticmethod
+    def _client_id(value: Any, name: str) -> str:
+        """Return a header-safe, bounded client-supplied id or raise HTTP 400."""
+        if not isinstance(value, str) or len(value) > _MAX_CLIENT_ID_LENGTH or not value.isprintable():
+            raise web.HTTPBadRequest(reason=f"Invalid {name}.")
+        return value
+
+    def _restrict_ask_kwargs(
+        self, ask_kwargs: Dict[str, Any], connection: _StreamConnection, bot_id: str | None
+    ) -> None:
+        """Constrain client-supplied ``ask_stream`` arguments in place."""
+        sanitize_search_params(ask_kwargs)
+        max_tokens = ask_kwargs.get("max_tokens")
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens <= 0):
+            raise web.HTTPBadRequest(reason="Invalid max_tokens.")
+        if connection.is_superuser:
+            return
+        for key in _SUPERUSER_ASK_KEYS:
+            if ask_kwargs.pop(key, None) is not None:
+                self.logger.warning("Ignoring client-supplied %s for stream bot %s", key, bot_id)
+        ask_kwargs.pop("max_tokens", None)
+        if max_tokens is not None:
+            ask_kwargs["max_tokens"] = min(max_tokens, _MAX_CLIENT_TOKENS)
+
+    async def _prepare_stream_request(
+        self,
+        request: web.Request,
+        payload: Dict[str, Any],
+        *,
+        default_session_id: str | None = None,
+        connection: _StreamConnection | None = None,
+    ) -> _StreamRequest:
+        """Build trusted ask_stream arguments from one client payload.
+
+        Body fields are explicitly allowlisted so client input cannot override
+        tenant, policy context, or other server-owned request state.
+        """
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest(reason="Invalid JSON object.")
+        connection = connection or await self._resolve_connection(request)
+        dropped = set(payload) - _STREAM_BODY_KEYS
+        if dropped:
+            self.logger.warning("Ignoring unsupported stream request fields: %s", sorted(dropped))
+
+        prompt = payload.get("prompt") or payload.get("query", "")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise web.HTTPBadRequest(reason="A non-empty prompt or query is required.")
+
+        body_user_id = payload.get("user_id")
+        user_id = connection.user_id
+        if body_user_id not in (None, ""):
+            if connection.is_superuser:
+                user_id = str(body_user_id)
+            elif str(body_user_id) != connection.user_id:
+                self.logger.warning(
+                    "Ignoring client-supplied user_id for stream bot %s", request.match_info.get("bot_id")
+                )
+
+        output_mode = payload.get("output_mode", OutputMode.DEFAULT)
+        try:
+            if not isinstance(output_mode, OutputMode):
+                output_mode = OutputMode(str(output_mode).lower())
+        except ValueError as exc:
+            raise web.HTTPBadRequest(reason="Invalid output_mode.") from exc
+
+        session_id = self._client_id(payload.get("session_id") or default_session_id or uuid.uuid4().hex, "session_id")
+        turn_id = self._client_id(payload.get("message_id") or payload.get("turn_id") or uuid.uuid4().hex, "turn_id")
+        ask_kwargs = {key: value for key, value in payload.items() if key in _ASK_PASSTHROUGH_KEYS}
+        self._restrict_ask_kwargs(ask_kwargs, connection, request.match_info.get("bot_id"))
+        ask_kwargs.update(
+            output_mode=output_mode,
+            user_id=user_id,
+            session_id=session_id,
+            tenant=connection.tenant,
+            turn_id=turn_id,
+        )
+        return _StreamRequest(
+            connection=connection,
+            prompt=prompt,
+            ask_kwargs=ask_kwargs,
+            session_id=session_id,
+            turn_id=turn_id,
+        )
+
+    @contextlib.asynccontextmanager
+    async def _bot_session(self, request: web.Request, context: _StreamRequest) -> AsyncIterator[None]:
+        """Hold ``bot.session()`` for one turn; a PBAC deny on entry becomes HTTP 403.
+
+        Entered before the response is prepared, so a deny never follows stream bytes.
+        """
+        entered = False
+        try:
+            async with context.connection.bot.session(
+                request=request,
+                app=request.app,
+                user_id=context.ask_kwargs["user_id"],
+                session_id=context.session_id,
+            ):
+                entered = True
+                yield
+        except web.HTTPUnauthorized as exc:
+            if entered:
+                raise
+            raise web.HTTPForbidden(reason="Access denied.") from exc
+
+    async def _read_json(self, request: web.Request) -> Dict[str, Any]:
+        """Read an object-shaped JSON request body or raise HTTP 400."""
+        try:
+            payload = await request.json()
+        except Exception as exc:  # aiohttp's JSON decoder exception varies by content type
+            raise web.HTTPBadRequest(reason="Invalid JSON.") from exc
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest(reason="Invalid JSON object.")
+        return payload
 
     async def stream_sse(self, request: web.Request) -> web.StreamResponse:
         """
         Server-Sent Events (SSE) streaming endpoint
         Best for: Unidirectional streaming, HTTP/1.1 compatible
         """
-        data = await request.json()
-        prompt, ask_kwargs = self._extract_stream_params(data)
-        bot = await self._get_bot(request)
+        context = await self._prepare_stream_request(request, await self._read_json(request))
+        async with self._bot_session(request, context):
+            return await self._send_sse(request, context)
+
+    async def _send_sse(self, request: web.Request, context: _StreamRequest) -> web.StreamResponse:
+        """Prepare and write the SSE response for an already authorized turn."""
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -134,19 +392,21 @@ class StreamHandler(BaseHandler):
                 "Connection": "keep-alive",
                 "Access-Control-Allow-Origin": "*",
                 "X-Accel-Buffering": "no",  # Disable nginx buffering
+                "X-Session-Id": context.session_id,
             },
         )
         await response.prepare(request)
-        turn_id = str(uuid.uuid4())
         queue: "asyncio.Queue[Dict[str, Any]]" = asyncio.Queue()
         seq = {"n": 0}
         registry = get_global_registry()
 
         async def _enqueue(event: Any) -> None:
             seq["n"] += 1
-            queue.put_nowait(_tool_event_frame(event, turn_id=turn_id, seq=seq["n"]))
+            queue.put_nowait(_tool_event_frame(event, turn_id=context.turn_id, seq=seq["n"]))
 
-        predicate = in_turn_scope(turn_id)
+        # The client chooses turn_id, so it must never isolate events between requests.
+        scope_key = uuid.uuid4().hex
+        predicate = in_turn_scope(scope_key)
         sub_ids = [
             registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate),
             registry.subscribe(AfterToolCallEvent, _enqueue, where=predicate),
@@ -154,8 +414,8 @@ class StreamHandler(BaseHandler):
         ]
         try:
             ai_message = None
-            with turn_scope(turn_id):
-                async for chunk in bot.ask_stream(prompt, **ask_kwargs):
+            with turn_scope(scope_key):
+                async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
                     if isinstance(chunk, AIMessage):
                         ai_message = chunk
                         continue
@@ -163,33 +423,45 @@ class StreamHandler(BaseHandler):
                     sse_data = f"data: {json_encoder({'content': chunk})}\n\n"
                     await response.write(sse_data.encode("utf-8"))
                     await response.drain()
-                # BeforeToolCallEvent reaches this subscription through TWO nested
-                # loop.create_task hops (EventRegistry.emit_nowait schedules the tool's
-                # own registry emit(), whose forward-to-global step schedules a second
-                # task), while AfterToolCallEvent/ToolCallFailedEvent need only one. A
-                # tool whose _execute() has no real await of its own never gives the
-                # loop a natural turn between Before/After, so a single sleep(0) can
-                # still miss a ToolStarted right before the terminal [DONE] frame --
-                # matching session.py's TurnRunner._flush_pending (same race, same fix).
-                for _ in range(3):
-                    await asyncio.sleep(0)
-                await _drain(queue, response)
+            # BeforeToolCallEvent reaches this subscription through TWO nested
+            # loop.create_task hops (EventRegistry.emit_nowait schedules the tool's
+            # own registry emit(), whose forward-to-global step schedules a second
+            # task), while AfterToolCallEvent/ToolCallFailedEvent need only one. A
+            # tool whose _execute() has no real await of its own never gives the
+            # loop a natural turn between Before/After, so a single sleep(0) can
+            # still miss a ToolStarted right before the terminal [DONE] frame --
+            # matching session.py's TurnRunner._flush_pending (same race, same fix).
+            for _ in range(3):
+                await asyncio.sleep(0)
+            await _drain(queue, response)
 
             if ai_message is not None:
-                meta_event = f"data: {json_encoder({'type': 'ai_message', 'data': ai_message.to_dict()})}\n\n"
+                message_data = _public_message(ai_message)
+                message_data["session_id"] = context.session_id
+                meta_event = f"data: {json_encoder({'type': 'ai_message', 'data': message_data})}\n\n"
                 await response.write(meta_event.encode("utf-8"))
                 await response.drain()
             await response.write(b"data: [DONE]\n\n")
             await response.drain()
-        except asyncio.CancelledError as e:
-            raise web.HTTPInternalServerError(reason="Client disconnected during streaming.") from e
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            logger.error("SSE stream error: %s", e, exc_info=True)
-            await response.write(b"error: Internal streaming error\n\n")
+            self.logger.error("SSE stream error: %s", e, exc_info=True)
+            error = {
+                "type": "error",
+                "data": {
+                    "message": "Internal streaming error",
+                    "session_id": context.session_id,
+                    "turn_id": context.turn_id,
+                },
+            }
+            await response.write(f"data: {json_encoder(error)}\n\n".encode("utf-8"))
+            await response.write(b"data: [DONE]\n\n")
         finally:
             for sid in sub_ids:
                 registry.unsubscribe(sid)
-            await response.write_eof()
+            with contextlib.suppress(ConnectionResetError):
+                await response.write_eof()
         return response
 
     async def stream_ndjson(self, request: web.Request) -> web.StreamResponse:
@@ -197,9 +469,12 @@ class StreamHandler(BaseHandler):
         NDJSON (Newline Delimited JSON) streaming endpoint
         Best for: Clients that can parse JSON lines, more flexible than SSE
         """
-        data = await request.json()
-        prompt, ask_kwargs = self._extract_stream_params(data)
-        bot = await self._get_bot(request)
+        context = await self._prepare_stream_request(request, await self._read_json(request))
+        async with self._bot_session(request, context):
+            return await self._send_ndjson(request, context)
+
+    async def _send_ndjson(self, request: web.Request, context: _StreamRequest) -> web.StreamResponse:
+        """Prepare and write the NDJSON response for an already authorized turn."""
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -208,12 +483,13 @@ class StreamHandler(BaseHandler):
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "Access-Control-Allow-Origin": "*",
+                "X-Session-Id": context.session_id,
             },
         )
         await response.prepare(request)
         try:
             ai_message = None
-            async for chunk in bot.ask_stream(prompt, **ask_kwargs):
+            async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
                 if isinstance(chunk, AIMessage):
                     ai_message = chunk
                     continue
@@ -229,7 +505,7 @@ class StreamHandler(BaseHandler):
                     json_encoder(
                         {
                             "type": "ai_message",
-                            "data": ai_message.to_dict(),
+                            "data": {**_public_message(ai_message), "session_id": context.session_id},
                         }
                     )
                     + "\n"
@@ -238,14 +514,26 @@ class StreamHandler(BaseHandler):
                 await response.drain()
             await response.write(json_encoder({"done": True}).encode("utf-8") + b"\n")
             await response.drain()
-        except asyncio.CancelledError as e:
-            raise web.HTTPInternalServerError(reason="Client disconnected during streaming.") from e
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            logger.error("NDJSON stream error: %s", e, exc_info=True)
-            error_line = json_encoder({"error": "Internal streaming error"}) + "\n"
+            self.logger.error("NDJSON stream error: %s", e, exc_info=True)
+            error_line = (
+                json_encoder(
+                    {
+                        "type": "error",
+                        "error": "Internal streaming error",
+                        "session_id": context.session_id,
+                        "turn_id": context.turn_id,
+                    }
+                )
+                + "\n"
+            )
             await response.write(error_line.encode("utf-8"))
+            await response.write(json_encoder({"done": True}).encode("utf-8") + b"\n")
         finally:
-            await response.write_eof()
+            with contextlib.suppress(ConnectionResetError):
+                await response.write_eof()
         return response
 
     async def stream_chunked(self, request: web.Request) -> web.StreamResponse:
@@ -253,9 +541,12 @@ class StreamHandler(BaseHandler):
         Plain chunked transfer encoding
         Best for: Simple text streaming without special formatting
         """
-        data = await request.json()
-        prompt, ask_kwargs = self._extract_stream_params(data)
-        bot = await self._get_bot(request)
+        context = await self._prepare_stream_request(request, await self._read_json(request))
+        async with self._bot_session(request, context):
+            return await self._send_chunked(request, context)
+
+    async def _send_chunked(self, request: web.Request, context: _StreamRequest) -> web.StreamResponse:
+        """Prepare and write the chunked response for an already authorized turn."""
         response = web.StreamResponse(
             status=200,
             reason="OK",
@@ -265,12 +556,14 @@ class StreamHandler(BaseHandler):
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "Access-Control-Allow-Origin": "*",
+                "X-Parrot-Stream": "chunked-aimessage",
+                "X-Session-Id": context.session_id,
             },
         )
         await response.prepare(request)
         try:
             ai_message = None
-            async for chunk in bot.ask_stream(prompt, **ask_kwargs):
+            async for chunk in context.connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
                 if isinstance(chunk, AIMessage):
                     ai_message = chunk
                     continue
@@ -278,16 +571,22 @@ class StreamHandler(BaseHandler):
                 await response.drain()
 
             if ai_message is not None:
-                separator = b"\n\x00"
-                await response.write(separator + json_encoder(ai_message.to_dict()).encode("utf-8"))
+                trailer = {**_public_message(ai_message), "session_id": context.session_id}
+                await response.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
                 await response.drain()
-        except asyncio.CancelledError as e:
-            raise web.HTTPInternalServerError(reason="Client disconnected during streaming.") from e
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            logger.error("Chunked stream error: %s", e, exc_info=True)
-            await response.write(b"\n[ERROR]: Internal streaming error\n")
+            self.logger.error("Chunked stream error: %s", e, exc_info=True)
+            error = {
+                "error": "Internal streaming error",
+                "session_id": context.session_id,
+                "turn_id": context.turn_id,
+            }
+            await response.write(b"\n\x00" + json_encoder(error).encode("utf-8"))
         finally:
-            await response.write_eof()
+            with contextlib.suppress(ConnectionResetError):
+                await response.write_eof()
         return response
 
     async def stream_websocket(self, request: web.Request) -> web.WebSocketResponse:
@@ -309,14 +608,18 @@ class StreamHandler(BaseHandler):
                 if not parts:
                     raise web.HTTPUnauthorized(reason="Missing Token")
                 token = parts[0]
-                if not await self._validate_token(request, token):
+                if not await self._authenticate_token(request, token):
                     raise web.HTTPUnauthorized(reason="Invalid or expired Token")
+                await self._authorize_subprotocol_uri(request)
                 # Advertise 'jwt' as the supported subprotocol; aiohttp will
                 # echo it back to the client during the handshake.
                 ws_protocols = ("jwt",)
 
-        if request.app.get("agent_talk_rate_limiter") is not None:
+        connection = await self._resolve_connection(request)
+        if request.app.get(_RATE_LIMITER_APP_KEY) is not None:
+            # Pin the quota principal before the upgrade so a 401/503 can still be returned; no slot is charged.
             await resolve_agent_talk_principal(request)
+        default_session_id = uuid.uuid4().hex
 
         ws = web.WebSocketResponse(
             heartbeat=30.0,  # Send ping every 30s
@@ -326,7 +629,6 @@ class StreamHandler(BaseHandler):
         await ws.prepare(request)
 
         self.active_connections.add(ws)
-        bot = await self._get_bot(request)
 
         try:
             await ws.send_json(
@@ -336,68 +638,119 @@ class StreamHandler(BaseHandler):
             async for msg in ws:
                 if msg.type == web.WSMsgType.TEXT:
                     # Handle incoming messages
+                    data = None
                     try:
                         data = json_decoder(msg.data)
-                    except Exception:
-                        await ws.send_json({"type": "error", "message": "Invalid JSON"})
-                        continue
-                    if not isinstance(data, dict):
-                        await ws.send_json({"type": "error", "message": "Invalid message format"})
-                        continue
-                    try:
-                        await self._handle_message(ws, data, bot, request)
-                    except Exception:
-                        # A bad frame must not tear the socket down; no exception text leaves the server.
-                        self.logger.exception("Error handling WebSocket message")
-                        await ws.send_json({"type": "error", "message": "Invalid message format"})
+                        if not isinstance(data, dict):
+                            raise ValueError("WebSocket messages must be objects")
+                        await self._handle_message(ws, data, request, connection, default_session_id)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        self.logger.warning("WebSocket message rejected: %s", exc, exc_info=True)
+                        decoded = isinstance(data, dict)
+                        turn_id = None
+                        if decoded and data.get("turn_id") is not None:
+                            with contextlib.suppress(web.HTTPBadRequest):
+                                turn_id = self._client_id(data["turn_id"], "turn_id")
+                        await ws.send_json(
+                            {
+                                "type": "error",
+                                "message": "Internal streaming error" if decoded else "Invalid JSON",
+                                "session_id": default_session_id,
+                                "turn_id": turn_id,
+                            }
+                        )
                 elif msg.type == web.WSMsgType.ERROR:
                     # Handle errors
                     self.logger.error("WebSocket error: %s", ws.exception())
-        except Exception as e:
-            raise web.HTTPInternalServerError(reason="Error occurred during WebSocket communication.") from e
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.logger.error("WebSocket stream error: %s", exc, exc_info=True)
         finally:
             self.active_connections.discard(ws)
+            # The session middleware saves a loaded session when the socket closes,
+            # which could overwrite a logout made while it was open. Never persist it.
+            request.pop(SESSION_OBJECT, None)
         return ws
 
-    async def _validate_token(self, request: web.Request, token: str) -> bool:
-        """Validate a JWT against the navigator-auth handler bound to the app.
+    async def _decode_token_context(self, request: web.Request, token: str) -> tuple[str | None, Dict[str, Any]] | None:
+        """Decode a JWT and keep the IdP's ``(tenant, payload)`` pair.
 
         navigator_auth.AuthHandler registers itself on the aiohttp application
         as ``app[<app_name>]`` (default ``"auth"``). We resolve that handler
         and call its IdP's ``decode_token`` — which raises on invalid/expired
-        tokens and returns ``(tenant, payload)`` on success.
+        tokens and returns ``(tenant, payload)`` on success. The tenant is the
+        token's unsigned prefix: the rate limiter uses it only to reject a
+        contradiction, never to select a quota.
+
+        Args:
+            request: The incoming aiohttp request.
+            token: The raw JWT.
+
+        Returns:
+            The ``(tenant, payload)`` pair, or ``None`` when the token is invalid or revoked.
         """
         if not token:
-            return False
+            return None
         auth = request.app.get("auth")
         if auth is None:
             self.logger.warning("navigator-auth is not registered on this app — " "cannot validate WebSocket token.")
-            return False
+            return None
         idp = getattr(auth, "_idp", None)
         if idp is None or not hasattr(idp, "decode_token"):
             self.logger.warning("navigator-auth IdP missing decode_token — " "cannot validate WebSocket token.")
-            return False
+            return None
         try:
             tenant, payload = idp.decode_token(code=token)
+            if not payload or await auth._token_is_revoked(payload):
+                return None
         except Exception as exc:
             self.logger.warning("WebSocket token validation failed: %s", exc)
-            return False
-        if not payload:
-            return False
-        if request.app.get("agent_talk_rate_limiter") is None:
-            return True
+            return None
+        return tenant, payload
 
-        previous_principal = request.get("_agent_talk_rate_limit_principal")
+    async def _validate_token(self, request: web.Request, token: str) -> bool:
+        """Return True for a valid, unrevoked JWT without touching the request identity.
+
+        Safe to call before the session middleware has run. With rate limiting
+        enabled it also retains the validated context for the quota principal,
+        and once a principal is pinned it rejects a token for another principal.
+        """
+        decoded = await self._decode_token_context(request, token)
+        if decoded is None:
+            return False
+        return await self._retain_rate_limit_token(request, decoded)
+
+    async def _retain_rate_limit_token(self, request: web.Request, decoded: tuple[str | None, Dict[str, Any]]) -> bool:
+        """Keep a validated token context for the AgentTalk quota principal.
+
+        A no-op when rate limiting is disabled. Before a principal is pinned
+        (handshake, preauth middleware) it only retains the context: the
+        middleware runs ahead of the session middleware, so ``stream_websocket``
+        resolves the principal later. Once pinned, a token may renew the same
+        principal but never replace it; a rejected token leaves the previous
+        context and principal intact.
+
+        Args:
+            request: The request the token was presented on.
+            decoded: The IdP-validated ``(tenant, payload)`` pair.
+
+        Returns:
+            False when the token resolves to another principal or none at all.
+        """
+        if request.app.get(_RATE_LIMITER_APP_KEY) is None:
+            return True
+        previous_principal = request.get(_RATE_LIMIT_PRINCIPAL_KEY)
         if previous_principal is None:
-            # Handshake: only retain the context. The preauth middleware runs ahead of the
-            # session middleware, so the principal is resolved later by ``stream_websocket``.
-            request["_agent_talk_validated_token"] = (tenant, payload)
+            request[_RATE_LIMIT_TOKEN_KEY] = decoded
             return True
 
         missing = object()
-        previous_token = request.get("_agent_talk_validated_token", missing)
-        request["_agent_talk_validated_token"] = (tenant, payload)
-        request.pop("_agent_talk_rate_limit_principal", None)
+        previous_token = request.get(_RATE_LIMIT_TOKEN_KEY, missing)
+        request[_RATE_LIMIT_TOKEN_KEY] = decoded
+        request.pop(_RATE_LIMIT_PRINCIPAL_KEY, None)
         try:
             candidate_principal = await resolve_agent_talk_principal(request)
         except web.HTTPException:
@@ -417,10 +770,80 @@ class StreamHandler(BaseHandler):
     ) -> None:
         """Restore the trusted token and pinned principal after rejected reauthentication."""
         if previous_token is missing:
-            request.pop("_agent_talk_validated_token", None)
+            request.pop(_RATE_LIMIT_TOKEN_KEY, None)
         else:
-            request["_agent_talk_validated_token"] = previous_token
-        request["_agent_talk_rate_limit_principal"] = previous_principal
+            request[_RATE_LIMIT_TOKEN_KEY] = previous_token
+        request[_RATE_LIMIT_PRINCIPAL_KEY] = previous_principal
+
+    async def _authenticate_token(self, request: web.Request, token: str) -> bool:
+        """Validate a JWT and attach its session user to the request.
+
+        Requires session storage on the request, so it can only run inside the
+        session middleware (i.e. from the route handler). Fails closed.
+        """
+        decoded = await self._decode_token_context(request, token)
+        if decoded is None:
+            return False
+        _, payload = decoded
+        try:
+            session = await get_session(request, payload, new=False)
+            user = await request.app["auth"].get_session_user(session)
+        except Exception as exc:
+            self.logger.warning("Unable to resolve the WebSocket token user: %s", exc)
+            return False
+        if user is None:
+            return False
+        if not await self._retain_rate_limit_token(request, decoded):
+            return False
+        request.user = user
+        request["user"] = user
+        request["authenticated"] = True
+        request[_WS_TOKEN_SESSION_KEY] = session
+        return True
+
+    async def _authorize_subprotocol_uri(self, request: web.Request) -> None:
+        """Evaluate the URI policy for a request authenticated by its subprotocol token.
+
+        ``_ws_subprotocol_preauth_middleware`` runs ahead of the session
+        middleware, so it can mark the request authenticated but cannot attach
+        a session. navigator-auth's ``abac_middleware`` therefore evaluates the
+        URI policy for a subprotocol-only client against an anonymous subject
+        (no user, no groups), and a URI policy that names a group never matches
+        the caller. This repeats that evaluation with the session and user the
+        token resolved to, so such a policy applies here as it does to a
+        cookie- or header-authenticated client.
+
+        It runs whenever the subprotocol token is used, also when the request
+        carries a cookie or an ``Authorization`` header: ``_authenticate_token``
+        makes the token's user the request identity, so that is the subject
+        the policy must allow.
+
+        Known limit: the middleware's anonymous evaluation still runs first.
+        A policy set whose only URI allow names a group rejects a
+        subprotocol-only client there (428) before this method is reached.
+
+        It mirrors ``abac_middleware``: a deny raises the PDP's own HTTP error
+        (403, or 428 when no policy matches); a ``TypeError`` or ``KeyError``
+        from the backend is logged and ignored. A no-op when no policy
+        decision point is installed.
+
+        Args:
+            request: The request ``_authenticate_token`` just authenticated.
+
+        Raises:
+            web.HTTPError: When the URI policy denies the caller.
+        """
+        authorize = getattr(request.app.get("abac"), "authorize", None)
+        if request.app.get("security") is None or authorize is None:
+            return
+        try:
+            await authorize(
+                request=request,
+                session=request.get(_WS_TOKEN_SESSION_KEY),
+                user=getattr(request, "user", None),
+            )
+        except (TypeError, KeyError) as exc:
+            self.logger.warning("ABAC URI check failed for the WebSocket token (ignored): %s", exc)
 
     @web.middleware
     async def _ws_subprotocol_preauth_middleware(self, request: web.Request, handler):
@@ -476,8 +899,9 @@ class StreamHandler(BaseHandler):
         self,
         ws: web.WebSocketResponse,
         data: dict,
-        bot: AbstractBot,
         request: web.Request,
+        connection: _StreamConnection,
+        default_session_id: str,
     ):
         """Handle incoming WebSocket messages dispatched by stream_websocket.
 
@@ -490,8 +914,9 @@ class StreamHandler(BaseHandler):
                 * ``"auth"``        — Authenticate the WebSocket; ``token`` required.
                 * ``"ping"``        — Keepalive; replied with ``{"type": "pong"}``.
 
-            bot: The AbstractBot instance bound to this agent session.
             request: The originating aiohttp request (carries app context).
+            connection: Trusted identity, tenant and bot fixed at the handshake.
+            default_session_id: Connection-local session id used unless overridden.
         """
         msg_type = data.get("type")
         if msg_type == "auth":
@@ -506,59 +931,128 @@ class StreamHandler(BaseHandler):
             return
 
         if msg_type == "stream_request":
+            session_id, turn_id = default_session_id, uuid.uuid4().hex
             try:
-                await enforce_agent_talk_rate_limit(request)
-            except web.HTTPTooManyRequests as exc:
+                session_id = self._client_id(data.get("session_id") or session_id, "session_id")
+                turn_id = self._client_id(data.get("message_id") or data.get("turn_id") or turn_id, "turn_id")
+                if not await self._admit_stream_request(ws, request, session_id, turn_id):
+                    return
+                context = await self._prepare_stream_request(
+                    request,
+                    {**{key: value for key, value in data.items() if key != "type"}, "turn_id": turn_id},
+                    default_session_id=default_session_id,
+                    connection=connection,
+                )
+                session_id = context.session_id
+                async with self._bot_session(request, context):
+                    await ws.send_json(
+                        {
+                            "type": "stream_start",
+                            "prompt": context.prompt,
+                            "session_id": context.session_id,
+                            "turn_id": context.turn_id,
+                        }
+                    )
+                    async for chunk in connection.bot.ask_stream(context.prompt, **context.ask_kwargs):
+                        if isinstance(chunk, AIMessage):
+                            frame = {
+                                "type": "ai_message",
+                                "data": {**_public_message(chunk), "session_id": context.session_id},
+                            }
+                            # AIMessage carries datetimes the stdlib encoder rejects.
+                            await ws.send_json(frame, dumps=json_encoder)
+                            continue
+                        await ws.send_json({"type": "content", "data": chunk})
+
+                await ws.send_json(
+                    {"type": "stream_complete", "session_id": context.session_id, "turn_id": context.turn_id}
+                )
+            except asyncio.CancelledError:
+                raise
+            except web.HTTPBadRequest as exc:
+                await ws.send_json(
+                    {"type": "error", "message": exc.reason, "session_id": session_id, "turn_id": turn_id}
+                )
+            except web.HTTPForbidden:
+                await ws.send_json(
+                    {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
+                )
+            except Exception as exc:
+                self.logger.error("WebSocket stream error: %s", exc, exc_info=True)
                 await ws.send_json(
                     {
                         "type": "error",
-                        "code": "rate_limit_exceeded",
-                        "status": 429,
-                        "message": "AgentTalk rate limit exceeded.",
-                        "retry_after": int(exc.headers["Retry-After"]),
+                        "message": "Internal streaming error",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
                     }
                 )
-                return
-            except web.HTTPServiceUnavailable:
-                await ws.send_json(
-                    {
-                        "type": "error",
-                        "code": "rate_limit_unavailable",
-                        "status": 503,
-                        "message": "AgentTalk rate limit is unavailable.",
-                        "retry_after": 1,
-                    }
-                )
-                return
-            except (web.HTTPUnauthorized, web.HTTPForbidden) as exc:
-                code = "rate_limit_identity_required" if exc.status == 401 else "forbidden"
-                message = "AgentTalk rate limit identity is required." if exc.status == 401 else "Forbidden."
-                await ws.send_json({"type": "error", "code": code, "status": exc.status, "message": message})
-                await ws.close(code=1008)
-                return
-
-            prompt, ask_kwargs = self._extract_stream_params(data, "type")
-
-            # Send acknowledgment
-            await ws.send_json({"type": "stream_start", "prompt": prompt})
-
-            try:
-                async for chunk in bot.ask_stream(prompt, **ask_kwargs):
-                    if isinstance(chunk, AIMessage):
-                        await ws.send_json({"type": "ai_message", "data": chunk.to_dict()})
-                        continue
-                    await ws.send_json({"type": "content", "data": chunk})
-
-                await ws.send_json({"type": "stream_complete"})
-
-            except Exception as e:
-                await ws.send_json({"type": "error", "message": str(e)})
 
         elif msg_type == "ping":
             await ws.send_json({"type": "pong"})
 
         else:
-            await ws.send_json({"type": "error", "message": f"Unknown message type: {msg_type}"})
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "message": "Unknown message type",
+                    "session_id": default_session_id,
+                    "turn_id": None,
+                }
+            )
+
+    async def _admit_stream_request(
+        self, ws: web.WebSocketResponse, request: web.Request, session_id: str, turn_id: str
+    ) -> bool:
+        """Charge one AgentTalk slot for a ``stream_request`` before any stream work.
+
+        A 429/503 sends one error frame and keeps the socket open for ping and a
+        later retry. An identity or authorization denial sends a 401/403 frame
+        and closes the socket with code 1008.
+
+        Args:
+            ws: The active WebSocket connection.
+            request: The originating request, carrying the pinned principal.
+            session_id: Session id echoed in the error frame.
+            turn_id: Turn id echoed in the error frame.
+
+        Returns:
+            True when the request was admitted (or rate limiting is disabled).
+        """
+        ids = {"session_id": session_id, "turn_id": turn_id}
+        try:
+            await enforce_agent_talk_rate_limit(request)
+        except web.HTTPTooManyRequests as exc:
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "code": "rate_limit_exceeded",
+                    "status": 429,
+                    "message": "AgentTalk rate limit exceeded.",
+                    "retry_after": int(exc.headers["Retry-After"]),
+                    **ids,
+                }
+            )
+            return False
+        except web.HTTPServiceUnavailable:
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "code": "rate_limit_unavailable",
+                    "status": 503,
+                    "message": "AgentTalk rate limit is unavailable.",
+                    "retry_after": 1,
+                    **ids,
+                }
+            )
+            return False
+        except (web.HTTPUnauthorized, web.HTTPForbidden) as exc:
+            code = "rate_limit_identity_required" if exc.status == 401 else "forbidden"
+            message = "AgentTalk rate limit identity is required." if exc.status == 401 else "Forbidden."
+            await ws.send_json({"type": "error", "code": code, "status": exc.status, "message": message, **ids})
+            await ws.close(code=1008)
+            return False
+        return True
 
     async def broadcast(self, message: dict):
         """Broadcast message to all connected clients"""
@@ -587,6 +1081,8 @@ class StreamHandler(BaseHandler):
         clients that can't rely on a session cookie or an
         ``Authorization`` header on a WS upgrade) still works now that
         the route is no longer excluded — see that method's docstring.
+
+        FEAT-953: installs the opt-in AgentTalk rate limiter before the routes.
         """
         install_agent_talk_rate_limit(app)
 

@@ -607,6 +607,7 @@ class BotManager:
             # top_k/top_p. AbstractBot resolves them from there.
             use_llm=bot_model.llm,
             model_config=bot_model.model_config,
+            allow_custom_llm=getattr(bot_model, "allow_custom_llm", False) is True,
             # Bot personality
             role=bot_model.role,
             goal=bot_model.goal,
@@ -3007,9 +3008,7 @@ Available documentation UIs:
             except Exception:  # noqa: BLE001 - Slack operations fail closed without the adapter
                 self.logger.exception("Connection authorizer not configured; Slack operations will fail closed")
 
-    def _register_descriptor_oauth2_providers(
-        self, app: web.Application, *, credential_store: Any = None
-    ) -> None:
+    def _register_descriptor_oauth2_providers(self, app: web.Application, *, credential_store: Any = None) -> None:
         """Register configured descriptor providers while the app is mutable.
 
         Args:
@@ -3167,7 +3166,8 @@ Available documentation UIs:
                 seen: set = set()
                 candidates = [app.get("jira_oauth_manager")]
                 candidates.extend(
-                    value for key, value in list(app.items())
+                    value
+                    for key, value in list(app.items())
                     if isinstance(key, str) and key.startswith("oauth2_manager_")
                 )
                 for candidate in candidates:
@@ -3277,7 +3277,9 @@ Available documentation UIs:
             chat_storage=chat_storage,
             handle=handle,
             hydration_source=ChatStorageHydrationSource(cold) if cold is not None else None,
-            sequence_allocator=RedisSequenceAllocator(hot_client) if hot_client is not None else LocalSequenceAllocator(),
+            sequence_allocator=(
+                RedisSequenceAllocator(hot_client) if hot_client is not None else LocalSequenceAllocator()
+            ),
         )
 
     async def _start_turn_persistence(
@@ -3342,11 +3344,14 @@ Available documentation UIs:
     def _bots_named(self, agent_id: str) -> List["AbstractBot"]:
         """Live durable bots named ``agent_id`` that own a conversation memory (resolved at call time)."""
         return [
-            bot for bot in list(self._durable_bots)
+            bot
+            for bot in list(self._durable_bots)
             if getattr(bot, "conversation_memory", None) is not None and getattr(bot, "name", None) == agent_id
         ]
 
-    async def _clean_each_bot(self, agent_id: str, what: str, clean: Callable[["AbstractBot"], Awaitable[None]]) -> None:
+    async def _clean_each_bot(
+        self, agent_id: str, what: str, clean: Callable[["AbstractBot"], Awaitable[None]]
+    ) -> None:
         """Run ``clean`` on every matching bot; one failing bot never stops the rest.
 
         Raises:
@@ -3371,6 +3376,7 @@ Available documentation UIs:
         Resolves the bots at call time (shared bots, cached per-user bots, temporary bots) through a weak set,
         so an evicted bot is neither kept alive nor awaited. Each bot is isolated (see ``_clean_each_bot``).
         """
+
         async def clean(bot: "AbstractBot") -> None:
             await bot.conversation_memory.delete_history(user_id, session_id, chatbot_id=bot.memory_key_id)
 
@@ -3384,6 +3390,7 @@ Available documentation UIs:
         The removal is the memory's own atomic ``remove_turn`` (compare-and-swap on Redis), so a turn the bot
         appends concurrently is never overwritten.
         """
+
         async def clean(bot: "AbstractBot") -> None:
             await bot.conversation_memory.remove_turn(user_id, session_id, turn_id, chatbot_id=bot.memory_key_id)
 

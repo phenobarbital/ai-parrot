@@ -365,6 +365,32 @@ async def test_a_blocked_wrapper_falls_back_to_the_passing_output():
     assert response.output == "reply"
     assert response.response == "reply"
     assert "error" not in response.metadata
+    # issue:eabc58316d0a — the fallback is no longer silent
+    assert response.metadata["output_wrapper_blocked"] is True
+    assert response.metadata["block_reason"] == "div"
+
+
+async def test_wrapper_flag_reports_reach_metadata():
+    """issue:eabc58316d0a — a FLAG raised only on the presentation wrapper is reported, and the wrapper is kept."""
+    from parrot.bots.guardrails.base import Guardrail, GuardrailAction, GuardrailResult, GuardrailStage
+
+    class FlagDiv(Guardrail):
+        name = "flag_div"
+        stages = {GuardrailStage.OUTPUT}
+        priority = 50
+        on_error = "fail_closed"
+
+        async def check(self, content: str, ctx: Any) -> GuardrailResult:
+            if "<div>" in content:
+                return GuardrailResult(action=GuardrailAction.FLAG, report={"found": "div"})
+            return GuardrailResult(action=GuardrailAction.PASS)
+
+    bot = await _bot()
+    bot._guardrail_pipelines[GuardrailStage.OUTPUT].add(FlagDiv())
+    response = await bot._run_output_pipeline(_passing_message("<div>reply</div>"), method="ask")
+    assert response.response == "<div>reply</div>"
+    assert response.metadata["guardrails"]["flag_div"] == {"found": "div"}
+    assert "output_wrapper_blocked" not in response.metadata
 
 
 class _ExplanationSecretClient(Client):

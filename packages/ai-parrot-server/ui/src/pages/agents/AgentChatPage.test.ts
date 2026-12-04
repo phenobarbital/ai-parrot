@@ -115,3 +115,20 @@ describe("AgentChatPage", () => {
     await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
   });
 });
+
+
+it("does not replace the current agent with an obsolete permission response", async () => {
+  let finishOld!: (value: unknown) => void;
+  router.params = { name: "old-agent" };
+  vi.spyOn(apiClient, "get")
+    .mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve; }))
+    .mockResolvedValueOnce({ data: { name: "current-agent", source: "database", can_override_llm: false } });
+  const { findByTestId, getByTestId } = render(AgentChatPage);
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+  router.params = { name: "current-agent" };
+  await findByTestId("agentchat-stub");
+  finishOld({ data: { name: "old-agent", source: "database", chatbot_id: "wrong", can_override_llm: true } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(getByTestId("agentchat-stub")).toHaveAttribute("data-agent-id", "current-agent");
+  expect(getByTestId("agentchat-stub")).not.toHaveAttribute("data-chatbot-id");
+});

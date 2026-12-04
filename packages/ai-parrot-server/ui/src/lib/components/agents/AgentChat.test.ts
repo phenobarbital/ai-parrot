@@ -82,12 +82,16 @@ vi.mock("$lib/stores/connections.svelte", () => ({
   },
 }));
 
+vi.mock("$lib/api/agents", () => ({ getAgent: vi.fn(async () => ({ name: "bot", source: "database", can_override_llm: false })) }));
+import { getAgent } from "$lib/api/agents";
+import { chatWithBot } from "$lib/api/botChat";
 import AgentChat from "./AgentChat.svelte";
 import * as chatLayout from "$lib/stores/agentchat-layout.svelte";
 import { toastStore } from "$lib/stores/toast.svelte";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(getAgent).mockResolvedValue({ name: "bot", source: "database", can_override_llm: false });
   localStorage.clear();
   chatService.getConversations.mockResolvedValue([]);
   chatService.getMessages.mockResolvedValue([]);
@@ -573,4 +577,56 @@ describe("AgentChat — long-running skill notification", () => {
     });
     await screen.findByText(/Available skills/);
   });
+});
+
+
+describe("effective model permission", () => {
+  it("loads server permission for embedded chat and uses normal HTTP for model retries", async () => {
+    vi.mocked(getAgent).mockResolvedValue({ name: "bot", source: "database", can_override_llm: true });
+    enableStreamingFor("bot-1");
+    streamChatWithAgent.mockImplementation(async function* () {
+      yield { type: "done", message: { output: "Initial answer", metadata: { session_id: "s1", turn_id: "t1" }, sources: [], tool_calls: [] } };
+    });
+    chatWithAgent.mockResolvedValue({ response: "Model answer", metadata: {}, sources: [], tool_calls: [] });
+    render(AgentChat, { agentId: "bot-1", variant: "default", enableCanvas: false });
+    await waitFor(() => expect(getAgent).toHaveBeenCalledWith("bot-1", undefined));
+    await sendMessage("hi");
+    await screen.findByText("Initial answer");
+    await fireEvent.click(screen.getByTitle("More actions"));
+    await fireEvent.click(screen.getByText("Regenerate Response"));
+    await fireEvent.click(screen.getByText("Model", { selector: "span" }));
+    const modelButton = screen.getAllByText("Google", { exact: false })[0].closest("button");
+    expect(modelButton).toBeTruthy();
+    await fireEvent.click(modelButton!);
+    await waitFor(() => expect(chatWithAgent).toHaveBeenCalledTimes(1));
+    expect(chatWithAgent.mock.calls[0][1].llm).toBeTruthy();
+    expect(streamChatWithAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps controls closed after a failed permission lookup", async () => {
+    vi.mocked(getAgent).mockRejectedValue(new Error("unavailable"));
+    chatWithAgent.mockResolvedValue({ response: "Ordinary answer", metadata: { turn_id: "denied-turn" }, sources: [], tool_calls: [] });
+    render(AgentChat, { agentId: "bot-1", variant: "default", enableCanvas: false });
+    await sendMessage("hi");
+    await screen.findByText("Ordinary answer");
+    await fireEvent.click(screen.getByTitle("More actions"));
+    await fireEvent.click(screen.getByText("Regenerate Response"));
+    expect(screen.queryByText("Model", { selector: "span" })).toBeNull();
+    expect(screen.getByText("Try again")).toBeTruthy();
+  });
+});
+
+
+it("forwards selected models in bot mode using the non-streaming route", async () => {
+  vi.mocked(getAgent).mockResolvedValue({ name: "bot", source: "database", can_override_llm: true });
+  vi.mocked(chatWithBot).mockResolvedValue({ response: "Bot model answer", turn_id: "bot-turn", session_id: "s1" } as never);
+  enableStreamingFor("bot-1");
+  render(AgentChat, { agentId: "bot-1", botMode: true, variant: "compact" });
+  const select = await screen.findByTitle("Select AI Model — choose which language model powers this conversation");
+  const selectedModel = (select as HTMLSelectElement).options[1].value;
+  await fireEvent.change(select, { target: { value: selectedModel } });
+  await sendMessage("hi");
+  await waitFor(() => expect(chatWithBot).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(chatWithBot).mock.calls[0][1].llm).toBe(selectedModel);
+  expect(streamChatWithBot).not.toHaveBeenCalled();
 });

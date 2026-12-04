@@ -67,6 +67,7 @@ def test_bots_baseline_resources_are_discoverable() -> None:
         ("003_fold_llm.sql", 3),
         ("004_tool_names.sql", 4),
         ("005_language_schema.sql", 5),
+        ("006_allow_custom_llm.sql", 6),
     ]
     assert "CREATE TABLE IF NOT EXISTS" in migrations[0].sql
     assert migrations[0].check_sql.lstrip().startswith("-- FEAT-884")
@@ -88,6 +89,7 @@ async def test_fresh_baseline_has_full_shape_no_seeds_and_replays(
         "bots/003_fold_llm.sql",
         "bots/004_tool_names.sql",
         "bots/005_language_schema.sql",
+        "bots/006_allow_custom_llm.sql",
     ]
     columns = await connection.fetch(
         "SELECT column_name FROM information_schema.columns "
@@ -95,7 +97,7 @@ async def test_fresh_baseline_has_full_shape_no_seeds_and_replays(
         schema,
         table,
     )
-    assert len(columns) == 49
+    assert len(columns) == 50
     assert await connection.fetchval(f'SELECT count(*) FROM "{schema}"."{table}"') == 0
     default = await connection.fetchval(
         "SELECT pg_get_expr(defaults.adbin, defaults.adrelid) "
@@ -139,7 +141,7 @@ async def test_legacy_row_is_preserved_and_missing_tooling_is_added(
     report = await _upgrade()
     assert report.exit_code == 0
     row = await connection.fetchrow(
-        f"SELECT chatbot_id, name, description, toolkit_config, mcp_servers, enable_suggestions "
+        f"SELECT chatbot_id, name, description, toolkit_config, mcp_servers, enable_suggestions, allow_custom_llm "
         f'FROM "{schema}"."{table}" WHERE chatbot_id = $1',
         identifier,
     )
@@ -153,6 +155,7 @@ async def test_legacy_row_is_preserved_and_missing_tooling_is_added(
         "toolkit_config": {},
         "mcp_servers": [],
         "enable_suggestions": False,
+        "allow_custom_llm": False,
     }
     assert (
         await connection.fetchval(

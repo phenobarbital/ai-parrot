@@ -189,7 +189,7 @@ dependencies = [
     # at install time. Same floor pin as ai-parrot-server (FEAT-327).
     "pyarrow>=25.0",
     # SQL validation for DatabaseToolkit (FEAT-062)
-    "sqlglot>=20.0",
+    "sqlglot>=30.1,<31",
     # Floor raised to >=2.11.0: newer pandas releases (3.1.0+) hard-require
     # numexpr>=2.11.0 (previously just silently disabled numexpr below that
     # floor); a hard ==2.10.2 pin here breaks any consumer whose resolver
@@ -244,6 +244,7 @@ db = [
 
 # Google BigQuery specific
 bigquery = [
+    "aiogoogle>=5.17,<6",
     "google-cloud-bigquery>=3.30.0",
 ]
 

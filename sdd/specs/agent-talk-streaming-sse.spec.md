@@ -51,7 +51,7 @@ The request: give AgentTalk's HTTP streaming mode Server-Sent Events support.
 
 - Changing or deprecating the `chunked-aimessage` format, its header literal or its tests.
 - Changing `bot.ask_stream` or any LLM client.
-- Changing `StreamHandler` (`/bots/{bot_id}/stream/*`), `openai_compat.py`, `a2ui.py`,
+- Changing StreamHandler beyond the approved ledger follow-ups below, `openai_compat.py`, `a2ui.py`,
   `connection_events.py`, the A2A or MCP SSE producers.
 - Migrating the admin UI (`ui/src/lib/api/stream.ts`, `AgentChat.svelte`); it stays on the
   chunked default.
@@ -112,15 +112,15 @@ parsers ignore.
 
 **Turn id.** In SSE mode the handler computes `turn_id = client_message_id or str(uuid.uuid4())`
 (`client_message_id` is the body's `message_id`), passes it to `ask_stream` as `turn_id`, and
-uses it for the tool-event scope and the `error` event. `ask_stream` already mints a uuid when
+uses it for client-visible tool-event correlation and the `error` event. Lifecycle subscription scopes use an independent server-minted UUID per request. `ask_stream` already mints a uuid when
 it receives none (`bots/base.py:1491`), so the bot sees the same kind of value it does today,
 and `tool_event.turn_id` equals `message.metadata.turn_id`. The chunked path keeps passing
 `client_message_id` unchanged.
 
 **Tool events.** `bot.ask_stream` yields no tool events; they are emitted on the global
 lifecycle registry. In SSE mode the handler subscribes to `BeforeToolCallEvent`,
-`AfterToolCallEvent` and `ToolCallFailedEvent` with the `in_turn_scope(turn_id)` predicate and
-runs the `ask_stream` loop inside `turn_scope(turn_id)` — the FEAT-573 mechanism of
+`AfterToolCallEvent` and `ToolCallFailedEvent` with the `in_turn_scope(scope_id)` predicate and
+runs the `ask_stream` loop inside `turn_scope(scope_id)`, where `scope_id` is server-minted per request — the FEAT-573 mechanism of
 `StreamHandler.stream_sse`. The difference is delivery: a background task writes each event
 frame as soon as it is queued, so a `started` event reaches the client while the tool is
 still running. Before the `message` frame the handler lets pending dispatch tasks run (three
@@ -138,8 +138,8 @@ keep-alive is written after the flush that precedes `message`, and none in chunk
 **Errors.** The SSE `error` event carries a fixed message and the turn id; the exception goes
 to the server log only. The chunked error frame keeps its current content.
 
-**Subclasses.** `AgentVoiceTalk` and `AgentTranscribeOnly` reuse `AgentTalk.post` and
-`_handle_stream_response` unchanged, so they gain SSE with no code of their own. `A2UIHandler`
+**Subclasses.** `AgentVoiceTalk` reuses `AgentTalk.post` and gains SSE.
+`AgentTranscribeOnly` overrides `post` and never streams. `A2UIHandler`
 overrides `post`/`get`; `InfographicTalk` has no stream handling.
 
 ### Component Diagram
@@ -422,6 +422,8 @@ tests:
 - packages/ai-parrot-server/tests/handlers/test_suggestions_trailer.py
 - packages/ai-parrot-server/tests/unit/test_agenttalk_auth_required_stream.py
 - packages/ai-parrot-server/tests/handlers/test_stream_tool_events.py
+- packages/ai-parrot-server/tests/handlers/test_stream_identity.py
+- packages/ai-parrot-server/tests/integration/test_stream_ws_subprotocol_abac.py
 markers: none
 
 ### Test Data / Fixtures
@@ -449,7 +451,7 @@ class _OkTool(AbstractTool):
 - [ ] **AC3** — `stream: true` + `Accept: text/event-stream` and no `stream_format` → SSE.
 - [ ] **AC4** — `stream_format: "chunked"` + `Accept: text/event-stream` → chunked (body wins).
 - [ ] **AC5** — A `stream_format` that is not `"chunked"` or `"sse"` → HTTP 400; the agent is not invoked.
-- [ ] **AC6** — `stream` false or absent, INFOGRAPHIC / INTERACTIVE output modes and the HITL resume branch answer as they do today, whatever the selector says.
+- [ ] **AC6** — `stream` false or absent, INFOGRAPHIC / INTERACTIVE output modes and the HITL resume branch answer as they do today when the selector is valid; invalid selectors still return HTTP 400 before those branches.
 - [ ] **AC7** — Every SSE frame is `event: <name>\ndata: <single-line JSON>\n\n` (keep-alive comments aside); a text chunk containing newlines yields one `chunk` frame.
 - [ ] **AC8** — Frame order on success: `chunk` / `tool_event` (interleaved) → `message` → [`auth_required`] → [`suggestions`] → `done`.
 - [ ] **AC9** — `message` data equals the chunked envelope for the same turn; `auth_required` and `suggestions` data equal the chunked trailer dicts.
@@ -891,3 +893,56 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from the FEAT-952 proposal |
 | 0.2 | 2026-12-04 | Jesus Lara | Keep-alive comments moved from Deferred into Module 3 (G3, AC18) |
+
+
+## Approved ledger follow-ups (2026-12-04)
+
+User approved amending FEAT-952 to include the claimed streaming-handler group. This section supersedes original non-goals and stale edit anchors only for the listed fixes. No new runtime dependency or public API is required. Existing completed tasks remain completed.
+
+### Necessity Ladder additions
+
+| Module | Rung | Reuse | Scope |
+|---|---|---|---|
+| ws-bearer-identity | R7 | Existing handler and regression harness | Adapt a validated WebSocket subprotocol JWT into the downstream Authorization bearer header on a cloned request; do not mark it authenticated ahead of native auth. Retain the handler URI defense. Prove group allow, group deny, invalid/revoked tokens, missing users, and both setup orders with real middleware and PDP. |
+| stream-model-opt-in | R7 | Existing handler and regression harness | Allow llm/model only for a superuser or allow_custom_llm is True; preserve max_tokens clamping and the body allowlist. Test exact True versus truthy values across stream transports. |
+| sse-tool-error-boundary | R7 | Existing handler and regression harness | Retain the shared sanitized _tool_event_frame contract and add AgentTalk lifecycle-to-wire coverage for failed tools. Assert raw exception text never appears in failed tool_event frames. |
+| ws-error-boundary | R7 | Existing handler and regression harness | Retain fixed public WebSocket error messages, document the boundary, and assert exception details stay in server logs across distinct exception types with correlated session and turn IDs. |
+| stream-error-logging | R7 | Existing handler and regression harness | Log the original stream exception with traceback before attempting error-frame delivery. Contain secondary write and EOF failures; preserve cancellation semantics. Test SSE and chunked response failures. |
+| sse-pump-shutdown | R7 | Existing handler and regression harness | Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup. |
+| sse-recorder-isolation | R7 | Existing handler and regression harness | Remove class-level recorder state; capture response instances per invocation and use local observers for concurrent tests. Keep all existing isolation and cleanup tests effective. |
+| sse-post-contract | R7 | Existing handler and regression harness | Drive AgentTalk.post through the real request section with offline bot/session fakes. Verify invalid selector 400 before bot execution; body/Accept precedence; no stream_format or sse kwargs reach ask or ask_stream; non-stream, forced JSON and HITL paths obey the selector validation contract. |
+| sse-contract-alignment | R7 | Existing handler and regression harness | Document server-minted event scope versus client-visible turn ID, invalid-selector validation for all requests, and AgentTranscribeOnly overriding post without streaming. Align wiki and handler comments with amended spec. |
+
+### Follow-up acceptance criteria and interfaces
+
+- **TASK-6014 / issue:77ab3bd99304**: Adapt a validated WebSocket subprotocol JWT into the downstream Authorization bearer header on a cloned request; do not mark it authenticated ahead of native auth. Retain the handler URI defense. Prove group allow, group deny, invalid/revoked tokens, missing users, and both setup orders with real middleware and PDP.
+- **TASK-6015 / issue:45839bb7cd67**: Allow llm/model only for a superuser or allow_custom_llm is True; preserve max_tokens clamping and the body allowlist. Test exact True versus truthy values across stream transports.
+- **TASK-6016 / issue:6eb581e4a80d**: Retain the shared sanitized _tool_event_frame contract and add AgentTalk lifecycle-to-wire coverage for failed tools. Assert raw exception text never appears in failed tool_event frames.
+- **TASK-6017 / issue:c264d6663d5f**: Retain fixed public WebSocket error messages, document the boundary, and assert exception details stay in server logs across distinct exception types with correlated session and turn IDs.
+- **TASK-6018 / issue:1fb97252ae6f**: Log the original stream exception with traceback before attempting error-frame delivery. Contain secondary write and EOF failures; preserve cancellation semantics. Test SSE and chunked response failures.
+- **TASK-6019 / issue:d41f2951ae7e**: Stop normal and error-path pumping with a queue sentinel and a bounded graceful wait; finish the active write before terminal frames. On timeout abort the transport before cancellation and prevent further writes. Consolidate write handling. Reproduce the shared drain waiter and exercise timeout and client cancellation cleanup.
+- **TASK-6020 / issue:afd1b21cdd48**: Remove class-level recorder state; capture response instances per invocation and use local observers for concurrent tests. Keep all existing isolation and cleanup tests effective.
+- **TASK-6021 / issue:8c1cb45ff593**: Drive AgentTalk.post through the real request section with offline bot/session fakes. Verify invalid selector 400 before bot execution; body/Accept precedence; no stream_format or sse kwargs reach ask or ask_stream; non-stream, forced JSON and HITL paths obey the selector validation contract.
+- **TASK-6022 / issue:e88f4459dda8**: Document server-minted event scope versus client-visible turn ID, invalid-selector validation for all requests, and AgentTranscribeOnly overriding post without streaming. Align wiki and handler comments with amended spec.
+
+`StreamHandler._ws_subprotocol_preauth_middleware(self, request, handler)` remains the adapter. `_restrict_ask_kwargs` keeps its synchronous signature and reads the trusted connection bot. `_sse_tool_events(stream_resp, turn_id)` keeps yielding an async flush callable. No dependency manifests change. Timeout cleanup may close the transport; a timed-out stream must not emit a terminal success frame.
+
+### Follow-up edit sites
+
+| File | Action | Anchor | Occurrences at planning |
+|---|---|---|---|
+| `packages/ai-parrot-server/src/parrot/handlers/stream.py` | MODIFY | `async def _ws_subprotocol_preauth_middleware` | 1 |
+| `packages/ai-parrot-server/tests/integration/test_stream_ws_subprotocol_abac.py` | MODIFY | `class TestSubprotocolOnlyUriPolicy:` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/stream.py` | MODIFY | `def _restrict_ask_kwargs(` | 1 |
+| `packages/ai-parrot-server/tests/handlers/test_stream_identity.py` | MODIFY | `async def test_non_superuser_cannot_override_identity_or_server_context` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `def _publish(event: Any) -> None:` | 1 |
+| `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py` | MODIFY | `class _FailureBot:` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/stream.py` | MODIFY | `async def _handle_message(` | 1 |
+| `packages/ai-parrot-server/tests/handlers/test_stream_identity.py` | MODIFY | `class _WebSocket:` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `self._cancel_suggestions_task(ai_message)` | 2 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `async def _sse_tool_events(` | 1 |
+| `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py` | MODIFY | `class _StalledToolWriteRecorder(_Recorder):` | 1 |
+| `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py` | MODIFY | `class _Recorder:` | 1 |
+| `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py` | MODIFY | `def test_sse_frame_shape() -> None:` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `# FEAT-952: framing selector,` | 1 |
+| `wiki/server/agenttalk-streaming.md` | MODIFY | `#` | 77 |

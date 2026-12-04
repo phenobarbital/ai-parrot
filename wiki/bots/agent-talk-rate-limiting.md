@@ -127,16 +127,17 @@ Only a recognized WebSocket stream request consumes a slot:
 Exhaustion sends exactly one error frame for that request and keeps the socket open for ping and a later retry:
 
 ```json
-{"type":"error","code":"rate_limit_exceeded","status":429,"message":"AgentTalk rate limit exceeded.","retry_after":1}
+{"type":"error","code":"rate_limit_exceeded","status":429,"message":"AgentTalk rate limit exceeded.","retry_after":1,"session_id":"…","turn_id":"…"}
 ```
 
 A Redis or installation failure uses the corresponding 503 frame:
 
 ```json
-{"type":"error","code":"rate_limit_unavailable","status":503,"message":"AgentTalk rate limit is unavailable.","retry_after":1}
+{"type":"error","code":"rate_limit_unavailable","status":503,"message":"AgentTalk rate limit is unavailable.","retry_after":1,"session_id":"…","turn_id":"…"}
 ```
 
-Neither rejection is followed by `stream_start`, content, a final message, or `stream_complete`. An unexpected identity
+Like every stream error frame, both carry the request's `session_id` and `turn_id`. Neither rejection is followed by
+`stream_start`, content, a final message, or `stream_complete`. An unexpected identity
 or authorization denial during dispatch sends a 401/403 error frame and then closes the socket with code `1008`.
 
 ## Gotchas

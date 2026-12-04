@@ -64,6 +64,7 @@ export function defaults(): BotWritePayload {
     pre_instructions: [],
     prompt_config: {},
     llm: "google",
+    allow_custom_llm: false,
     model_config: {},
     tools_enabled: true,
     auto_tool_detection: true,
@@ -124,6 +125,7 @@ export const FIELD_TAB: Record<keyof BotWritePayload, TabId> = {
   prompt_config: "behavior",
   // AI
   llm: "ai",
+  allow_custom_llm: "ai",
   model_config: "ai",
   // Capabilities
   tools_enabled: "capabilities",

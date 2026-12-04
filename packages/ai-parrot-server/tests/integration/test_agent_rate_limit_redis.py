@@ -6,6 +6,7 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -55,6 +56,7 @@ class _Scope:
     def __init__(self, user_id: str, tenant: str | None) -> None:
         self.user_id = user_id
         self.tenant = tenant
+        self.is_superuser = False
 
 
 class _ScopeResolver:
@@ -73,6 +75,11 @@ class _StreamingBot:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    @asynccontextmanager
+    async def session(self, **kwargs: Any) -> AsyncIterator["_StreamingBot"]:
+        """Hold no per-turn resources; the handler enters this around every stream."""
+        yield self
 
     async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
         """Yield one deterministic response without contacting a provider."""
@@ -313,8 +320,11 @@ async def test_http_and_websocket_share_quota_across_apps(redis_clients: tuple[R
             "status": 429,
             "message": "AgentTalk rate limit exceeded.",
             "retry_after": rejection["retry_after"],
+            "session_id": "different-forged-session",
+            "turn_id": rejection["turn_id"],
         }
         assert rejection["retry_after"] >= 1
+        assert isinstance(rejection["turn_id"], str) and rejection["turn_id"]
         await reconnected.send_json({"type": "ping"})
         assert await reconnected.receive_json(timeout=2) == {"type": "pong"}
         await reconnected.close()

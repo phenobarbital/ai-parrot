@@ -490,6 +490,7 @@ bedrock-native = [
     { name = "ai-parrot-client-amazon" },
 ]
 bigquery = [
+    { name = "aiogoogle" },
     { name = "google-cloud-bigquery" },
 ]
 bookstore = [
@@ -872,6 +873,7 @@ requires-dist = [
     { name = "aiofiles", marker = "extra == 'gdrive'", specifier = ">=23.0" },
     { name = "aiogoogle", marker = "extra == 'agents'", specifier = "==5.17.0" },
     { name = "aiogoogle", marker = "extra == 'agents-lite'", specifier = "==5.17.0" },
+    { name = "aiogoogle", marker = "extra == 'bigquery'", specifier = ">=5.17,<6" },
     { name = "aiogoogle", marker = "extra == 'gdrive'", specifier = ">=5.17,<6" },
     { name = "aiogoogle", marker = "extra == 'mcp'", specifier = "==5.17.0" },
     { name = "aiohttp-cors", specifier = ">=0.8.1" },
@@ -1084,7 +1086,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'agents'", specifier = ">=5.3.0" },
     { name = "sentencepiece", marker = "extra == 'tokenizer'", specifier = "==0.2.1" },
     { name = "spacy", marker = "extra == 'agents'", specifier = "==3.8.11" },
-    { name = "sqlglot", specifier = ">=20.0" },
+    { name = "sqlglot", specifier = ">=30.1,<31" },
     { name = "sse-starlette", marker = "extra == 'agents'", specifier = "==3.0.2" },
     { name = "sse-starlette", marker = "extra == 'agents-lite'", specifier = "==3.0.2" },
     { name = "sse-starlette", marker = "extra == 'mcp'", specifier = "==3.0.2" },

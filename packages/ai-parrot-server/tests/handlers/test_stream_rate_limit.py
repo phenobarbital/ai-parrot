@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, Mock
@@ -12,7 +13,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from parrot.handlers.agent_rate_limit import install_agent_talk_rate_limit, resolve_agent_talk_principal
-from parrot.handlers.stream import StreamHandler
+from parrot.handlers.stream import StreamHandler, _StreamConnection
 
 
 class _StreamingBot:
@@ -21,21 +22,15 @@ class _StreamingBot:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
+    @asynccontextmanager
+    async def session(self, **kwargs: Any) -> AsyncIterator["_StreamingBot"]:
+        """Hold no per-turn resources; the handler enters this around every stream."""
+        yield self
+
     async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
         """Yield one response chunk for the requested prompt."""
         self.calls.append((prompt, kwargs))
         yield "answer"
-
-
-class _BotManager:
-    """Return the one bot used by the real WebSocket route tests."""
-
-    def __init__(self, bot: _StreamingBot) -> None:
-        self.bot = bot
-
-    async def get_bot(self, bot_id: str) -> _StreamingBot | None:
-        """Resolve the fixture bot by its stable identifier."""
-        return self.bot if bot_id == "agent" else None
 
 
 class _FakeWebSocket:
@@ -61,7 +56,7 @@ class _FakeWebSocket:
         """Record that identity checks completed before the handshake."""
         self.prepared_with = request
 
-    async def send_json(self, data: dict[str, Any]) -> None:
+    async def send_json(self, data: dict[str, Any], **kwargs: Any) -> None:
         """Record an observable server frame."""
         self.sent.append(data)
 
@@ -74,14 +69,36 @@ class _FakeWebSocket:
         return None
 
 
+def _connection(bot: _StreamingBot) -> _StreamConnection:
+    """Return the trusted connection ``stream_websocket`` would resolve at the handshake."""
+    return _StreamConnection(bot=bot, user_id="alice", is_superuser=False, tenant=None)
+
+
+def _ws_request(app: web.Application) -> web.Request:
+    """Build a WebSocket route request for the fixture bot."""
+    return make_mocked_request("GET", "/bots/agent/stream/ws", app=app, match_info={"bot_id": "agent"})
+
+
+def _token_auth(tokens: dict[str, tuple[str | None, dict[str, Any]]]) -> Mock:
+    """Return a navigator-auth double whose IdP decodes the given unrevoked tokens."""
+    idp = Mock()
+    idp.decode_token.side_effect = lambda *, code: tokens[code]
+    auth = Mock()
+    auth._idp = idp
+    auth._token_is_revoked = AsyncMock(return_value=False)
+    return auth
+
+
 @pytest.mark.asyncio
 async def test_ws_rate_errors_keep_control_frames_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     """A denied stream sends one 429/503 frame, no stream work; ping and retry remain usable."""
     handler = StreamHandler()
-    request = make_mocked_request("GET", "/bots/agent/stream/ws", app=web.Application())
+    request = _ws_request(web.Application())
     bot = _StreamingBot()
+    connection = _connection(bot)
     guard = AsyncMock()
     monkeypatch.setattr("parrot.handlers.stream.enforce_agent_talk_rate_limit", guard)
+    ids = {"session_id": "s", "turn_id": "t1"}
 
     rate_cases = (
         (
@@ -92,6 +109,7 @@ async def test_ws_rate_errors_keep_control_frames_usable(monkeypatch: pytest.Mon
                 "status": 429,
                 "message": "AgentTalk rate limit exceeded.",
                 "retry_after": 4,
+                **ids,
             },
         ),
         (
@@ -102,6 +120,7 @@ async def test_ws_rate_errors_keep_control_frames_usable(monkeypatch: pytest.Mon
                 "status": 503,
                 "message": "AgentTalk rate limit is unavailable.",
                 "retry_after": 1,
+                **ids,
             },
         ),
     )
@@ -111,18 +130,25 @@ async def test_ws_rate_errors_keep_control_frames_usable(monkeypatch: pytest.Mon
         ws.close = AsyncMock()
         guard.side_effect = raised
 
-        await handler._handle_message(ws, {"type": "stream_request", "prompt": "hello"}, bot, request)
+        await handler._handle_message(
+            ws, {"type": "stream_request", "prompt": "hello", "turn_id": "t1"}, request, connection, "s"
+        )
 
         ws.send_json.assert_awaited_once_with(expected)
         ws.close.assert_not_awaited()
         assert bot.calls == []
 
         guard.side_effect = None
-        await handler._handle_message(ws, {"type": "ping"}, bot, request)
-        await handler._handle_message(ws, {"type": "stream_request", "prompt": "retry"}, bot, request)
-        assert ws.send_json.await_args_list[-4].args[0] == {"type": "pong"}
-        assert ws.send_json.await_args_list[-3].args[0] == {"type": "stream_start", "prompt": "retry"}
-        assert ws.send_json.await_args_list[-1].args[0] == {"type": "stream_complete"}
+        await handler._handle_message(ws, {"type": "ping"}, request, connection, "s")
+        await handler._handle_message(
+            ws, {"type": "stream_request", "prompt": "retry", "turn_id": "t2"}, request, connection, "s"
+        )
+        frames = [call.args[0] for call in ws.send_json.await_args_list]
+        assert frames[-4] == {"type": "pong"}
+        assert frames[-3] == {"type": "stream_start", "prompt": "retry", "session_id": "s", "turn_id": "t2"}
+        assert frames[-2] == {"type": "content", "data": "answer"}
+        assert frames[-1] == {"type": "stream_complete", "session_id": "s", "turn_id": "t2"}
+        assert [prompt for prompt, _ in bot.calls] == ["retry"]
         bot.calls.clear()
 
     for raised, status, code in (
@@ -134,12 +160,16 @@ async def test_ws_rate_errors_keep_control_frames_usable(monkeypatch: pytest.Mon
         ws.close = AsyncMock()
         guard.side_effect = raised
 
-        await handler._handle_message(ws, {"type": "stream_request", "prompt": "denied"}, bot, request)
+        await handler._handle_message(
+            ws, {"type": "stream_request", "prompt": "denied", "turn_id": "t1"}, request, connection, "s"
+        )
 
         frame = ws.send_json.await_args.args[0]
         assert frame["type"] == "error"
         assert frame["code"] == code
         assert frame["status"] == status
+        assert (frame["session_id"], frame["turn_id"]) == ("s", "t1")
+        ws.send_json.assert_awaited_once()
         ws.close.assert_awaited_once_with(code=1008)
         assert bot.calls == []
 
@@ -152,14 +182,11 @@ async def test_ws_trusted_identity_and_reauth(monkeypatch: pytest.MonkeyPatch) -
         "alice-2": ("tenant-a", {"sub": "alice", "generation": 2}),
         "bob": ("tenant-a", {"sub": "bob"}),
     }
-    idp = Mock()
-    idp.decode_token.side_effect = lambda *, code: tokens[code]
-    auth = Mock()
-    auth._idp = idp
+    auth = _token_auth(tokens)
     app = web.Application()
     app["auth"] = auth
     app["agent_talk_rate_limiter"] = Mock()
-    request = make_mocked_request("GET", "/bots/agent/stream/ws", app=app)
+    request = _ws_request(app)
 
     async def resolve(request_to_resolve: web.Request) -> tuple[str | None, str]:
         tenant, payload = request_to_resolve["_agent_talk_validated_token"]
@@ -184,7 +211,15 @@ async def test_ws_trusted_identity_and_reauth(monkeypatch: pytest.MonkeyPatch) -
     assert request["_agent_talk_validated_token"] == renewed_context
     assert request["_agent_talk_rate_limit_principal"] == renewed_principal
 
-    idp.decode_token.side_effect = ValueError("invalid token")
+    # The auth frame reaches the same check: a switched principal gets auth_error, state intact.
+    ws = Mock()
+    ws.send_json = AsyncMock()
+    connection = _connection(_StreamingBot())
+    await handler._handle_message(ws, {"type": "auth", "authorization": "Bearer bob"}, request, connection, "s")
+    ws.send_json.assert_awaited_once_with({"type": "auth_error", "message": "Invalid or expired token"})
+    assert request["_agent_talk_rate_limit_principal"] == renewed_principal
+
+    auth._idp.decode_token.side_effect = ValueError("invalid token")
     assert await handler._validate_token(request, "invalid") is False
     assert request["_agent_talk_validated_token"] == renewed_context
     assert request["_agent_talk_rate_limit_principal"] == renewed_principal
@@ -192,22 +227,70 @@ async def test_ws_trusted_identity_and_reauth(monkeypatch: pytest.MonkeyPatch) -
     disabled_app = web.Application()
     disabled_app["auth"] = auth
     disabled_app["agent_talk_rate_limiter"] = None
-    disabled_request = make_mocked_request("GET", "/bots/agent/stream/ws", app=disabled_app)
-    idp.decode_token.side_effect = lambda *, code: tokens[code]
+    disabled_request = _ws_request(disabled_app)
+    auth._idp.decode_token.side_effect = lambda *, code: tokens[code]
     resolver.reset_mock()
     assert await handler._validate_token(disabled_request, "alice-1") is True
     assert "_agent_talk_validated_token" not in disabled_request
     resolver.assert_not_awaited()
 
+
+@pytest.mark.asyncio
+async def test_ws_handshake_token_is_retained_for_the_principal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route-handler JWT path keeps the validated context when the limiter is enabled."""
+    session = {"user_id": "alice"}
+    monkeypatch.setattr("parrot.handlers.stream.get_session", AsyncMock(return_value=session))
+    auth = _token_auth({"alice": ("tenant-a", {"sub": "alice"})})
+    auth.get_session_user = AsyncMock(return_value=SimpleNamespace(id="alice"))
+    handler = StreamHandler()
+
+    enabled_app = web.Application()
+    enabled_app["auth"] = auth
+    enabled_app["agent_talk_rate_limiter"] = Mock()
+    enabled_request = _ws_request(enabled_app)
+    assert await handler._authenticate_token(enabled_request, "alice") is True
+    assert enabled_request["_agent_talk_validated_token"] == ("tenant-a", {"sub": "alice"})
+    assert enabled_request.user.id == "alice"
+
+    disabled_app = web.Application()
+    disabled_app["auth"] = auth
+    disabled_app["agent_talk_rate_limiter"] = None
+    disabled_request = _ws_request(disabled_app)
+    assert await handler._authenticate_token(disabled_request, "alice") is True
+    assert "_agent_talk_validated_token" not in disabled_request
+
+
+@pytest.mark.asyncio
+async def test_ws_principal_is_pinned_before_the_upgrade(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enabled: the principal resolves before ``ws.prepare``; a failure returns HTTP and opens no socket."""
+    handler = StreamHandler()
+    bot = _StreamingBot()
+    monkeypatch.setattr(handler, "_resolve_connection", AsyncMock(return_value=_connection(bot)))
+
     enabled_app = web.Application()
     enabled_app["agent_talk_rate_limiter"] = Mock()
-    enabled_request = make_mocked_request("GET", "/bots/agent/stream/ws", app=enabled_app)
-    resolver.side_effect = web.HTTPUnauthorized()
+    resolver = AsyncMock(side_effect=web.HTTPUnauthorized())
+    monkeypatch.setattr("parrot.handlers.stream.resolve_agent_talk_principal", resolver)
     socket_factory = Mock()
     monkeypatch.setattr("parrot.handlers.stream.web.WebSocketResponse", socket_factory)
     with pytest.raises(web.HTTPUnauthorized):
-        await handler.stream_websocket(enabled_request)
+        await handler.stream_websocket(_ws_request(enabled_app))
     socket_factory.assert_not_called()
+
+    resolver.reset_mock(side_effect=True)
+    socket = _FakeWebSocket([])
+    monkeypatch.setattr("parrot.handlers.stream.web.WebSocketResponse", lambda **kwargs: socket)
+    request = _ws_request(enabled_app)
+    assert await handler.stream_websocket(request) is socket
+    resolver.assert_awaited_once_with(request)
+    assert socket.prepared_with is request
+
+    resolver.reset_mock()
+    disabled_app = web.Application()
+    disabled_app["agent_talk_rate_limiter"] = None
+    socket = _FakeWebSocket([])
+    await handler.stream_websocket(_ws_request(disabled_app))
+    resolver.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -218,9 +301,9 @@ async def test_ws_invalid_and_control_frames_are_free(monkeypatch: pytest.Monkey
     monkeypatch.setattr("parrot.handlers.stream.enforce_agent_talk_rate_limit", guard)
     bot = _StreamingBot()
     app = web.Application()
-    app["bot_manager"] = _BotManager(bot)
     handler = StreamHandler()
     handler.configure_routes(app)
+    monkeypatch.setattr(handler, "_resolve_connection", AsyncMock(return_value=_connection(bot)))
     messages = [
         SimpleNamespace(type=web.WSMsgType.TEXT, data=json.dumps(1)),
         SimpleNamespace(type=web.WSMsgType.TEXT, data="{"),
@@ -232,30 +315,31 @@ async def test_ws_invalid_and_control_frames_are_free(monkeypatch: pytest.Monkey
         SimpleNamespace(type=web.WSMsgType.TEXT, data=json.dumps({"type": "ping"})),
         SimpleNamespace(
             type=web.WSMsgType.TEXT,
-            data=json.dumps({"type": "stream_request", "prompt": "hello", "session_id": "session"}),
+            data=json.dumps({"type": "stream_request", "prompt": "hello", "session_id": "session", "turn_id": "t"}),
         ),
     ]
     socket = _FakeWebSocket(messages)
     monkeypatch.setattr("parrot.handlers.stream.web.WebSocketResponse", lambda **kwargs: socket)
-    request = make_mocked_request("GET", "/bots/agent/stream/ws", app=app, match_info={"bot_id": "agent"})
+    request = _ws_request(app)
 
     result = await handler.stream_websocket(request)
 
     assert result is socket
     assert socket.prepared_with is request
+    default_session_id = socket.sent[1]["session_id"]
     assert socket.sent == [
         {"type": "connection", "status": "connected", "message": "WebSocket connection established"},
-        {"type": "error", "message": "Invalid message format"},
-        {"type": "error", "message": "Invalid JSON"},
-        {"type": "error", "message": "Unknown message type: unknown"},
+        {"type": "error", "message": "Invalid JSON", "session_id": default_session_id, "turn_id": None},
+        {"type": "error", "message": "Invalid JSON", "session_id": default_session_id, "turn_id": None},
+        {"type": "error", "message": "Unknown message type", "session_id": default_session_id, "turn_id": None},
         {"type": "auth_error", "message": "Invalid or expired token"},
         {"type": "pong"},
-        {"type": "stream_start", "prompt": "hello"},
+        {"type": "stream_start", "prompt": "hello", "session_id": "session", "turn_id": "t"},
         {"type": "content", "data": "answer"},
-        {"type": "stream_complete"},
+        {"type": "stream_complete", "session_id": "session", "turn_id": "t"},
     ]
     guard.assert_awaited_once_with(request)
-    assert bot.calls == [("hello", {"session_id": "session"})]
+    assert [(prompt, kwargs["session_id"]) for prompt, kwargs in bot.calls] == [("hello", "session")]
 
 
 def test_limiter_installation_and_disabled_compatibility(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -287,10 +371,8 @@ def test_limiter_installation_and_disabled_compatibility(monkeypatch: pytest.Mon
 @pytest.mark.asyncio
 async def test_ws_preauth_does_not_need_session_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preauth runs ahead of the session middleware, so it must accept a valid JWT without it."""
-    idp = Mock()
-    idp.decode_token.return_value = ("tenant-a", {"sub": "alice"})
     app = web.Application()
-    app["auth"] = SimpleNamespace(_idp=idp)
+    app["auth"] = _token_auth({"token": ("tenant-a", {"sub": "alice"})})
     app["redis"] = Mock()
     monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", "true")
     install_agent_talk_rate_limit(app)
@@ -314,9 +396,9 @@ async def test_ws_dispatch_error_keeps_socket_open(monkeypatch: pytest.MonkeyPat
     """A frame whose handling raises yields a fixed error and later frames are still served."""
     monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", "false")
     app = web.Application()
-    app["bot_manager"] = _BotManager(_StreamingBot())
     handler = StreamHandler()
     handler.configure_routes(app)
+    monkeypatch.setattr(handler, "_resolve_connection", AsyncMock(return_value=_connection(_StreamingBot())))
     socket = _FakeWebSocket(
         [
             SimpleNamespace(type=web.WSMsgType.TEXT, data=json.dumps({"type": "auth", "authorization": 1})),
@@ -324,8 +406,14 @@ async def test_ws_dispatch_error_keeps_socket_open(monkeypatch: pytest.MonkeyPat
         ]
     )
     monkeypatch.setattr("parrot.handlers.stream.web.WebSocketResponse", lambda **kwargs: socket)
-    request = make_mocked_request("GET", "/bots/agent/stream/ws", app=app, match_info={"bot_id": "agent"})
 
-    await handler.stream_websocket(request)
+    await handler.stream_websocket(_ws_request(app))
 
-    assert socket.sent[1:] == [{"type": "error", "message": "Invalid message format"}, {"type": "pong"}]
+    error, pong = socket.sent[1:]
+    assert error == {
+        "type": "error",
+        "message": "Internal streaming error",
+        "session_id": error["session_id"],
+        "turn_id": None,
+    }
+    assert pong == {"type": "pong"}

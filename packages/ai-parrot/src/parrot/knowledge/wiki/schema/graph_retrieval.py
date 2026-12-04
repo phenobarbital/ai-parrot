@@ -1,0 +1,610 @@
+"""Authorized retrieval and bounded join-path discovery for schema graphs."""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from rapidfuzz import fuzz
+
+from parrot.knowledge.wiki.schema.graph_models import (
+    CategoryRecord,
+    ColumnFact,
+    ColumnGrant,
+    ColumnRef,
+    CommunityRecord,
+    Evidence,
+    FacetStatus,
+    GraphAccess,
+    GraphContext,
+    GraphError,
+    GraphLimits,
+    GraphSnapshot,
+    RelationRecord,
+    RetrievalRequest,
+    TableNode,
+    TableRef,
+    decode_table_id,
+    encode_column_id,
+)
+from parrot.knowledge.wiki.schema.store import SchemaStore
+
+_CONNECTION_CLARIFICATION = "Specify one authorized connection."
+_PATH_CLARIFICATION = "Specify which authorized join path to use."
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_STOPWORDS = frozenset(
+    "a an and are as at be by do each every for from get give has have how id in is it list me many much of on or our "
+    "per show table tables than that the their there to total was what when where which who with "
+    "al con cual cuantos de del el en es la las los para por que se un una y".split()
+)
+_FUZZY_MIN_LENGTH = 5
+_FUZZY_SCORE = 85.0
+_NAME_WEIGHT = 3
+_CATEGORY_WEIGHT = 2
+_TEXT_WEIGHT = 1
+
+
+@dataclass(frozen=True)
+class _View:
+    """Everything one caller may see from one snapshot, before any ranking or cap."""
+
+    snapshot: GraphSnapshot
+    tables: dict[str, TableNode]
+    categories: dict[str, CategoryRecord]
+    relations: dict[str, RelationRecord]
+
+
+@dataclass(frozen=True)
+class _Path:
+    """One shortest join path and whether it is the only usable one."""
+
+    relation_ids: tuple[str, ...]
+    node_ids: tuple[str, ...]
+    ambiguous: bool
+
+
+class GraphRetriever:
+    """Filter before ranking/context construction and preserve one snapshot."""
+
+    def __init__(self, store: SchemaStore, limits: GraphLimits) -> None:
+        """Use the existing store without maintaining another catalog."""
+        self.store = store
+        self.limits = limits
+
+    async def retrieve(self, request: RetrievalRequest, access: GraphAccess) -> GraphContext:
+        """Return one authorized context or a sanitized clarification result."""
+        connection_ids = self._connection_ids(request, access)
+        if not connection_ids:
+            return _empty_context()
+        if request.table_ids and len(connection_ids) > 1:
+            return _connection_clarification()
+
+        ranked: list[tuple[_View, tuple[str, ...]]] = []
+        searched: list[_View] = []
+        for connection_id in connection_ids:
+            view = await self._read_view(connection_id, access)
+            if view is None or not view.tables:
+                continue
+            searched.append(view)
+            candidates = _rank_tables(request, view)
+            if candidates:
+                ranked.append((view, candidates))
+
+        if len(ranked) > 1:
+            return _connection_clarification()
+        if not ranked:
+            if request.connection_id is not None and searched:
+                return _empty_context(snapshot=searched[0].snapshot)
+            return _empty_context(connection_id=request.connection_id)
+        view, candidates = ranked[0]
+        return self._build_context(view, candidates, access, explicit=bool(request.table_ids))
+
+    async def describe(self, table_id: str, access: GraphAccess) -> TableNode:
+        """Return filtered metadata while making unknown and forbidden IDs indistinguishable."""
+        table_ref = decode_table_id(table_id)
+        view = None
+        if table_ref.connection_id in access.connection_ids:
+            view = await self._read_view(table_ref.connection_id, access)
+        table = view.tables.get(table_id) if view is not None else None
+        if table is None:
+            raise GraphError("access_denied", "Table metadata is unavailable.")
+        capped = _cap_columns(table, self.limits.max_columns_per_table, set())
+        return _sealed(capped if capped is not None else table)
+
+    def _connection_ids(self, request: RetrievalRequest, access: GraphAccess) -> tuple[str, ...]:
+        """Resolve only host-authorized partitions without exposing rejected names."""
+        if request.connection_id is not None:
+            return (request.connection_id,) if request.connection_id in access.connection_ids else ()
+        if request.table_ids:
+            requested = {decode_table_id(table_id).connection_id for table_id in request.table_ids}
+            return tuple(sorted(requested & access.connection_ids))
+        return tuple(sorted(access.connection_ids))
+
+    async def _read_view(self, connection_id: str, access: GraphAccess) -> _View | None:
+        """Read one coherent partition and filter it by grants before anything else looks at it."""
+        try:
+            snapshot = await self.store.read_graph(connection_id)
+        except GraphError as exc:
+            if exc.code == "graph_not_built":
+                return None
+            raise
+        # Never slice silently: an oversized catalog is a configuration error, not a smaller catalog.
+        if len(snapshot.tables) > self.limits.max_tables:
+            raise GraphError("catalog_limit_exceeded", "The schema catalog exceeds the configured table limit.")
+        return _build_view(snapshot, access)
+
+    def _build_context(
+        self, view: _View, candidates: tuple[str, ...], access: GraphAccess, *, explicit: bool
+    ) -> GraphContext:
+        """Select whole join paths, reject ambiguity, and pack a deterministic context."""
+        cap = self.limits.max_context_tables
+        truncated = len(candidates) > cap
+        if explicit and truncated:
+            return _empty_context(snapshot=view.snapshot, truncated=True)
+        candidates = candidates[:cap]
+
+        adjacency = _adjacency(view)
+        paths: dict[tuple[str, str], _Path] = {}
+        for left, right in itertools.combinations(candidates, 2):
+            path = _shortest_path(adjacency, view.relations, left, right, self.limits.max_hops)
+            if path is None:
+                continue
+            if path.ambiguous:
+                return _clarification_context(view.snapshot, _PATH_CLARIFICATION, truncated)
+            paths[left, right] = path
+
+        accepted: list[str] = []
+        selected: set[str] = set()
+        join_paths: list[_Path] = []
+        for candidate in candidates:
+            linking = [paths[previous, candidate] for previous in accepted if (previous, candidate) in paths]
+            nodes = {candidate}.union(*(path.node_ids for path in linking))
+            if len(selected | nodes) > cap:
+                # A join is returned whole or not at all.
+                if explicit or (linking and len(accepted) < 2):
+                    return _empty_context(snapshot=view.snapshot, truncated=True)
+                truncated = True
+                break
+            accepted.append(candidate)
+            selected |= nodes
+            join_paths.extend(linking)
+
+        order = [*accepted, *sorted(selected - set(accepted))]
+        relation_ids = sorted({relation_id for path in join_paths for relation_id in path.relation_ids})
+        relations = [view.relations[relation_id] for relation_id in relation_ids]
+        join_columns = {ref for relation in relations for pair in relation.column_pairs for ref in pair}
+
+        tables: list[TableNode] = []
+        for node_id in order:
+            table = view.tables[node_id]
+            essential = {ref for ref in join_columns if ref.table == table.ref}
+            capped = _cap_columns(table, self.limits.max_columns_per_table, essential)
+            if capped is None:
+                return _empty_context(snapshot=view.snapshot, truncated=True)
+            truncated = truncated or len(capped.columns) < len(table.columns)
+            tables.append(capped)
+
+        path_ids = sorted({path.relation_ids for path in join_paths}, key=lambda item: (len(item), item))
+        joined = {node_id for path in join_paths for node_id in path.node_ids}
+        return self._fit_context(
+            view,
+            tables,
+            relations,
+            _visible_communities(view.snapshot, tables, relations),
+            tuple(path_ids),
+            join_columns,
+            joined,
+            explicit=explicit,
+            truncated=truncated,
+        )
+
+    def _fit_context(
+        self,
+        view: _View,
+        tables: list[TableNode],
+        relations: list[RelationRecord],
+        communities: list[CommunityRecord],
+        join_paths: tuple[tuple[str, ...], ...],
+        join_columns: set[ColumnRef],
+        joined: set[str],
+        *,
+        explicit: bool,
+        truncated: bool,
+    ) -> GraphContext:
+        """Shrink to the serialized budget without ever cutting a join path."""
+        while True:
+            context = GraphContext(
+                connection_id=view.snapshot.connection_id,
+                generation=view.snapshot.generation,
+                revision=view.snapshot.revision,
+                tables=tuple(_sealed(table) for table in tables),
+                relations=tuple(relations),
+                communities=tuple(communities),
+                join_paths=join_paths,
+                status="ready",
+                clarification=None,
+                truncated=truncated,
+            )
+            if len(context.model_dump_json()) <= self.limits.max_context_chars:
+                return context
+            truncated = True
+            if communities:
+                communities = communities[:-1]
+                continue
+            if _trim_one_column(tables, join_columns):
+                continue
+            removable = [index for index, table in enumerate(tables) if table.node_id not in joined]
+            if explicit or len(tables) == 1 or not removable:
+                return _empty_context(snapshot=view.snapshot, truncated=True)
+            del tables[removable[-1]]
+
+
+def _build_view(snapshot: GraphSnapshot, access: GraphAccess) -> _View:
+    """Apply grants to tables, columns, categories, prose and relations."""
+    grants: dict[str, dict[ColumnRef, ColumnGrant]] = {}
+    for table in snapshot.tables:
+        table_grants = access.table_grants.get(table.node_id, {})
+        visible = {
+            column.ref: grant
+            for column in table.columns
+            if (grant := table_grants.get(encode_column_id(column.ref))) is not None and (grant.project or grant.use)
+        }
+        if visible:
+            grants[table.node_id] = visible
+
+    support, hidden = _support_refs(snapshot, grants)
+    categories = {
+        category.category_id: category
+        for category in snapshot.categories
+        if all(item.kind != "sample" for item in category.evidence)
+        and not _depends_on_hidden(category.evidence, support, hidden)
+    }
+    # Stored prose carries no provenance and may summarize any table of the partition.
+    full_view = all(
+        column.ref in grants.get(table.node_id, {}) and grants[table.node_id][column.ref].project
+        for table in snapshot.tables
+        for column in table.columns
+    )
+    tables = {
+        table.node_id: _filter_table(table, grants[table.node_id], frozenset(categories), preserve_prose=full_view)
+        for table in snapshot.tables
+        if table.node_id in grants
+    }
+
+    ids_by_ref = {table.ref: node_id for node_id, table in tables.items()}
+    relations: dict[str, RelationRecord] = {}
+    for relation in sorted(snapshot.relations, key=lambda item: item.relation_id):
+        source_id = ids_by_ref.get(relation.source)
+        target_id = ids_by_ref.get(relation.target)
+        if relation.state not in {"eligible", "ambiguous"} or source_id is None or target_id is None:
+            continue
+        usable = relation.column_pairs and all(
+            (source := grants[source_id].get(source_ref)) is not None
+            and source.use
+            and (target := grants[target_id].get(target_ref)) is not None
+            and target.use
+            for source_ref, target_ref in relation.column_pairs
+        )
+        evidence = tuple(
+            item.model_copy(
+                update={"detail": f"Visible {item.kind} metadata support.", "model": None, "prompt_digest": None}
+            )
+            for item in relation.evidence
+            if item.kind != "sample"
+        )
+        if usable and evidence and not _depends_on_hidden(relation.evidence, support, hidden):
+            relations[relation.relation_id] = relation.model_copy(update={"evidence": evidence})
+    return _View(snapshot, tables, categories, relations)
+
+
+def _support_refs(
+    snapshot: GraphSnapshot, grants: dict[str, dict[ColumnRef, ColumnGrant]]
+) -> tuple[set[str], set[str]]:
+    """Collect the visible and hidden spellings of physical evidence references."""
+    support: set[str] = set()
+    hidden: set[str] = set()
+    for table in snapshot.tables:
+        visible = grants.get(table.node_id, {})
+        (support if visible else hidden).update((table.node_id, _qualified(table.ref, ())))
+        for column in table.columns:
+            target = support if column.ref in visible else hidden
+            target.update((encode_column_id(column.ref), _qualified(table.ref, column.ref.path)))
+    # Quoted names may contain the separator; an ambiguous spelling counts as hidden.
+    return support - hidden, hidden
+
+
+def _qualified(table: TableRef, path: tuple[str, ...]) -> str:
+    """Render the colon-separated support form used by graph enrichment evidence."""
+    return ":".join((table.connection_id, table.database, table.schema_name, table.table, *path))
+
+
+def _depends_on_hidden(evidence: tuple[Evidence, ...], support: set[str], hidden: set[str]) -> bool:
+    """Whether any reference names a physical object that is not visible; configuration refs pass."""
+    return any(
+        ref in hidden or (ref not in support and (ref.startswith(("table:", "column:")) or ref.count(":") >= 3))
+        for item in evidence
+        for ref in item.source_refs
+    )
+
+
+def _filter_table(
+    table: TableNode,
+    grants: dict[ColumnRef, ColumnGrant],
+    category_ids: frozenset[str],
+    *,
+    preserve_prose: bool,
+) -> TableNode:
+    """Filter columns, keys, comments, facets and prose from one table."""
+    visible = sorted((c for c in table.columns if c.ref in grants), key=lambda c: (c.ordinal, c.ref.path))
+    # Ordinals are renumbered so that gaps do not reveal how many columns are hidden.
+    columns = tuple(
+        column.model_copy(
+            update={"ordinal": ordinal} | ({} if grants[column.ref].project else {"comment": None, "default": None})
+        )
+        for ordinal, column in enumerate(visible, start=1)
+    )
+    # A partially visible composite key must not look like a smaller unique key.
+    primary_keys = table.primary_keys if all(ref in grants for ref in table.primary_keys) else ()
+    return table.model_copy(
+        update={
+            "columns": columns,
+            "primary_keys": primary_keys,
+            "unique_keys": tuple(key for key in table.unique_keys if key and all(ref in grants for ref in key)),
+            "facets": {
+                name: status.model_copy(update={"reason": None}) for name, status in sorted(table.facets.items())
+            },
+            "comment": table.comment if preserve_prose else None,
+            "description": table.description if preserve_prose else _visible_description(table, columns),
+            "category_ids": tuple(item for item in table.category_ids if item in category_ids),
+        }
+    )
+
+
+def _visible_description(table: TableNode, columns: Iterable[ColumnFact]) -> str:
+    """Create deterministic prose from visible structure only."""
+    names = ", ".join(".".join(column.ref.path) for column in columns)
+    return f"Visible table {table.ref.schema_name}.{table.ref.table}; columns: {names}."
+
+
+def _cap_columns(table: TableNode, limit: int, essential: set[ColumnRef]) -> TableNode | None:
+    """Apply the column budget keeping join and key columns first; None when a join cannot fit."""
+    if len(essential) > limit:
+        return None
+    if len(table.columns) <= limit:
+        return table
+    ranked = sorted(
+        table.columns,
+        key=lambda c: (c.ref not in essential, c.ref not in table.primary_keys, c.ordinal),
+    )
+    kept = {column.ref for column in ranked[:limit]}
+    return _with_columns(table, tuple(column for column in table.columns if column.ref in kept))
+
+
+def _with_columns(table: TableNode, columns: tuple[ColumnFact, ...]) -> TableNode:
+    """Return a column-truncated view that says so and drops prose about removed columns."""
+    refs = {column.ref for column in columns}
+    facets = dict(table.facets)
+    facets["columns"] = FacetStatus(state="failed", reason="column_limit_exceeded")
+    return table.model_copy(
+        update={
+            "columns": columns,
+            "primary_keys": table.primary_keys if all(ref in refs for ref in table.primary_keys) else (),
+            "unique_keys": tuple(key for key in table.unique_keys if all(ref in refs for ref in key)),
+            "facets": facets,
+            "comment": None,
+            "description": _visible_description(table, columns),
+        }
+    )
+
+
+def _trim_one_column(tables: list[TableNode], join_columns: set[ColumnRef]) -> bool:
+    """Drop one non-join column from the lowest-ranked table that can spare it."""
+    for index in range(len(tables) - 1, -1, -1):
+        table = tables[index]
+        if len(table.columns) <= 1:
+            continue
+        for column in reversed(table.columns):
+            if column.ref not in join_columns:
+                tables[index] = _with_columns(table, tuple(item for item in table.columns if item is not column))
+                return True
+    return False
+
+
+def _sealed(table: TableNode) -> TableNode:
+    """Replace the stored hash, which covers hidden columns, with one over the returned view."""
+    payload = [
+        table.node_id,
+        table.object_kind,
+        [(column.ref.path, column.data_type, column.nullable) for column in table.columns],
+        [ref.path for ref in table.primary_keys],
+        [[ref.path for ref in key] for key in table.unique_keys],
+    ]
+    digest = hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return table.model_copy(update={"structural_hash": digest})
+
+
+def _tokens(value: str) -> tuple[str, ...]:
+    """Return casefolded content words; underscores separate words."""
+    return tuple(token for token in _TOKEN_RE.findall(value.casefold()) if len(token) > 1 and token not in _STOPWORDS)
+
+
+def _token_matches(query: str, words: set[str]) -> bool:
+    """Match whole words, simple plurals, or near-identical long words."""
+    if {query, f"{query}s", query.removesuffix("s")} & words:
+        return True
+    return len(query) >= _FUZZY_MIN_LENGTH and any(
+        len(word) >= _FUZZY_MIN_LENGTH and fuzz.ratio(query, word) >= _FUZZY_SCORE for word in words
+    )
+
+
+def _score(query: set[str], table: TableNode, categories: dict[str, CategoryRecord]) -> int:
+    """Weigh how many question words the visible metadata of one table covers."""
+    assigned = [categories[item] for item in table.category_ids if item in categories]
+    name = set(_tokens(table.ref.table))
+    category = set(_tokens(" ".join(word for item in assigned for word in (item.label, *item.aliases))))
+    # Generated "Visible table ..." prose adds no words of its own.
+    description = "" if table.description.startswith("Visible table ") else table.description
+    text = set(
+        _tokens(
+            " ".join(
+                (
+                    table.ref.database,
+                    table.ref.schema_name,
+                    table.comment or "",
+                    description,
+                    *(item.description for item in assigned),
+                    *(f"{' '.join(column.ref.path)} {column.comment or ''}" for column in table.columns),
+                )
+            )
+        )
+    )
+    total = 0
+    for token in query:
+        for weight, words in ((_NAME_WEIGHT, name), (_CATEGORY_WEIGHT, category), (_TEXT_WEIGHT, text)):
+            if _token_matches(token, words):
+                total += weight
+                break
+    return total
+
+
+def _rank_tables(request: RetrievalRequest, view: _View) -> tuple[str, ...]:
+    """Rank the caller's visible tables by score then ID; explicit targets are exact."""
+    if request.table_ids:
+        if any(table_id not in view.tables for table_id in request.table_ids):
+            return ()
+        return tuple(sorted(set(request.table_ids)))
+    if not request.question.strip():
+        return tuple(sorted(view.tables))
+    query = set(_tokens(request.question))
+    scored = ((_score(query, table, view.categories), node_id) for node_id, table in view.tables.items())
+    return tuple(node_id for score, node_id in sorted(scored, key=lambda item: (-item[0], item[1])) if score > 0)
+
+
+def _adjacency(view: _View) -> dict[str, list[tuple[str, str]]]:
+    """Build the complete undirected join adjacency; capping it could hide an ambiguity."""
+    ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
+    adjacency: dict[str, list[tuple[str, str]]] = {}
+    for relation_id, relation in view.relations.items():
+        source, target = ids_by_ref[relation.source], ids_by_ref[relation.target]
+        adjacency.setdefault(source, []).append((target, relation_id))
+        adjacency.setdefault(target, []).append((source, relation_id))
+    return adjacency
+
+
+def _shortest_path(
+    adjacency: dict[str, list[tuple[str, str]]],
+    relations: dict[str, RelationRecord],
+    source: str,
+    target: str,
+    max_hops: int,
+) -> _Path | None:
+    """Level-wise search that counts shortest paths (capped at two) in linear time."""
+    visited = {source}
+    counts = {source: 1}
+    parents: dict[str, tuple[str, str]] = {}
+    frontier = [source]
+    for _hop in range(max_hops):
+        reached: dict[str, int] = {}
+        for node in frontier:
+            for neighbor, relation_id in adjacency.get(node, ()):
+                if neighbor in visited:
+                    continue
+                reached[neighbor] = min(2, reached.get(neighbor, 0) + counts[node])
+                parents.setdefault(neighbor, (node, relation_id))
+        counts.update(reached)
+        if target in reached:
+            nodes, edges = [target], []
+            while nodes[-1] != source:
+                parent, relation_id = parents[nodes[-1]]
+                nodes.append(parent)
+                edges.append(relation_id)
+            edges.reverse()
+            ambiguous = counts[target] > 1 or any(relations[item].state != "eligible" for item in edges)
+            return _Path(tuple(edges), tuple(reversed(nodes)), ambiguous)
+        visited.update(reached)
+        frontier = sorted(reached)
+    return None
+
+
+def _visible_communities(
+    snapshot: GraphSnapshot, tables: list[TableNode], relations: list[RelationRecord]
+) -> list[CommunityRecord]:
+    """Project communities onto selected visible support with deterministic identity and prose."""
+    table_by_id = {table.node_id: table for table in tables}
+    relation_ids = {relation.relation_id for relation in relations}
+    result: list[CommunityRecord] = []
+    for community in snapshot.communities:
+        members = tuple(sorted(item for item in community.member_ids if item in table_by_id))
+        if not members:
+            continue
+        shown = tuple(sorted(item for item in community.relation_ids if item in relation_ids))
+        names = ", ".join(f"{table_by_id[item].ref.schema_name}.{table_by_id[item].ref.table}" for item in members)
+        # The stored ID hashes every member, so it would confirm guesses about hidden ones.
+        identity = json.dumps([community.algorithm_version, *members], separators=(",", ":"))
+        result.append(
+            community.model_copy(
+                update={
+                    "community_id": hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+                    "member_ids": members,
+                    "relation_ids": shown,
+                    "description": f"Visible tables: {names}.",
+                    "evidence_refs": tuple(sorted({*members, *shown} & set(community.evidence_refs))),
+                }
+            )
+        )
+    return sorted(result, key=lambda item: item.community_id)
+
+
+def _connection_clarification() -> GraphContext:
+    """Ask for one partition without naming any."""
+    return GraphContext(
+        connection_id=None,
+        tables=(),
+        relations=(),
+        communities=(),
+        join_paths=(),
+        status="needs_clarification",
+        clarification=_CONNECTION_CLARIFICATION,
+        truncated=False,
+    )
+
+
+def _clarification_context(snapshot: GraphSnapshot, clarification: str, truncated: bool) -> GraphContext:
+    """Return a partition-scoped clarification without object names."""
+    return GraphContext(
+        connection_id=snapshot.connection_id,
+        generation=snapshot.generation,
+        revision=snapshot.revision,
+        tables=(),
+        relations=(),
+        communities=(),
+        join_paths=(),
+        status="needs_clarification",
+        clarification=clarification,
+        truncated=truncated,
+    )
+
+
+def _empty_context(
+    *, snapshot: GraphSnapshot | None = None, connection_id: str | None = None, truncated: bool = False
+) -> GraphContext:
+    """Return an empty result without graph object details."""
+    return GraphContext(
+        connection_id=snapshot.connection_id if snapshot is not None else connection_id,
+        generation=snapshot.generation if snapshot is not None else None,
+        revision=snapshot.revision if snapshot is not None else None,
+        tables=(),
+        relations=(),
+        communities=(),
+        join_paths=(),
+        status="empty",
+        clarification=None,
+        truncated=truncated,
+    )
+
+
+# shortcut: views are built from whole snapshots bounded by max_tables; larger catalogs need indexed retrieval.

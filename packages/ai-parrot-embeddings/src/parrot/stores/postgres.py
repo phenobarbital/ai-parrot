@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional, Union, Callable
 import uuid
 from contextlib import asynccontextmanager
@@ -42,6 +43,22 @@ from .utils.chunking import LateChunkingProcessor
 
 def vector_distance(embedding_column, vector, op):
     return text(f"{embedding_column} {op} :query_embedding").label("distance")
+
+_SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _literal_column_for(col_name: str):
+    """Build a labelled column for a caller-named field, rejecting anything but a plain identifier.
+
+    ``literal_column`` is emitted verbatim, so an unchecked name is SQL injection.
+
+    Raises:
+        ValueError: When ``col_name`` is not a plain SQL identifier.
+    """
+    if not isinstance(col_name, str) or not _SQL_IDENTIFIER.fullmatch(col_name):
+        raise ValueError(f"Invalid column name: {col_name!r}")
+    return literal_column(f'"{col_name}"').label(col_name)
+
 
 class Base(DeclarativeBase):
     pass
@@ -866,12 +883,10 @@ class PgVectorStore(AbstractStore):
             collection_id_col,
         ]
 
-        # Add additional columns dynamically using literal_column (no validation)
+        # Add caller-named columns (validated identifiers only)
         if additional_columns:
             for col_name in additional_columns:
-                # Use literal_column to reference any column name without ORM validation
-                additional_col = literal_column(f'"{col_name}"').label(col_name)
-                select_columns.append(additional_col)
+                select_columns.append(_literal_column_for(col_name))
                 self.logger.debug(f"Added dynamic column: {col_name}")
 
         # Step 5: Construct statement
@@ -1667,8 +1682,7 @@ class PgVectorStore(AbstractStore):
         # Add additional columns dynamically
         if additional_columns:
             for col_name in additional_columns:
-                additional_col = literal_column(f'"{col_name}"').label(col_name)
-                select_columns.append(additional_col)
+                select_columns.append(_literal_column_for(col_name))
 
         # Build the query
         stmt = (
