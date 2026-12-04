@@ -26,7 +26,10 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from types import SimpleNamespace
+from pathlib import Path
 from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: intent -> (features it needs, whether the user's phrasing asks for an interaction, 5 phrasings)
 INTENTS: dict[str, dict[str, Any]] = {
@@ -117,7 +120,10 @@ async def run(client: Any, features: frozenset[str], attempts_budget: int = 3, m
         result = await generate_envelope(client, phrasing, max_attempts=attempts_budget, model=model)
         row = per_intent.setdefault(
             intent,
-            {"prompts": 0, "attempt1": 0, "within3": 0, "degraded": 0, "stripped": 0, "interaction": INTENTS[intent]["interaction"]},
+            {
+                "prompts": 0, "attempt1": 0, "within3": 0, "degraded": 0, "stripped": 0,
+                "interaction": INTENTS[intent]["interaction"],
+            },
         )
         row["prompts"] += 1
         row["attempt1"] += int(not result.degraded and result.attempts == 1)
@@ -177,11 +183,18 @@ class _StubClient:
 
 
 def _candidate_commit() -> str:
+    """HEAD of this repository, suffixed ``-dirty`` when the tree has uncommitted changes (never the cwd's repo)."""
     try:
-        done = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True)  # noqa: S607
+        head = subprocess.run(  # noqa: S603
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, cwd=REPO_ROOT  # noqa: S607
+        )
+        status = subprocess.run(  # noqa: S603
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True, text=True, check=True, cwd=REPO_ROOT,  # noqa: S607
+        )
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
-    return done.stdout.strip()
+    return head.stdout.strip() + ("-dirty" if status.stdout.strip() else "")
 
 
 def _parse_features(raw: str) -> frozenset[str]:
@@ -191,7 +204,9 @@ def _parse_features(raw: str) -> frozenset[str]:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry. Returns 0 for a valid run, non-zero when there is no interaction prompt or no client."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--features", default="cross-filter", help="comma separated candidate features (default: cross-filter)")
+    parser.add_argument(
+        "--features", default="cross-filter", help="comma separated candidate features (default: cross-filter)"
+    )
     parser.add_argument("--dry-run", action="store_true", help="use an offline stub client (tests the script itself)")
     args = parser.parse_args(argv)
     features = _parse_features(args.features)

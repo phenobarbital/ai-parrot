@@ -29,8 +29,8 @@ SPEC_DIR = "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec"
 ARTIFACT = f"{SPEC_DIR}/parrot_catalog.json"
 LOCK = f"{SPEC_DIR}/version.lock"
 BOOTSTRAP_VERSION = "1.1.0"
-_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-_VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 
 
 class GuardError(Exception):
@@ -42,7 +42,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def _version_tuple(version: Any) -> tuple[int, int, int]:
-    match = _VERSION.match(version) if isinstance(version, str) else None
+    match = _VERSION.fullmatch(version) if isinstance(version, str) else None
     if match is None:
         raise GuardError(f"malformed version {version!r} (expected numeric major.minor.patch)")
     return int(match[1]), int(match[2]), int(match[3])
@@ -99,7 +99,7 @@ def _baseline_pair(repo: Path, sha: str) -> tuple[str, str] | None:
 
 def check(repo: Path, base_commit: str) -> str:
     """Run the guard; return a one-line verdict or raise :class:`GuardError`."""
-    if not _SHA.match(base_commit or "") or set(base_commit) == {"0"}:
+    if not _SHA.fullmatch(base_commit or "") or set(base_commit) == {"0"}:
         raise GuardError(f"--base-commit must be a full non-zero commit SHA, got {base_commit!r}")
     try:
         artifact_text = (repo / ARTIFACT).read_text(encoding="utf-8")

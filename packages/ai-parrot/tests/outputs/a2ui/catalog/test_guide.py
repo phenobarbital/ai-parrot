@@ -202,3 +202,26 @@ def test_measure_first_shot_filters_by_candidate_phase_and_hashes_the_prompt_set
     assert len(everything) > len(phase1)
     assert module.prompt_set_hash(phase1) == module.prompt_set_hash(list(reversed(phase1)))
     assert module.prompt_set_hash(phase1) != module.prompt_set_hash(everything)
+
+
+def test_candidate_commit_uses_the_repo_root_and_flags_a_dirty_tree(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "f").write_text("a", encoding="utf-8")
+    git("add", "f")
+    git("commit", "-q", "-m", "c")
+    head = git("rev-parse", "HEAD")
+    module = _measure_first_shot()
+    elsewhere = tmp_path.parent  # the cwd is NOT the repo: the old code would name another (or no) repository
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+    assert module._candidate_commit() == head
+    (tmp_path / "f").write_text("b", encoding="utf-8")
+    assert module._candidate_commit() == f"{head}-dirty"

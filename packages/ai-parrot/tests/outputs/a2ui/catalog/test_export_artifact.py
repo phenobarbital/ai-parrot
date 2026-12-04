@@ -69,15 +69,37 @@ def test_hash_ignores_the_title_only():
     assert schema_sha256(document) != schema_sha256({**document, "protocolVersion": "9.9"})
 
 
-def test_version_bump_tied_to_schema_hash():
+def test_version_bump_tied_to_schema_hash(repo: Path):
     """Mutation test: a changed schema with a regenerated lock at the same version is rejected."""
     guard = _guard()
     document = json.loads(ARTIFACT.read_text(encoding="utf-8"))
     mutated = {**document, "instructions": document["instructions"] + " (changed)"}
     assert schema_sha256(mutated) != schema_sha256(document)
     lock = {"version": PARROT_CATALOG_VERSION, "schema_sha256": schema_sha256(mutated)}
-    # internally consistent, but the version did not move: the guard compares against a baseline (below)
+    # internally consistent: the pair itself loads ...
     assert guard._load_pair(json.dumps(mutated), json.dumps(lock), where="mutated")[1] == schema_sha256(mutated)
+    # ... but against a baseline holding the original pair, the unchanged version is rejected until it is bumped
+    _write_pair(repo, version=PARROT_CATALOG_VERSION)
+    base = _commit(repo, "baseline pair")
+    _write_pair(repo, version=PARROT_CATALOG_VERSION, mutate="!")
+    assert _run(repo, base) == 1
+    _write_pair(repo, version="1.1.1", mutate="!")
+    assert _run(repo, base) == 0
+
+
+def test_version_strings_must_match_in_full():
+    guard = _guard()
+    assert guard._version_tuple("1.1.0") == (1, 1, 0)
+    with pytest.raises(guard.GuardError):
+        guard._version_tuple("1.1.0\n")  # a trailing newline slipped past the old ``$`` anchor
+
+
+def test_export_write_and_check_are_mutually_exclusive(tmp_path: Path):
+    target = tmp_path / "parrot_catalog.json"
+    with pytest.raises(SystemExit) as raised:
+        main(["--write", str(target), "--check"])
+    assert raised.value.code == 2
+    assert not target.exists()
 
 
 # --------------------------------------------------------------------------- guard on a temporary git repo
@@ -274,3 +296,27 @@ def test_revendor_rejects_a_subdir_outside_the_target(tmp_path: Path):
     mod = _revendor()
     with pytest.raises(SystemExit):
         mod.main(["--target", "report-builder", "--path", str(tmp_path), "--subdir", "../escape"])
+
+
+def test_revendor_rendered_fixtures_win_over_stale_repo_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from parrot.outputs.a2ui.catalog.parrot.guide_examples import EXAMPLES
+
+    mod = _revendor()
+    stale_dir = tmp_path / "agent_output"
+    (stale_dir / "valid").mkdir(parents=True)
+    (stale_dir / "valid" / "cross_filter.json").write_text('{"stale": true}', encoding="utf-8")
+    (stale_dir / "valid" / "hand_written.json").write_text('{"keep": true}', encoding="utf-8")
+    (stale_dir / "expected.json").write_text(
+        json.dumps({"valid": {"cross_filter": {"requires": ["stale"], "degrades": {}}, "hand_written": {}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mod, "FIXTURES_DIR", stale_dir)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    mod.revendor("svelte", checkout)
+    d = checkout / _FIXTURES_REL
+    assert json.loads((d / "valid/cross_filter.json").read_text(encoding="utf-8")) == EXAMPLES["cross_filter"]["surface"]
+    assert (d / "valid/hand_written.json").read_text(encoding="utf-8") == '{"keep": true}'
+    expected = json.loads((d / "expected.json").read_text(encoding="utf-8"))
+    assert expected["valid"]["cross_filter"]["requires"] == sorted(EXAMPLES["cross_filter"]["requires"])
+    assert "hand_written" in expected["valid"]

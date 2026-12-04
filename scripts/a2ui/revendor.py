@@ -93,12 +93,12 @@ def render_fixtures(out_dir: Path) -> None:
     expected_path.write_text(json.dumps(expected, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _copy_tree(src: Path, dest: Path) -> list[Path]:
+def _copy_tree(src: Path, dest: Path, skip: frozenset[str] = frozenset()) -> list[Path]:
     copied: list[Path] = []
     if not src.is_dir():
         return copied
     for path in sorted(src.rglob("*")):
-        if path.is_file():
+        if path.is_file() and path.relative_to(src).as_posix() not in skip:
             target = dest / path.relative_to(src)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
@@ -142,17 +142,21 @@ def revendor(target: str, root: Path, subdir: str | None = None) -> None:
         shutil.copyfile(SPEC_DIR / name, dest)
         vendored.append(dest)
     render_fixtures(fixtures_dir)
-    # Hand-written fixtures (system_a_page, the invalid set) live only in this repository's tests.
-    _copy_tree(FIXTURES_DIR / "valid", fixtures_dir / "valid")
+    # Hand-written fixtures (system_a_page, the invalid set) live only in this repository's tests. Names that
+    # EXAMPLES renders are never copied: the freshly rendered fixture wins over a stale checked-in copy.
+    _copy_tree(FIXTURES_DIR / "valid", fixtures_dir / "valid", skip=frozenset(f"{n}.json" for n in EXAMPLES))
     _copy_tree(FIXTURES_DIR / "invalid", fixtures_dir / "invalid")
     repo_expected = FIXTURES_DIR / "expected.json"
     if repo_expected.is_file():
         merged = json.loads((fixtures_dir / "expected.json").read_text(encoding="utf-8"))
         source = json.loads(repo_expected.read_text(encoding="utf-8"))
-        merged.setdefault("valid", {}).update(source.get("valid", {}))
+        hand_written = {k: v for k, v in source.get("valid", {}).items() if k not in EXAMPLES}
+        merged.setdefault("valid", {}).update(hand_written)
         if "invalid" in source:
             merged["invalid"] = source["invalid"]
-        (fixtures_dir / "expected.json").write_text(json.dumps(merged, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        (fixtures_dir / "expected.json").write_text(
+            json.dumps(merged, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
     _copy_tree(GOLDEN_DIR, fixtures_dir / "lowered")
     if target == "svelte":
         shared = fixtures_dir / SHARED_GOLDEN[1]

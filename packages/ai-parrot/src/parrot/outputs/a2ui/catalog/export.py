@@ -378,16 +378,21 @@ def render_artifact(catalog_id: str = DEFAULT_CATALOG_ID) -> tuple[str, str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """``--write PATH`` writes the artifact + sibling ``version.lock``; ``--check [PATH]`` returns 1 on drift."""
+    """``--write PATH`` writes the artifact + sibling ``version.lock``; ``--check PATH`` returns 1 on drift.
+
+    The two flags are mutually exclusive: a run either writes or checks, never both.
+    """
     parser = argparse.ArgumentParser(prog="parrot.outputs.a2ui.catalog.export", description=main.__doc__)
     parser.add_argument("--write", metavar="PATH", help="write the artifact (and the sibling version.lock)")
     parser.add_argument(
         "--check", nargs="?", const=True, metavar="PATH", help="compare the committed artifact and lock; 1 on drift"
     )
     args = parser.parse_args(argv)
+    if args.write and args.check:
+        parser.error("--write and --check are mutually exclusive (run --write PATH, then --check PATH)")
     target_arg = args.write or (args.check if isinstance(args.check, str) else None)
     if target_arg is None:
-        parser.error("a PATH is required (--write PATH, --check PATH or --write PATH --check)")
+        parser.error("a PATH is required (--write PATH or --check PATH)")
     target = Path(target_arg)
     lock_path = target.with_name("version.lock")
     artifact, lock = render_artifact()
