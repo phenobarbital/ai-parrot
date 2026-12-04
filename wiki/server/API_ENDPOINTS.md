@@ -89,8 +89,8 @@ contract.
 - Response (200): `agent`, `dataset_context`, `datasets`, `added_query_slugs`, `skipped_query_slugs`, `message`.
 - Authorization: `agent:chat` when the body carries only dataset keys. A body with a tool/MCP key
   (`tools`, `mcp_servers`, `tool_config`), or an empty body, requires `agent:configure`.
-- Status codes: `400` for an invalid payload (bad context name, bad slug, more than 20 slugs, unknown item key)
-  or an agent that is not a `PandasAgent`; `403` when the access check denies the action; `404` for a context
+- Status codes: `400` for an invalid payload (bad context name, bad slug, more than 20 slugs, unknown item or
+  top-level key) or an agent that is not a `PandasAgent`; `403` when the access check denies the action; `404` for a context
   the agent does not declare.
 
 ### POST /api/v1/agents/chat/{agent_id} — `dataset_context`

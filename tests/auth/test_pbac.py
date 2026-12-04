@@ -690,11 +690,12 @@ class TestDatasetFilteringIntegration:
         assert "agent.attach_dm(user_dataset_manager)" not in source, \
             "the session DatasetManager must stay request-local, never attached to the shared agent"
 
-    def test_dataset_filter_uses_remove_dataset(self):
-        """Verify _filter_datasets_for_user uses dataset_manager.remove_dataset()."""
+    def test_dataset_filter_removes_protected_entries(self):
+        """Verify PBAC removes with remove(), since remove_dataset() refuses protected entries (FEAT-949)."""
         path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
         source = path.read_text()
-        assert "dataset_manager.remove_dataset" in source
+        assert "dataset_manager.remove(ds_name)" in source
+        assert "dataset_manager.remove_dataset" not in source
 
     def test_dataset_filter_checks_dataset_resource_type(self):
         """Verify dataset filtering checks DATASET resource type availability."""

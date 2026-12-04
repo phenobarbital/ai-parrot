@@ -110,9 +110,14 @@ The server keeps the state of each agent and user session under these keys:
 | `{agent}_dataset_manager` | default catalog (unchanged) |
 | `{agent}_dataset_manager:{context}` | the `DatasetManager` of that context |
 | `{agent}_dataset_context` | the name of the last activated context, or absent |
+| `{agent}_dataset_manager_query_slugs`, `{agent}_dataset_manager:{context}_query_slugs` | the query slugs the user added to each catalog, as plain data |
 
-The context catalog is built once per session and stored under its own key, so each context has its own
-instance. The agent's base datasets are not copied into it.
+Each context has its own catalog instance, and the agent's base datasets are not copied into it.
+
+A `DatasetManager` is an in-memory object. A session storage that serializes sessions (Redis, for
+example) does not persist it, so it is rebuilt from the profile on a later request, and the recorded
+query slugs are added back. Uploaded files, non-`query_slug` datasources added through the dataset
+endpoints, and activate/deactivate state are not recorded and do not survive that rebuild.
 
 ### Permissions
 
@@ -243,31 +248,28 @@ uses the active context of the session, if there is one, and otherwise the defau
 - **Lazy registration.** Query slugs (`kind: query_slug`) register without fetching. The agent loads a
   dataset during a turn, as it does for slugs added with `POST /api/v1/agents/datasets/{agent_id}`.
   Other kinds go through the standard replay, and a `table` descriptor opens a connection to read its
-  schema. That cost is paid once per session and context, on the `PATCH`, or on the first `POST` when the
-  context was never activated in this session. A `sql` descriptor runs its query on activation, so prefer
-  `query_slug` or `table` in dashboard profiles.
+  schema. That cost is paid every time the catalog is built, which with a serializing session storage can
+  be every request. A `sql` descriptor runs its query when the catalog is built, so prefer `query_slug` in
+  dashboard profiles.
 - **Extra slugs are not checked at `PATCH` time.** A wrong slug is accepted and fails when the agent
   fetches the dataset. Check the `datasets` list in the response.
-- **Stale profile.** A context catalog already in a session is not rebuilt when the agent's configuration
-  changes. A new session picks up the edited profile.
+- **Stale profile.** A context catalog held in memory by a session is not rebuilt when the agent's
+  configuration changes. A rebuilt catalog picks up the edited profile.
 - **Tolerant registration.** A descriptor that fails validation is logged by name and skipped. The
-  activation still returns 200 with a partial catalog, and an empty catalog is also a 200.
+  activation still returns 200 with a partial catalog, and an empty catalog is also a 200. A partial
+  catalog is not cached, so the next request retries it.
 - **Stale pointer.** A session pointer that names a context the agent no longer declares is cleared, and
   the default catalog is used. This is not an error.
-- **Dataset PBAC does not protect context catalogs.** The access filter only checks datasets that are
-  already loaded, so a lazily registered dataset, including every context query slug and extra slug, is not
-  checked at turn start. Context query slugs and extra slugs are also registered as protected entries, which
-  the filter cannot remove even once loaded. Do not rely on dataset policies to restrict what a context or
-  an extra slug can load.
-- **Known defect: dataset tools of a default `PandasAgent`.** On an agent without the dataset router, the
-  `dataset_*` tools stay bound to the agent's own catalog while a context is active, so they list and read
-  the base datasets and cannot load the context's datasets. The isolation described above does not hold for
-  those agents until this is fixed. In `inprocess` execution mode the Python REPL also keeps the base
-  DataFrames.
+- **Dataset PBAC.** At the start of every turn the access filter checks every registered dataset, loaded
+  or not, and removes the denied ones from the session catalog.
+- **Dataset tools follow the bound catalog.** During a turn, including a human-in-the-loop resume, the
+  agent's `dataset_*` tools and the Python REPL read the session catalog, for the default catalog as well
+  as for a context. A resume reads the active context unless the body names `dataset_context`.
 - **Tool keys in the same body.** A `PATCH` that carries both dataset keys and tool keys is authorized with
-  `agent:configure`, and the tool branch runs as well as the dataset branch.
+  `agent:configure`, and the tool branch runs as well as the dataset branch. The dataset part is applied
+  only if the tool part succeeds.
 - **Errors.** An undeclared context returns `404`. An invalid context name or an invalid `query_slugs`
-  payload returns `400`. A `PATCH` on an agent that is not a `PandasAgent` returns `400`. On `POST` the
+  payload, or an unknown top-level key, returns `400`. A `PATCH` on an agent that is not a `PandasAgent` returns `400`. On `POST` the
   `dataset_context` key is dropped silently for agents that are not `PandasAgent`. Errors do not echo the
   submitted slugs or any credentials.
 
