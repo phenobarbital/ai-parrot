@@ -42,6 +42,7 @@ from ..models.responses import AIMessage, AgentResponse
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
 from ..tools.manager import ToolManager, get_toolkit_owner
+from .client_input import sanitize_search_params
 from .user_objects import UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant
@@ -1645,6 +1646,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
             data = await self.request.json()
             attachments = {}
 
+        # Vector-search arguments are client input on every path below.
+        if isinstance(data, dict):
+            sanitize_search_params(data)
+
         # Method for extract session and user information:
         user_id, user_session = await self._get_user_session(data)
         request_session = None
@@ -3011,9 +3016,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self._cancel_suggestions_task(ai_message)
         except Exception as e:
             self._cancel_suggestions_task(ai_message)
-            error_payload = json_encoder({"error": str(e)})
+            error_payload = json_encoder({"error": "Internal streaming error"})
             await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
-            self.logger.error("Error in stream response for agent '%s': %s", agent_name, e)
+            self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
         finally:
             if avatar_speaker is not None:
                 await avatar_speaker.aclose()
