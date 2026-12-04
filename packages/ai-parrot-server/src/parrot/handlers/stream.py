@@ -344,7 +344,12 @@ class StreamHandler(BaseHandler):
                     if not isinstance(data, dict):
                         await ws.send_json({"type": "error", "message": "Invalid message format"})
                         continue
-                    await self._handle_message(ws, data, bot, request)
+                    try:
+                        await self._handle_message(ws, data, bot, request)
+                    except Exception:
+                        # A bad frame must not tear the socket down; no exception text leaves the server.
+                        self.logger.exception("Error handling WebSocket message")
+                        await ws.send_json({"type": "error", "message": "Invalid message format"})
                 elif msg.type == web.WSMsgType.ERROR:
                     # Handle errors
                     self.logger.error("WebSocket error: %s", ws.exception())
@@ -382,9 +387,15 @@ class StreamHandler(BaseHandler):
         if request.app.get("agent_talk_rate_limiter") is None:
             return True
 
+        previous_principal = request.get("_agent_talk_rate_limit_principal")
+        if previous_principal is None:
+            # Handshake: only retain the context. The preauth middleware runs ahead of the
+            # session middleware, so the principal is resolved later by ``stream_websocket``.
+            request["_agent_talk_validated_token"] = (tenant, payload)
+            return True
+
         missing = object()
         previous_token = request.get("_agent_talk_validated_token", missing)
-        previous_principal = request.get("_agent_talk_rate_limit_principal", missing)
         request["_agent_talk_validated_token"] = (tenant, payload)
         request.pop("_agent_talk_rate_limit_principal", None)
         try:
@@ -392,7 +403,7 @@ class StreamHandler(BaseHandler):
         except web.HTTPException:
             self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
             return False
-        if previous_principal is not missing and candidate_principal != previous_principal:
+        if candidate_principal != previous_principal:
             self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
             return False
         return True
@@ -409,10 +420,7 @@ class StreamHandler(BaseHandler):
             request.pop("_agent_talk_validated_token", None)
         else:
             request["_agent_talk_validated_token"] = previous_token
-        if previous_principal is missing:
-            request.pop("_agent_talk_rate_limit_principal", None)
-        else:
-            request["_agent_talk_rate_limit_principal"] = previous_principal
+        request["_agent_talk_rate_limit_principal"] = previous_principal
 
     @web.middleware
     async def _ws_subprotocol_preauth_middleware(self, request: web.Request, handler):

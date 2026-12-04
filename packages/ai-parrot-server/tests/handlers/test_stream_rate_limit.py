@@ -11,7 +11,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from parrot.handlers.agent_rate_limit import install_agent_talk_rate_limit
+from parrot.handlers.agent_rate_limit import install_agent_talk_rate_limit, resolve_agent_talk_principal
 from parrot.handlers.stream import StreamHandler
 
 
@@ -172,6 +172,9 @@ async def test_ws_trusted_identity_and_reauth(monkeypatch: pytest.MonkeyPatch) -
     handler = StreamHandler()
 
     assert await handler._validate_token(request, "alice-1") is True
+    assert "_agent_talk_rate_limit_principal" not in request
+    resolver.assert_not_awaited()
+    await resolve(request)  # what stream_websocket does before the upgrade
     assert request["_agent_talk_rate_limit_principal"] == ("tenant-a", "alice")
     assert await handler._validate_token(request, "alice-2") is True
     renewed_context = request["_agent_talk_validated_token"]
@@ -279,3 +282,49 @@ def test_limiter_installation_and_disabled_compatibility(monkeypatch: pytest.Mon
     installed = enabled_app["agent_talk_rate_limiter"]
     install_agent_talk_rate_limit(enabled_app)
     assert enabled_app["agent_talk_rate_limiter"] is installed
+
+
+@pytest.mark.asyncio
+async def test_ws_preauth_does_not_need_session_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preauth runs ahead of the session middleware, so it must accept a valid JWT without it."""
+    idp = Mock()
+    idp.decode_token.return_value = ("tenant-a", {"sub": "alice"})
+    app = web.Application()
+    app["auth"] = SimpleNamespace(_idp=idp)
+    app["redis"] = Mock()
+    monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", "true")
+    install_agent_talk_rate_limit(app)
+    request = make_mocked_request(
+        "GET", "/bots/agent/stream/ws", app=app, headers={"Sec-WebSocket-Protocol": "jwt, token"}
+    )
+
+    await StreamHandler()._ws_subprotocol_preauth_middleware(request, AsyncMock(return_value=web.Response()))
+
+    assert request["authenticated"] is True
+    assert request["_agent_talk_validated_token"] == ("tenant-a", {"sub": "alice"})
+    # Downstream of the session middleware the session loads normally (here: no session yet).
+    monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", AsyncMock(return_value=None))
+    principal = await resolve_agent_talk_principal(request)
+    assert (principal.tenant, principal.user_id) == ("tenant-a", "alice")
+
+
+@pytest.mark.asyncio
+async def test_ws_dispatch_error_keeps_socket_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame whose handling raises yields a fixed error and later frames are still served."""
+    monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", "false")
+    app = web.Application()
+    app["bot_manager"] = _BotManager(_StreamingBot())
+    handler = StreamHandler()
+    handler.configure_routes(app)
+    socket = _FakeWebSocket(
+        [
+            SimpleNamespace(type=web.WSMsgType.TEXT, data=json.dumps({"type": "auth", "authorization": 1})),
+            SimpleNamespace(type=web.WSMsgType.TEXT, data=json.dumps({"type": "ping"})),
+        ]
+    )
+    monkeypatch.setattr("parrot.handlers.stream.web.WebSocketResponse", lambda **kwargs: socket)
+    request = make_mocked_request("GET", "/bots/agent/stream/ws", app=app, match_info={"bot_id": "agent"})
+
+    await handler.stream_websocket(request)
+
+    assert socket.sent[1:] == [{"type": "error", "message": "Invalid message format"}, {"type": "pong"}]
