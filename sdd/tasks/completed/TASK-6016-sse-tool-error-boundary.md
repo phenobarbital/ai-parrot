@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-952 — AgentTalk streaming follow-ups
 **Spec**: `sdd/specs/agent-talk-streaming-sse.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6000
@@ -109,3 +109,19 @@ Exercise the cases listed in Scope through existing offline harnesses. Assert bo
 ## Agent Instructions
 
 Implement only declared files in the feature worktree. Record real validation and semantic review evidence, then finalize with parrot sdd task finalize.
+
+## Completion Note
+
+- Task: TASK-6016
+- Feature: agent-talk-streaming-sse
+- Implementation SHA: 71ece7bc6f2398f6d426743179607ceb7fab9660
+- Closed at (UTC): 2026-12-04T01:45:05+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| lint | passed |
+| summary | 27 tests pass including real failed-tool lifecycle dispatch into sanitized AgentTalk SSE; lint passes. |
+| tests | passed |
