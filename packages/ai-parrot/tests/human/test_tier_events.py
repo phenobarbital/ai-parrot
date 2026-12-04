@@ -81,15 +81,17 @@ def mgr_with_events(on_event_fn):
 
 def _wire_escalate(mgr, interaction, *, action_result=None, action_raises=None):
     """Wire up mgr mocks for _escalate_to_next_tier testing."""
+    mgr._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
     mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
     mgr._persist_interaction = AsyncMock()
     mgr._update_status = AsyncMock()
     mgr._trigger_rehydration = AsyncMock()
 
     persisted = []
-    async def fake_persist_result(result):
+    async def fake_persist_result(result, **kwargs):
         persisted.append(result)
         return True
+
     mgr._persist_result = fake_persist_result
 
     if action_raises:
@@ -170,6 +172,12 @@ class TestEventEmission:
         assert executed, "Expected hitl.tier.action_executed"
         assert isinstance(executed[0], HitlTierActionExecutedEvent)
         assert executed[0].tier_level == 1
+        durable = [event for event in mgr._event_journal.events if event.event_name.startswith("hitl.tier.action_")]
+        assert [event.event_name for event in durable] == [
+            "hitl.tier.action_before",
+            "hitl.tier.action_executed",
+        ]
+        assert durable[1].causation_id == durable[0].event_id
 
     @pytest.mark.asyncio
     async def test_emits_action_failed_on_exception(self, mgr_with_events, events_log):
@@ -188,6 +196,12 @@ class TestEventEmission:
         assert failed, "Expected hitl.tier.action_failed"
         assert isinstance(failed[0], HitlTierActionFailedEvent)
         assert "SMTP down" in failed[0].reason
+        durable = [event for event in mgr._event_journal.events if event.event_name.startswith("hitl.tier.action_")]
+        assert [event.event_name for event in durable] == [
+            "hitl.tier.action_before",
+            "hitl.tier.action_failed",
+        ]
+        assert durable[1].details["error"] == "RuntimeError"
 
     @pytest.mark.asyncio
     async def test_emits_action_failed_on_error_true(self, mgr_with_events, events_log):

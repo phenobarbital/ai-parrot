@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -43,6 +44,7 @@ class _Channel:
         self.manager: HumanInteractionManager | None = None
         self.calls: list[tuple[str, str, int]] = []
         self.before_was_durable: list[bool] = []
+        self.notifications: list[tuple[str, str]] = []
 
     async def send_interaction(self, interaction: HumanInteraction, recipient: str) -> bool:
         """Observe pre-send evidence before returning the configured outcome."""
@@ -66,6 +68,10 @@ class _Channel:
             raise outcome
         return outcome
 
+    async def send_notification(self, recipient: str, message: str) -> None:
+        """Record an in-conversation requester notification."""
+        self.notifications.append((recipient, message))
+
 
 class _FailBeforeJournal(HitlEventJournal):
     """Use real Redis except for a deterministic pre-send outage."""
@@ -83,6 +89,16 @@ class _FailTerminalJournal(HitlEventJournal):
     async def commit_terminal(self, *, interaction, result, events) -> bool:
         """Simulate a terminal journal outage before any result is written."""
         raise HitlAuditUnavailable("terminal journal unavailable")
+
+
+class _FailActionJournal(HitlEventJournal):
+    """Reject action evidence before an external action is allowed to run."""
+
+    async def append(self, event: HitlLifecycleEvent) -> HitlLifecycleEvent:
+        """Fail only at the action boundary under test."""
+        if event.event_name == "hitl.tier.action_before":
+            raise HitlAuditUnavailable("action journal unavailable")
+        return await super().append(event)
 
 
 def _manager(redis, channel: _Channel, *, journal: HitlEventJournal | None = None) -> HumanInteractionManager:
@@ -502,3 +518,149 @@ class TestResponseDecisions:
         assert [event.event_name for event in failed_events if event.event_name.startswith("hitl.response.")] == [
             "hitl.response.received"
         ]
+
+
+class TestTierLifecycle:
+    """Verify tier, action, and requester-notification evidence boundaries."""
+
+    @pytest.mark.asyncio
+    async def test_terminal_paths(self, hitl_redis) -> None:
+        """Persist timeout, exhaustion, and terminal evidence as one winning path."""
+        channel = _Channel(hitl_redis)
+        manager = _manager(hitl_redis, channel)
+        policy = EscalationPolicy(
+            policy_id="policy:terminal",
+            name="Terminal",
+            tiers=[EscalationTier(level=1, name="Reviewer", target_humans=["human:reviewer"])],
+        )
+        interaction = _interaction("terminal", "human:reviewer")
+        interaction.policy_id = policy.policy_id
+        interaction.policy = policy
+        interaction.current_tier_level = 1
+        await manager._commit_requested(interaction)
+
+        await manager._finish_with_timeout(interaction, emit_exhausted=True)
+
+        events = await _events_for(hitl_redis, interaction.interaction_id)
+        assert [event.event_name for event in events][-3:] == [
+            "hitl.tier.timed_out",
+            "hitl.chain.exhausted",
+            "hitl.interaction.timed_out",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_action_failure_and_chain_exhaustion(self, hitl_redis) -> None:
+        """Record action-before/failure evidence before exhausting a failed chain."""
+        channel = _Channel(hitl_redis)
+        manager = _manager(hitl_redis, channel)
+        policy = EscalationPolicy(
+            policy_id="policy:action-failure",
+            name="Action failure",
+            tiers=[
+                EscalationTier(level=1, name="First", action_type=EscalationActionType.NOTIFY),
+                EscalationTier(level=2, name="Second", action_type=EscalationActionType.NOTIFY),
+            ],
+        )
+        interaction = _interaction("action-failure")
+        interaction.policy_id = policy.policy_id
+        interaction.policy = policy
+        manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(return_value={"error": True})
+        await manager._commit_requested(interaction)
+
+        await manager._escalate_to_next_tier(interaction, "test")
+
+        events = await _events_for(hitl_redis, interaction.interaction_id)
+        names = [event.event_name for event in events]
+        assert names.count("hitl.tier.action_before") == 2
+        assert names.count("hitl.tier.action_failed") == 2
+        assert names.index("hitl.tier.action_before") < names.index("hitl.tier.action_failed")
+        assert names[-2:] == ["hitl.chain.exhausted", "hitl.interaction.timed_out"]
+
+    @pytest.mark.asyncio
+    async def test_notifications_and_skipped_tiers(self, hitl_redis) -> None:
+        """Journal requester notices and skip closed tiers without entered evidence."""
+        channel = _Channel(hitl_redis)
+        manager = _manager(hitl_redis, channel)
+        starting_policy = EscalationPolicy(
+            policy_id="policy:start",
+            name="Start",
+            tiers=[EscalationTier(level=1, name="Reviewer", target_humans=["human:reviewer"])],
+        )
+        manager.register_policy(starting_policy)
+        starting = _interaction("starting")
+        starting.policy_id = starting_policy.policy_id
+        await manager.request_human_input_async(starting, channel="test", schedule_timeout=False)
+        starting_events = await _events_for(hitl_redis, starting.interaction_id)
+        assert [event.event_name for event in starting_events][:3] == [
+            "hitl.interaction.requested",
+            "hitl.tier.entered",
+            "hitl.dispatch.before",
+        ]
+        assert (starting_events[1].tier_level, starting_events[1].cause, starting_events[1].actor_kind) == (
+            1,
+            "start",
+            "system",
+        )
+
+        interaction = _interaction("notice", "human:reviewer")
+        interaction.notify_channel = "test"
+        interaction.notify_recipient = "requester"
+        await manager._commit_requested(interaction)
+
+        await manager._notify_originator(interaction, "Escalated")
+
+        notice_events = await _events_for(hitl_redis, interaction.interaction_id)
+        assert [event.event_name for event in notice_events][-2:] == [
+            "hitl.notification.before",
+            "hitl.notification.sent",
+        ]
+        assert channel.notifications == [("requester", "Escalated")]
+
+        skipped_policy = EscalationPolicy(
+            policy_id="policy:skip",
+            name="Skip",
+            tiers=[
+                EscalationTier(
+                    level=1,
+                    name="Closed",
+                    business_hours={"tz": "UTC", "days": "mon", "hours": "09:00-17:00"},
+                    action_type=EscalationActionType.NOTIFY,
+                ),
+                EscalationTier(level=2, name="Open", action_type=EscalationActionType.NOTIFY),
+            ],
+        )
+        skipped = _interaction("skipped")
+        skipped.policy_id = skipped_policy.policy_id
+        skipped.policy = skipped_policy
+        manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(return_value={"kind": "notify"})
+        await manager._commit_requested(skipped)
+
+        await manager._escalate_to_next_tier(skipped, "test")
+
+        skipped_events = await _events_for(hitl_redis, skipped.interaction_id)
+        entered = [event.tier_level for event in skipped_events if event.event_name == "hitl.tier.entered"]
+        assert entered == [2]
+        assert any(event.event_name == "hitl.tier.advanced" and event.to_level == 1 for event in skipped_events)
+
+    @pytest.mark.asyncio
+    async def test_audit_errors_do_not_become_action_failures(self, hitl_redis) -> None:
+        """Do not run an action when its required before event cannot commit."""
+        channel = _Channel(hitl_redis)
+        journal = _FailActionJournal(hitl_redis)
+        manager = _manager(hitl_redis, channel, journal=journal)
+        policy = EscalationPolicy(
+            policy_id="policy:audit-error",
+            name="Audit error",
+            tiers=[EscalationTier(level=1, name="Action", action_type=EscalationActionType.NOTIFY)],
+        )
+        interaction = _interaction("audit-error")
+        interaction.policy_id = policy.policy_id
+        interaction.policy = policy
+        execute = AsyncMock(return_value={"kind": "notify"})
+        manager._actions[EscalationActionType.NOTIFY].execute = execute
+        await manager._commit_requested(interaction)
+
+        with pytest.raises(HitlAuditUnavailable, match="action journal unavailable"):
+            await manager._escalate_to_next_tier(interaction, "test")
+
+        execute.assert_not_awaited()
