@@ -40,7 +40,7 @@
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "No dependency. Creates _sse_frame, the `sse` keyword on _handle_stream_response and the two trailer writers, and tests/handlers/test_agenttalk_sse_stream.py (_Recorder/_frames/_stream helpers) — TASK-5999 and TASK-6000 build on all of them.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5998-agenttalk-sse-framing.md"
+      "completed_at": "2026-12-04T00:43:49+00:00",
+      "file": "sdd/tasks/completed/TASK-5998-agenttalk-sse-framing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5999",
