@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -527,33 +528,20 @@ class GoogleCodingDispatcher:
                 )
                 return result
             finally:
-                _exc_type, exc_val, _exc_tb = sys.exc_info()
-                if process is not None:
-                    await self._emit_usage_event(
-                        codec,
-                        run_id=run_id,
-                        node_id=node_id,
-                        profile=profile,
-                        duration_ms=(time.perf_counter() - t0) * 1000,
-                    )
-                terminal = "failed" if exc_val is not None else "completed"
-                error_class = type(exc_val).__name__ if exc_val is not None else ""
-                usage = codec.result()
-                total_cost_usd, cost_source, cost_coverage = codec.cost_fields()
-                self._emit_attempt_telemetry(
-                    AttemptTelemetry(
-                        resolved_model=codec.resolved_model or profile.model,
-                        turns=codec.turns,
-                        terminal=terminal,
-                        error_class=error_class,
-                        provider_input_tokens=usage.input_tokens if usage is not None else None,
-                        provider_output_tokens=usage.output_tokens if usage is not None else None,
-                        total_cost_usd=total_cost_usd,
-                        cost_source=cost_source,
-                        cost_coverage=cost_coverage,
-                    )
-                )
+                exc_val = sys.exc_info()[1]
                 try:
+                    try:
+                        self._emit_attempt_telemetry(self._terminal_telemetry(codec, profile, exc_val))
+                    except Exception:  # noqa: BLE001 - telemetry must never change a dispatch result
+                        self.logger.warning("Failed to build attempt telemetry for run=%s", run_id, exc_info=True)
+                    if process is not None:
+                        await self._emit_usage_event(
+                            codec,
+                            run_id=run_id,
+                            node_id=node_id,
+                            profile=profile,
+                            duration_ms=(time.perf_counter() - t0) * 1000,
+                        )
                     if interceptor is not None:
                         await interceptor.replay(collector.finish())
                 except Exception:  # noqa: BLE001 - replay is fail-open and must not mask the dispatch result
@@ -750,6 +738,7 @@ class GoogleCodingDispatcher:
             if registry is None:
                 return
             usage = codec.result()
+            cost = self._reported_cost(codec)
             with usage_attribution(run_id, seat=node_id):
                 event = AfterClientCallEvent(
                     trace_context=TraceContext.new_root(),
@@ -763,8 +752,8 @@ class GoogleCodingDispatcher:
                     cache_read_tokens=usage.cache_read_tokens if usage is not None else None,
                     cache_creation_tokens=usage.cache_creation_tokens if usage is not None else None,
                     reasoning_output_tokens=usage.reasoning_output_tokens if usage is not None else None,
-                    source_cost_usd=codec.source_cost_usd,
-                    pricing_policy="billed" if codec.source_cost_usd is not None else "subscription",
+                    source_cost_usd=cost,
+                    pricing_policy="billed" if cost is not None else "subscription",
                 )
                 await registry.emit(event)
                 registry.forward_to_global(event)
@@ -775,6 +764,37 @@ class GoogleCodingDispatcher:
                 node_id,
                 exc_info=True,
             )
+
+    @staticmethod
+    def _reported_cost(codec: AgyUsageCodec) -> Optional[float]:
+        """The stream's cost when it is a usable amount (finite and not negative), else None."""
+        cost = codec.source_cost_usd
+        return cost if cost is not None and math.isfinite(cost) and cost >= 0 else None
+
+    @staticmethod
+    def _terminal_telemetry(
+        codec: AgyUsageCodec,
+        profile: GoogleCodingDispatchProfile,
+        error: Optional[BaseException],
+    ) -> AttemptTelemetry:
+        """Build one attempt's terminal telemetry, bounding values taken from the undocumented agy stream."""
+        usage = codec.result()
+        tokens = (usage.input_tokens, usage.output_tokens) if usage is not None else (None, None)
+        input_tokens, output_tokens = (value if value is not None and value >= 0 else None for value in tokens)
+        total_cost_usd, cost_source, cost_coverage = codec.cost_fields()
+        if total_cost_usd != GoogleCodingDispatcher._reported_cost(codec):
+            total_cost_usd, cost_source = None, "quota/unavailable"
+        return AttemptTelemetry(
+            resolved_model=(codec.resolved_model or profile.model or "")[:200],
+            turns=codec.turns,
+            terminal="failed" if error is not None else "completed",
+            error_class=type(error).__name__[:120] if error is not None else "",
+            provider_input_tokens=input_tokens,
+            provider_output_tokens=output_tokens,
+            total_cost_usd=total_cost_usd,
+            cost_source=cost_source,
+            cost_coverage=cost_coverage,
+        )
 
     def _emit_attempt_telemetry(self, telemetry: AttemptTelemetry) -> None:
         """Hand terminal telemetry to the bound session host's optional hook."""

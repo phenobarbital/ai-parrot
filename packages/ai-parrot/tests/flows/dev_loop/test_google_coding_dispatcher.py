@@ -358,6 +358,45 @@ async def test_usage_event_emitted_once(dispatcher, brief, monkeypatch, return_c
 
 
 @pytest.mark.asyncio
+async def test_out_of_range_stream_values_never_fail_dispatch(dispatcher, brief, monkeypatch) -> None:
+    """Negative cost/tokens and an oversized model name leave the result and the single telemetry intact."""
+    captured: list[Any] = []
+    host = MagicMock()
+    host.on_attempt_telemetry = captured.append
+    line = json.dumps(
+        {
+            "type": "result",
+            "model": "m" * 300,
+            "usage": {"input_tokens": -5, "output_tokens": 3},
+            "total_cost_usd": -1,
+            "result": _development_payload(),
+        }
+    )
+    monkeypatch.setattr(
+        "asyncio.create_subprocess_exec", AsyncMock(return_value=_FakeAgyProcess(stdout_lines=[line + "\n"]))
+    )
+
+    result = await dispatcher.dispatch(
+        brief=brief,
+        profile=GoogleCodingDispatchProfile(),
+        output_model=DevelopmentOutput,
+        run_id="run-agy-bounds",
+        node_id="development",
+        cwd=brief.worktree_path,
+        session_host=host,
+    )
+
+    assert isinstance(result, DevelopmentOutput)
+    assert len(captured) == 1
+    assert captured[0].terminal == "completed"
+    assert captured[0].resolved_model == "m" * 200
+    assert captured[0].provider_input_tokens is None
+    assert captured[0].provider_output_tokens == 3
+    assert captured[0].total_cost_usd is None
+    assert captured[0].cost_source == "quota/unavailable"
+
+
+@pytest.mark.asyncio
 async def test_terminal_telemetry_on_every_exit(dispatcher, brief, monkeypatch) -> None:
     """Success, failure, timeout, and invalid output each emit terminal telemetry once."""
 
