@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T00:07:36+00:00",
-  "completed_at": "2026-12-04T01:08:02+00:00",
+  "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -18,7 +18,9 @@
           "packages/ai-parrot-server/tests/handlers/test_agent_a2ui_stream.py",
           "packages/ai-parrot-server/tests/handlers/test_suggestions_trailer.py",
           "packages/ai-parrot-server/tests/unit/test_agenttalk_auth_required_stream.py",
-          "packages/ai-parrot-server/tests/handlers/test_stream_tool_events.py"
+          "packages/ai-parrot-server/tests/handlers/test_stream_tool_events.py",
+          "packages/ai-parrot-server/tests/handlers/test_stream_identity.py",
+          "packages/ai-parrot-server/tests/integration/test_stream_ws_subprotocol_abac.py"
         ],
         "settings": {
           "markers": ""
@@ -30,7 +32,7 @@
         ]
       }
     ],
-    "digest": "sha256:396ffc1d4f9fd5416cf83473c11fbfbed574df466a8193a998a0ae30963665f8"
+    "digest": "sha256:7da7907fd85ca7230f716e8a3bf16a0156d6501ae016ec757b8a56c3b3599dff"
   },
   "tasks": [
     {
@@ -45,7 +47,7 @@
       "effort": "M",
       "depends_on": [],
       "parallel": true,
-      "parallelism_notes": "No dependency. Creates _sse_frame, the `sse` keyword on _handle_stream_response and the two trailer writers, and tests/handlers/test_agenttalk_sse_stream.py (_Recorder/_frames/_stream helpers) — TASK-5999 and TASK-6000 build on all of them.",
+      "parallelism_notes": "No dependency. Creates _sse_frame, the `sse` keyword on _handle_stream_response and the two trailer writers, and tests/handlers/test_agenttalk_sse_stream.py (_Recorder/_frames/_stream helpers) \u2014 TASK-5999 and TASK-6000 build on all of them.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:58+00:00",
       "completed_at": "2026-12-04T00:43:49+00:00",
@@ -55,7 +57,7 @@
     {
       "id": "TASK-5999",
       "slug": "agenttalk-sse-selector",
-      "title": "SSE selector in AgentTalk.post — stream_format and Accept (M2)",
+      "title": "SSE selector in AgentTalk.post \u2014 stream_format and Accept (M2)",
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
@@ -88,7 +90,7 @@
         "TASK-5999"
       ],
       "parallel": true,
-      "parallelism_notes": "Uses _sse_frame and stream_turn_id from TASK-5998 (handlers/agent.py). Serialized after TASK-5999 only because both modify handlers/agent.py and test_agenttalk_sse_stream.py (file overlap, lower id first) — no symbol dependency on TASK-5999.",
+      "parallelism_notes": "Uses _sse_frame and stream_turn_id from TASK-5998 (handlers/agent.py). Serialized after TASK-5999 only because both modify handlers/agent.py and test_agenttalk_sse_stream.py (file overlap, lower id first) \u2014 no symbol dependency on TASK-5999.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:58+00:00",
       "completed_at": "2026-12-04T01:02:30+00:00",
@@ -98,7 +100,7 @@
     {
       "id": "TASK-6001",
       "slug": "agenttalk-streaming-docs",
-      "title": "Documentation — wiki/server/agenttalk-streaming.md (M4)",
+      "title": "Documentation \u2014 wiki/server/agenttalk-streaming.md (M4)",
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
@@ -115,6 +117,186 @@
       "completed_at": "2026-12-04T01:08:02+00:00",
       "file": "sdd/tasks/completed/TASK-6001-agenttalk-streaming-docs.md",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-6014",
+      "slug": "ws-bearer-identity",
+      "title": "Resolve subprotocol identity before URI authorization",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent stream handler files; no consumed task output.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6014-ws-bearer-identity.md"
+    },
+    {
+      "id": "TASK-6015",
+      "slug": "stream-model-opt-in",
+      "title": "Honor explicit bot opt-in for stream model overrides",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6014"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6014; serialize edits after TASK-6014.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6015-stream-model-opt-in.md"
+    },
+    {
+      "id": "TASK-6016",
+      "slug": "sse-tool-error-boundary",
+      "title": "Verify failed tool events conceal exception details",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6000"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6000; serialize edits after TASK-6000.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6016-sse-tool-error-boundary.md"
+    },
+    {
+      "id": "TASK-6017",
+      "slug": "ws-error-boundary",
+      "title": "Verify WebSocket failures conceal exception details",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6015"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6015; serialize edits after TASK-6015.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6017-ws-error-boundary.md"
+    },
+    {
+      "id": "TASK-6018",
+      "slug": "stream-error-logging",
+      "title": "Preserve original streaming failure when error delivery fails",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6016"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6016; serialize edits after TASK-6016.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6018-stream-error-logging.md"
+    },
+    {
+      "id": "TASK-6019",
+      "slug": "sse-pump-shutdown",
+      "title": "Stop the SSE pump without cancelling shared backpressure",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6018"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6018; serialize edits after TASK-6018.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6019-sse-pump-shutdown.md"
+    },
+    {
+      "id": "TASK-6020",
+      "slug": "sse-recorder-isolation",
+      "title": "Keep SSE response recorders local to each request",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6019"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6019; serialize edits after TASK-6019.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6020-sse-recorder-isolation.md"
+    },
+    {
+      "id": "TASK-6021",
+      "slug": "sse-post-contract",
+      "title": "Exercise SSE selection through AgentTalk.post",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6020"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6020; serialize edits after TASK-6020.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6021-sse-post-contract.md"
+    },
+    {
+      "id": "TASK-6022",
+      "slug": "sse-contract-alignment",
+      "title": "Align documented streaming contract with implemented behavior",
+      "feature_id": "FEAT-952",
+      "feature": "agent-talk-streaming-sse",
+      "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6001",
+        "TASK-6019",
+        "TASK-6021"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scoped files with TASK-6001; serialize edits after TASK-6001.; Shares scoped files with TASK-6019; serialize edits after TASK-6019.; Shares test_agenttalk_sse_stream.py with TASK-6021; serialize edits.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6022-sse-contract-alignment.md"
     }
   ]
 }
