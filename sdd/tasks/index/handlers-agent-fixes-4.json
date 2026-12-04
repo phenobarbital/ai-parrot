@@ -39,14 +39,14 @@
       "feature_id": "FEAT-960",
       "feature": "handlers-agent-fixes-4",
       "spec": "sdd/specs/handlers-agent-fixes-4.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "single task; touches handlers/stream.py, handlers/agent.py, two handler test files and wiki/server/agenttalk-streaming.md",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T02:33:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6025-ws-reauth-and-stream-leftovers.md"
     }
