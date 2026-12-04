@@ -10,6 +10,7 @@ from parrot_formdesigner.audio.narration import NARRATION_KEYS, Narrator, render
 from parrot_formdesigner.core.voice import FieldVoiceMeta, VoiceFormConfig
 
 CTX = {
+    "labels": "Yes, No",
     "label": "Name",
     "required": True,
     "prompt": "P",

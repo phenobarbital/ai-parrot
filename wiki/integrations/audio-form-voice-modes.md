@@ -770,11 +770,29 @@ The session does not advance — the same question is still active.
 
 FEAT-653: for a spoken value that cannot be valid, `code` is `INVALID_EMAIL` or `INVALID_VALUE` and the optional `value` carries the best-effort candidate (v2 only, omitted for sensitive fields) so the client can prefill an editable input. See §7.6.
 
+NAV-10726 (v2): a `NO_MATCH` rejection is spoken. `audio_keys` lists the segments to play, in order: `sys:no_match` (synthesised at `start_session`), then the valid options:
+
+- yes/no question: its own `q:<field_uid>:options` segment ("Please answer yes or no."), already sent with the question;
+- choice question: `q:<field_uid>:reject` — "The options are: <enabled labels>.", or the option count when the field's voice `enumerate` is `count_only` or it has more than 6 enabled options; nothing for `enumerate: never`. The server sends this segment as an `audio_segment` BEFORE the `answer_rejected` frame, again only when its text changed.
+- when the rejection says the option count and the question itself already said the same words (its `q:<field_uid>:options` segment), the rejection reuses that segment instead of a new `:reject` one, as long as the audio sent for it still says the same count.
+
+The rejection policy does not follow the question's narration: with `enumerate: auto` and a form-level `enumerate_options = false`, the question says only "There are N options on screen.", but a rejection for a list of 6 or fewer still reads the labels. A rep who answers by ear needs the labels at that point.
+
+`error` carries the same words as text. A client plays only the keys it received audio for, then opens the mic again (hands-free), the same way it does after a question. v1 clients never see `audio_keys`, and their `error` stays the plain no-match phrase, without the options.
+
+```json
+{"type": "answer_rejected", "field_id": "field_02", "code": "NO_MATCH",
+ "error": "Sorry, I could not match that answer. Please try again. Please answer yes or no.",
+ "audio_keys": ["sys:no_match", "q:15ad907e-2359-5306-98fa-94a29a460cce:options"]}
+```
+
 ---
 
 #### `form_complete`
 
 All questions answered. The form has been submitted to storage (when configured).
+
+NAV-10726 (v2): `audio_keys` is `["sys:submitted"]`, the spoken success line "Your form has been submitted successfully." (synthesised at `start_session`). A client plays it after it closes the session. v1 clients never see `audio_keys`.
 
 ```json
 {
@@ -970,8 +988,13 @@ One review line, sent when a single item is re-announced or changed (same `Revie
 The closing question of the review ("Say yes to send, or change and a number").
 
 ```json
-{"type": "review_prompt", "text": "Everything correct? Say send, or change followed by a number."}
+{"type": "review_prompt", "text": "Everything correct? Say send, or change followed by a number.",
+ "audio_keys": ["review:intro", "review:1", "review:2", "review:close"]}
 ```
+
+NAV-10726: `audio_keys` is the review in reading order: `review:intro`, one `review:<position>` per item, then one `review:flag:<position>` per flagged answer, then `review:close`. All of them arrive as `audio_segment` frames before `review_prompt`. A client reads them aloud, then listens for the reply.
+
+A short re-prompt during the review (after an unrecognised reply, after a command such as "help", or after a declined stop) carries `audio_keys: ["sys:review_all_correct"]`, the closing question alone (synthesised at `start_session`). The client plays it and listens again; it does not re-read the items.
 
 #### `plausibility_result`
 
