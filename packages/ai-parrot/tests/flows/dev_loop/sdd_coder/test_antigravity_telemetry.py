@@ -12,9 +12,13 @@ from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.engine import AttemptTelemetryCollector, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import AttemptRecord, CoderJob, RosterSeat, TaskResult
 from parrot.flows.dev_loop.sdd_coder.summary import summarize_job_seats
-from parrot.flows.dev_loop.sdd_coder.telemetry import MAX_LINE_BYTES, AttemptUsageRow, build_attempt_row, measurement_projection
+from parrot.flows.dev_loop.sdd_coder.telemetry import (
+    MAX_LINE_BYTES,
+    AttemptUsageRow,
+    build_attempt_row,
+    measurement_projection,
+)
 from parrot.flows.dev_loop.session_state import DispatchCompleted, SeatUsageSummary
-
 
 def test_attempt_telemetry_cost_defaults() -> None:
     """A legacy payload without cost keys validates to None / unavailable / unknown."""
