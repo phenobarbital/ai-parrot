@@ -34,6 +34,8 @@ from ..rerankers.factory import create_reranker
 from ..stores.parents.factory import create_parent_searcher
 from ..exceptions import ConfigError, ParrotError
 from ..bots.abstract import AbstractBot
+from ..auth.context import UserContext
+from .scoped import BotScope, ScopedBotCache, ScopedBotEntry
 from ..bots.basic import BasicBot
 from ..bots.chatbot import Chatbot
 from ..bots.agent import BasicAgent
@@ -95,6 +97,7 @@ from ..handlers.prompt import PromptTunerHandler
 from ..handlers.stream import StreamHandler
 from ..handlers.knowledge import AgentKnowledgeHandler
 from ..registry import agent_registry, AgentRegistry, BotConfigStorage
+from ..registry.registry import AgentKind
 
 # Crew:
 from ..bots.flows.crew import AgentCrew
@@ -112,6 +115,9 @@ from ..handlers.flows.checkpoints import FlowCheckpointHandler
 from parrot.bots.flows.core.checkpoint.recovery import get_recovery_service
 from ..openapi.config import setup_swagger
 from ..conf import (
+    AGENT_TALK_SCOPED_AGENTS,
+    AGENT_TALK_SCOPED_IDLE_TTL,
+    AGENT_TALK_SCOPED_MAX_PER_USER,
     BOT_CLEANUP_TIMEOUT,
     CREW_DEFINITION_MIGRATION,
     CREW_DEFINITION_STORAGE,
@@ -240,6 +246,14 @@ async def cleanup_bot_instance(bot: "AbstractBot", *, label: str) -> bool:
     return True
 
 
+class ScopedBotBuildError(Exception):
+    """A scoped instance could not be built for a rebuildable agent."""
+
+
+class _ScopedUnbuildable(Exception):
+    """Internal sentinel: the agent has no scoped construction path; waiters fall back to the shared bot."""
+
+
 class BotManager:
     """BotManager.
 
@@ -286,6 +300,9 @@ class BotManager:
         self._bot_expiration: Dict[str, float] = {}  # Track expiration timestamps for temporary bots
         self._cleanup_task: Optional[asyncio.Task] = None  # Background cleanup task
         self._cleaned_up: set[str] = set()  # Idempotency guard for _safe_cleanup
+        # FEAT-969: per-(tenant, agent, user, session) AgentTalk instances; never stored in _bots / _cleaned_up.
+        self._scoped = self._new_scoped_cache()
+        self._scoped_unbuildable_warned: set[str] = set()
         # Studio runtime (FEAT-621): installed by ``install_studio_runtime`` when the storage backend is ``database``.
         # Its instances live in its own cache, never in ``_bots``/``_botdef``.
         self.studio: "StudioAgentRuntime | None" = None
@@ -1088,6 +1105,8 @@ class BotManager:
         self._bots[name] = new_instance
         self._attach_durable_memory(new_instance)
         self._botdef[name] = type(new_instance)
+        for entry in self._scoped.retire_agent(name):
+            await cleanup_bot_instance(entry.bot, label=f"{name}[scoped]")
 
         closed = False
         if old_instance is not None:
@@ -1269,6 +1288,126 @@ class BotManager:
         await bot.configure(self.app)
         self._attach_durable_memory(bot)
         return bot
+
+    @staticmethod
+    def _new_scoped_cache() -> ScopedBotCache:
+        return ScopedBotCache(idle_ttl=AGENT_TALK_SCOPED_IDLE_TTL, max_per_user=AGENT_TALK_SCOPED_MAX_PER_USER)
+
+    @property
+    def _scoped(self) -> ScopedBotCache:
+        """Scoped-instance cache (FEAT-969); created on first use for managers built without ``__init__``."""
+        cache = self.__dict__.get("_scoped_cache")
+        if cache is None:
+            cache = self.__dict__["_scoped_cache"] = self._new_scoped_cache()
+        return cache
+
+    @_scoped.setter
+    def _scoped(self, cache: ScopedBotCache) -> None:
+        self.__dict__["_scoped_cache"] = cache
+
+    async def lease_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> ScopedBotEntry | None:
+        """Lease the scoped instance of ``base`` for ``(tenant, base.name, user_id, session_id)`` (FEAT-969).
+
+        Returns the cached entry with one more lease, building it on first use (single-flight per scope:
+        concurrent first requests await one build). The caller MUST call :meth:`release_scoped_bot` in a
+        ``finally``. Returns ``None`` — meaning "use the shared ``base``" — when scoping is disabled by
+        setting or by the agent class (``scoped_instances = False``), when ``user_context.user_id`` is empty
+        (anonymous) or when the agent has no scoped construction path.
+
+        Raises:
+            ScopedBotLimitError: the user is at the per-user cap and every instance is in use (HTTP 429).
+            ScopedBotBuildError: the build of a rebuildable agent failed (HTTP 503); never falls back to ``base``.
+        """
+        if not AGENT_TALK_SCOPED_AGENTS or not getattr(base, "scoped_instances", True) or not user_context.user_id:
+            return None
+        scope = BotScope(base.name, user_context.tenant, user_context.user_id, user_context.session_id)
+        entry = self._scoped.lease(scope)
+        if entry is not None:
+            return entry
+        pending = self._scoped.pending(scope)
+        if pending is not None:
+            try:
+                await asyncio.shield(pending)
+            except _ScopedUnbuildable:
+                return None
+            # The installer holds a lease for itself; this waiter needs its own (or retries if reclaimed).
+            return self._scoped.lease(scope) or await self.lease_scoped_bot(base, user_context)
+        _, evicted = self._scoped.reserve(scope)  # may raise ScopedBotLimitError -> propagates (429)
+        try:
+            for old in evicted:
+                await cleanup_bot_instance(old.bot, label=f"{old.scope.agent}[scoped]")
+            bot = await self._build_scoped_bot(base, user_context)
+        except BaseException as exc:
+            cancelled = isinstance(exc, asyncio.CancelledError)
+            self._scoped.fail(scope, ScopedBotBuildError("scoped build was cancelled") if cancelled else exc)
+            raise
+        if bot is None:
+            self._scoped.fail(scope, _ScopedUnbuildable())
+            return None
+        return self._scoped.install(scope, bot)
+
+    async def release_scoped_bot(self, entry: ScopedBotEntry) -> None:
+        """Release one lease; clean the instance when it was retired and this was its last lease. Never raises."""
+        try:
+            if self._scoped.release(entry):
+                await cleanup_bot_instance(entry.bot, label=f"{entry.scope.agent}[scoped]")
+        except Exception:  # noqa: BLE001 — release must never raise into a finally block
+            self.logger.exception("BotManager: releasing scoped instance of '%s' failed", entry.scope.agent)
+
+    async def _build_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> AbstractBot | None:
+        """Build and prepare one scoped instance of ``base`` for ``user_context``.
+
+        Construction (first match, see :meth:`_construct_scoped_bot`): a ``clone_for_user`` override, then a
+        fresh registry instance, then the database row. The new instance is configured, tagged with the
+        tenant, wired to durable memory and given ``post_login``. It is never stored in ``_bots``.
+
+        Returns:
+            The prepared instance, or ``None`` when ``base`` has no scoped construction path.
+
+        Raises:
+            ScopedBotBuildError: construction or preparation failed (a half-built instance is cleaned).
+        """
+        bot = await self._construct_scoped_bot(base, user_context)
+        if bot is None:
+            return None
+        try:
+            if bot.name != base.name:
+                raise ScopedBotBuildError(f"scoped instance of '{base.name}' is named '{bot.name}'")
+            if not bot._configured:  # noqa: SLF001 - registry builds may already be configured
+                await bot.configure(self.app)
+            if user_context.tenant is not None:
+                bot._tenant_id = user_context.tenant  # noqa: SLF001 - read via getattr by tenant-aware mixins
+            self._attach_durable_memory(bot)
+            try:
+                await bot.post_login(user_context)
+            except NotImplementedError:
+                pass
+        except ScopedBotBuildError:
+            await cleanup_bot_instance(bot, label=f"{base.name}[scoped]")
+            raise
+        except Exception as exc:
+            await cleanup_bot_instance(bot, label=f"{base.name}[scoped]")
+            raise ScopedBotBuildError(f"scoped build of '{base.name}' failed") from exc
+        return bot
+
+    async def _construct_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> AbstractBot | None:
+        """First-match construction: clone_for_user override -> registry fresh -> database row -> None."""
+        try:
+            if type(base).clone_for_user is not AbstractBot.clone_for_user:
+                return await base.clone_for_user(user_context)
+            meta = self.registry.get_metadata(base.name)
+            if meta is not None and meta.kind == AgentKind.LOCAL:
+                return await meta.get_instance(fresh=True)
+            if meta is None and base.name in self._bots:
+                return await self._rebuild_database_agent(base.name)
+        except Exception as exc:
+            raise ScopedBotBuildError(f"scoped construction of '{base.name}' failed") from exc
+        if base.name not in self._scoped_unbuildable_warned:
+            self._scoped_unbuildable_warned.add(base.name)
+            self.logger.warning(
+                "BotManager: agent '%s' has no scoped construction path; serving the shared instance", base.name
+            )
+        return None
 
     async def get_user_bot(
         self,
@@ -1866,6 +2005,9 @@ class BotManager:
         and isolates failures so one misbehaving bot cannot block the rest.
         Logs a summary line at INFO level when done.
         """
+        scoped = self._scoped.all_entries()
+        if scoped:
+            await asyncio.gather(*(cleanup_bot_instance(e.bot, label=f"{e.scope.agent}[scoped]") for e in scoped))
         if not self._bots:
             self.logger.debug("BotManager: no bots to clean up")
             return
@@ -2914,6 +3056,9 @@ Available documentation UIs:
                         f"Active bots: {len(self._bots)}, "
                         f"Tracked expirations: {len(self._bot_expiration)}"
                     )
+
+                for entry in self._scoped.reclaimable():
+                    await cleanup_bot_instance(entry.bot, label=f"{entry.scope.agent}[scoped]")
 
                 # Sweep expired ephemeral bots (FEAT-149).
                 # FIX-8: removed outer bare except — the lazy _ephemeral_registry
