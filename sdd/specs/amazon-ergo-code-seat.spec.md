@@ -18,7 +18,7 @@ docs:
 **Feature ID**: FEAT-964
 **Date**: 2026-12-04
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next release
 
 > Source: `sdd/proposals/amazon-ergo-code-seat.proposal.md` (research state: `sdd/state/FEAT-964/`).
