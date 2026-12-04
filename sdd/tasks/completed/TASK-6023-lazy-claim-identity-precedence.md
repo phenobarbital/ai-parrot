@@ -321,4 +321,13 @@ baseline of 437a78e4b1. TASK-6014 (87f4208618) removed `request["authenticated"]
 middleware, and the FEAT-953 test still asserts it. That is merge fallout under `issue:895772a07d6a`, claimed by
 another session, and out of scope here. ruff and black are clean.
 
+**Review (adversarial, /sdd-done)**: codex + a Claude code-review subagent, given the same neutral brief.
+CONFIRM (codex, major): falsy malformed configured claims (`False`/`[]`/`{}`) were read as absent by the truthiness
+fallback and admitted under the session. Fixed: every present candidate is validated first, with regression cases
+added. CONFIRM (Claude, nit): wiki precedence wording, and an explicit no-session assertion in the agreement test.
+REJECT (Claude): "case (b) loads a session". JWT lookup keys on `"9"`, which the storage does not hold, and that is
+now asserted. REJECT: "agreement/key tests pass on old code". They are requested regression guards; the
+resolver-precedence and session tests detect the bug. REJECT (out of scope, pre-existing): no
+`scope.user_id` vs session cross-check.
+
 **Deviations from spec**: none
