@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import subprocess
 import sys
 import types
 from collections.abc import Iterator
-from typing import Any
+from pathlib import Path
+from typing import Any, get_args
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
@@ -19,7 +21,7 @@ from parrot.human import get_default_human_manager, set_default_human_manager
 from parrot.human.actions.notify import NotifyConfig
 from parrot.human.approval import HumanApprovalTool
 from parrot.human.bootstrap import setup_hitl_policy
-from parrot.human.events import HitlTierEvent, TierCallback
+from parrot.human.events import HitlEventName, HitlTierEvent, TierCallback
 from parrot.human.models import (
     EscalationActionType,
     EscalationPolicy,
@@ -42,6 +44,43 @@ def reset_default_manager() -> Iterator[None]:
     set_default_human_manager(None)
     yield
     set_default_human_manager(None)
+
+
+def test_hitl_audit_documentation_contract() -> None:
+    """Require the authored page, complete topic catalogue and techwiki check."""
+    root = Path(__file__).resolve().parents[4]
+    page = root / "wiki/integrations/hitl-audit.md"
+    assert page.is_file()
+    content = page.read_text(encoding="utf-8")
+    assert all(f"| `{topic}` |" in content for topic in get_args(HitlEventName))
+    checked = subprocess.run(
+        ["parrot", "sdd", "techwiki", "check", "--spec", "sdd/specs/hitl-audit.spec.md", "--root", "."],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    for reference in (
+        "parrot.human.events.HitlLifecycleEvent",
+        "parrot.human.journal.HitlEventJournal",
+        "parrot.human.audit.PostgresHitlAuditSubscriber",
+        "parrot.human.ingress.hitl_message_scope",
+        "parrot.human.manager.HumanInteractionManager",
+    ):
+        assert f"(ref:{reference})" in content
+    for section in (
+        "Purpose",
+        "Public API",
+        "Configuration & Parameters",
+        "Usage Examples",
+        "Event Catalogue and Ordering",
+        "Gotchas",
+        "Related",
+    ):
+        assert f"\n## {section}\n" in content
+    assert "FILL IN" not in content
 
 
 def _policy(
