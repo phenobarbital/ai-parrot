@@ -215,6 +215,7 @@ async def test_timeout_kills_descendants_holding_the_pipes(tmp_path, monkeypatch
 def test_live_run_reports_an_arm_without_models_py(tmp_path, monkeypatch):
     import json
 
+    from benchmarks.coder_seat_compare import __main__ as cli
     from benchmarks.coder_seat_compare import arms, judge
     from benchmarks.coder_seat_compare.__main__ import main
     from benchmarks.coder_seat_compare.models import ArmRun
@@ -234,6 +235,7 @@ def test_live_run_reports_an_arm_without_models_py(tmp_path, monkeypatch):
     monkeypatch.setattr(arms, "run_cli_arm", fake_cli)
     monkeypatch.setattr(arms, "run_ergo_arm", fake_ergo)
     monkeypatch.setattr(judge, "judge", fake_judge)
+    monkeypatch.setattr(cli, "_preflight", lambda: None)
     monkeypatch.chdir(tmp_path)
 
     assert main(["--live", "--output-dir", "out"]) == 0
@@ -242,3 +244,40 @@ def test_live_run_reports_an_arm_without_models_py(tmp_path, monkeypatch):
     assert set(scores) == {"reference", "ergo", "codex", "agy"}
     assert not scores["codex"]["deterministic_pass"]
     assert any("codex arm left no readable models.py" in limit for limit in report["limits"])
+
+
+def test_preflight_refuses_a_foreign_parrot(tmp_path, monkeypatch):
+    from benchmarks.coder_seat_compare import __main__ as cli
+
+    monkeypatch.setattr(cli, "_REPO_ROOT", tmp_path)
+    with pytest.raises(RuntimeError, match="is imported from"):
+        cli._preflight()
+
+
+async def test_ergo_arm_uses_the_coder_prompt_and_keeps_usage(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from parrot import conf
+    from parrot.flows.dev_loop import dispatchers
+
+    from benchmarks.coder_seat_compare import arms
+
+    seen = {}
+
+    class FakeDispatcher:
+        def __init__(self, **kwargs):
+            pass
+
+        async def dispatch(self, *, profile, session_host, **kwargs):
+            seen["subagent"] = profile.subagent
+            session_host.on_attempt_telemetry(
+                SimpleNamespace(
+                    turns=3, provider_input_tokens=100, provider_output_tokens=20, turns_with_unknown_usage=0
+                )
+            )
+
+    monkeypatch.setattr(conf, "WORKTREE_BASE_PATH", str(tmp_path))
+    monkeypatch.setattr(dispatchers, "NovaCodeDispatcher", FakeDispatcher)
+    run = await arms.run_ergo_arm(tmp_path / "ergo", "do it")
+    assert seen["subagent"] == "sdd-coder"
+    assert (run.turns, run.input_tokens, run.output_tokens) == (3, 100, 20)

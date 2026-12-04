@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import os
 import sys
 import tempfile
@@ -20,7 +21,27 @@ _FIXED_LIMITS = [
     "Ergo runs the parrot nova seat loop; codex (gpt-5.6-luna, a strong model) and agy run their own harnesses.",
     "Arms are isolated by directory only; a CLI arm could read files outside its workdir.",
     "agy runs with --dangerously-skip-permissions; codex with --skip-git-repo-check.",
+    "Costs ignore cached-input discounts; turn counts are not comparable across harnesses.",
+    "A failed test score on an arm with a failure reason may reflect infrastructure, not the model.",
 ]
+_PREFLIGHT_MODULES = ("parrot.clients.amazon.models", "parrot.flows.dev_loop.models.nova")
+
+
+def _preflight() -> None:
+    """Refuse to spend money unless this checkout's parrot and the Bedrock key are in use.
+
+    Raises:
+        RuntimeError: When parrot resolves outside this checkout or ``AWS_NOVA_API_KEY`` is unset.
+    """
+    for name in _PREFLIGHT_MODULES:
+        origin = Path(importlib.import_module(name).__file__ or "").resolve()
+        if not origin.is_relative_to(_REPO_ROOT):
+            raise RuntimeError(
+                f"{name} is imported from {origin}, not from {_REPO_ROOT}; set PYTHONPATH to the "
+                "absolute src directories of packages/ai-parrot and packages/ai-parrot-client-amazon"
+            )
+    if not importlib.import_module("parrot.conf").AWS_NOVA_API_KEY:
+        raise RuntimeError("AWS_NOVA_API_KEY is not set; the Ergo arm cannot run")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -53,6 +74,9 @@ async def _amain(args: argparse.Namespace) -> CompareReport:
         )
         from benchmarks.coder_seat_compare.judge import build_packet, judge
 
+        # After the arm and judge imports, which snapshot the environment before parrot changes it.
+        _preflight()
+        print(f"coder_seat_compare: arm workdirs and logs in {work_root}", file=sys.stderr)
         candidates = {"reference": (_REPO_ROOT / SOURCE_FILE).read_text(encoding="utf-8")}
         for arm in ("ergo", "codex", "agy"):
             workdir = work_root / arm
@@ -83,9 +107,14 @@ async def _amain(args: argparse.Namespace) -> CompareReport:
                     )
                 )
             else:
-                scores.append(await asyncio.to_thread(score_candidate, arm, workdir / "models.py", pristine))
+                # Fresh pristine tests, written after the arm exited: it could have edited an earlier copy.
+                with tempfile.TemporaryDirectory(prefix="coder-seat-pristine-") as fresh:
+                    if materialize(_REPO_ROOT, Path(fresh)) != task_sha:
+                        limits.append(f"Task files of the checkout changed while the {arm} arm ran.")
+                    scores.append(await asyncio.to_thread(score_candidate, arm, workdir / "models.py", Path(fresh)))
 
         packet, label_map = build_packet(candidates, scores, args.seed)
+        (work_root / "judge.packet.txt").write_text(packet, encoding="utf-8")
         try:
             verdict = await judge(packet)
         except ValueError as exc:

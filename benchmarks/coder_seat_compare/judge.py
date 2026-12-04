@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import os
 import random
 import re
 import tempfile
@@ -16,6 +17,8 @@ from benchmarks.coder_seat_compare.task import TARGET_FUNCTIONS, _TASK_TEXT
 JUDGE_MODEL = "claude-fable-5-2"
 _LABELS = ("A", "B", "C", "D")
 _JUDGE_TIMEOUT_S = 600.0
+# Captured before `import parrot` loads project env files into os.environ.
+_BASE_ENV = dict(os.environ)
 _HEADER = re.compile(r"^### Candidate ([A-D])$", re.MULTILINE)
 
 
@@ -37,7 +40,7 @@ def build_packet(candidates: Mapping[str, str], scores: Sequence[Score], seed: i
         raise ValueError(f"expected {len(_LABELS)} candidates, got {len(candidates)}")
     arms = sorted(candidates)
     random.Random(seed).shuffle(arms)
-    label_map = dict(zip(_LABELS, arms))
+    label_map = dict(zip(_LABELS, arms, strict=True))
     by_arm = {score.arm: score for score in scores}
     missing_scores = sorted(set(arms) - set(by_arm))
     if missing_scores:
@@ -132,6 +135,7 @@ async def judge(packet: str) -> Verdict:
                 "--tools",
                 "",
                 cwd=temp_dir,
+                env=_BASE_ENV,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

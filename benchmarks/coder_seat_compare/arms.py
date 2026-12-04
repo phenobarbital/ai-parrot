@@ -20,6 +20,8 @@ AGY_MODEL = "gemini-4-hydrogen"
 ERGO_MODEL = "global.amazon.ergo-1.0"
 ARM_TIMEOUT_S = 900.0
 _DRAIN_TIMEOUT_S = 10.0
+# Captured before `import parrot`: navconfig loads project env files (secrets) into os.environ.
+_BASE_ENV = dict(os.environ)
 
 _ARM_PROMPT = "Read TASK.md in the current directory and do what it says."
 _PROVIDERS = {
@@ -41,6 +43,25 @@ class _ErgoOutput(BaseModel):
     """Minimal structured response required from the Ergo seat loop."""
 
     summary: str
+
+
+class _UsageHost:
+    """Session host that only keeps the dispatcher's terminal attempt telemetry."""
+
+    def __init__(self) -> None:
+        self.telemetry: Any = None
+
+    def apply(self, action: Any) -> None:
+        """Ignore session-state actions."""
+
+    def on_attempt_telemetry(self, telemetry: Any) -> None:
+        """Keep the telemetry of the finished attempt."""
+        self.telemetry = telemetry
+
+
+def _is_under(path: Path, base: Path) -> bool:
+    """Return whether *path* resolves to a location inside *base*."""
+    return path.resolve().is_relative_to(base.resolve())
 
 
 def codex_argv(workdir: Path, prompt: str) -> list[str]:
@@ -196,6 +217,7 @@ async def run_cli_arm(arm: str, argv: list[str], workdir: Path) -> ArmRun:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            env=_BASE_ENV,
         )
     except OSError as exc:
         (workdir.parent / f"{arm}.stdout.log").write_bytes(stdout)
@@ -259,8 +281,8 @@ async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
 
-    base = Path(conf.WORKTREE_BASE_PATH).resolve()
-    if not workdir.resolve().is_relative_to(base):
+    base = Path(conf.WORKTREE_BASE_PATH)
+    if not _is_under(workdir, base):
         return ArmRun(
             arm="ergo",
             model=ERGO_MODEL,
@@ -272,6 +294,7 @@ async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
         )
 
     launched = False
+    host = _UsageHost()
     try:
         dispatcher = NovaCodeDispatcher(
             max_concurrent=1,
@@ -279,6 +302,7 @@ async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
             stream_ttl_seconds=600,
         )
         profile = NovaCodeDispatchProfile(
+            subagent="sdd-coder",  # as the sdd-coder engine does; the profile default is the orchestrator
             model=ERGO_MODEL,
             max_tokens=8192,
             timeout_seconds=int(ARM_TIMEOUT_S),
@@ -291,15 +315,25 @@ async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
             run_id=f"coder-compare-{uuid.uuid4().hex[:8]}",
             node_id="ergo",
             cwd=str(workdir),
+            session_host=host,
         )
     except Exception as exc:  # noqa: BLE001 - an arm failure belongs in the comparison report
         failure_reason = f"{type(exc).__name__}: {str(exc)[:300]}"
     else:
         failure_reason = None
+    telemetry = host.telemetry
+    # A subtotal over turns with unreported usage would understate the arm: report unknown instead.
+    complete = telemetry is not None and not telemetry.turns_with_unknown_usage
+    input_tokens = telemetry.provider_input_tokens if complete else None
+    output_tokens = telemetry.provider_output_tokens if complete else None
     return ArmRun(
         arm="ergo",
         model=ERGO_MODEL,
         launched=launched,
         failure_reason=failure_reason,
         elapsed_ms=int((time.monotonic() - started) * 1000),
+        turns=telemetry.turns if telemetry is not None else None,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=_cost("ergo", input_tokens, output_tokens),
     )
