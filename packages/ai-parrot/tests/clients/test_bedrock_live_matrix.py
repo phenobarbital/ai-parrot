@@ -186,9 +186,9 @@ async def _probe_ask(client, model: str, *, strict: bool = False) -> None:
             pytest.skip(f"{model}: not available on this account/region — {detail}")
         raise AssertionError(f"{model}: unexpected error — {detail}") from exc
 
-    assert isinstance(result.output, str) and result.output.strip(), (
-        f"{model}: empty response (stop_reason={getattr(result, 'stop_reason', None)!r})"
-    )
+    assert (
+        isinstance(result.output, str) and result.output.strip()
+    ), f"{model}: empty response (stop_reason={getattr(result, 'stop_reason', None)!r})"
     print(f"OK  {model!r} -> {result.output.strip()[:60]!r}")
 
 
@@ -304,6 +304,7 @@ async def test_ergo_runtime_openai_tool_round():
     client = dispatcher._create_mantle_client(profile.llm)
     assert "bedrock-runtime" in client.base_url
     try:
+        await dispatcher._ensure_client_ready(client)
         response = await asyncio.wait_for(
             dispatcher._chat_completion(
                 client=client,
