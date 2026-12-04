@@ -6,7 +6,7 @@ import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -156,6 +156,27 @@ async def test_task_outliving_the_binding_reads_the_shared_value() -> None:
     release.set()
 
     assert await task == (private, shared)
+
+
+def test_patch_object_and_del_keep_working() -> None:
+    """``patch.object`` restores the attributes, inside a binding and outside one."""
+    agent = _agent()
+    for instance in (agent, agent._llm):
+        for name in SETTINGS:
+            original = getattr(instance, name)
+            with patch.object(instance, name, "patched"):
+                assert getattr(instance, name) == "patched"
+            assert getattr(instance, name) is original
+            with local_attributes((instance, SETTINGS)):
+                with patch.object(instance, name, "patched"):
+                    assert getattr(instance, name) == "patched"
+                assert getattr(instance, name) is original
+                del_target = getattr(instance, name)
+                delattr(instance, name)
+                assert not hasattr(instance, name)
+            assert getattr(instance, name) is del_target
+    del agent.tool_manager
+    assert not hasattr(agent, "tool_manager")
 
 
 def test_objects_without_the_descriptor_are_restored() -> None:

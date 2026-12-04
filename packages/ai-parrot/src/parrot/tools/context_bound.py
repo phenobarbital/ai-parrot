@@ -23,6 +23,9 @@ class _Override:
         self.active = True
 
 
+#: Value of an override whose attribute was deleted inside its block.
+_DELETED = object()
+
 _OVERRIDES: ContextVar[Optional[Mapping[Tuple[int, str], _Override]]] = ContextVar(
     "_parrot_context_bound_attributes", default=None
 )
@@ -52,11 +55,13 @@ class ContextBoundAttribute:
             return self
         override = self._override(instance)
         if override is not None:
+            if override.value is _DELETED:
+                raise self._missing(instance)
             return override.value
         try:
             return instance.__dict__[self.storage]
         except KeyError:
-            raise AttributeError(f"'{type(instance).__name__}' object has no attribute '{self.name}'") from None
+            raise self._missing(instance) from None
 
     def __set__(self, instance: Any, value: Any) -> None:
         override = self._override(instance)
@@ -65,6 +70,22 @@ class ContextBoundAttribute:
         else:
             instance.__dict__[self.storage] = value
 
+    def __delete__(self, instance: Any) -> None:
+        # ``del`` and ``unittest.mock.patch.object`` (which deletes, then re-assigns) must keep working.
+        override = self._override(instance)
+        if override is not None:
+            if override.value is _DELETED:
+                raise self._missing(instance)
+            override.value = _DELETED
+            return
+        try:
+            del instance.__dict__[self.storage]
+        except KeyError:
+            raise self._missing(instance) from None
+
+    def _missing(self, instance: Any) -> AttributeError:
+        return AttributeError(f"'{type(instance).__name__}' object has no attribute '{self.name}'")
+
 
 @contextlib.contextmanager
 def local_attributes(*targets: Tuple[Any, Tuple[str, ...]]) -> Iterator[None]:
@@ -72,6 +93,10 @@ def local_attributes(*targets: Tuple[Any, Tuple[str, ...]]) -> Iterator[None]:
 
     For a :class:`ContextBoundAttribute` the block starts from the current value, assignments stay local and
     the shared instance is never written. Tasks created inside the block see the local values until it exits.
+    The binding follows the ``contextvars`` context: a thread that does not copy it (a bare
+    ``run_in_executor``) reads the shared value, and a callback or timer armed inside the block reads the
+    local value only until the block exits.
+
     Any other attribute (an object that does not declare the descriptor) is saved and put back on exit, which
     does not isolate it from other callers.
 
@@ -98,6 +123,7 @@ def local_attributes(*targets: Tuple[Any, Tuple[str, ...]]) -> Iterator[None]:
     finally:
         for override in bound.values():
             override.active = False  # a task that outlives the block reads the shared value again
+            override.value = None  # and keeps nothing of this request alive
         _OVERRIDES.reset(token)
         for instance, name, value in saved:
             if value is missing:

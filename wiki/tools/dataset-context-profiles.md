@@ -276,6 +276,9 @@ uses the active context of the session, if there is one, and otherwise the defau
   agent's `dataset_*` tools and the Python REPL read the session catalog, for the default catalog as well
   as for a context. A resume reads the context recorded with the suspended turn it answers, unless the
   body names `dataset_context`.
+- **User tool manager.** A request that carries the user's own `ToolManager` binds it to the shared agent and
+  its primary LLM client for that request only (`parrot.tools.context_bound.local_attributes`). Other callers
+  keep the agent's own tools.
 - **Default catalog.** It receives the agent's datasets, filter definitions and loaded files. A context
   catalog receives none of them.
 - **Access to the dataset endpoints.** They apply the agent's access policy and answer `403` to a denied
