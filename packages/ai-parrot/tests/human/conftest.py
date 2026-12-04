@@ -283,43 +283,51 @@ async def _hitl_keys(client: Redis) -> list[str]:
 async def _loopback_redis() -> AsyncIterator[Redis]:
     """Borrow the HITL namespaces of a running loopback Redis for one test.
 
-    ``HITL_TEST_REDIS_URL`` overrides the default database 15. The fixture refuses
-    to start when HITL keys already exist, so it only ever deletes test-made keys.
+    Databases 15, 14 and 13 are tried in order (``HITL_TEST_REDIS_URL`` pins a single
+    one). A database that already holds HITL keys is left untouched, so the fixture
+    only ever deletes test-made keys.
     """
-    url = os.environ.get("HITL_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-    if not _is_loopback(urlsplit(url).hostname):
-        pytest.fail("HITL_TEST_REDIS_URL must point to a loopback Redis server", pytrace=False)
-    client = Redis.from_url(url, decode_responses=True)
-    token = uuid.uuid4().hex
-    locked = False
-    try:
+    override = os.environ.get("HITL_TEST_REDIS_URL")
+    urls = [override] if override else [f"redis://127.0.0.1:6379/{database}" for database in (15, 14, 13)]
+    occupied: list[str] = []
+    for url in urls:
+        if not _is_loopback(urlsplit(url).hostname):
+            pytest.fail("HITL_TEST_REDIS_URL must point to a loopback Redis server", pytrace=False)
+        client = Redis.from_url(url, decode_responses=True)
+        token = uuid.uuid4().hex
+        locked = False
         try:
-            for _ in range(600):
-                locked = bool(await client.set(_HITL_TEST_LOCK, token, nx=True, ex=120))
-                if locked:
-                    break
-                await asyncio.sleep(0.1)
-        except Exception as exc:
-            pytest.fail(f"no redis-server on PATH and the loopback Redis is unreachable: {exc}", pytrace=False)
-        if not locked:
-            pytest.fail("timed out waiting for the HITL test Redis lock", pytrace=False)
-        existing = sorted(await _hitl_keys(client))
-        if existing:
-            pytest.fail(
-                f"the test Redis database already holds {len(existing)} HITL keys; refusing to touch them: "
-                f"{existing[:12]}",
-                pytrace=False,
-            )
-        try:
-            yield client
+            try:
+                for _ in range(600):
+                    locked = bool(await client.set(_HITL_TEST_LOCK, token, nx=True, ex=120))
+                    if locked:
+                        break
+                    await asyncio.sleep(0.1)
+            except Exception as exc:
+                pytest.fail(f"no redis-server on PATH and the loopback Redis is unreachable: {exc}", pytrace=False)
+            if not locked:
+                pytest.fail("timed out waiting for the HITL test Redis lock", pytrace=False)
+            existing = sorted(await _hitl_keys(client))
+            if existing:
+                database = urlsplit(url).path.lstrip("/")
+                occupied.append(f"database {database} holds {len(existing)} keys such as {existing[:3]}")
+                continue
+            try:
+                yield client
+            finally:
+                # A task still finishing during teardown may add keys after a scan.
+                for _ in range(20):
+                    keys = await _hitl_keys(client)
+                    if not keys:
+                        break
+                    await client.delete(*keys)
+                    await asyncio.sleep(0.05)
+            return
         finally:
-            keys = await _hitl_keys(client)
-            if keys:
-                await client.delete(*keys)
-    finally:
-        if locked and await client.get(_HITL_TEST_LOCK) == token:
-            await client.delete(_HITL_TEST_LOCK)
-        await client.aclose()
+            if locked and await client.get(_HITL_TEST_LOCK) == token:
+                await client.delete(_HITL_TEST_LOCK)
+            await client.aclose()
+    pytest.fail(f"every test Redis database already holds HITL keys; refusing to touch them: {occupied}", pytrace=False)
 
 
 @pytest_asyncio.fixture
