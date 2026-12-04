@@ -261,7 +261,7 @@ async def test_hidden_support_never_leaks(store: SchemaStore) -> None:
 
 
 async def test_ambiguous_connection_and_paths(store: SchemaStore) -> None:
-    """Multiple plausible partitions or equal paths return sanitized clarification only."""
+    """Connections stay sanitized while equal paths return authorized alternatives."""
     first = _table("orders", connection_id="first")
     await _publish(store, _snapshot((first,)))
     second = _table("orders", connection_id="second")
@@ -303,10 +303,66 @@ async def test_ambiguous_connection_and_paths(store: SchemaStore) -> None:
     )
 
     assert path_result.status == "needs_clarification"
-    assert path_result.tables == ()
     assert path_result.clarification == "Specify which authorized join path to use."
-    assert "bridge_a" not in path_result.model_dump_json()
-    assert "bridge_b" not in path_result.model_dump_json()
+    assert {table.ref.table for table in path_result.tables} == {"left", "bridge_a", "bridge_b", "right"}
+    assert path_result.alternatives == (("left-a", "a-right"), ("left-b", "b-right"))
+    assert path_result.join_paths == ()
+
+
+async def test_two_valid_join_paths_return_alternatives(store: SchemaStore) -> None:
+    """Two eligible joins between the same tables are returned as authorized alternatives."""
+    documents = _table("documents", columns=("id", "created_by_id", "updated_by_id"))
+    users = _table("users")
+    created_by = _relation("documents-created-by", documents, users, source_column=1)
+    updated_by = _relation("documents-updated-by", documents, users, source_column=2)
+    snapshot = _snapshot((documents, users), (created_by, updated_by))
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits()).retrieve(
+        RetrievalRequest(
+            question="",
+            connection_id="warehouse",
+            table_ids=(documents.node_id, users.node_id),
+        ),
+        _access(snapshot.tables),
+    )
+
+    assert result.status == "needs_clarification"
+    assert {table.ref.table for table in result.tables} == {"documents", "users"}
+    assert {relation.relation_id for relation in result.relations} == {"documents-created-by", "documents-updated-by"}
+    assert result.alternatives == (("documents-created-by",), ("documents-updated-by",))
+    assert result.join_paths == ()
+
+
+async def test_unambiguous_paths_survive_an_ambiguous_pair(store: SchemaStore) -> None:
+    """An ambiguous pair does not discard another accepted unambiguous join."""
+    documents = _table("documents", columns=("id", "created_by_id", "updated_by_id"))
+    users = _table("users")
+    revisions = _table("revisions", columns=("id", "document_id"))
+    created_by = _relation("documents-created-by", documents, users, source_column=1)
+    updated_by = _relation("documents-updated-by", documents, users, source_column=2)
+    document_revision = _relation("documents-revisions", documents, revisions, target_column=1)
+    snapshot = _snapshot((documents, users, revisions), (created_by, updated_by, document_revision))
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits()).retrieve(
+        RetrievalRequest(
+            question="",
+            connection_id="warehouse",
+            table_ids=(documents.node_id, users.node_id, revisions.node_id),
+        ),
+        _access(snapshot.tables),
+    )
+
+    assert result.status == "needs_clarification"
+    assert ("documents-created-by",) in result.alternatives
+    assert ("documents-updated-by",) in result.alternatives
+    assert result.join_paths == (("documents-revisions",),)
+    assert {relation.relation_id for relation in result.relations} == {
+        "documents-created-by",
+        "documents-revisions",
+        "documents-updated-by",
+    }
 
 
 async def test_budget_and_order(store: SchemaStore) -> None:
