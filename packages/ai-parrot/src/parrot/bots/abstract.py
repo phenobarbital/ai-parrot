@@ -1529,6 +1529,11 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         )
         # The caller's per-call ``model`` names a primary-provider model; the secondary keeps its own.
         llm_kwargs.pop("model", None)
+        if method == "ask":
+            # Same cost wiring as ``_execute_llm_call_once``: no stale primary cost, backfill the secondary's.
+            from ..observability.cost import last_call_cost
+
+            last_call_cost.set(None)
         try:
             async with secondary as entered:
                 response = await self._with_deadline(getattr(entered, method)(**llm_kwargs))
@@ -1540,6 +1545,10 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 secondary_err,
             )
             raise primary_err from secondary_err
+        if method == "ask":
+            from ..observability.cost import backfill_estimated_cost
+
+            backfill_estimated_cost(response)
         self._annotate(
             response,
             {

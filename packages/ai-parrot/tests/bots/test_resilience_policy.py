@@ -217,3 +217,33 @@ async def test_per_call_model_not_forwarded_to_secondary():
     response = await bot.execute_llm_call(primary, "ask", prompt="q", model="primary-only-model")
     assert response.output == "ok"
     assert ModelSpy.models_seen == [None]
+
+
+async def test_secondary_response_gets_cost_wiring():
+    """The secondary response is costed like a primary one, and a stale primary cost never leaks onto it."""
+    from parrot.observability.cost import last_call_cost
+
+    class CostedSecondary(FakeClient):
+        cost: Optional[float] = None
+
+        async def ask(self, prompt: str, model: Optional[str] = None, **kwargs: Any) -> AIMessage:
+            response = await super().ask(prompt, model=model, **kwargs)
+            if self.cost is not None:
+                last_call_cost.set(self.cost)
+            return response
+
+    class CostedPrimary(FakeClient):
+        async def ask(self, prompt: str, model: Optional[str] = None, **kwargs: Any) -> AIMessage:
+            last_call_cost.set(9.0)  # the failed primary attempt left a cost behind
+            return await super().ask(prompt, model=model, **kwargs)
+
+    secondary = CostedSecondary(["ok"])
+    secondary.cost = 0.25
+    primary = CostedPrimary([RuntimeError("down")])
+    bot = await _bot(primary, resilience=ResiliencePolicy(secondary_llm=secondary))
+    response = await bot.execute_llm_call(primary, "ask", prompt="q")
+    assert response.usage.estimated_cost == 0.25
+
+    secondary.cost, secondary.script, primary.script = None, ["ok"], [RuntimeError("down")]
+    response = await bot.execute_llm_call(primary, "ask", prompt="q")
+    assert response.usage.estimated_cost is None  # 9.0 from the primary must not be backfilled
