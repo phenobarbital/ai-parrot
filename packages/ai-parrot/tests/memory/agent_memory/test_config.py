@@ -14,6 +14,7 @@ from parrot.memory.agent_memory import (
 from parrot.memory.agent_memory.factory import _manager_config
 from parrot.memory.gate import GateConfig
 
+
 def test_agent_recall_limits_validate() -> None:
     """New agent limits reject invalid values and preserve defaults."""
     config = AgentMemoryConfig()

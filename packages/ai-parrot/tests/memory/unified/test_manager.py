@@ -17,6 +17,7 @@ from parrot.memory.user.models import UserKnowledgeCandidate, UserKnowledgeComma
 from parrot.memory.user.store import _MAX_QUERY_CHARS, UserMemoryStore
 from parrot.memory.user.tools import UserMemoryToolkit
 
+
 @pytest.fixture
 def namespace() -> MemoryNamespace:
     return MemoryNamespace(tenant_id="test", agent_id="test-agent", user_id="user1")

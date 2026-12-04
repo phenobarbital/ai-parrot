@@ -27,6 +27,14 @@ class UserConsolidator:
         config: GateConfig,
         embedding_provider: SharedEpisodeEmbeddingProvider | None = None,
     ) -> None:
+        """Bind the consolidator to one user store and one gate configuration.
+
+        Args:
+            store: User memory store whose atoms are gated and where receipts are persisted.
+            config: Gate thresholds; also part of every ``run_id``.
+            embedding_provider: Optional provider used to embed atoms lacking a vector for its
+                model identity; without one the gate runs on the vector-less path.
+        """
         self._store = store
         self._config = config
         self._provider = embedding_provider

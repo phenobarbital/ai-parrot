@@ -161,7 +161,8 @@ def run_gate(
     """Run triage, dedup, cluster, attach, admission and budget; stop when no cluster remains.
 
     No I/O, no clock, no randomness: the same items in any order give the same result.
-    Reason codes and counts are listed in the task's Implementation Notes table.
+    Every stage's reason codes and count keys are listed in ``wiki/memory/consolidation-gate.md``
+    ("Stages and reason codes").
     """
     ordered = sorted(items, key=lambda item: item.item_id)
     ordered_anchors = sorted(anchors, key=lambda anchor: anchor.anchor_id)
