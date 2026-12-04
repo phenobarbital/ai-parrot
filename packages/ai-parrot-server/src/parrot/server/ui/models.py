@@ -35,6 +35,7 @@ class BotAgentItem(BaseModel):
 
     name: str
     source: Literal["database", "registry"]
+    can_override_llm: bool = False
 
 
 class BotsListResponse(BaseModel):
@@ -95,6 +96,7 @@ class BotWritePayload(BaseModel):
     pre_instructions: list[str] | None = None
     prompt_config: dict[str, Any] | None = None
     llm: str | None = None
+    allow_custom_llm: bool | None = None
     model_config_: dict[str, Any] | None = Field(default=None, alias="model_config")
     tools_enabled: bool | None = None
     auto_tool_detection: bool | None = None

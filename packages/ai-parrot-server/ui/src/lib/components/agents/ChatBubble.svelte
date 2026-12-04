@@ -155,6 +155,7 @@
     onCreateInfographic,
     onCancel,
     isLastAssistantMessage = false,
+    allow_custom_llm = false,
     chartBackend = "chartjs",
     sessionId,
     chatbotId,
@@ -195,6 +196,7 @@
     ) => void;
     onCancel?: () => void;
     isLastAssistantMessage?: boolean;
+    allow_custom_llm?: boolean;
     chartBackend?: "chartjs" | "layerchart";
     sessionId?: string;
     chatbotId?: string;
@@ -819,6 +821,7 @@
           class="my-0.5 border-t border-slate-200/60 dark:border-white/[0.06]"
         ></div>
 
+        {#if allow_custom_llm}
         <!-- Section: Model -->
         <button
           class="flex w-full items-center justify-between px-2.5 pt-1 pb-1.5 group cursor-pointer"
@@ -891,6 +894,7 @@
               </button>
             {/each}
           </div>
+        {/if}
         {/if}
       </div>
     {/if}

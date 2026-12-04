@@ -14,6 +14,7 @@
  *   GET    /api/v1/admin/catalog                  -> AdminCatalog
  */
 import apiClient from "$lib/api/http";
+import type { AxiosInstance } from "axios";
 import type { AdminCatalog } from "$lib/types/generated/AdminCatalog";
 import type { BotAgentItem } from "$lib/types/generated/BotAgentItem";
 import type { BotMutationResponse } from "$lib/types/generated/BotMutationResponse";
@@ -31,8 +32,8 @@ export async function listAgents(opts?: {
 }
 
 /** GET /api/v1/bots/{name} — single agent, DB checked before registry. */
-export async function getAgent(name: string): Promise<BotAgentItem> {
-  const { data } = await apiClient.get<BotAgentItem>(
+export async function getAgent(name: string, client: AxiosInstance = apiClient): Promise<BotAgentItem> {
+  const { data } = await client.get<BotAgentItem>(
     `/api/v1/bots/${encodeURIComponent(name)}`,
   );
   return data;

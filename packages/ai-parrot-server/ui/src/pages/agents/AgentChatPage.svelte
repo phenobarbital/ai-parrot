@@ -40,7 +40,10 @@
   // than the intentional `currentName` dependency established in the
   // `$effect` below (AgentsList.svelte's fetch-hygiene comment) — avoids
   // the effect self-retriggering on the writes this function makes.
+  let loadGeneration = 0;
+
   async function load(currentName: string | null): Promise<void> {
+    const generation = ++loadGeneration;
     loading = true;
     notFound = false;
     error = null;
@@ -51,15 +54,18 @@
       return;
     }
     try {
-      agent = await getAgent(currentName);
+      const loaded = await getAgent(currentName);
+      if (generation !== loadGeneration) return;
+      agent = loaded;
     } catch (err) {
+      if (generation !== loadGeneration) return;
       if (err instanceof ApiError && err.status === 404) {
         notFound = true;
       } else {
         error = err instanceof ApiError ? err.message : "Failed to load the agent";
       }
     } finally {
-      loading = false;
+      if (generation === loadGeneration) loading = false;
     }
   }
 
@@ -108,7 +114,7 @@
     </div>
     <div class="min-h-0 flex-1 overflow-hidden rounded-md border border-border">
       {#key name}
-        <AgentChat agentId={name} {chatbotId} variant="default" />
+        <AgentChat agentId={name} {chatbotId} variant="default" allow_custom_llm={agent.can_override_llm === true} />
       {/key}
     </div>
   </div>
