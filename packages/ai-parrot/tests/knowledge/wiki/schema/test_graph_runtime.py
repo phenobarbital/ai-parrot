@@ -736,7 +736,7 @@ async def test_context_and_describe_reauthorize(store: SchemaStore) -> None:
 
 
 async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> None:
-    """A failed facet preserves the table; a targeted change cannot silently drop a declared key."""
+    """A failed facet preserves the table; a targeted rescan keeps live keys, drops removed ones, adds new ones."""
     orders = _table("orders", ("id", "customer_id"))
     customers = _table("customers", ("id",))
     relation = _relation(orders, customers, (("customer_id", "id"),))
@@ -747,8 +747,17 @@ async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> No
         }
     )
     changed = _table("orders", ("id", "customer_id"), structural_hash="changed")
+    # Targeted scans see only orders; their keys still point at customers, which stays unscanned.
+    relation_on_changed = _relation(changed, customers, (("customer_id", "id"),))
+    again = _table("orders", ("id", "customer_id"), structural_hash="again")
+    new_key = _relation(again, customers, (("id", "id"),), relation_id="orders-id-customers")
     adapter = _BuildAdapter(
-        [_scan((orders, customers), (relation,)), _scan((broken, customers)), _scan((changed,), complete=())]
+        [
+            _scan((orders, customers), (relation,)),
+            _scan((broken, customers)),
+            _scan((changed,), (relation_on_changed,), complete=()),
+            _scan((again,), (new_key,), complete=()),
+        ]
     )
     service = DatabaseGraphService(store, (_connection(),), _limits(), _Enricher())  # type: ignore[arg-type]
     service._adapters["warehouse"] = adapter  # type: ignore[assignment]
@@ -762,8 +771,12 @@ async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> No
 
     await service.refresh("warehouse", table_ids=(orders.node_id,), sample_policy=_sample_policy(), access=access)
     after = await store.read_graph("warehouse")
-    assert [item.state for item in after.relations] == ["stale"]
+    assert [(item.relation_id, item.state) for item in after.relations] == [("orders-customers", "eligible")]
     assert orders.node_id not in after.failed_objects
+
+    await service.refresh("warehouse", table_ids=(orders.node_id,), sample_policy=_sample_policy(), access=access)
+    redeclared = await store.read_graph("warehouse")
+    assert [(item.relation_id, item.state) for item in redeclared.relations] == [("orders-id-customers", "eligible")]
 
 
 @pytest.mark.parametrize(

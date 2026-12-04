@@ -358,6 +358,24 @@ async def test_complete_catalog_and_facets(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.asyncio
+async def test_targeted_scans_keep_keys_to_unscanned_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A targeted scan records keys whose target is configured but not scanned in this pass."""
+    adapter, _raw, _toolkit = _pg(monkeypatch, (("public", "t001", "BASE TABLE"), ("other", "parent", "BASE TABLE")))
+    source = TableRef(connection_id="pg", driver="pg", database="db", schema_name="public", table="t001")
+    scan = await adapter.scan((source,))
+
+    assert [table.ref.table for table in scan.tables] == ["t001"]
+    assert [(item.source.table, item.target.schema_name, item.target.table) for item in scan.relations] == [
+        ("t001", "other", "parent")
+    ]
+
+    two = TableRef(connection_id="bq", driver="bigquery", database="project", schema_name="d1", table="two")
+    bq = await _bq(_BigQueryClient()).scan((two,))
+    assert [table.ref.table for table in bq.tables] == ["two"]
+    assert [(item.source.table, item.target.table) for item in bq.relations] == [("two", "one")]
+
+
+@pytest.mark.asyncio
 async def test_pg_same_session_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     """Locks, timeouts, both freshness checks and the cursor share one bounded session."""
     adapter, raw, toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"), ("public", "v", "VIEW")))

@@ -442,7 +442,7 @@ class PgGraphAdapter:
             if any(facet.state == "failed" for facet in node.facets.values()):
                 failures[f"{node.node_id}:facets"] = "catalog_read_failed"
                 complete.discard(reference.schema_name)
-        by_ref = {table.ref: table for table in tables}
+        # A key may target a table this pass did not scan; the service decides whether that target is known.
         relations = [
             _relation(
                 table,
@@ -454,7 +454,7 @@ class PgGraphAdapter:
             )
             for table in tables
             for schema, name, source_columns, target_columns, validated in foreign_keys[table.node_id]
-            if self._reference(schema, name) in by_ref
+            if schema in self.connection.schemas
         ]
         return CatalogScan(
             connection_id=self.connection.connection_id,
@@ -722,7 +722,7 @@ class BigQueryGraphAdapter:
                 continue
             tables.append(node)
             foreign_keys[node.node_id] = keys
-        known = {table.ref for table in tables}
+        # A key may target a table this pass did not scan; the service decides whether that target is known.
         relations = [
             _relation(
                 table,
@@ -734,7 +734,7 @@ class BigQueryGraphAdapter:
             )
             for table in tables
             for target, source_columns, target_columns in foreign_keys[table.node_id]
-            if target in known
+            if target.schema_name in self.connection.schemas
         ]
         return CatalogScan(
             connection_id=self.connection.connection_id,

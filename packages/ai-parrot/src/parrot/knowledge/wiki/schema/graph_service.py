@@ -223,8 +223,8 @@ class DatabaseGraphService:
             if any(evidence.kind == "human" for evidence in relation.evidence):
                 records[relation.relation_id] = relation
             elif relation.kind == "declared-key":
-                # Only a rescan of both ends with verified keys proves a declaration was dropped.
-                if source in accepted and target in accepted:
+                # Keys are declared on the source: its verified rescan is authoritative, and the scan re-adds survivors.
+                if source in accepted:
                     facet = accepted[source].facets.get("foreign_keys")
                     if facet is not None and facet.state == "verified":
                         continue
