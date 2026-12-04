@@ -61,11 +61,12 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
     second = HumanInteractionManager(redis_url=isolated_redis.url, on_event=record_emission)
     first._trigger_rehydration = AsyncMock()
     second._trigger_rehydration = AsyncMock()
+    first.channels["fake"] = AsyncMock(send_interaction=AsyncMock(return_value=True))
 
     try:
         response_race = _interaction()
         isolated_redis.track(response_race.interaction_id)
-        await first._persist_interaction(response_race)
+        await _dispatch(first, response_race)
         _gate_claims(first, second)
 
         await asyncio.gather(
@@ -101,7 +102,7 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
 
         cancel_race = _interaction()
         isolated_redis.track(cancel_race.interaction_id)
-        await first._persist_interaction(cancel_race)
+        await _dispatch(first, cancel_race)
         first._trigger_rehydration.reset_mock()
         second._trigger_rehydration.reset_mock()
 
@@ -131,7 +132,7 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
         timeout_race = _interaction()
         timeout_race.timeout = 0.01
         isolated_redis.track(timeout_race.interaction_id)
-        await first._persist_interaction(timeout_race)
+        await _dispatch(first, timeout_race)
         first._trigger_rehydration.reset_mock()
         second._trigger_rehydration.reset_mock()
 
