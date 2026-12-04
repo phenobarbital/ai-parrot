@@ -33,6 +33,9 @@ except ImportError:
     ResourceType = None
     _PBAC_AVAILABLE = False
 
+# Session resolved from the WebSocket subprotocol token, kept for the URI policy check.
+_WS_TOKEN_SESSION_KEY = "_stream_ws_token_session"
+
 _STREAM_BODY_KEYS = frozenset(
     {
         "prompt",
@@ -597,6 +600,7 @@ class StreamHandler(BaseHandler):
                 token = parts[0]
                 if not await self._authenticate_token(request, token):
                     raise web.HTTPUnauthorized(reason="Invalid or expired Token")
+                await self._authorize_subprotocol_uri(request)
                 # Advertise 'jwt' as the supported subprotocol; aiohttp will
                 # echo it back to the client during the handshake.
                 ws_protocols = ("jwt",)
@@ -719,7 +723,52 @@ class StreamHandler(BaseHandler):
         request.user = user
         request["user"] = user
         request["authenticated"] = True
+        request[_WS_TOKEN_SESSION_KEY] = session
         return True
+
+    async def _authorize_subprotocol_uri(self, request: web.Request) -> None:
+        """Evaluate the URI policy for a request authenticated by its subprotocol token.
+
+        ``_ws_subprotocol_preauth_middleware`` runs ahead of the session
+        middleware, so it can mark the request authenticated but cannot attach
+        a session. navigator-auth's ``abac_middleware`` therefore evaluates the
+        URI policy for a subprotocol-only client against an anonymous subject
+        (no user, no groups), and a URI policy that names a group never matches
+        the caller. This repeats that evaluation with the session and user the
+        token resolved to, so such a policy applies here as it does to a
+        cookie- or header-authenticated client.
+
+        It runs whenever the subprotocol token is used, also when the request
+        carries a cookie or an ``Authorization`` header: ``_authenticate_token``
+        makes the token's user the request identity, so that is the subject
+        the policy must allow.
+
+        Known limit: the middleware's anonymous evaluation still runs first.
+        A policy set whose only URI allow names a group rejects a
+        subprotocol-only client there (428) before this method is reached.
+
+        It mirrors ``abac_middleware``: a deny raises the PDP's own HTTP error
+        (403, or 428 when no policy matches); a ``TypeError`` or ``KeyError``
+        from the backend is logged and ignored. A no-op when no policy
+        decision point is installed.
+
+        Args:
+            request: The request ``_authenticate_token`` just authenticated.
+
+        Raises:
+            web.HTTPError: When the URI policy denies the caller.
+        """
+        authorize = getattr(request.app.get("abac"), "authorize", None)
+        if request.app.get("security") is None or authorize is None:
+            return
+        try:
+            await authorize(
+                request=request,
+                session=request.get(_WS_TOKEN_SESSION_KEY),
+                user=getattr(request, "user", None),
+            )
+        except (TypeError, KeyError) as exc:
+            self.logger.warning("ABAC URI check failed for the WebSocket token (ignored): %s", exc)
 
     @web.middleware
     async def _ws_subprotocol_preauth_middleware(self, request: web.Request, handler):
