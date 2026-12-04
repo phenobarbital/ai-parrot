@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none
@@ -459,10 +459,8 @@ def test_component_model_builds_under_flag(filterbar_v2): ...   # FILL IN: compo
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: Baseline filterbar_gate_legacy.json captured from the closed catalog before any edit; gate narrowing, v2 schema, dateFormat, fixtures and test_filterbar_gate.py (41 tests) done. Validation commands: 175 passed, 3 xfailed. Tests run via ~/.parrot/venv python with pytest from the uv archive cache (no .venv exists).
 
 **Deviations from spec**: `enable_all_features` gains `filterbar-v2` here instead of in M5 (TASK-6093) so that only one task edits the shared `conftest.py`; the spec already places the gate fixtures in M1.
