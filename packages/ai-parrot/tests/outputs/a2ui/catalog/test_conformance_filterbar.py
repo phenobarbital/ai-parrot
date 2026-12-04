@@ -140,3 +140,158 @@ def test_legacy_bar_untouched(filterbar_v2):
 def test_hard_codes_off(filterbar_v2_disabled):
     for code, comps in _CASES.items():
         assert not [c for c in _codes(comps) if c.startswith("FILTER")], code
+
+
+# --- TASK-6092: source checks -------------------------------------------------------------------------------
+import pytest  # noqa: E402
+
+from parrot.outputs.a2ui.catalog import validate_envelope  # noqa: E402
+from parrot.outputs.a2ui.catalog.base import CatalogValidationError  # noqa: E402
+from parrot.outputs.a2ui.catalog import _normalise_filter_source, _resolve_filter_source  # noqa: E402
+from parrot.outputs.a2ui.models import CreateSurface, Extensions, SurfaceMetadata  # noqa: E402
+
+_ROWS = [
+    {"region": "NA", "fiscal_month": "2026-01", "gtw": 1, "status": "open", "termination_date": "2026-02-01"},
+    {"region": "EU", "fiscal_month": "2026-02", "gtw": 2, "status": "closed", "termination_date": "2026-03-01"},
+]
+_LANE = {
+    "kind": "query_slug",
+    "slug": "s",
+    "conditions": {},
+    "request": {"placeholders": {}},
+    "params": {"firstdate": {"type": "date", "accepts_keywords": True}},
+    "target": "/k/rows",
+}
+_FB_CODES = {"FILTER_SOURCE_AMBIGUOUS", "FILTER_COLUMN_ABSENT", "FILTER_DATE_RANGE_SOURCE"}
+
+
+def _envelope(filters, data_model, *, lanes=None, extra=None, bar=None):
+    comps = [
+        _comp(id="root", component="Column", children=["fb"] + [c["id"] for c in (extra or [])]),
+        _comp(id="fb", component="FilterBar", filters=filters, **(bar or {})),
+        *[_comp(**c) for c in (extra or [])],
+    ]
+    meta = SurfaceMetadata(extensions=Extensions({"parrot_data_sources": lanes})) if lanes else None
+    return CreateSurface(surfaceId="s", catalogId=DEFAULT_CATALOG_ID, components=comps, dataModel=data_model, metadata=meta)
+
+
+def _found(envelope) -> list[str]:
+    try:
+        validate_envelope(envelope, origin=ProducerOrigin.TOOL)
+    except CatalogValidationError as exc:
+        return [i["code"] for i in exc.issues if i["code"] in _FB_CODES]
+    return []
+
+
+def _from(source=None, column="region", control="chips", **kw):
+    ref = {"column": column}
+    if source is not None:
+        ref["source"] = source
+    return {"control": control, "column": column, "label": "L", "optionsFrom": ref, **kw}
+
+
+_DATA = {"data": {"visits": _ROWS}}
+
+
+def _rows():
+    return [dict(r) for r in _ROWS]
+
+_CHART = {"id": "chart", "component": "Chart", "type": "bar", "x": "a", "y": ["b"], "data": {"path": "/data/chart"}}
+
+# (id, filters, dataModel, lanes, extra components, expected key, expected kind, expected codes)
+PARITY = [
+    ("P1", [_from("/data/visits")], _DATA, None, None, "visits", "baked", []),
+    ("P2", [_from("/data/visits")], {**_DATA, "dataMeta": {"visits": {"complete": True}}}, None, None, "visits", "baked", []),
+    ("P3", [_from("visits")], _DATA, None, None, "visits", "baked", []),
+    ("P4", [_from("/k/rows")], {"k": {"rows": _ROWS}}, None, None, "k", "inline", []),
+    ("P5", [_from("k")], {"k": {"rows": _ROWS}}, None, None, "k", "inline", []),
+    ("P6", [_from("k")], {"k": {"rows": _ROWS}}, {"k": _LANE}, None, "k", "lane", []),
+    ("P7", [_from()], _DATA, None, None, "visits", "inferred", []),
+    ("P8", [_from()], {"data": {"a": _rows(), "b": _rows()}}, None, None, None, None, ["FILTER_SOURCE_AMBIGUOUS"]),
+    ("P9", [_from()], {"data": {"a": _rows(), "chart": _rows()}}, None, [_CHART], "a", "inferred", []),
+    ("P10", [_from("/data/visits", column="ghost")], _DATA, None, None, "visits", "baked", ["FILTER_COLUMN_ABSENT"]),
+    ("P11", [_from("/data/nope"), _from("/nope/x", column="status")], _DATA, None, None, None, None, []),
+]
+
+
+@pytest.mark.parametrize("case", PARITY, ids=[c[0] for c in PARITY])
+def test_source_resolution_parity(filterbar_v2, case):
+    """FEAT-967 Q2 parity cases (sdd/state/FEAT-967/source-parity.md). Provisional until TASK-6098 records them
+    against the merged FEAT-1078 renderer (R2).
+
+    Recorded divergence P11: source-parity.md says "soft finding (parrot)" but spec §2 defines no soft code and
+    says an unresolvable source is not an error, so no FILTER_* issue is asserted.
+    """
+    _, filters, data_model, lanes, extra, key, kind, codes = case
+    envelope = _envelope(filters, data_model, lanes=lanes, extra=extra)
+    assert _found(envelope) == codes
+    ref = filters[0]["optionsFrom"]
+    if ref.get("source") is not None and key is not None:
+        norm = _normalise_filter_source(ref["source"])
+        assert norm == key
+        resolved = _resolve_filter_source(norm, lanes or {}, data_model)
+        assert resolved is not None and resolved[0] == kind
+
+
+def test_source_resolution_parity_p11_unresolvable():
+    assert _normalise_filter_source("/data/nope") == "nope"
+    assert _normalise_filter_source("/nope/x") is None
+    assert _normalise_filter_source("/a/b/c") is None
+    assert _resolve_filter_source("nope", {}, _DATA) is None
+
+
+def test_source_resolution_parity_p12(filterbar_v2):
+    """P12 (recorded divergence): ai-parrot has no widget-owned kind; derived and python-transform lanes are
+    the sources "not offered" for date ranges."""
+    lanes_derived = {
+        "w": {"kind": "derived", "from": "k", "transform": {"ops": [{"op": "limit", "n": 1}]}, "target": "/w/rows"},
+        "k": _LANE,
+    }
+    lanes_python = {"w": {**_LANE, "target": "/w/rows", "transform": {"python": {"transformer": "t"}}}}
+    dr = {"control": "dateRange", "column": "termination_date", "label": "D", "boundsFrom": {"source": "w"}}
+    sel = _from("w", column="region")
+    model = {"k": {"rows": _ROWS}, "w": {"rows": _ROWS}}
+    for lanes in (lanes_derived, lanes_python):
+        assert _found(_envelope([dr], model, lanes=lanes)) == ["FILTER_DATE_RANGE_SOURCE"], lanes
+        assert "FILTER_COLUMN_ABSENT" not in _found(_envelope([sel], model, lanes=lanes))
+
+
+def test_source_checks(filterbar_v2):
+    # ABSENT: named non-empty inline rows lacking the column
+    assert _found(_envelope([_from("/data/visits", column="ghost")], _DATA)) == ["FILTER_COLUMN_ABSENT"]
+    # boundsFrom.column wins over the filter column
+    dr = {"control": "dateRange", "column": "ghost", "label": "D", "boundsFrom": {"source": "visits", "column": "termination_date"}}
+    assert _found(_envelope([dr], _DATA)) == []
+    # empty rows prove nothing
+    assert _found(_envelope([_from("/data/visits", column="ghost")], {"data": {"visits": []}})) == []
+    # AMBIGUOUS: two proven row sets (nested pointers and top-level forms)
+    assert _found(_envelope([_from()], {"data": {"a": _rows()}, "k": {"rows": _rows()}})) == ["FILTER_SOURCE_AMBIGUOUS"]
+    # chart-only pointer is excluded; a pointer also bound by another component counts
+    assert _found(_envelope([_from()], {"data": {"a": _rows(), "chart": _rows()}}, extra=[_CHART])) == []
+    table = {"id": "tbl", "component": "DataTable", "columns": [{"name": "region"}], "data": {"path": "/data/chart"}}
+    assert _found(_envelope([_from()], {"data": {"a": _rows(), "chart": _rows()}}, extra=[_CHART, table])) == [
+        "FILTER_SOURCE_AMBIGUOUS"
+    ]
+    # legacy (not opted-in) bars are never checked
+    legacy = {"column": "region", "label": "L", "options": []}
+    assert _found(_envelope([legacy], _DATA)) == []
+
+
+def test_inference_requires_evidence(filterbar_v2):
+    # zero matches
+    assert _found(_envelope([_from(column="nothing")], {"data": {"a": _rows(), "b": _rows()}})) == []
+    # empty rows give no evidence
+    assert _found(_envelope([_from()], {"data": {"a": _rows(), "b": []}})) == []
+    # two unknown lanes are possible sources, not proven matches
+    lanes = {"k": _LANE, "j": {**_LANE, "target": "/j/rows"}}
+    assert _found(_envelope([_from()], {"k": {"rows": []}, "j": {"rows": []}}, lanes=lanes)) == []
+    # one inline match plus unknown lanes
+    assert _found(_envelope([_from()], {"data": {"a": _rows()}, "k": {"rows": []}}, lanes={"k": _LANE})) == []
+    # aliases: the same list reached through two pointers counts once
+    assert _found(_envelope([_from()], {"data": {"a": _ROWS}, "alias": {"rows": _ROWS}})) == []
+    # lane key beats inline rows of the same key (P6 precedence): lane → never ABSENT
+    assert _found(_envelope([_from("k", column="ghost")], {"k": {"rows": _ROWS}}, lanes={"k": _LANE})) == []
+
+
+def test_source_checks_off(filterbar_v2_disabled):
+    assert _found(_envelope([_from("/data/visits", column="ghost")], _DATA)) == []
