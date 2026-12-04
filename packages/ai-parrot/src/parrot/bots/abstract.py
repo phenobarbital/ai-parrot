@@ -353,6 +353,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     hydration_source: Optional[HydrationSource] = None
     sequence_allocator: Optional[SequenceAllocator] = None
     """All three default to None and are also accepted as constructor kwargs (FEAT-886)."""
+    durable_floor_timeout_s: float = 5.0
+    """Seconds a save waits for the durable sequence floor before using the local allocator (0 = unbounded)."""
 
     def __init__(
         self,
@@ -687,6 +689,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self.turn_publisher = kwargs.get("turn_publisher", self.turn_publisher)
         self.hydration_source = kwargs.get("hydration_source", self.hydration_source)
         self.sequence_allocator = kwargs.get("sequence_allocator", self.sequence_allocator)
+        self.durable_floor_timeout_s = float(kwargs.get("durable_floor_timeout_s", self.durable_floor_timeout_s))
 
         # Conversation settings
         # FEAT-525: default changed from 50 to None. `None` means "use
@@ -3194,6 +3197,28 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             allocator = self._fallback_sequence_allocator = LocalSequenceAllocator()
         return allocator
 
+    async def _read_durable_floor(self, source: HydrationSource, user_id: str, session_id: str) -> int:
+        """Read the durable maximum sequence, bounded by ``durable_floor_timeout_s`` (issue:f6f1ae2ad07d).
+
+        The read runs inside the per-session save lock, so an unreachable durable store must not hold the turn
+        for the driver's own timeout. A timed-out read is remembered for ``_FALLBACK_FLOOR_RETRY_S`` seconds, so
+        ``_fallback_sequence`` does not wait on the same dead store again for the same turn.
+
+        Raises:
+            asyncio.TimeoutError: the store did not answer within ``durable_floor_timeout_s``.
+        """
+        timeout = self.durable_floor_timeout_s
+        if not timeout or timeout <= 0:
+            return await source.max_sequence(self.name, user_id, session_id)
+        try:
+            return await asyncio.wait_for(source.max_sequence(self.name, user_id, session_id), timeout)
+        except asyncio.TimeoutError:
+            floors: Dict[Tuple[str, str], float] = self.__dict__.setdefault("_fallback_floor_state", {})
+            if len(floors) >= _FALLBACK_FLOOR_CACHE_MAX:
+                floors.clear()
+            floors[(user_id, session_id)] = time.monotonic() + _FALLBACK_FLOOR_RETRY_S
+            raise asyncio.TimeoutError(f"durable sequence floor read timed out after {timeout:g}s") from None
+
     async def _fallback_sequence(self, user_id: str, session_id: str) -> int:
         """Sequence from the local allocator, starting ABOVE the durable maximum when that can be read.
 
@@ -3213,7 +3238,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             if len(floors) >= _FALLBACK_FLOOR_CACHE_MAX:
                 floors.clear()  # bounded: a cleared entry only costs one more durable read
             try:
-                durable = max(0, int(await source.max_sequence(self.name, user_id, session_id)))
+                durable = max(0, int(await self._read_durable_floor(source, user_id, session_id)))
                 floors[key] = float("inf")  # known: never read again for this session in this process
             except Exception:  # noqa: BLE001 - best effort; ordering falls back to the timestamp
                 durable = None
@@ -3243,7 +3268,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         if allocator is None:
             allocator = self._local_sequence_allocator()
         source = self.hydration_source
-        floor = None if source is None else (lambda: source.max_sequence(self.name, user_id, session_id))
+        floor = None if source is None else (lambda: self._read_durable_floor(source, user_id, session_id))
         try:
             turn.sequence = await allocator.next(self.name, user_id, session_id, floor=floor)
         except Exception as exc:  # noqa: BLE001 - a counter/floor outage must not lose the user's answer

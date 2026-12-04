@@ -268,6 +268,55 @@ async def test_sequence_floor_failure_does_not_fail_the_round(caplog):
     assert any("sequence allocation failed" in r.getMessage() for r in caplog.records)
 
 
+async def test_unreachable_durable_floor_is_bounded_and_read_once(caplog):
+    """issue:f6f1ae2ad07d — a floor read that never answers costs ONE timeout, not two driver timeouts."""
+    from parrot.memory import LocalSequenceAllocator
+    from parrot.memory.hydration import HydrationSource
+
+    class _HangingFloor(HydrationSource):
+        calls = 0
+
+        async def load_turns(self, *a, **kw):
+            return None
+
+        async def is_deleted(self, *a, **kw):
+            return False
+
+        async def max_sequence(self, *a, **kw):
+            self.calls += 1
+            await asyncio.sleep(3600)
+
+    bot = await _bot(lambda mem: RecordingPublisher(mem, "uuid-1"), durable_floor_timeout_s=0.05)
+    assert bot.durable_floor_timeout_s == 0.05
+    bot.hydration_source = _HangingFloor()
+    bot.sequence_allocator = LocalSequenceAllocator()
+    response = await asyncio.wait_for(_round(bot), timeout=5)
+    assert response.output == "reply" or response.response == "reply"
+    assert bot.hydration_source.calls == 1  # the fallback does not wait on the same dead store again
+    assert bot.turn_publisher.events[0].turn["sequence"] >= 1
+    assert any("sequence allocation failed" in r.getMessage() for r in caplog.records)
+
+
+async def test_durable_floor_timeout_default_and_unbounded():
+    from parrot.memory.hydration import HydrationSource
+
+    class _Floor(HydrationSource):
+        async def load_turns(self, *a, **kw):
+            return None
+
+        async def is_deleted(self, *a, **kw):
+            return False
+
+        async def max_sequence(self, *a, **kw):
+            return 7
+
+    bot = await _bot()
+    assert bot.durable_floor_timeout_s == 5.0
+    assert await bot._read_durable_floor(_Floor(), "u", "s") == 7
+    bot.durable_floor_timeout_s = 0  # 0 = no bound: the read is awaited directly
+    assert await bot._read_durable_floor(_Floor(), "u", "s") == 7
+
+
 async def test_naive_local_timestamp_keeps_its_instant():
     from datetime import datetime, timezone
     from parrot.memory import ConversationTurn
