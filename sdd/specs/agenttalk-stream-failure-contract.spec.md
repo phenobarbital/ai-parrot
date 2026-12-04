@@ -82,7 +82,8 @@ navigator-report-builder) loses that work.
 | `status` | HTTP status for the non-streaming response, default `422`, must be 400–599 |
 
 AgentTalk looks for one in the exception it caught and in that exception's `__cause__` /
-`__context__` chain (at most 8 links), so a wrapped public error is still found.
+`__context__` chain (at most 8 links), so a wrapped public error is still found. The same search runs
+on all three paths below.
 
 | Path | Unexpected exception | `PublicAgentError` |
 |---|---|---|
@@ -123,7 +124,7 @@ client disconnects ─► write raises ─► bot.finish_turn_on_disconnect?
 |---|---|---|
 | `parrot.exceptions` (`.py` and `.pyi`) | extended | one class |
 | `AgentTalk._handle_stream_response` | modified | error branch and the chunk write |
-| `AgentTalk.post` (non-streaming ask) | modified | one `except` branch next to the existing ones |
+| `AgentTalk.post` (non-streaming ask) | modified | one final `except Exception` branch after the existing ones; re-raises when no public error is found |
 | `AbstractBot` | modified | one class attribute |
 | `_sse_tool_events` | unchanged | its writer already ends quietly when a write fails |
 | `BaseBot.ask_stream` | unchanged | it re-raises the original exception after emitting `InvokeFailedEvent` |
@@ -155,12 +156,12 @@ finish_turn_on_disconnect: bool = False
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: Public error class | R7 | `ParrotError` — verified: `packages/ai-parrot/src/parrot/exceptions.py:12`; stub — verified: `packages/ai-parrot/src/parrot/exceptions.pyi:5`. No exception carries a client-safe code: Does NOT Exist `PublicAgentError` (query: `grep -rn "PublicAgentError\|class .*Error.*code" packages/ai-parrot/src/parrot/exceptions.py`) | G1, AC1, AC2 | 1 class, 1 stub entry | ~30 |
-| M2: Stream error frame | R7 | the stream error branch — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:3615`; `_sse_frame` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:147`. Nothing maps an exception to a public payload: Does NOT Exist `_public_error` (query: `grep -n "_public_error" packages/ai-parrot-server/src/parrot/handlers/agent.py`) | G1–G3, AC3–AC7 | 1 helper, 1 branch | ~35 |
-| M3: Non-streaming response | R6 | the `except` chain after `bot.ask` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:2614` | G2, AC8 | 1 `except` branch | ~10 |
+| M2: Stream error frame | R7 | the stream error branch — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:3615`; `_sse_frame` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:147`. Nothing maps an exception to a public payload: Does NOT Exist `_public_error` (query: `grep -n "_public_error" packages/ai-parrot-server/src/parrot/handlers/agent.py`) | G1–G3, AC3–AC7 | 2 helpers, 1 branch | ~40 |
+| M3: Non-streaming response | R6 | the `except` chain after `bot.ask` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:2614`; `_find_public_error` and `_public_error` of M2 | G2, AC5, AC8 | 1 `except` branch | ~12 |
 | M4: Finish turn on disconnect | R7 | the chunk write — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:3521`; `AbstractBot` — verified: `packages/ai-parrot/src/parrot/bots/abstract.py:281`. No opt-in exists: Does NOT Exist `finish_turn_on_disconnect` (query: `grep -rn "finish_turn_on_disconnect" packages/*/src`) | G4, G5, AC9–AC13 | 1 attribute, 1 guarded write, 1 flag that gates later frames | ~40 |
 | M5: Documentation | R6 | `wiki/server/agenttalk-streaming.md` exists | §10 | two sections | ~0 |
 
-Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 3 · deferred 2 · est. new LOC ~115
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 3 · deferred 2 · est. new LOC ~122
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -174,7 +175,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|---|
 | M1: Public error class | yes | Attributes, defaults and validation fixed in §2 and the skeleton | — |
 | M2: Stream error frame | no | — | What reaches the client from an exception is a disclosure boundary; the chain walk and the fallback need judgment |
-| M3: Non-streaming response | yes | Payload and status fixed in §2 | — |
+| M3: Non-streaming response | yes | Payload, status, branch position and the re-raise fixed in §2 and Module 3; the chain walk is M2's helper | — |
 | M4: Finish turn on disconnect | no | — | Concurrency in a shared handler: which exceptions mean "client gone", and every later write that must be skipped |
 | M5: Documentation | yes | Page and required content fixed in §10 | — |
 
@@ -211,22 +212,33 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Depends on**: M1.
 - **Interface Skeleton**:
   ```python
-  # packages/ai-parrot-server/src/parrot/handlers/agent.py  (modifies; new module-level function next to _sse_frame)
+  # packages/ai-parrot-server/src/parrot/handlers/agent.py  (modifies; new module-level functions next to _sse_frame)
+  def _find_public_error(exc: BaseException) -> Optional[PublicAgentError]:
+      """Return the first ``PublicAgentError`` in ``exc`` or its cause/context chain (at most 8 links,
+      cycle-safe); None when there is none. Never raises."""
+
   def _public_error(exc: BaseException) -> Optional[dict[str, Any]]:
-      """Return ``{"error", "code", "details"}`` for a ``PublicAgentError`` in ``exc`` or its cause/context
-      chain (at most 8 links, cycle-safe); None when there is none. ``details`` that ``json_encoder``
-      cannot serialize become ``{}`` and a warning is logged. Never raises."""
+      """Return ``{"error", "code", "details"}`` for the ``PublicAgentError`` that ``_find_public_error``
+      finds in ``exc``; None when there is none. ``details`` that ``json_encoder`` cannot serialize
+      become ``{}`` and a warning is logged. Never raises."""
   ```
+  `_find_public_error` is the one chain walk; the stream branch and the non-streaming branch (M3) both
+  go through it.
   In the `except Exception as e:` branch of `_handle_stream_response`: when `_public_error(e)` returns a
   payload, the SSE frame is that payload plus `turn_id`, and the raw trailer is that payload; the log
   line is WARNING without a traceback. Otherwise the branch is unchanged.
 
 ### Module 3: Non-streaming response
 - **Path**: `packages/ai-parrot-server/src/parrot/handlers/agent.py`
-- **Responsibility**: in `post`, an `except PublicAgentError as exc:` next to the existing `except`
-  branches after `bot.ask`, returning `self.error(response={"message": exc.message, "code": exc.code,
-  "details": <details or {}>}, status=exc.status)`. Direct instances only; no chain walk.
-- **Depends on**: M1.
+- **Responsibility**: in `post`, one `except Exception as exc:` placed **last** in the `except` chain
+  after `bot.ask` (after the `HumanInteractionInterrupt` branch, before `finally`), so every existing
+  branch keeps its precedence. It calls `_find_public_error(exc)`: when that returns `None` it
+  re-raises with a bare `raise` (an unexpected exception propagates exactly as today); otherwise it
+  logs one WARNING without a traceback and returns `self.error(response={"message": <payload["error"]>,
+  "code": <payload["code"]>, "details": <payload["details"]>}, status=<found>.status)`, where the
+  payload comes from `_public_error`. A wrapped `PublicAgentError` is therefore delivered here as it
+  is in the stream (Q1).
+- **Depends on**: M1, M2 (the two helpers).
 
 ### Module 4: Finish turn on disconnect
 - **Path**: `packages/ai-parrot/src/parrot/bots/abstract.py`,
@@ -264,6 +276,8 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_raw_public_error_trailer` | M2 | raw framing ends with the NUL trailer carrying message, code, details |
 | `test_sse_unexpected_error_unchanged` | M2 | `ValueError("secret")` → the exact frame of today; `secret` is nowhere in the body |
 | `test_nonstream_public_error` | M3 | `bot.ask` raising `PublicAgentError(status=409)` → 409 with message, code, details |
+| `test_nonstream_public_error_wrapped` | M3 | `bot.ask` raising a `RuntimeError` `from` a `PublicAgentError(status=409)` → the same 409 response |
+| `test_nonstream_unexpected_error_propagates` | M3 | `bot.ask` raising `ValueError("secret")` → the same exception leaves `post`; no response body is built from it |
 | `test_disconnect_default_abandons_turn` | M4 | writes fail after the first chunk, bot not opted in → the bot's stream is not read to the end (today's behaviour) |
 | `test_disconnect_opt_in_finishes_turn` | M4 | same with `finish_turn_on_disconnect = True` → the stream is read to the end and the bot's completion marker is set |
 | `test_disconnect_opt_in_writes_nothing_more` | M4 | after the failed write no further `write` is attempted (no `message`, `done`, `error`) |
@@ -299,12 +313,13 @@ markers: none
 - [ ] **AC3** — An SSE stream whose agent raises a `PublicAgentError` ends with an `error` frame that
       carries its message, code, details and the turn id.
 - [ ] **AC4** — The raw framing ends with the NUL trailer carrying message, code and details.
-- [ ] **AC5** — A `PublicAgentError` wrapped by another exception is still delivered.
+- [ ] **AC5** — A `PublicAgentError` wrapped by another exception is still delivered, in both stream
+      framings and in the non-streaming response.
 - [ ] **AC6** — Any other exception produces byte-for-byte the frame of today, and its text never
       reaches the client.
 - [ ] **AC7** — Details that cannot be serialized are sent as `{}`; the stream still ends with one `error` frame.
 - [ ] **AC8** — The non-streaming response to a `PublicAgentError` has its status and a body with
-      message, code and details.
+      message, code and details; any other exception on that path propagates as today.
 - [ ] **AC9** — `AbstractBot.finish_turn_on_disconnect` exists and is `False` by default.
 - [ ] **AC10** — With the default, a client disconnect has the effect it has today.
 - [ ] **AC11** — With the attribute true, after a client disconnect the agent's stream is consumed to
@@ -383,15 +398,16 @@ are not cancelled when the client disconnects and the failure surfaces at the ne
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
 | `_public_error` | stream error branch | call before building the frame | `handlers/agent.py:3615` |
-| `PublicAgentError` | non-streaming `except` chain | new branch | `handlers/agent.py:2614` |
+| `_find_public_error` | non-streaming `except` chain | new last branch, before `finally` | `handlers/agent.py:2614` (chain start) |
 | `client_gone` flag | chunk write and the frames after the loop | guarded writes | `handlers/agent.py:3521` |
 
 ### Does NOT Exist (Anti-Hallucination)
 
-- ~~`PublicAgentError`~~, ~~`_public_error`~~, ~~`finish_turn_on_disconnect`~~ — added by this feature.
+- ~~`PublicAgentError`~~, ~~`_find_public_error`~~, ~~`_public_error`~~, ~~`finish_turn_on_disconnect`~~ — added by this feature.
 - ~~a `code` or `details` key in any AgentTalk error frame~~ — the only keys today are `error` and `turn_id`.
 - ~~a generic `except Exception` around `bot.ask` in `post`~~ — only specific exception branches exist;
-  an unexpected exception propagates to the framework.
+  an unexpected exception propagates to the framework. M3 adds one as the last branch; it re-raises
+  everything that carries no `PublicAgentError`.
 - ~~detection of a client disconnect in `_handle_stream_response`~~ — there is none; a failed write
   falls into the generic error branch.
 - ~~`request.transport.is_closing()` checks in the stream loop~~ — not used there.
@@ -408,7 +424,7 @@ Verified against: `bb3f8b84e4`
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `def _sse_frame(event: str, data: Any) -> bytes:` | `agent.py:147` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `                        _sse_frame("error", {"error": "Internal streaming error", "turn_id": stream_turn_id})` | `agent.py:3621` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `                            await stream_resp.write(_sse_frame("chunk", {"text": chunk}))` | `agent.py:3521` | 1 |
-| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `        except SessionDeletedError:` | `agent.py:2614` | (unverified — check before use) |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `            # Restore agent's original tool_manager` (first line inside the `finally:` of `post`; the new `except Exception` goes immediately before that `finally:`) | `agent.py:2806` at `8d229e5bca` | 1 |
 | `packages/ai-parrot/tests/test_exceptions.py` | MODIFY | (unverified — check before use) | — | — |
 | `packages/ai-parrot-server/tests/handlers/test_agenttalk_stream_failures.py` | CREATE | — | — | — |
 | `wiki/server/agenttalk-streaming.md` | MODIFY | `| \`error\` | \`{"error": "Internal streaming error", "turn_id": "..."}\` | last frame of a failed stream; no \`done\` follows |` | `agenttalk-streaming.md:135` | (unverified — check before use) |
@@ -429,7 +445,11 @@ Verified against: `bb3f8b84e4`
 - **Disclosure.** `PublicAgentError` is the one path by which exception content reaches a client. The
   class docstring and the docs say so; the handler never copies anything from a non-public exception.
 - **Wrapped errors.** Walking `__context__` means a public error raised while handling another
-  exception is delivered. That is intended: the agent raised it on purpose.
+  exception is delivered. That is intended: the agent raised it on purpose. The non-streaming path
+  walks the same chain, so both paths answer the same failure the same way.
+- **The last `except` in `post`.** Its `try` also covers the HITL resume, agent-method and attachment
+  paths, so a `PublicAgentError` raised there gets the same JSON response. Everything else must leave
+  through a bare `raise`; the branch must not log, wrap or convert it.
 - **A turn nobody is watching.** With the opt-in, a turn keeps consuming model tokens and tool calls
   after the client left. That is the point; an agent that opts in should have its own turn deadline.
 - **Detection is at the next write.** A disconnect is only noticed when a chunk is written. A turn
@@ -476,7 +496,7 @@ entries:
 ## Worktree Strategy
 
 - **Isolation**: one feature worktree for this spec.
-- **Module dependency graph**: M2 → M1; M3 → M1; M4 after M2 (same function); M5 → M1–M4.
+- **Module dependency graph**: M2 → M1; M3 → M1, M2; M4 after M2 (same function); M5 → M1–M4.
 - **Shared files**: `handlers/agent.py` by M2, M3 and M4, in that order.
 - **Exclusive resources**: none.
 - **Cross-feature dependencies**: none must merge first. FEAT-969 and FEAT-970 modify
@@ -563,10 +583,16 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Q1** — Should the non-streaming path also find a wrapped `PublicAgentError` (chain walk), as
-  the stream does? Default in this spec: direct instances only. — *Owner: Jesus Lara*
-- [ ] **Q2** — Should a turn that continues without a client have a server-side time limit?
-  Default in this spec: none; the agent's own limits apply. — *Owner: Jesus Lara*
+- [x] **Q1** — Should the non-streaming path also find a wrapped `PublicAgentError` (chain walk), as
+  the stream does? — *Owner: Jesus Lara*
+  **Resolved 2026-12-04: yes.** The non-streaming path uses the same chain walk
+  (`_find_public_error`), through one final `except Exception` in `post` that re-raises when it finds
+  none. Landed in §2 Overview, Module 2, Module 3, §4 (two tests), AC5, AC8 and §6.
+- [x] **Q2** — Should a turn that continues without a client have a server-side time limit?
+  — *Owner: Jesus Lara*
+  **Resolved 2026-12-04: no.** The agent's own limits apply; no attribute or timer is added. A turn
+  that produces no chunk is not cut on disconnect today either, so the opt-in opens no new unbounded
+  case. The documentation states that an agent that opts in needs its own turn deadline (§10).
 
 ---
 
@@ -588,7 +614,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - `wiki/server/agenttalk-streaming.md` — update: the `error` frame and the raw trailer for a public
     error (keys, an example), the non-streaming response, how an agent raises `PublicAgentError` and
     what must never go in it; a section on client disconnects (default behaviour, the
-    `finish_turn_on_disconnect` opt-in, what is and is not written, the `handler_cancellation` limit).
+    `finish_turn_on_disconnect` opt-in, what is and is not written, the `handler_cancellation` limit,
+    and that the server sets no time limit on such a turn, so the agent needs its own deadline).
 - **API modules**:
   - `parrot.exceptions`
 
@@ -599,3 +626,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-970 Q2 and the FEAT-36 proposal in navigator-report-builder) |
+| 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: Q1 — the non-streaming path walks the exception chain too (`_find_public_error`, final `except Exception` in `post`); Q2 — no server-side time limit for a turn without a client |
