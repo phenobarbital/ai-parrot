@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-960 — AgentTalk WebSocket reauth and streaming review leftovers
 **Spec**: `sdd/specs/handlers-agent-fixes-4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -209,4 +209,56 @@ Work in `.parrot/worktrees/feat-FEAT-960-handlers-agent-fixes-4`. Run tests with
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude Opus 5.5 (`/sdd-fix fixgroup:be2ccf6075d2`), 2026-12-04.
+**Commits**: `018574c10b` (implementation), `b8f4f2805b` (review fixes).
+
+What changed:
+- `stream.py`
+  - `_retain_rate_limit_token` snapshots `SESSION_OBJECT`, `SESSION_REQUEST_KEY`, `SESSION_KEY` and `SESSION_ID`
+    (`_SESSION_REQUEST_KEYS`).
+  - `_restore_rate_limit_identity` restores them on the `web.HTTPException` path, on a principal mismatch, and on
+    any other exception before it re-raises: absent keys are popped, present keys get their previous value back.
+  - The preauth docstring is corrected, and `_SUPERUSER_ASK_KEYS` is renamed to `_LLM_OVERRIDE_ASK_KEYS`.
+- `agent.py`
+  - A nested `_abort_and_reap()` helper replaces the four abort/gather pairs in `_sse_tool_events`, with order
+    unchanged.
+  - `_resolve_stream_format` parses `Accept` media ranges with `q`, splitting quote-aware. The error has a fixed
+    message that does not echo the client value.
+- Tests
+  - Rewrote the stale preauth test against dev's TASK-6014 contract (bearer clone, never `authenticated`).
+  - Added `test_ws_rejected_reauth_restores_session_keys` (navigator-session caching double, real resolver) and
+    `test_ws_failed_reauth_restores_overwritten_identity` (rejected or cancelled × keys present or absent).
+  - Added Accept `q` and quoted-parameter cases, and the bounded-error assertion.
+- Wiki: the Accept sentence now documents the `q=0` exception and that wildcards do not select SSE.
+
+Verification:
+- Contract files pass with `PYTHONPATH=packages/ai-parrot-server/src:packages/ai-parrot/src`:
+  `test_stream_rate_limit.py` 14, `test_agenttalk_sse_stream.py` 66, `test_stream_identity.py` 63,
+  `test_agenttalk_rate_limit.py` 5.
+- Merge tier on `018574c10b`: 139 passed, 0 failed.
+- `ruff check` and `black --check -l 120` are clean. `parrot sdd techwiki check` reports `Docs: required — ok`.
+- Mutation checks, each new test failing without its fix:
+  - no session snapshot → the absent-session reauth test and the overwrite cases fail;
+  - no `BaseException` restore → both cancellation cases fail;
+  - the substring Accept test and the echoing error → 9 cases fail;
+  - the naive comma split → the quoted-comma cases fail.
+- The `pinned_with_session=True` case of the first reauth test passes either way, as spec §4 notes. The overwrite
+  test covers present-key restoration.
+
+Adversarial review (codex + Claude `code-review` subagent, same neutral brief):
+- codex #1, quoted Accept parameters can detach `q=0` (`text/event-stream;note="a,b";q=0` → sse): **CONFIRM**.
+  Reproduced and fixed with quote-aware splitting (`b8f4f2805b`). The Claude reviewer had called quoted
+  parameters "irrelevant for q". The comma case shows that is wrong.
+- codex #2 and Claude nit 1: the rollback tests did not cover overwritten keys or exceptional exits. **CONFIRM**,
+  added `test_ws_failed_reauth_restores_overwritten_identity`.
+- Claude nit 2, snapshot a request clone instead of a fixed key list: **REJECT**. The issue offered either remedy,
+  and navigator-session 1.1.1 writes only these four keys. A clone would also need the pinned principal copied
+  back from the resolver.
+- Claude nit 3, other Accept edge cases (`q=inf`, `q=-1`, `1_0`): **REJECT**. Every such input falls back safely
+  (SSE only for a positive weight), so no action.
+
+Deviation from spec §2: the spec says "comma-separated media ranges". The parsing is now quote-aware per RFC 9110
+§5.6.4 (codex #1), which is a strict refinement of that rule. The spec text was not edited, to keep its
+decision-audit digest valid.
+Issue `issue:8b93c523449d` item (1), the wiki Order rule, was already fixed on `dev` in `486b5bcbd7`. No change
+was needed.
