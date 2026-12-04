@@ -181,7 +181,8 @@
       "priority": "high",
       "effort": "M",
       "depends_on": [
-        "TASK-6039"
+        "TASK-6039",
+        "HOST-SESSION-TASK-6043"
       ],
       "parallel": false,
       "parallelism_notes": "writes the `ledger_issues`/`claim_actor` frontmatter keys and calls `write-index --max-severity/--kind` added by TASK-6039 (scripts/brief_meta.py); exclusive: check_asset_sync.py --write regenerates _assets/",
