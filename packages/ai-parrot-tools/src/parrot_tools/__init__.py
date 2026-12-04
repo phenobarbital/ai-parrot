@@ -52,6 +52,7 @@ TOOL_REGISTRY: dict[str, str] = {
     "google_reviews": "parrot_tools.google.tools.GoogleReviewsTool",
     "google_traffic": "parrot_tools.google.tools.GoogleTrafficTool",
     "google_routes": "parrot_tools.google.tools.GoogleRoutesTool",
+    "graph_database": "parrot_tools.graph_database.GraphDatabaseToolkit",
     "graph_index": "parrot_tools.graphindex.toolkit.GraphIndexToolkit",
     "google_voice": "parrot_tools.gvoice.GoogleVoiceTool",
     "hooba_open_api": "parrot_tools.hooba.openapi.HoobaOpenAPIToolkit",
