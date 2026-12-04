@@ -348,11 +348,7 @@ class TelegramHumanChannel(HumanChannel):
 
         # Append escalate button for policy-bound interactions
         if interaction.policy is not None and self.render_reject_button:
-            rows.append(
-                await self._build_escalate_row(
-                    interaction.interaction_id, chat_id
-                )
-            )
+            rows.append(await self._build_escalate_row(interaction.interaction_id, chat_id))
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -431,19 +427,11 @@ class TelegramHumanChannel(HumanChannel):
                 ]
             )
 
-        buttons.append(
-            await self._build_cancel_row(
-                interaction.interaction_id, chat_id
-            )
-        )
+        buttons.append(await self._build_cancel_row(interaction.interaction_id, chat_id))
 
         # Append escalate button for policy-bound interactions
         if interaction.policy is not None and self.render_reject_button:
-            buttons.append(
-                await self._build_escalate_row(
-                    interaction.interaction_id, chat_id
-                )
-            )
+            buttons.append(await self._build_escalate_row(interaction.interaction_id, chat_id))
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
         text = self._format_message(interaction)
@@ -560,17 +548,9 @@ class TelegramHumanChannel(HumanChannel):
         text += "\n\n_Reply with your answer, or send /cancel to abort._"
 
         # Attach a small inline keyboard with Cancel (and optionally Escalar)
-        rows = [
-            await self._build_cancel_row(
-                interaction.interaction_id, chat_id
-            )
-        ]
+        rows = [await self._build_cancel_row(interaction.interaction_id, chat_id)]
         if interaction.policy is not None and self.render_reject_button:
-            rows.append(
-                await self._build_escalate_row(
-                    interaction.interaction_id, chat_id
-                )
-            )
+            rows.append(await self._build_escalate_row(interaction.interaction_id, chat_id))
         keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
 
         msg = await self.bot.send_message(
@@ -629,9 +609,7 @@ class TelegramHumanChannel(HumanChannel):
                     "human_id": str(chat_id),
                     "delivery_id": interaction.delivery_id,
                     "message_id": msg.message_id,
-                    "options": {
-                        str(i): opt.key for i, opt in enumerate(options)
-                    },
+                    "options": {str(i): opt.key for i, opt in enumerate(options)},
                 }
             ),
             ex=self.token_ttl,
@@ -1329,9 +1307,7 @@ class TelegramHumanChannel(HumanChannel):
     async def _tombstone_response_token(self, token: str, data: dict) -> None:
         """Retain authorized provenance while preventing a second decision."""
         data["consumed"] = True
-        await self.redis.set(
-            f"hitl:token:{token}", json.dumps(data), ex=self.token_ttl
-        )
+        await self.redis.set(f"hitl:token:{token}", json.dumps(data), ex=self.token_ttl)
 
     # ─── Interaction Metadata (Redis) ─────────────────────────────────────
 

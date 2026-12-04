@@ -304,8 +304,7 @@ class TestTelegramProvenance:
         """Forward authenticated callback and message identities unchanged."""
         redis = _TelegramRedis()
         redis.values["hitl:token:callback-token"] = (
-            '{"interaction_id":"approval-1","human_id":"42","action":"yes",'
-            '"delivery_id":"delivery-callback"}'
+            '{"interaction_id":"approval-1","human_id":"42","action":"yes",' '"delivery_id":"delivery-callback"}'
         )
         channel = _telegram_channel(redis)
         received: list[HumanResponse] = []
@@ -351,8 +350,7 @@ class TestTelegramProvenance:
         redis = _TelegramRedis()
         redis.values["hitl:meta:form-1"] = '{"type":"form"}'
         redis.values["hitl:token:multi-token"] = (
-            '{"interaction_id":"multi-1","human_id":"42","action":"multi_master",'
-            '"delivery_id":"delivery-multi"}'
+            '{"interaction_id":"multi-1","human_id":"42","action":"multi_master",' '"delivery_id":"delivery-multi"}'
         )
         redis.values["hitl:poll:poll-1"] = (
             '{"interaction_id":"poll-1","human_id":"42","delivery_id":"delivery-poll",'
@@ -395,8 +393,7 @@ class TestTelegramProvenance:
         """Keep a callback token and acknowledgement retryable on journal failure."""
         redis = _TelegramRedis()
         redis.values["hitl:token:retry-token"] = (
-            '{"interaction_id":"retry-1","human_id":"42","action":"no",'
-            '"delivery_id":"delivery-retry"}'
+            '{"interaction_id":"retry-1","human_id":"42","action":"no",' '"delivery_id":"delivery-retry"}'
         )
         channel = _telegram_channel(redis)
         callback = _telegram_callback(token="retry-token", user_id=42, callback_id="callback-retry")
@@ -425,8 +422,7 @@ class TestTelegramProvenance:
         """Retain authenticated late-token provenance while rejecting another actor."""
         redis = _TelegramRedis()
         redis.values["hitl:token:late-token"] = (
-            '{"interaction_id":"late-1","human_id":"42","action":"yes",'
-            '"delivery_id":"delivery-original"}'
+            '{"interaction_id":"late-1","human_id":"42","action":"yes",' '"delivery_id":"delivery-original"}'
         )
         channel = _telegram_channel(redis)
         received: list[HumanResponse] = []
