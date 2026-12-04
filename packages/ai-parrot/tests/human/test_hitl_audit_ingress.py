@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
+from aiohttp import web
 from pydantic import ValidationError
 
 from parrot.bots.base import BaseBot
 from parrot.human.events import HitlLifecycleEvent
 from parrot.human.ingress import HitlMessageContext, current_hitl_message, hitl_message_scope
-from parrot.human.journal import HitlEventJournal
+from parrot.human.journal import HitlAuditUnavailable, HitlEventJournal
 
 RECEIVED_AT = datetime(2026, 12, 4, 9, 30, tzinfo=UTC)
 
@@ -438,4 +441,361 @@ class TestBaseBotIngress:
         failed_stream = failed_bot.ask_stream("Fail before work")
         with pytest.raises(RuntimeError, match="journal unavailable"):
             await anext(failed_stream)
+        assert current_hitl_message() is None
+
+
+class TestAgentTalkIngress:
+    """Verify AgentTalk's trusted ingress and resume boundaries."""
+
+    @staticmethod
+    def _handler(
+        *,
+        data: dict[str, object],
+        agent: object,
+        run_request: AsyncMock,
+        authenticated_user_id: str = "human:ada",
+    ) -> object:
+        """Build the narrow authenticated AgentTalk surface used by these tests."""
+
+        from parrot.handlers.agent import AgentTalk
+
+        request = SimpleNamespace(
+            match_info={"agent_id": "agent:reviewer"},
+            session={"user_id": authenticated_user_id},
+        )
+        request.get = lambda key, default=None: default
+        handler = SimpleNamespace(
+            request=request,
+            logger=MagicMock(),
+            query_parameters=lambda _: {},
+            _check_pbac_agent_access=AsyncMock(return_value=None),
+            handle_upload=AsyncMock(return_value=({}, data)),
+            _get_user_session=AsyncMock(return_value=("body:mallory", "session-original")),
+            _resolve_bot=AsyncMock(return_value=(agent, False)),
+            _run_agent_request=run_request,
+        )
+        handler.post = AgentTalk.post.__wrapped__.__wrapped__.__get__(handler)
+        return handler
+
+    @staticmethod
+    def _interaction() -> object:
+        """Return server-loaded interaction state with immutable original evidence."""
+
+        from parrot.human.models import HumanInteraction, InteractionType
+
+        return HumanInteraction(
+            interaction_id="interaction-original",
+            question="Original trusted question",
+            interaction_type=InteractionType.FREE_TEXT,
+            target_humans=["human:ada"],
+            correlation_id="correlation-original",
+            source_message_id="message-original",
+            source_message_received_at=RECEIVED_AT,
+            source_agent="agent:reviewer",
+            originator="human:ada",
+            session_id="session-original",
+            channel="web",
+        )
+
+    @pytest.mark.asyncio
+    async def test_ingress_before_lock(self) -> None:
+        """Commit authenticated original-message evidence before lock acquisition."""
+
+        journal = RecordingJournal()
+        agent = SimpleNamespace(name="agent:reviewer", _hitl_journal=journal)
+        observed: list[HitlMessageContext | None] = []
+
+        async def run_request(*args: object, **kwargs: object) -> web.Response:
+            """Observe the scope at the simulated lock boundary."""
+
+            observed.append(current_hitl_message())
+            return web.json_response({"status": "ok"})
+
+        handler = self._handler(
+            data={"query": "Original trusted question"},
+            agent=agent,
+            run_request=AsyncMock(side_effect=run_request),
+        )
+
+        response = await handler.post()
+
+        assert response.status == 200
+        assert len(journal.events) == 1
+        assert observed[0] is not None
+        assert observed[0].user_id == "human:ada"
+        assert observed[0].session_id == "session-original"
+        assert journal.events[0].details == {"question": "Original trusted question"}
+        assert current_hitl_message() is None
+
+    @pytest.mark.asyncio
+    async def test_resume_preserves_original(self) -> None:
+        """Restore original correlation for a subsequent HITL request during resume."""
+
+        from parrot.handlers.agent import AgentTalk
+        from parrot.human.models import InteractionResult, InteractionStatus
+
+        interaction = self._interaction()
+        journal = RecordingJournal()
+        manager = MagicMock(
+            get_result=AsyncMock(
+                side_effect=[
+                    None,
+                    InteractionResult(interaction_id=interaction.interaction_id, status=InteractionStatus.COMPLETED),
+                ]
+            ),
+            _load_interaction=AsyncMock(return_value=interaction),
+            is_valid_respondent=AsyncMock(return_value=True),
+            receive_response=AsyncMock(),
+            _get_redis=AsyncMock(return_value=MagicMock()),
+            get_event_journal=AsyncMock(return_value=journal),
+        )
+        suspended = SimpleNamespace(
+            session_id="session-original",
+            user_id="human:ada",
+            agent_name="agent:reviewer",
+            tool_call_id="tool-call-original",
+            messages=[],
+        )
+        store = MagicMock(load=AsyncMock(return_value=suspended), delete=AsyncMock())
+        observed: list[HitlMessageContext | None] = []
+        next_request_links: list[tuple[str, str]] = []
+        bot = SimpleNamespace()
+
+        async def resume(**kwargs: object) -> str:
+            """Capture the context a second HITL request would inherit."""
+
+            context = current_hitl_message()
+            observed.append(context)
+            assert context is not None
+            next_request_links.append((context.correlation_id, context.source_message_id))
+            return "resumed"
+
+        bot.resume = resume
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=bot)
+        session.__aexit__ = AsyncMock(return_value=False)
+        agent = SimpleNamespace(name="agent:reviewer", session=MagicMock(return_value=session))
+        view = SimpleNamespace(
+            logger=MagicMock(),
+            _format_response=lambda *args, **kwargs: web.json_response({"status": "success"}),
+        )
+
+        with (
+            patch("parrot.human.get_default_human_manager", return_value=manager),
+            patch("parrot.human.suspended_store.SuspendedExecutionStore", return_value=store),
+        ):
+            response = await AgentTalk._handle_hitl_resume_inner(
+                view,
+                hitl_response={"turn_id": interaction.interaction_id, "value": "accepted"},
+                agent=agent,
+                session_id="body-session",
+                user_id="body:mallory",
+                request_session={"user_id": "human:ada"},
+            )
+
+        assert response.status == 200
+        assert observed == [
+            HitlMessageContext(
+                correlation_id="correlation-original",
+                source_message_id="message-original",
+                received_at=RECEIVED_AT,
+                source_agent="agent:reviewer",
+                user_id="human:ada",
+                session_id="session-original",
+                channel="web",
+            )
+        ]
+        assert next_request_links == [("correlation-original", "message-original")]
+        assert journal.events == []
+        assert current_hitl_message() is None
+
+    @pytest.mark.asyncio
+    async def test_response_body_cannot_replace_identity(self) -> None:
+        """Forward delivery hints without accepting body actor or correlation fields."""
+
+        from parrot.handlers.agent import AgentTalk
+        from parrot.human.models import InteractionResult, InteractionStatus
+
+        interaction = self._interaction()
+        manager = MagicMock(
+            get_result=AsyncMock(
+                side_effect=[
+                    None,
+                    InteractionResult(interaction_id=interaction.interaction_id, status=InteractionStatus.COMPLETED),
+                ]
+            ),
+            _load_interaction=AsyncMock(return_value=interaction),
+            is_valid_respondent=AsyncMock(return_value=True),
+            receive_response=AsyncMock(),
+            _get_redis=AsyncMock(return_value=MagicMock()),
+            get_event_journal=AsyncMock(return_value=RecordingJournal()),
+        )
+        store = MagicMock(
+            load=AsyncMock(
+                return_value=SimpleNamespace(
+                    session_id="session-original",
+                    user_id="human:ada",
+                    agent_name="agent:reviewer",
+                    tool_call_id="tool-call-original",
+                    messages=[],
+                )
+            ),
+            delete=AsyncMock(),
+        )
+        bot = SimpleNamespace(resume=AsyncMock(return_value="resumed"))
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=bot)
+        session.__aexit__ = AsyncMock(return_value=False)
+        agent = SimpleNamespace(name="agent:reviewer", session=MagicMock(return_value=session))
+        view = SimpleNamespace(
+            logger=MagicMock(),
+            _format_response=lambda *args, **kwargs: web.json_response({"status": "success"}),
+        )
+
+        with (
+            patch("parrot.human.get_default_human_manager", return_value=manager),
+            patch("parrot.human.suspended_store.SuspendedExecutionStore", return_value=store),
+        ):
+            response = await AgentTalk._handle_hitl_resume_inner(
+                view,
+                hitl_response={
+                    "turn_id": interaction.interaction_id,
+                    "value": "accepted",
+                    "response_type": "free_text",
+                    "delivery_id": "delivery-server-hint",
+                    "response_id": "response-client-hint",
+                    "respondent": "body:mallory",
+                    "correlation_id": "body-correlation",
+                    "tier_level": 99,
+                },
+                agent=agent,
+                session_id="body-session",
+                user_id="body:mallory",
+                request_session={"user_id": "human:ada"},
+            )
+
+        assert response.status == 200
+        received = manager.receive_response.await_args.args[0]
+        assert received.respondent == "human:ada"
+        assert received.delivery_id == "delivery-server-hint"
+        assert received.response_id == "response-client-hint"
+        assert received.response_type.value == "free_text"
+        assert received.interaction_id == "interaction-original"
+        assert current_hitl_message() is None
+
+    @pytest.mark.asyncio
+    async def test_http_and_started_stream_audit_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Return HTTP 503 before work and an error trailer after a stream starts."""
+
+        from parrot.handlers import agent as agent_module
+
+        journal = RecordingJournal(failure=HitlAuditUnavailable("journal unavailable"))
+        agent = SimpleNamespace(name="agent:reviewer", _hitl_journal=journal)
+        run_request = AsyncMock(return_value=web.json_response({"status": "unexpected"}))
+        handler = self._handler(
+            data={"query": "Must not start"},
+            agent=agent,
+            run_request=run_request,
+        )
+
+        response = await handler.post()
+
+        assert response.status == 503
+        run_request.assert_not_awaited()
+        assert current_hitl_message() is None
+
+        class StreamRecorder:
+            """Record writes made after the HTTP response has started."""
+
+            last: "StreamRecorder | None" = None
+
+            def __init__(self, **kwargs: object) -> None:
+                self.writes: list[bytes] = []
+                self.eof = False
+                StreamRecorder.last = self
+
+            async def prepare(self, request: object) -> None:
+                """Mark the response prepared without network I/O."""
+
+            async def write(self, data: bytes) -> None:
+                """Record one chunk."""
+
+                self.writes.append(data)
+
+            async def drain(self) -> None:
+                """Accept a drain request."""
+
+            async def write_eof(self) -> None:
+                """Record stream completion."""
+
+                self.eof = True
+
+        class FailingStreamBot:
+            """Yield one chunk, then fail a durable audit operation."""
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def ask_stream(self, **kwargs: object):
+                """Fail after the response has visibly started."""
+
+                self.calls += 1
+                yield "started"
+                raise HitlAuditUnavailable("stream audit unavailable")
+
+        monkeypatch.setattr(agent_module.web, "StreamResponse", StreamRecorder)
+        stream_handler = SimpleNamespace(
+            request=SimpleNamespace(app={}),
+            logger=MagicMock(),
+            _maybe_start_avatar_speaker=AsyncMock(return_value=None),
+            _cancel_suggestions_task=lambda _: None,
+        )
+        stream_bot = FailingStreamBot()
+        await agent_module.AgentTalk._handle_stream_response(
+            stream_handler,
+            bot=stream_bot,
+            query="Stream request",
+            session_id="session-original",
+            user_id="human:ada",
+            search_type="similarity",
+            return_sources=True,
+            use_vector_context=True,
+            use_conversation_history=True,
+            output_mode=agent_module.OutputMode.DEFAULT,
+            format_kwargs={},
+            llm=None,
+            agent_name="agent:reviewer",
+        )
+
+        recorder = StreamRecorder.last
+        assert recorder is not None
+        assert recorder.writes[0] == b"started"
+        assert recorder.writes[1].startswith(b"\n\x00")
+        assert b"stream audit unavailable" in recorder.writes[1]
+        assert recorder.eof is True
+        assert stream_bot.calls == 1
+
+        cancellation_entered = asyncio.Event()
+        cancellation_block = asyncio.Event()
+        cancellation_journal = RecordingJournal()
+
+        async def running_request(*args: object, **kwargs: object) -> web.Response:
+            """Keep the scoped request active until the test cancels it."""
+
+            assert current_hitl_message() is not None
+            cancellation_entered.set()
+            await cancellation_block.wait()
+            return web.json_response({"status": "unexpected"})
+
+        cancellation_handler = self._handler(
+            data={"query": "Cancelled stream request"},
+            agent=SimpleNamespace(name="agent:reviewer", _hitl_journal=cancellation_journal),
+            run_request=AsyncMock(side_effect=running_request),
+        )
+        request_task = asyncio.create_task(cancellation_handler.post())
+        await cancellation_entered.wait()
+        request_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request_task
+
         assert current_hitl_message() is None
