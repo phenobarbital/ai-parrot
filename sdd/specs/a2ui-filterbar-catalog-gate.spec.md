@@ -280,7 +280,7 @@ Totals: 8 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 | M2 | yes | one `$defs` key, one gated sentence | — |
 | M3 | yes | §2 codes table; opted-in rule; soft-before-hard ordering | — |
 | M4 | yes, provisional | §2 conservative source checks and parameter validation; renderer parity is an M8 prerequisite | Q2 evidence must be recorded before activation |
-| M5 | yes | golden literal in §4 Test Data; budget ≤ 9,000 | — |
+| M5 | yes | golden literal in §4 Test Data; budget ≤ 10,500 (waiver, §7) | — |
 | M6 | yes | §2 renderer table | — |
 | M7 | yes | file path, equality rule, no write on mismatch | — |
 | M8 | no | — | an operator precondition (FEAT-1078 merged) and the version choice at gate time |
@@ -729,7 +729,7 @@ Revision 0.2 preparation also registers `outputs` in `sdd/taxonomy/subsystems.ya
 
 - **FilterBar joining the strip set changes today's behaviour** for any emitter that puts an unknown key on a FilterBar. Today it passes silently (`test_conformance_props.py:56`). Existing in-repo emitters use legacy props only (e.g. `linked/contract/fixtures/envelopes/linked_epson_dashboard.json:71,118`). The conformance call-site tests must stay green.
 - **Off-state byte identity (AC2)** is measured against a fixed baseline with its flags/version pinned; current release fidelity is measured separately by `export --check`. M8 changes the release artifact, never the legacy fixture. Unknown-prop stripping is a deliberate runtime change despite identical exported vocabulary.
-- **Guide budget**: the FilterBar line plus `filterbar_derived` (dataModel omitted, since `requires ⊄ _FULL_DOCUMENT_FEATURES`) must fit 9,000 characters with every flag on.
+- **Guide budget**: the FilterBar line plus `filterbar_derived` (dataModel omitted, since `requires ⊄ _FULL_DOCUMENT_FEATURES`) must fit `GUIDE_MAX_CHARS` with every flag on. `GUIDE_MAX_CHARS` is raised to 10,500 by waiver (Juan, 2026-12-04): the guide with every existing flag is already 8,949 characters and the untrimmable FilterBar golden adds ~1.1k (TASK-6093 Completion Note). Any further raise needs a new waiver.
 - **`model_from_schema` ignores `if/then`**: the structured-output model is looser than the schema; the hard `FILTER_SHAPE_INVALID` check is what enforces shapes.
 - **Source-name resolution must match svelte M6 (`filter-sources.ts`)** — see §8 Q2. A mismatch can falsely reject a valid surface; unknown lanes are not proof of ambiguity. M8 requires executable parity evidence against the merged renderer, and M4 must stay conservative until then.
 - **Version (D25)**: FEAT-950's own Module 8 also regenerates the artifact. Whichever gate opens second must bump above the first; M8 reads the version on `dev` when it runs.
@@ -960,6 +960,7 @@ Design checked against `CLAUDE.md` and `.claude/rules/codebase-conventions.md`. 
 
 | Version | Date | Author | Change |
 |---|---|---|---|
+| 0.4 | 2026-12-04 | Claude (for Juan) | Waiver: `GUIDE_MAX_CHARS` 9,000 → 10,500, accepted by Juan (TASK-6093) |
 | 0.3 | 2026-12-04 | Claude (for Juan) | Q2 resolved: source normalisation (`/data/<id>`, `/<key>/rows` → bare key), svelte resolution order, parity cases P1–P12; M8 prerequisite names the svelte normalisation; approved by Juan |
 | 0.2 | 2026-12-04 | Codex | Applied review: numbered prose gates; preserved lowering descriptors; explicit HTML scope/semantic degradation; date-range endpoint validation; immutable legacy baseline and explicit gate fixtures; conservative source inference and executable parity prerequisite; registered outputs taxonomy and regenerated decision audit. Renderer parity remains pending |
 | 0.1 | 2026-12-04 | Claude (unattended, for Juan) | Initial draft from navigator-svelte FEAT-1078 rev 0.7 §7 (ai-parrot row), its brainstorm § Catalog gate, and FEAT-950. FEAT-967 pre-reserved. Anchors first read on the FEAT-950 head `d788f4269c`; after the operator reported the merge (`5dbbe549ec`), re-verified on `origin/dev` `8ed92123a6` (all lines unchanged); P2 marked met |
