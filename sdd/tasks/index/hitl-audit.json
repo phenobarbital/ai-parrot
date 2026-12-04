@@ -71,7 +71,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -81,8 +81,9 @@
       "parallelism_notes": "TASK-5981: HitlLifecycleEvent and correlation fields. Exclusive: modifies loaded packages/ai-parrot/tests/human/conftest.py; do not run concurrent tests while its fixture definitions change.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5982-hitl-audit-journal-append.md"
+      "completed_at": "2026-12-04T00:35:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5982-hitl-audit-journal-append.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5983",

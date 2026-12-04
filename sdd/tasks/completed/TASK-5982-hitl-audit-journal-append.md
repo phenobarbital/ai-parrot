@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-951 — HITL Audit and Lifecycle Events
 **Spec**: `sdd/specs/hitl-audit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-5981
@@ -258,15 +258,18 @@ The named blueprint test classes/functions are the frozen task-owned node IDs. F
 
 ## Completion Note
 
-**Completed by**: pending (BLOCKED, not completed)
-**Date**: 2026-12-04
-**Notes**: Blocked on test infrastructure. Three engine attempts (gpt-5.6-terra twice, gpt-5.6-sol once) ended
-`validation_failed`: all 4 journal tests fail at fixture setup with "redis-server is required for HITL durability
-tests; install it on the test host PATH". No redis-server binary was found on the host. `HITL_TEST_POSTGRES_ADMIN_DSN`
-(needed from TASK-5985 on) is not set in the worker session and no PostgreSQL binary was found either.
 
-The unmerged, unreviewed delivery is kept on branch
-`feat-FEAT-951-hitl-audit--TASK-5982-a3-59c39f3fedee49b4b22f867ef4d3474b` (head `04db8627b0`): `journal.py`,
-`tests/human/conftest.py`, `test_hitl_audit_journal.py`. To resume: provide `redis-server` on PATH and a dedicated
-PostgreSQL test server in `HITL_TEST_POSTGRES_ADMIN_DSN`, then validate and review that branch before merging it.
-**Deviations from spec**: none planned
+- Task: TASK-5982
+- Feature: hitl-audit
+- Implementation SHA: 90c52354706e22d573c8b7ba5b90a09fe3b982b9
+- Closed at (UTC): 2026-12-04T00:35:28+00:00
+- Fix commits: 14e33f489342c848825efb538b232800c5f09db8, 90c52354706e22d573c8b7ba5b90a09fe3b982b9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 2 |
+| deviation | Operator-approved: service fixtures use the running loopback Redis (db 15) and configured loopback PostgreSQL credentials when no redis-server binary or admin DSN exists. Earlier blocker note superseded. |
+| review_fix | Lossless Redis append and delivery mapping owned by dispatch events. Feedback coder-feedback:d7b12e1048c621c1ed308b06. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (2 on gpt-5.6-terra) · Duration: 1180.206s · Tokens: n/a |
+| validation | Merge tier: all 82 tests of the ai-parrot group pass against loopback Redis and PostgreSQL. Overall RED (exit 2) only for the pre-existing fakeredis import error in test_hitl_web_suspend_resume.py (issue:8f7e3a3249d0), which was NOT run. |
