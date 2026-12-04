@@ -27,6 +27,7 @@ from parrot.human.events import HitlLifecycleEvent
 from parrot.human.journal import HitlTransitionConflict
 from parrot.human.models import HumanInteraction, HumanResponse, InteractionResult
 
+
 @pytest.fixture
 def notify_log(monkeypatch):
     """Install a fake ``notify`` module and return the captured-send log.
@@ -302,8 +303,13 @@ async def _loopback_redis() -> AsyncIterator[Redis]:
             pytest.fail(f"no redis-server on PATH and the loopback Redis is unreachable: {exc}", pytrace=False)
         if not locked:
             pytest.fail("timed out waiting for the HITL test Redis lock", pytrace=False)
-        if await _hitl_keys(client):
-            pytest.fail("the test Redis database already holds HITL keys; refusing to touch them", pytrace=False)
+        existing = sorted(await _hitl_keys(client))
+        if existing:
+            pytest.fail(
+                f"the test Redis database already holds {len(existing)} HITL keys; refusing to touch them: "
+                f"{existing[:12]}",
+                pytrace=False,
+            )
         try:
             yield client
         finally:

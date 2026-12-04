@@ -1,4 +1,5 @@
 """Central engine for human-in-the-loop interactions."""
+
 from __future__ import annotations
 
 import asyncio
@@ -72,8 +73,8 @@ class HumanInteractionManager:
 
     # Response types that are compatible (channel may translate)
     _COMPATIBLE_TYPES = {
-        "form": {"form", "free_text"},        # Telegram sends form as free_text
-        "poll": {"poll", "single_choice"},     # CLI renders polls as single_choice
+        "form": {"form", "free_text"},  # Telegram sends form as free_text
+        "poll": {"poll", "single_choice"},  # CLI renders polls as single_choice
         "free_text": {"free_text"},
         "approval": {"approval"},
         "single_choice": {"single_choice"},
@@ -147,9 +148,7 @@ class HumanInteractionManager:
                     policy_id,
                 )
 
-    def set_action(
-        self, action_type: EscalationActionType, action: Any
-    ) -> None:
+    def set_action(self, action_type: EscalationActionType, action: Any) -> None:
         """Set (or replace) the handler for *action_type*."""
         self._actions[action_type] = action
 
@@ -306,6 +305,7 @@ class HumanInteractionManager:
             if url is None:
                 try:
                     from parrot.conf import REDIS_URL
+
                     url = REDIS_URL
                 except ImportError:
                     url = "redis://localhost:6379/1"
@@ -373,9 +373,7 @@ class HumanInteractionManager:
         ttl = self._compute_ttl(interaction)
         await redis.setex(key, ttl, interaction.model_dump_json())
 
-    async def _load_interaction(
-        self, interaction_id: str
-    ) -> Optional[HumanInteraction]:
+    async def _load_interaction(self, interaction_id: str) -> Optional[HumanInteraction]:
         """Load an interaction from Redis by ID."""
         redis = await self._get_redis()
         raw = await redis.get(f"hitl:interaction:{interaction_id}")
@@ -387,18 +385,14 @@ class HumanInteractionManager:
         """Overwrite the persisted interaction with updated status."""
         await self._persist_interaction(interaction)
 
-    async def _persist_responses(
-        self, interaction_id: str, responses: List[HumanResponse]
-    ) -> None:
+    async def _persist_responses(self, interaction_id: str, responses: List[HumanResponse]) -> None:
         """Store accumulated responses in Redis."""
         redis = await self._get_redis()
         key = f"hitl:responses:{interaction_id}"
         data = json.dumps([r.model_dump(mode="json") for r in responses])
         await redis.setex(key, 86400, data)
 
-    async def _load_responses(
-        self, interaction_id: str
-    ) -> List[HumanResponse]:
+    async def _load_responses(self, interaction_id: str) -> List[HumanResponse]:
         """Load accumulated responses from Redis.
 
         Ensures multi-human consensus survives process restarts.
@@ -411,9 +405,7 @@ class HumanInteractionManager:
             items = json.loads(raw)
             return [HumanResponse.model_validate(r) for r in items]
         except Exception:
-            self.logger.exception(
-                "Failed to deserialize responses for %s", interaction_id
-            )
+            self.logger.exception("Failed to deserialize responses for %s", interaction_id)
             return []
 
     async def _persist_result(self, result: InteractionResult) -> bool:
@@ -470,9 +462,7 @@ class HumanInteractionManager:
     # Ownership validation
     # ------------------------------------------------------------------
 
-    async def is_valid_respondent(
-        self, interaction_id: str, respondent: str
-    ) -> bool:
+    async def is_valid_respondent(self, interaction_id: str, respondent: str) -> bool:
         """Check whether *respondent* is an intended recipient of the interaction.
 
         Fails closed: returns ``False`` when the interaction cannot be loaded
@@ -509,9 +499,7 @@ class HumanInteractionManager:
         for name, channel in self.channels.items():
             await channel.register_response_handler(self.receive_response)
             await channel.register_cancel_handler(self.cancel_pending)
-            self.logger.info(
-                "Registered response + cancel handlers for channel: %s", name
-            )
+            self.logger.info("Registered response + cancel handlers for channel: %s", name)
 
     async def _commit_requested(self, interaction: HumanInteraction) -> None:
         """Bind trusted correlation and durably create one pending interaction."""
@@ -633,9 +621,7 @@ class HumanInteractionManager:
     # Public API: long-polling mode
     # ------------------------------------------------------------------
 
-    async def _terminate_no_applicable_tier(
-        self, interaction: HumanInteraction
-    ) -> InteractionResult:
+    async def _terminate_no_applicable_tier(self, interaction: HumanInteraction) -> InteractionResult:
         """Resolve an interaction whose policy yielded no applicable starting tier.
 
         ``_resolve_interaction_policy`` leaves ``current_tier_level`` at 0 when
@@ -649,8 +635,7 @@ class HumanInteractionManager:
             The persisted terminal :class:`InteractionResult` (status TIMEOUT).
         """
         self.logger.warning(
-            "Interaction %s has policy %s but no applicable starting tier; "
-            "terminating immediately.",
+            "Interaction %s has policy %s but no applicable starting tier; " "terminating immediately.",
             interaction.interaction_id,
             interaction.policy_id,
         )
@@ -714,9 +699,7 @@ class HumanInteractionManager:
         self._pending_futures[interaction.interaction_id] = future
 
         # 5. Schedule timeout handler
-        timeout_task = asyncio.create_task(
-            self._handle_timeout(interaction, channel)
-        )
+        timeout_task = asyncio.create_task(self._handle_timeout(interaction, channel))
         self._timeout_tasks[interaction.interaction_id] = timeout_task
 
         # 6. Dispatch to channel (may resolve the future synchronously
@@ -744,9 +727,7 @@ class HumanInteractionManager:
             self._pending_futures.pop(interaction.interaction_id, None)
             self._timeout_tasks.pop(interaction.interaction_id, None)
 
-    async def _resolve_interaction_policy(
-        self, interaction: HumanInteraction
-    ) -> None:
+    async def _resolve_interaction_policy(self, interaction: HumanInteraction) -> None:
         """Resolve policy_id to a policy object and seed starting tier.
 
         Uses ``select_starting_tier`` to pick the first applicable tier
@@ -783,9 +764,7 @@ class HumanInteractionManager:
                 return
             interaction.current_tier_level = starting_tier.level
             # Adjust targets/timeout from starting tier
-            interaction.target_humans = (
-                starting_tier.target_humans or interaction.target_humans
-            )
+            interaction.target_humans = starting_tier.target_humans or interaction.target_humans
             interaction.timeout = starting_tier.timeout
             await self._emit(
                 "hitl.tier.entered",
@@ -798,9 +777,7 @@ class HumanInteractionManager:
                 interaction=interaction,
             )
 
-    async def _dispatch_to_channel(
-        self, interaction: HumanInteraction, channel: str
-    ) -> None:
+    async def _dispatch_to_channel(self, interaction: HumanInteraction, channel: str) -> None:
         """Send one independently journaled attempt to every recipient."""
         if interaction.correlation_id is None:
             # Compatible pre-audit interactions have no request event to supply a
@@ -874,8 +851,7 @@ class HumanInteractionManager:
             )
         if interaction.target_humans and delivered_count == 0:
             self.logger.warning(
-                "Interaction %s not delivered to any target on channel '%s' "
-                "(targets=%s)",
+                "Interaction %s not delivered to any target on channel '%s' " "(targets=%s)",
                 interaction.interaction_id,
                 channel,
                 interaction.target_humans,
@@ -915,6 +891,7 @@ class HumanInteractionManager:
 
         if interaction.policy and interaction.current_tier_level == 0:
             result = await self._terminate_no_applicable_tier(interaction)
+            self._pending_futures.pop(interaction.interaction_id, None)
             future.set_result(result)
             return future
 
@@ -994,16 +971,12 @@ class HumanInteractionManager:
 
         if schedule_timeout:
             # Schedule timeout — tracked so receive_response can cancel it.
-            timeout_task = asyncio.create_task(
-                self._handle_timeout(interaction, channel)
-            )
+            timeout_task = asyncio.create_task(self._handle_timeout(interaction, channel))
             self._timeout_tasks[interaction.interaction_id] = timeout_task
 
         return interaction.interaction_id
 
-    async def get_result(
-        self, interaction_id: str
-    ) -> Optional[InteractionResult]:
+    async def get_result(self, interaction_id: str) -> Optional[InteractionResult]:
         """Poll Redis for a completed interaction result."""
         redis = await self._get_redis()
         raw = await redis.get(f"hitl:result:{interaction_id}")
@@ -1033,17 +1006,13 @@ class HumanInteractionManager:
         """
         interaction = await self._load_interaction(interaction_id)
         if interaction is None:
-            self.logger.debug(
-                "advance_chain: unknown or expired interaction %s", interaction_id
-            )
+            self.logger.debug("advance_chain: unknown or expired interaction %s", interaction_id)
             return
 
         # Already resolved — nothing to advance, but a local waiter may still be
         # blocked on a result another worker persisted.
         if await self.get_result(interaction_id) is not None:
-            self.logger.debug(
-                "advance_chain: interaction %s already resolved", interaction_id
-            )
+            self.logger.debug("advance_chain: interaction %s already resolved", interaction_id)
             if interaction_id in self._pending_futures or interaction_id in self._timeout_tasks:
                 await self._reconcile_local_waiter(interaction_id)
             return
@@ -1098,14 +1067,9 @@ class HumanInteractionManager:
         # FREE_TEXT even when the interaction is APPROVAL (Teams sends the
         # Escalate button as free_text).  It is a control signal, not a typed
         # response, so it must bypass compatibility checks.
-        if (
-            interaction.policy is not None
-            and isinstance(response.value, str)
-            and response.value == ESCALATE_OPTION_KEY
-        ):
+        if interaction.policy is not None and isinstance(response.value, str) and response.value == ESCALATE_OPTION_KEY:
             self.logger.info(
-                "Escalate button pressed for interaction %s; "
-                "advancing chain (cause=reject).",
+                "Escalate button pressed for interaction %s; " "advancing chain (cause=reject).",
                 response.interaction_id,
             )
             await self.advance_chain(response.interaction_id, cause="reject")
@@ -1114,8 +1078,7 @@ class HumanInteractionManager:
         # Validate response type is compatible
         if not self._validate_response(interaction, response):
             self.logger.warning(
-                "Incompatible response for interaction %s: "
-                "expected %s, got %s",
+                "Incompatible response for interaction %s: " "expected %s, got %s",
                 response.interaction_id,
                 interaction.interaction_type,
                 response.response_type,
@@ -1134,8 +1097,7 @@ class HumanInteractionManager:
             and await self._reject_detector.is_escalation_intent(response.value)
         ):
             self.logger.info(
-                "Escalation intent detected in response for interaction %s; "
-                "advancing chain (cause=reject).",
+                "Escalation intent detected in response for interaction %s; " "advancing chain (cause=reject).",
                 response.interaction_id,
             )
             await self.advance_chain(response.interaction_id, cause="reject")
@@ -1216,9 +1178,7 @@ class HumanInteractionManager:
                     ),
                     interaction=interaction,
                 )
-            self._spawn(
-                self._notify_originator(interaction, self._build_user_decision_message(interaction, approved))
-            )
+            self._spawn(self._notify_originator(interaction, self._build_user_decision_message(interaction, approved)))
 
     # ------------------------------------------------------------------
     # User-initiated cancellation
@@ -1406,9 +1366,7 @@ class HumanInteractionManager:
             timed_out=True,
         )
 
-    async def _handle_timeout(
-        self, interaction: HumanInteraction, channel: str
-    ) -> None:
+    async def _handle_timeout(self, interaction: HumanInteraction, channel: str) -> None:
         """Wait for the timeout period, then apply the configured action.
 
         Works for both long-polling and suspend/resume modes — the action
@@ -1496,8 +1454,7 @@ class HumanInteractionManager:
         max_depth = len(interaction.policy.tiers)
         if _depth >= max_depth:
             self.logger.warning(
-                "Escalation depth limit (%d) reached for interaction %s; "
-                "terminating chain.",
+                "Escalation depth limit (%d) reached for interaction %s; " "terminating chain.",
                 max_depth,
                 interaction.interaction_id,
             )
@@ -1520,9 +1477,7 @@ class HumanInteractionManager:
             )
 
         next_level = interaction.current_tier_level + 1
-        next_tier = next(
-            (t for t in interaction.policy.tiers if t.level == next_level), None
-        )
+        next_tier = next((t for t in interaction.policy.tiers if t.level == next_level), None)
 
         if not next_tier:
             self.logger.info(
@@ -1560,7 +1515,8 @@ class HumanInteractionManager:
                     interaction=None if source_advance_emitted else interaction,
                 )
             await self._escalate_to_next_tier(
-                interaction, channel,
+                interaction,
+                channel,
                 cause="business_hours_off",
                 _depth=_depth + 1,
             )
@@ -1664,7 +1620,8 @@ class HumanInteractionManager:
                 interaction=interaction,
             )
             await self._escalate_to_next_tier(
-                interaction, channel,
+                interaction,
+                channel,
                 cause="action_failed",
                 _depth=_depth + 1,
                 source_advance_emitted=True,
@@ -1684,9 +1641,12 @@ class HumanInteractionManager:
                 self._handle_timeout(interaction, channel)
             )
 
-            await self._dispatch_to_channel(
-                interaction, next_tier.channel_type or channel
-            )
+            # Persist the new routing first: dispatch only stores state after a
+            # delivery is accepted, and a failed tier must still be visible.
+            tier_channel = next_tier.channel_type or channel
+            interaction.channel = tier_channel
+            await self._persist_interaction(interaction)
+            await self._dispatch_to_channel(interaction, tier_channel)
 
             # Keep the requesting user informed that their case moved to the
             # next reviewer. Fire-and-forget so network I/O cannot block the
@@ -1694,17 +1654,14 @@ class HumanInteractionManager:
             self._spawn(
                 self._notify_originator(
                     interaction,
-                    self._build_user_escalation_message(
-                        interaction, next_tier, "interact"
-                    ),
+                    self._build_user_escalation_message(interaction, next_tier, "interact"),
                 )
             )
         else:
             # For non-INTERACT actions (like TICKET, NOTIFY), resume agent immediately
             # as per fire-and-forget policy.
             self.logger.info(
-                "Escalated to Tier %d (%s) for interaction %s. "
-                "Resuming agent with action metadata.",
+                "Escalated to Tier %d (%s) for interaction %s. " "Resuming agent with action metadata.",
                 next_level,
                 next_tier.name,
                 interaction.interaction_id,
@@ -1764,16 +1721,10 @@ class HumanInteractionManager:
             if override:
                 return str(override)
         if landed == "interact":
-            return (
-                f"Tu solicitud fue escalada a {name}. Por favor espera un "
-                "momento mientras la revisan."
-            )
+            return f"Tu solicitud fue escalada a {name}. Por favor espera un " "momento mientras la revisan."
         if landed == "notify":
             suffix = f" ({name})" if name else ""
-            return (
-                f"Hemos notificado a los responsables{suffix}. Te avisaremos "
-                "en cuanto haya una decisión."
-            )
+            return f"Hemos notificado a los responsables{suffix}. Te avisaremos " "en cuanto haya una decisión."
         return (
             "No recibimos una respuesta a tiempo; tu solicitud sigue "
             "pendiente de revisión y te avisaremos cuando se resuelva."
@@ -1800,9 +1751,7 @@ class HumanInteractionManager:
         override = (tier.action_metadata or {}).get(key) if tier is not None else None
         return str(override) if override else default
 
-    async def _notify_originator(
-        self, interaction: HumanInteraction, message: str
-    ) -> None:
+    async def _notify_originator(self, interaction: HumanInteraction, message: str) -> None:
         """Best-effort status notification to the requesting end-user.
 
         Resolves ``interaction.notify_channel`` to either a registered
@@ -1844,8 +1793,7 @@ class HumanInteractionManager:
             )
         except Exception:
             self.logger.exception(
-                "notify_originator: async-notify provider %r failed for "
-                "interaction %s",
+                "notify_originator: async-notify provider %r failed for " "interaction %s",
                 channel_name,
                 interaction.interaction_id,
             )
@@ -1921,9 +1869,7 @@ class HumanInteractionManager:
             )
         )
 
-    async def _escalate(
-        self, interaction: HumanInteraction, channel: str
-    ) -> None:
+    async def _escalate(self, interaction: HumanInteraction, channel: str) -> None:
         """Escalate to alternate humans when the primary target times out."""
         if not interaction.escalation_targets:
             # No escalation targets — treat as timeout/cancel
@@ -1931,18 +1877,14 @@ class HumanInteractionManager:
             if not await self._persist_result(result):
                 await self._reconcile_local_waiter(interaction.interaction_id)
                 return
-            future = self._pending_futures.pop(
-                interaction.interaction_id, None
-            )
+            future = self._pending_futures.pop(interaction.interaction_id, None)
             if future is not None and not future.done():
                 future.set_result(result)
             else:
                 await self._trigger_rehydration(interaction, result)
             return
 
-        original_future = self._pending_futures.pop(
-            interaction.interaction_id, None
-        )
+        original_future = self._pending_futures.pop(interaction.interaction_id, None)
 
         escalated = HumanInteraction(
             interaction_id=str(uuid4()),
@@ -1971,7 +1913,8 @@ class HumanInteractionManager:
 
         # Recursive call — the escalated interaction gets its own timeout
         escalated_result = await self.request_human_input(
-            escalated, channel=channel,
+            escalated,
+            channel=channel,
         )
 
         # Forward escalated result to the original caller
@@ -2001,9 +1944,7 @@ class HumanInteractionManager:
             # Original was in suspend mode
             await self._trigger_rehydration(interaction, escalated_result)
 
-    async def _retry(
-        self, interaction: HumanInteraction, channel: str
-    ) -> None:
+    async def _retry(self, interaction: HumanInteraction, channel: str) -> None:
         """Re-send the interaction to the same targets with a fresh timeout.
 
         Replaces the current timeout task so that the retry has its own
@@ -2018,12 +1959,8 @@ class HumanInteractionManager:
             old_task.cancel()
 
         # Create a modified interaction that won't retry again
-        retry_interaction = interaction.model_copy(
-            update={"timeout_action": TimeoutAction.CANCEL}
-        )
-        new_task = asyncio.create_task(
-            self._handle_timeout(retry_interaction, channel)
-        )
+        retry_interaction = interaction.model_copy(update={"timeout_action": TimeoutAction.CANCEL})
+        new_task = asyncio.create_task(self._handle_timeout(retry_interaction, channel))
         self._timeout_tasks[interaction.interaction_id] = new_task
 
     # ------------------------------------------------------------------
@@ -2110,9 +2047,7 @@ class HumanInteractionManager:
                 try:
                     await channel.close()
                 except Exception as exc:
-                    self.logger.debug(
-                        "Error closing channel %s: %s", name, exc
-                    )
+                    self.logger.debug("Error closing channel %s: %s", name, exc)
         self.channels.clear()
 
         # Close Redis
