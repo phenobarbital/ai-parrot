@@ -54,3 +54,11 @@ def test_template_has_no_type_key() -> None:
     frontmatter = text.split("---", 2)[1]
 
     assert not any(line.startswith("type:") for line in frontmatter.splitlines())
+
+
+def test_template_carries_group_keys() -> None:
+    """FEAT-965: the template declares ledger_issues and claim_actor."""
+    frontmatter = _TEMPLATE.read_text(encoding="utf-8").split("---", 2)[1]
+
+    assert "ledger_issues: []" in frontmatter
+    assert "claim_actor: null" in frontmatter
