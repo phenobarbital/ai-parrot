@@ -375,9 +375,7 @@ async def test_tool_event_is_real_time(monkeypatch: pytest.MonkeyPatch) -> None:
     gate = asyncio.Event()
     task = asyncio.create_task(_stream(monkeypatch, _ToolBot(gate), sse=True, client_message_id="t-1"))
 
-    await _wait_until(
-        lambda: _Recorder.last is not None and _has_tool_event(_Recorder.last, "started", turn_id="t-1")
-    )
+    await _wait_until(lambda: _Recorder.last is not None and _has_tool_event(_Recorder.last, "started", turn_id="t-1"))
     assert _Recorder.last is not None
     assert not gate.is_set()
     assert not _has_tool_event(_Recorder.last, "finished")
