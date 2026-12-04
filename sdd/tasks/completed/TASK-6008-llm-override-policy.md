@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-956 — LLM override policy for AgentTalk and ChatHandler
 **Spec**: `sdd/specs/handlers-agent-fixes-3.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -165,4 +165,19 @@ See spec §4 Unit Tests.
 
 ## Completion Note
 
-_Pending._
+**Completed by**: Claude Code /sdd-fix session (ledger actor agent:sdd-fix:16468d7a)
+**Date**: 2026-12-04
+**Notes**: Implementation commits `2a3c7c76c5` and `a16dbf8249`. `client_input.py` gained
+`LLM_OVERRIDE_KEYS`, `has_llm_override`, `llm_override_allowed`, `drop_llm_override` and
+`restrict_llm_override`; `AgentTalk._post_with_agent` and `ChatHandler.post` call the restriction before
+their method-invocation branch; `AbstractBot.allow_custom_llm` defaults to `False`. 50 tests in the new
+file; the five Validation Contract files pass (116 tests). `ruff check` clean on the touched files.
+Independent Claude review (no codex): CONFIRM — `ask` is callable through ChatHandler's `method_name`
+branch, so the restriction moved ahead of it (one warning, no `KeyError` on `?llm` without a body `llm`);
+REJECT — "AgentTalk should leave method payloads unchanged": the same reasoning requires the restriction
+there. AgentTalk's call site is covered by source-order assertions only (`_post_with_agent` is too large
+to drive with doubles); its sanitizer wiring is covered behaviourally through `AgentTalk.post`.
+
+**Deviations from spec**: the first draft kept method-invocation payloads unchanged; the spec was
+corrected after the review. Stacked on the unmerged `stream-routes-identity` brief branch; the PR
+targets that branch, not `dev`.
