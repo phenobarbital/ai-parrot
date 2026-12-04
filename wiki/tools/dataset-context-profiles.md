@@ -278,7 +278,7 @@ uses the active context of the session, if there is one, and otherwise the defau
   body names `dataset_context`.
 - **User tool manager.** A request that carries the user's own `ToolManager` binds it to the shared agent and
   its primary LLM client for that request only (`parrot.tools.context_bound.local_attributes`). Other callers
-  keep the agent's own tools.
+  keep the agent's own tools. Telegram's `singleton_agent` mode binds the user's manager the same way.
 - **Default catalog.** It receives the agent's datasets, filter definitions and loaded files. A context
   catalog receives none of them.
 - **Access to the dataset endpoints.** They apply the agent's access policy and answer `403` to a denied
