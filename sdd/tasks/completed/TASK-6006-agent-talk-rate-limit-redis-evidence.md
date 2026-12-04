@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-953 — AgentTalk HTTP and WebSocket Rate Limiting
 **Spec**: `sdd/specs/agent-talk-ratelimit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6004, TASK-6005
@@ -202,14 +202,17 @@ Run with PARROT_TEST_REDIS_URL exported for an isolated test service. Use small 
 
 ## Completion Note
 
-BLOCKED (not done) — execution 5bd40999-46d6-4abd-817c-c52060c5f6bc.
 
-- The test file is delivered but NOT merged: branch
-  `feat-FEAT-953-agent-talk-ratelimit--TASK-6006-a3-5bd4099946d64abd817cc52060c5f6bc` (head `94fb72d0bc`).
-- Task-tier validation failed after 3 attempts (gpt-5.6-terra x2, gpt-5.6-sol x1): the 4 tests fail at fixture setup
-  with `PARROT_TEST_REDIS_URL is required for actual Redis rate-limit evidence`. No test Redis was provided.
-- Orchestrator smoke run with an in-memory EVAL stand-in: the two ingress tests (HTTP/WebSocket shared quota;
-  backend failure and recovery) pass. The two Lua tests (concurrency; window/TTL/replay) have never executed.
-  AC9 and the actual-Redis parts of AC2/AC4 are unproven.
-- To unblock: export `PARROT_TEST_REDIS_URL` for a dedicated test Redis in the environment that launches the worker
-  (the validation process must inherit it) and re-run `parrot sdd launch worker FEAT-953`.
+- Task: TASK-6006
+- Feature: agent-talk-ratelimit
+- Implementation SHA: df57a20c6f594110881ee01d39036df73b22faf6
+- Closed at (UTC): 2026-12-04T01:44:27+00:00
+- Fix commits: df57a20c6f594110881ee01d39036df73b22faf6
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| evidence | Earlier block (execution 5bd40999: no test Redis) resolved: 4 passed against PARROT_TEST_REDIS_URL, merge-tier validation exit 0. |
+| review | Removed an assertion pinning forged identity pass-through to bot.ask_stream; feedback coder-feedback:91cf4927e1c3f0205a88f505. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 322.6s · Tokens: n/a |
