@@ -422,17 +422,22 @@ def test_audit_lazy_exports(monkeypatch: pytest.MonkeyPatch) -> None:
         human.__dict__.pop(name, None)
 
     importlib.invalidate_caches()
-    exported = {name: getattr(human, name) for name in human._LAZY_EXPORTS if name in {
-        "HitlLifecycleEvent",
-        "HitlEventName",
-        "HitlEventJournal",
-        "HitlAuditUnavailable",
-        "HitlTransitionConflict",
-        "PostgresHitlAuditSubscriber",
-        "HitlMessageContext",
-        "hitl_message_scope",
-        "current_hitl_message",
-    }}
+    exported = {
+        name: getattr(human, name)
+        for name in human._LAZY_EXPORTS
+        if name
+        in {
+            "HitlLifecycleEvent",
+            "HitlEventName",
+            "HitlEventJournal",
+            "HitlAuditUnavailable",
+            "HitlTransitionConflict",
+            "PostgresHitlAuditSubscriber",
+            "HitlMessageContext",
+            "hitl_message_scope",
+            "current_hitl_message",
+        }
+    }
 
     assert set(exported) == {
         "HitlLifecycleEvent",
