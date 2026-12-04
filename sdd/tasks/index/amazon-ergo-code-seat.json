@@ -186,7 +186,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -197,8 +197,9 @@
       "parallelism_notes": "TASK-6048: documents RUNTIME_OPENAI_MODELS/FIXED_TEMPERATURE_MODELS/MODEL_MIN_OUTPUT_TOKENS and NovaCodeDispatcher._resolve_base_url (dev_loop/models/nova.py, dispatchers/nova.py); TASK-6053: both modify wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md, and the pointer sentence depends on whether TASK-6053 shipped the seat",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6054-documentation-nova-ergo.md"
+      "completed_at": "2026-12-04T23:40:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6054-documentation-nova-ergo.md",
+      "verification": "verified"
     }
   ]
 }
