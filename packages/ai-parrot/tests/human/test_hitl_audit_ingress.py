@@ -391,9 +391,7 @@ class TestBaseBotIngress:
             return context
 
         bot._conversation_body = conversation_body
-        first_task = asyncio.create_task(
-            bot.conversation("For Ada", user_id="human:ada", session_id="session:ada")
-        )
+        first_task = asyncio.create_task(bot.conversation("For Ada", user_id="human:ada", session_id="session:ada"))
         second_task = asyncio.create_task(
             bot.conversation("For Grace", user_id="human:grace", session_id="session:grace")
         )

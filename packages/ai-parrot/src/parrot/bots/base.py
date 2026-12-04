@@ -44,6 +44,7 @@ from parrot.memory.agent_memory.runtime import (
 )
 from parrot.human.ingress import current_hitl_message, hitl_message_scope
 from parrot.human.journal import HitlEventJournal
+
 # FEAT-176: Lifecycle Events
 # FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
 # via the parrot.core.events.lifecycle re-export facade.
