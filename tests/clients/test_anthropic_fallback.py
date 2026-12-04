@@ -247,3 +247,52 @@ class TestAnthropicSdkRetries:
         client = AnthropicClient(api_key="test-key")
         sdk_client = await client.get_client()
         assert sdk_client.max_retries == 2
+
+
+async def test_anthropic_sdk_create_uses_policy():
+    """With policy: no-retry view + _retry_call; without: one plain dispatch."""
+    import asyncio
+    from parrot.clients.models import LLMRetryPolicy
+
+    class _Messages:
+        def __init__(self, failures=0):
+            self.calls = 0
+            self.failures = failures
+
+        async def create(self, **payload):
+            self.calls += 1
+            if self.calls <= self.failures:
+                raise RuntimeError("529 overloaded")
+            return "ok"
+
+    class _Sdk:
+        def __init__(self, messages):
+            self.messages = messages
+            self.options = []
+
+        def with_options(self, **opts):
+            self.options.append(opts)
+            return self
+
+    def _client(sdk, policy):
+        client = _make_client()
+        client.retry_policy = policy
+        client._refusal_fallbacks = None
+        client.logger = MagicMock()
+        client._sanitize_payload_for_model = lambda payload: payload
+        return client
+
+    from unittest.mock import PropertyMock
+
+    plain_sdk = _Sdk(_Messages())
+    with patch.object(type(_make_client()), "client", new_callable=PropertyMock, return_value=plain_sdk):
+        assert await _client(plain_sdk, None)._sdk_create({"model": "m"}) == "ok"
+    assert plain_sdk.options == [] and plain_sdk.messages.calls == 1
+
+    policy = LLMRetryPolicy(max_attempts=3, base_delay=0, jitter=False)
+    retry_sdk = _Sdk(_Messages(failures=2))
+    with patch.object(type(_make_client()), "client", new_callable=PropertyMock, return_value=retry_sdk), \
+            patch.object(asyncio, "sleep", AsyncMock()):
+        assert await _client(retry_sdk, policy)._sdk_create({"model": "m"}) == "ok"
+    assert retry_sdk.options == [{"max_retries": 0}]
+    assert retry_sdk.messages.calls == 3

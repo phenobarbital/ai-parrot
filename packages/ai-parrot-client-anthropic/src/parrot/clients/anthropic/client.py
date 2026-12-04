@@ -426,10 +426,14 @@ class AnthropicClient(AbstractClient):
             )
         return payload
 
-    def _messages_resource(self, payload: dict) -> Any:
-        """Select a Messages resource and remove unsupported beta-only keys."""
+    def _messages_resource(self, payload: dict, *, client: Any = None) -> Any:
+        """Select a Messages resource and remove unsupported beta-only keys.
+
+        ``client`` overrides ``self.client`` (used to pass the no-retry SDK view).
+        """
+        sdk = client if client is not None else self.client
         beta_keys = [key for key in BETA_PAYLOAD_KEYS if payload.get(key)]
-        beta = getattr(self.client, "beta", None)
+        beta = getattr(sdk, "beta", None)
         if beta_keys and beta is not None:
             return beta.messages
 
@@ -441,7 +445,7 @@ class AnthropicClient(AbstractClient):
                 "AnthropicClient: dropped beta-only payload keys without a beta SDK namespace: %s",
                 ", ".join(dropped_keys),
             )
-        return self.client.messages
+        return sdk.messages
 
     def _apply_refusal_fallbacks(self, payload: dict) -> dict:
         """Decorate eligible direct requests in place while preserving explicit fallbacks."""
@@ -464,12 +468,22 @@ class AnthropicClient(AbstractClient):
         return payload
 
     async def _sdk_create(self, payload: dict) -> Any:
-        """Sanitize and dispatch a non-streaming Messages request."""
+        """Sanitize and dispatch a non-streaming Messages request.
+
+        Without ``retry_policy`` this is one plain dispatch. With a policy the request goes through the
+        SDK view ``with_options(max_retries=0)`` and ``_retry_call`` so the policy alone bounds the attempts
+        (FEAT-968). The resource is selected once, outside the retried call, so every attempt sends the
+        same body.
+        """
         if self._refusal_fallbacks is not None:
             payload = dict(payload)
         payload = self._apply_refusal_fallbacks(payload)
         payload = self._sanitize_payload_for_model(payload)
-        return await self._messages_resource(payload).create(**payload)
+        if self.retry_policy is None:
+            return await self._messages_resource(payload).create(**payload)
+        view = self.client.with_options(max_retries=0)
+        resource = self._messages_resource(payload, client=view)
+        return await self._retry_call(lambda: resource.create(**payload))
 
     def _sdk_stream(self, payload: dict) -> Any:
         """Sanitize and return the selected SDK streaming context manager."""
