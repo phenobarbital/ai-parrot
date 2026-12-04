@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6088
@@ -265,10 +265,8 @@ def test_date_format_gate(filterbar_v2_disabled, monkeypatch):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: FilterBar joins STRIP_COMPONENTS; item-key and column dateFormat soft passes; tests updated. 63 passed.
 
 **Deviations from spec**: none

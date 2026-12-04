@@ -97,7 +97,7 @@
       "feature_id": "FEAT-967",
       "feature": "a2ui-filterbar-catalog-gate",
       "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -107,8 +107,9 @@
       "parallelism_notes": "TASK-6088: needs offered_schema FilterBar/DataTable narrowing, _ix.FILTERBAR_V2 and _ix.DATE_RECIPE_PATTERN (_interactions.py) and the filterbar_v2 fixtures (conftest.py).",
       "assigned_to": null,
       "started_at": "2026-12-04T19:15:50+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6090-filterbar-strip-set-and-soft-passes.md"
+      "completed_at": "2026-12-04T19:21:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6090-filterbar-strip-set-and-soft-passes.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6091",
