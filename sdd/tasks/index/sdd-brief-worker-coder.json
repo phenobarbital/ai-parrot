@@ -80,7 +80,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -90,8 +90,9 @@
       "parallelism_notes": "needs the `lint` IssueKind value from TASK-6037 (knowledge/wiki/ledger/events.py) for FAST_LANE_KINDS and decide_execution",
       "assigned_to": null,
       "started_at": "2026-12-04T20:34:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6038-planner-execution.md"
+      "completed_at": "2026-12-04T21:32:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6038-planner-execution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6039",
