@@ -449,3 +449,30 @@ class TestTelegramProvenance:
             ]
         )
         forged.answer.assert_awaited_once_with("⛔ Not authorized or link expired", show_alert=True)
+
+    @pytest.mark.asyncio
+    async def test_reprompt_during_receipt_keeps_new_prompt_state(self) -> None:
+        """A prompt re-sent while its answer is processed stays answerable."""
+        redis = _TelegramRedis()
+        channel = _telegram_channel(redis)
+        interaction = _interaction(InteractionType.FREE_TEXT, delivery_id="delivery-old")
+        await channel._store_interaction_meta(interaction, "42")
+        channel._awaiting_text[42] = interaction.interaction_id
+        channel._awaiting_delivery[42] = "delivery-old"
+        channel._track_pending(42, interaction.interaction_id)
+
+        async def reprompt(response: HumanResponse) -> None:
+            """Simulate escalation dispatching the next tier to the same chat."""
+            newer = interaction.model_copy(update={"delivery_id": "delivery-new"})
+            await channel._store_interaction_meta(newer, "42")
+            channel._awaiting_delivery[42] = "delivery-new"
+
+        channel._response_callback = reprompt
+        message = _telegram_message(chat_id=42, user_id=42, message_id=7)
+        message.text = "I need a human"
+
+        await channel._handle_text_reply(message)
+
+        assert channel._awaiting_text[42] == interaction.interaction_id
+        assert channel._awaiting_delivery[42] == "delivery-new"
+        assert interaction.interaction_id in channel._pending_by_chat[42]

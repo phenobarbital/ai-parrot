@@ -766,7 +766,9 @@ class TelegramHumanChannel(HumanChannel):
         # Preserve authenticated provenance for late submissions while marking
         # this token consumed so it cannot reopen the interaction.
         await self._tombstone_response_token(token, token_data)
-        self._untrack_pending(callback_query.message.chat.id, interaction_id)
+        chat_id = callback_query.message.chat.id
+        if not self._superseded(chat_id, interaction_id, token_data.get("delivery_id")):
+            self._untrack_pending(chat_id, interaction_id)
 
     async def _handle_multi_toggle(
         self,
@@ -881,7 +883,9 @@ class TelegramHumanChannel(HumanChannel):
         token_data["selected"] = selected
         await self._tombstone_response_token(master_token, token_data)
         self._multi_selections.pop(master_token, None)
-        self._untrack_pending(callback_query.message.chat.id, interaction_id)
+        chat_id = callback_query.message.chat.id
+        if not self._superseded(chat_id, interaction_id, token_data.get("delivery_id")):
+            self._untrack_pending(chat_id, interaction_id)
 
     async def _handle_text_reply(self, message: Message) -> None:
         """Handle free-text replies from humans.
@@ -940,9 +944,12 @@ class TelegramHumanChannel(HumanChannel):
 
         # Confirm durable receipt only after the manager accepts it.
         await message.reply("✅ Got it, response recorded.")
-        self._awaiting_text.pop(chat_id, None)
-        self._awaiting_delivery.pop(chat_id, None)
-        self._untrack_pending(chat_id, interaction_id)
+        # Processing the answer may already have prompted this chat again.
+        if not self._superseded(chat_id, interaction_id, delivery_id):
+            if self._awaiting_text.get(chat_id) == interaction_id:
+                self._awaiting_text.pop(chat_id, None)
+                self._awaiting_delivery.pop(chat_id, None)
+            self._untrack_pending(chat_id, interaction_id)
 
     async def _handle_poll_answer(self, poll_answer: PollAnswer) -> None:
         """Forward an authenticated native-poll answer with delivery provenance."""
@@ -993,7 +1000,9 @@ class TelegramHumanChannel(HumanChannel):
                 json.dumps(poll_data),
                 ex=self.token_ttl,
             )
-            self._untrack_pending(int(poll_data["human_id"]), response.interaction_id)
+            chat_id = int(poll_data["human_id"])
+            if not self._superseded(chat_id, response.interaction_id, poll_data.get("delivery_id")):
+                self._untrack_pending(chat_id, response.interaction_id)
 
     def _get_transcriber(self) -> Any:
         """Lazily create the VoiceTranscriber from the configured voice_config."""
@@ -1002,6 +1011,11 @@ class TelegramHumanChannel(HumanChannel):
 
             self._transcriber = VoiceTranscriber(self.voice_config)
         return self._transcriber
+
+    def _superseded(self, chat_id: int, interaction_id: str, delivery_id: Optional[str]) -> bool:
+        """Whether a newer delivery of the interaction replaced the answered prompt."""
+        current = self._delivery_ids.get((interaction_id, str(chat_id)))
+        return current is not None and current != delivery_id
 
     async def _receive_response(self, response: HumanResponse) -> bool:
         """Await durable response receipt before mutating delivery state."""
