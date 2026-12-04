@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-949 — Dataset context profiles for AgentTalk
 **Spec**: `sdd/specs/agenttalk-dataset-context-profiles.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5951 (FEAT-949's last task: same files)
@@ -100,3 +100,27 @@ async def _handle_hitl_resume(self, hitl_response, agent, session_id, user_id, r
 
 ## Completion Note
 
+- Task: TASK-6055
+- Feature: agenttalk-dataset-context-profiles
+- Implementation SHA: 9627c6ebcf5688edb7d6d232f095a133be011040
+- Closed at (UTC): 2026-12-04T14:46:55+00:00
+- Resolves: `issue:914860494830` (filed and implemented by `/sdd-fix`, implemented in a baseline tree at the
+  PR #2272 tip `6097b47291` while that PR was open)
+
+The resume branch now runs inside the turn's `try` block, after the user's ToolManager is swapped in.
+`ToolInterface.tool_clients()` and `sync_tools()` cover every client that runs the bot's tools, and
+`ModelSwitchingMixin` adds its secondary. `tool_manager_targets()` (context_bound) binds all of them per
+request in `AgentTalk._run_agent_request` and the Telegram singleton path. The Telegram change is required:
+with `sync_tools()` re-pointing the secondary, the old binding (agent and `_llm` only) would have written the
+user's tools onto the shared secondary. `tool_manager_targets()` falls back to `_llm` for a bot without
+`tool_clients`, because a Telegram test stand-in (`test_tenant_binding.py`) has none.
+
+Validation: the three Validation Commands pass (70 tests). Mutation check: with the five source files reverted to
+`6097b47291`, all four new TASK-6055 tests fail; with only the Telegram wrapper reverted, its secondary test fails.
+Regression set (feature test contract, AgentTalk resume/rate-limit/SSE/upload tests, model switching, configure
+and dataset-router bot tests, HITL ingress, all Telegram tests): 451 passed, 3 failed. The 3 failures are pre-existing:
+they fail identically on `6097b47291` and on `origin/dev`, so they're filed as `issue:d669ff240e64`.
+
+Deviation: two validation test files (`test_agent_tool_manager_scope.py`, `test_singleton_tool_manager_scope.py`)
+are not in the feature's cached `test_contract`. `check_task_graph` warns `test-contract-task-tests-uncovered`.
+Editing spec §4 of a feature with an open PR was out of scope.

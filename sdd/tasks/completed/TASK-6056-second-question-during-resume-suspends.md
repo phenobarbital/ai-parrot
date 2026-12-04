@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-949 — Dataset context profiles for AgentTalk
 **Spec**: `sdd/specs/agenttalk-dataset-context-profiles.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6055
@@ -78,3 +78,17 @@ SuspendedExecutionStore.save(self, suspended: SuspendedExecution, ttl: int)
 
 ## Completion Note
 
+- Task: TASK-6056
+- Feature: agenttalk-dataset-context-profiles
+- Implementation SHA: f69c0f3a6f07cafda46f0a1bb790c8f904857a48
+- Closed at (UTC): 2026-12-04T14:46:56+00:00
+- Resolves: `issue:6347a0263f69`
+
+The behaviour change comes from TASK-6055 (`9627c6ebcf`): the resume runs inside the turn's `try`. This
+commit pins it with `test_second_question_during_resume_suspends_the_turn_again`: HTTP 200 paused envelope,
+and a `SuspendedExecution` carrying `t2`, the session, the user, the tool-loop state, `dataset_context="verizon"`
+and the bot name. It also corrects the re-raise comment. The suspend handler body was left in place: moving
+it into a helper would conflict with dev's `delivery_id` additions (FEAT-951) in that block. Mutation check:
+the test fails on `6097b47291` code (the interrupt escapes `_post_with_agent`).
+The re-suspend uses the request's `session_id`/`user_id`, as a first-turn suspend does, rather than
+`suspended.session_id`; they're the same for a resume from the same web session.
