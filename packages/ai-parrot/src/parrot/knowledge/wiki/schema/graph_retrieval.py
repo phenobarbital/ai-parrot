@@ -271,7 +271,7 @@ def _build_view(snapshot: GraphSnapshot, access: GraphAccess) -> _View:
     )
     tables = {
         table.node_id: _filter_table(
-            table,
+            _without_hidden_category_evidence(table, support, hidden),
             grants[table.node_id],
             frozenset(categories),
             preserve_prose=full_view or _prose_supported(table, support, hidden),
@@ -344,6 +344,18 @@ def _prose_supported(table: TableNode, support: set[str], hidden: set[str]) -> b
         bool(evidence)
         and all(item.kind not in {"sample", "comment"} for item in evidence)
         and not _depends_on_hidden(evidence, support, hidden)
+    )
+
+
+def _without_hidden_category_evidence(table: TableNode, support: set[str], hidden: set[str]) -> TableNode:
+    """Withhold category evidence whose support references name objects hidden from the caller."""
+    return table.model_copy(
+        update={
+            "category_evidence": {
+                key: tuple(item for item in value if not _depends_on_hidden((item,), support, hidden))
+                for key, value in table.category_evidence.items()
+            }
+        }
     )
 
 

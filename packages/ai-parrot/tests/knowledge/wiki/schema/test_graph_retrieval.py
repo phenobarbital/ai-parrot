@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from parrot.knowledge.wiki.schema.graph_models import (
+    CategoryRecord,
     ColumnFact,
     ColumnGrant,
     ColumnRef,
@@ -524,3 +525,31 @@ async def test_partial_caller_falls_back_when_support_hidden_or_comment_derived(
     assert comment_result.description == expected
     assert comment_result.description_evidence == ()
     assert comment_result.comment is None
+
+
+async def test_partial_caller_never_sees_hidden_refs_in_category_evidence(store: SchemaStore) -> None:
+    """Category evidence naming a hidden column is withheld, so the column identity cannot leak."""
+    table = _table("public_orders", columns=("id", "secret_margin"))
+    visible_id, hidden_id = (encode_column_id(column.ref) for column in table.columns)
+    wide = Evidence(
+        kind="llm",
+        source_refs=(table.node_id, visible_id, hidden_id),
+        detail="prompt=enrichment-v3",
+        model="model-v1",
+        prompt_digest="private-digest",
+    )
+    narrow = Evidence(kind="name", source_refs=(table.node_id,), detail="taxonomy match")
+    category = CategoryRecord(category_id="sales", label="Sales", aliases=(), description="Sales data", evidence=())
+    plain = _snapshot((table,))
+    table = table.model_copy(update={"category_ids": ("sales",), "category_evidence": {"sales": (wide, narrow)}})
+    await _publish(store, plain.model_copy(update={"tables": (table,), "categories": (category,)}))
+    access = _access((table,))
+    partial = access.model_copy(
+        update={"table_grants": {table.node_id: {visible_id: ColumnGrant(project=True, use=True)}}}
+    )
+
+    described = await GraphRetriever(store, _limits()).describe(table.node_id, partial)
+
+    assert described.category_ids == ("sales",)
+    assert [item.kind for item in described.category_evidence["sales"]] == ["name"]
+    assert hidden_id not in described.model_dump_json()
