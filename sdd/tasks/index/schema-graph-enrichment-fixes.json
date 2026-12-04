@@ -40,14 +40,14 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: only graph_models.py and test_graph_models.py; every other task consumes its fields.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6032-graph-provenance-fields.md"
     },
@@ -58,7 +58,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -67,7 +67,7 @@
       "parallel": true,
       "parallelism_notes": "Needs TableNode.description_evidence/category_evidence from TASK-6032 (graph_models.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6033-enrichment-provenance-taxonomy.md"
     },
@@ -78,7 +78,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -87,7 +87,7 @@
       "parallel": true,
       "parallelism_notes": "Reads the llm Evidence format (detail=prompt=<_PROMPT_VERSION>, model) and the bumped _PROMPT_VERSION written by TASK-6033 (graph_enrichment.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6034-service-reenrich-annotate.md"
     },
@@ -98,7 +98,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -107,7 +107,7 @@
       "parallel": true,
       "parallelism_notes": "Needs TableNode.description_evidence/category_evidence from TASK-6032 (graph_models.py); runs alongside TASK-6033 (disjoint files).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6035-retrieval-per-table-prose.md"
     },
@@ -118,7 +118,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -128,7 +128,7 @@
       "parallel": true,
       "parallelism_notes": "Same files as TASK-6035 (graph_retrieval.py, test_graph_retrieval.py) and as TASK-6034 (test_graph_runtime.py); needs GraphContext.alternatives from TASK-6032.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6036-retrieval-join-alternatives.md"
     }
