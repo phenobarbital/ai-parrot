@@ -245,7 +245,7 @@
       "feature_id": "FEAT-967",
       "feature": "a2ui-filterbar-catalog-gate",
       "spec": "sdd/specs/a2ui-filterbar-catalog-gate.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -263,8 +263,9 @@
       "parallelism_notes": "Documents symbols each dependency creates: TASK-6088 FILTERBAR_V2/DATE_RECIPE_PATTERN (_interactions.py); TASK-6089 parrot_filter_control/parrot_filter_descriptor (filterbar.py); TASK-6090 STRIP_COMPONENTS change (_conformance.py); TASK-6091 _check_filterbar and the eight codes (_conformance.py, base.py); TASK-6092 _validate_filter_sources (catalog/__init__.py); TASK-6093 EXAMPLES['filterbar_derived'] (guide_examples.py); TASK-6094 interactive degrade rules (interactive_html.py); TASK-6095 SSR summary rules (ssr_html.py); TASK-6096 SVELTE_FILTERBAR_GOLDEN (revendor.py). Last in the graph per FEAT-801.",
       "assigned_to": null,
       "started_at": "2026-12-04T19:15:50+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6097-documentation-filterbar-v2-wiki.md"
+      "completed_at": "2026-12-04T19:29:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6097-documentation-filterbar-v2-wiki.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6098",

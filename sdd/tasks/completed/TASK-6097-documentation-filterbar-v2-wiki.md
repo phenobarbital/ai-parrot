@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6088, TASK-6089, TASK-6090, TASK-6091, TASK-6092, TASK-6093, TASK-6094, TASK-6095, TASK-6096
@@ -135,10 +135,8 @@ No new tests: the techwiki check is the gate.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: Added 'FilterBar v2 (filterbar-v2)' section + Related links to the wiki page. 'parrot sdd techwiki check --spec ... --root .' => 'Docs: required — ok'; test_techwiki_check 14 passed.
 
 **Deviations from spec**: none
