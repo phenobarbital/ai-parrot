@@ -994,6 +994,7 @@ async def test_annotate_table_rejects_invalid_input(store: SchemaStore) -> None:
         {"table_id": table.node_id, "description": ""},
         {"table_id": table.node_id, "description": "x" * 241},
         {"table_id": table.node_id, "description": "Known description.", "support_refs": (foreign.node_id,)},
+        {"table_id": table.node_id, "description": "Known description.", "support_refs": ()},
     )
     for request in invalid:
         with pytest.raises(GraphError) as caught:

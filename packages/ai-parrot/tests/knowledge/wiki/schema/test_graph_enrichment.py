@@ -21,6 +21,7 @@ from parrot.knowledge.wiki.schema.graph_models import (
     TableRef,
     Taxonomy,
     Evidence,
+    encode_column_id,
     encode_table_id,
 )
 
@@ -461,6 +462,51 @@ async def test_proposed_categories_are_normalized_deduplicated_and_capped() -> N
         next(category for category in result.categories if category.category_id == "category_0").evidence[0].kind
         == "llm"
     )
+
+
+@pytest.mark.asyncio
+async def test_proposed_category_support_covers_every_prompted_table() -> None:
+    """A proposal may summarize anything in the prompt, so all of it is the category's support."""
+    orders = _table("orders", (("id", "integer"),))
+    payroll = _table("payroll", (("id", "integer"),))
+    client = _ScriptedClient(
+        {
+            "categories": {orders.node_id: ["Layoffs"]},
+            "new_categories": [{"label": "Layoffs", "description": "Layoff planning data", "aliases": ()}],
+        }
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(
+        _snapshot((orders, payroll)), None
+    )
+
+    record = next(category for category in result.categories if category.category_id == "layoffs")
+    refs = set(record.evidence[0].source_refs)
+    assert {orders.node_id, payroll.node_id} <= refs
+    assert {encode_column_id(column.ref) for table in (orders, payroll) for column in table.columns} <= refs
+
+
+@pytest.mark.asyncio
+async def test_malformed_proposal_does_not_discard_the_response() -> None:
+    """A proposal missing required fields is skipped; the rest of the answer is still applied."""
+    orders = _table("orders", (("id", "integer"),))
+    client = _ScriptedClient(
+        {
+            "descriptions": {orders.node_id: "Order records."},
+            "new_categories": [
+                {"label": "Incomplete"},
+                {"label": "Fulfilment", "description": "Fulfilment data", "aliases": ()},
+            ],
+            "categories": {orders.node_id: ["Fulfilment"]},
+        }
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((orders,)), None)
+
+    assert result.tables[0].description == "Order records."
+    assert result.tables[0].enrichment_state == "enriched"
+    assert "fulfilment" in result.tables[0].category_ids
+    assert "incomplete" not in {category.category_id for category in result.categories}
 
 
 @pytest.mark.asyncio

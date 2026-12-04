@@ -606,6 +606,19 @@ async def test_partial_caller_falls_back_when_support_hidden_or_comment_derived(
     assert comment_result.comment is None
 
 
+async def test_partial_caller_never_sees_prose_without_support_refs(store: SchemaStore) -> None:
+    """Prose whose evidence names no support cannot be proven visible, so it is withheld."""
+    visible = _table("public_orders", description="Unsupported private prose")
+    hidden = _table("private_accounts")
+    unsupported = Evidence(kind="human", source_refs=(), detail="host annotation by operator")
+    visible = visible.model_copy(update={"description_evidence": (unsupported,)})
+    await _publish(store, _snapshot((visible, hidden)))
+
+    described = await GraphRetriever(store, _limits()).describe(visible.node_id, _access((visible,)))
+
+    assert described.description == "Visible table public.public_orders; columns: id."
+
+
 async def test_partial_caller_never_sees_hidden_refs_in_category_evidence(store: SchemaStore) -> None:
     """Category evidence naming a hidden column is withheld, so the column identity cannot leak."""
     table = _table("public_orders", columns=("id", "secret_margin"))

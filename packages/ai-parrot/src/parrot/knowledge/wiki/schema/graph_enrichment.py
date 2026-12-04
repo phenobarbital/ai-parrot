@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 import rustworkx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from rapidfuzz import fuzz
 
 from parrot.clients.base import AbstractClient
@@ -69,6 +69,20 @@ class _EnrichmentOutput(BaseModel):
     descriptions: dict[str, str] = Field(default_factory=dict)
     categories: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     new_categories: tuple[_ProposedCategory, ...] = ()
+
+    @field_validator("new_categories", mode="before")
+    @classmethod
+    def _skip_malformed_proposals(cls, value: Any) -> tuple[_ProposedCategory, ...]:
+        """Drop proposals that do not match the schema instead of rejecting the whole response."""
+        if not isinstance(value, (list, tuple)):
+            return ()
+        accepted: list[_ProposedCategory] = []
+        for entry in value:
+            try:
+                accepted.append(_ProposedCategory.model_validate(entry))
+            except ValidationError:
+                continue
+        return tuple(accepted)
 
 
 class _RelationCandidate:
@@ -498,7 +512,20 @@ def _apply_llm_output(
     commented: frozenset[str],
 ) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]:
     """Apply validated LLM values with provenance and return accepted proposed categories."""
-    mapping, proposed_categories = _accept_proposals(output, taxonomy, existing, model, prompt_digest, samples)
+    # A proposal may summarize anything the LLM read, so the whole prompt is its support.
+    prompt_refs = tuple(
+        sorted(
+            {
+                reference
+                for table in targets
+                if table.node_id in prompted
+                for reference in (table.node_id, *(encode_column_id(column.ref) for column in table.columns))
+            }
+        )
+    )
+    mapping, proposed_categories = _accept_proposals(
+        output, taxonomy, existing, model, prompt_digest, samples, source_refs=prompt_refs
+    )
     target_ids = {table.node_id for table in targets}
     valid_category_ids = {category.category_id for category in taxonomy.categories} | set(mapping.values())
     result: list[TableNode] = []
@@ -567,6 +594,8 @@ def _accept_proposals(
     model: str | None,
     prompt_digest: str | None,
     samples: dict[str, list[dict[str, Any]]] | None,
+    *,
+    source_refs: tuple[str, ...],
 ) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]:
     """Validate, deduplicate, and cap LLM-proposed categories."""
     if output is None:
@@ -613,7 +642,7 @@ def _accept_proposals(
             evidence=(
                 Evidence(
                     kind="llm",
-                    source_refs=("taxonomy:proposal",),
+                    source_refs=source_refs,
                     detail=f"prompt={_PROMPT_VERSION}",
                     model=model,
                     prompt_digest=prompt_digest,

@@ -162,7 +162,7 @@ class DatabaseGraphService:
             if support_refs is not None
             else (table_id, *(encode_column_id(column.ref) for column in table.columns))
         )
-        if any(reference not in allowed_refs for reference in refs):
+        if not refs or any(reference not in allowed_refs for reference in refs):
             raise GraphError("invalid_request", "A support reference is not in the published graph.")
 
         evidence = Evidence(

@@ -377,7 +377,7 @@ def _prose_supported(table: TableNode, support: set[str], hidden: set[str]) -> b
     evidence = table.description_evidence
     return (
         bool(evidence)
-        and all(item.kind not in {"sample", "comment"} for item in evidence)
+        and all(item.source_refs and item.kind not in {"sample", "comment"} for item in evidence)
         and not _depends_on_hidden(evidence, support, hidden)
     )
 
