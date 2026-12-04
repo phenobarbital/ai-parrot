@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from aiohttp import web
+from navigator_auth import conf as auth_conf
 from navigator_session import get_session
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -132,27 +133,28 @@ def _token_context(request: web.Request) -> tuple[str | None, Any | None]:
     return tenant, payload
 
 
+def _claimed_user_value(payload: dict[str, Any]) -> Any:
+    """Return the raw claim that ``resolve_user_id(None, payload)`` would stringify."""
+    userid_attr = getattr(auth_conf, "AUTH_USERID_ATTRIBUTE", "user_id")
+    raw = payload.get(userid_attr) or payload.get("user_id")
+    if raw in (None, ""):
+        nested = payload.get(getattr(auth_conf, "AUTH_SESSION_OBJECT", "session"))
+        if isinstance(nested, dict):
+            raw = nested.get(userid_attr) or nested.get("user_id")
+    return raw
+
+
 def _token_user_id(payload: dict[str, Any] | None) -> str | None:
     """Resolve a validated-token identity while rejecting malformed scalar claims."""
     if payload is None:
         return None
+    raw = _claimed_user_value(payload)
     try:
-        user_id = resolve_user_id(None, payload)
-    except Exception:  # noqa: BLE001 - malformed validated claims are an identity denial
-        user_id = None
-    if user_id is not None:
-        raw_user_id = payload.get("user_id")
-        if raw_user_id is not None:
-            try:
-                return _normalized_identifier(raw_user_id)
-            except ValueError as exc:
-                raise _identity_required() from exc
-        try:
-            return _normalized_identifier(user_id)
-        except ValueError as exc:
-            raise _identity_required() from exc
-    try:
-        return _normalized_identifier(payload.get("sub"))
+        if raw in (None, ""):
+            return _normalized_identifier(payload.get("sub"))
+        # Reject containers and booleans before the canonical helper stringifies them.
+        _normalized_identifier(raw)
+        return _normalized_identifier(resolve_user_id(None, payload))
     except ValueError as exc:
         raise _identity_required() from exc
 
@@ -358,14 +360,19 @@ async def resolve_agent_talk_principal(request: web.Request) -> AgentTalkPrincip
 
 async def enforce_agent_talk_rate_limit(request: web.Request) -> None:
     """No-op when disabled/admitted; raise safe 429/503/401 or preserve scope denials."""
-    limiter = _request_value(request.app, _LIMITER_APP_KEY)
-    if limiter is None:
-        config = _environment_config()
+    if _LIMITER_APP_KEY not in request.app:
+        # A missing installation is not a bypass: only an explicitly disabled environment passes.
+        try:
+            config = _environment_config()
+        except ValueError as exc:
+            raise _unavailable() from exc
         if not config.enabled:
             return
-        if _LIMITER_APP_KEY not in request.app:
-            raise _unavailable()
+        logger.error("AgentTalk rate limiting is enabled but the limiter was never installed")
         raise _unavailable()
+    limiter = request.app[_LIMITER_APP_KEY]
+    if limiter is None:
+        return
     if not isinstance(limiter, AgentTalkRateLimiter):
         raise _unavailable()
     principal = await resolve_agent_talk_principal(request)

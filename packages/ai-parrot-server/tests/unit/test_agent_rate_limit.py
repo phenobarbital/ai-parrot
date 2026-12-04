@@ -168,3 +168,55 @@ async def test_atomic_call_contract_and_rejections(monkeypatch: pytest.MonkeyPat
     )
     with pytest.raises(asyncio.CancelledError):
         await cancelled_limiter.acquire(principal)
+
+
+@pytest.mark.asyncio
+async def test_installation_state_is_authoritative(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Missing installation fails closed; an installed disabled policy ignores later env changes."""
+    monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", "false")
+    installed = web.Application()
+    install_agent_talk_rate_limit(installed)
+    for value in ("true", "not-a-boolean"):
+        monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", value)
+        await enforce_agent_talk_rate_limit(make_mocked_request("POST", "/", app=installed))
+        with pytest.raises(web.HTTPServiceUnavailable) as missing:
+            await enforce_agent_talk_rate_limit(make_mocked_request("POST", "/", app=web.Application()))
+        assert json.loads(missing.value.text)["error"] == "rate_limit_unavailable"
+        assert missing.value.headers["Retry-After"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_token_claims_follow_canonical_attribute(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The configured ID claim wins, and malformed configured or nested claims are denied."""
+
+    async def no_session(req, *args, **kwargs):
+        return None
+
+    monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", no_session)
+    monkeypatch.setattr("navigator_auth.conf.AUTH_USERID_ATTRIBUTE", "login", raising=False)
+    monkeypatch.setattr("navigator_auth.conf.AUTH_SESSION_OBJECT", "session", raising=False)
+
+    request = make_mocked_request("POST", "/", app=web.Application())
+    request["_agent_talk_validated_token"] = (None, {"login": "octo", "user_id": 7})
+    assert (await resolve_agent_talk_principal(request)).user_id == "octo"
+
+    for payload in ({"login": ["a"]}, {"session": {"user_id": True}}, {"sub": {"id": 1}}, {"sub": ""}):
+        denied = make_mocked_request("POST", "/", app=web.Application())
+        denied["_agent_talk_validated_token"] = (None, payload)
+        with pytest.raises(web.HTTPUnauthorized):
+            await resolve_agent_talk_principal(denied)
+
+
+@pytest.mark.asyncio
+async def test_custom_resolver_denial_and_failure() -> None:
+    """A host resolver's denial is preserved and its failure is a 503, never an unscoped quota."""
+    for raised, expected in ((web.HTTPForbidden(), web.HTTPForbidden), (OSError(), web.HTTPServiceUnavailable)):
+
+        class Resolver:
+            async def resolve(self, req, error=raised):
+                raise error
+
+        app = web.Application()
+        app["scope_resolver"] = Resolver()
+        with pytest.raises(expected):
+            await resolve_agent_talk_principal(make_mocked_request("POST", "/", app=app))
