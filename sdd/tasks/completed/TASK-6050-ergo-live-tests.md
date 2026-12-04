@@ -259,3 +259,8 @@ skip, both Ergo cases are listed, ruff is clean. Merge validation 7a605853:chunk
 **AC2 / AC3 are not proven**: the live run is TASK-6052, on the host.
 
 **Deviations from spec**: none
+
+**After the feature code review**: the delivery could not have passed live — the runtime tool round never
+readied the lazily created SDK client (the blueprint omitted it too). Fixed in e6f0133116 and checked offline:
+with a fake key and a dead local URL the call now fails with a connection error, not `AttributeError`.
+The skip without a bearer token (task constraint) versus the spec's "never skips" is filed in the ledger.
