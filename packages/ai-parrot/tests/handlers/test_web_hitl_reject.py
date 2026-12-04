@@ -5,6 +5,7 @@ TASK-1285 — FEAT-194 hitl-escalation-tier
 Verifies that every authenticated submission enters audited manager response
 ingress, including escalation and explicit rejection values.
 """
+
 from __future__ import annotations
 
 import json
@@ -17,7 +18,6 @@ from parrot.human import set_default_human_manager, get_default_human_manager
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
 from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import InteractionType
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
