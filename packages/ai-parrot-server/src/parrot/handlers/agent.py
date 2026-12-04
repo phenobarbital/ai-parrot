@@ -125,6 +125,15 @@ def _suggestions_payload(message: Any) -> Optional[list[dict[str, Any]]]:
     return [c.model_dump(mode="json") if hasattr(c, "model_dump") else dict(c) for c in chips]
 
 
+def _sse_frame(event: str, data: Any) -> bytes:
+    """Return one Server-Sent Events frame as UTF-8 bytes.
+
+    ``data`` is serialized with ``json_encoder``, which emits a single line, so a newline inside a
+    text chunk can never split the frame (FEAT-952).
+    """
+    return f"event: {event}\ndata: {json_encoder(data)}\n\n".encode("utf-8")
+
+
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:
     """Return the first needs-auth payload collected during the current turn."""
     return pending[0] if pending else None
@@ -2809,8 +2818,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
             reported_tool_calls=reported_tool_calls,
         )
 
-    async def _write_auth_required_trailer(self, stream_resp: web.StreamResponse, ai_message: AIMessage) -> None:
-        """Write the collected auth payload after a streaming response envelope."""
+    async def _write_auth_required_trailer(
+        self, stream_resp: web.StreamResponse, ai_message: AIMessage, *, sse: bool = False
+    ) -> None:
+        """Write the collected auth payload after a streaming response envelope.
+
+        ``sse=False`` writes the unchanged NUL-prefixed JSON trailer; ``sse=True`` writes the same
+        trailer dictionary in an ``auth_required`` SSE frame. Both modes are best-effort.
+        """
         auth = self._turn_auth_requirement(ai_message)
         if auth is None:
             return
@@ -2821,7 +2836,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
             "retry_safe": bool(retry_safe),
         }
         try:
-            await stream_resp.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
+            frame = _sse_frame("auth_required", trailer) if sse else b"\n\x00" + json_encoder(trailer).encode("utf-8")
+            await stream_resp.write(frame)
             await stream_resp.drain()
         except asyncio.CancelledError:
             raise
@@ -2829,12 +2845,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.warning("Auth-required trailer skipped: %s", exc)
 
     async def _write_suggestions_trailer(
-        self, stream_resp: web.StreamResponse, bot: Any, ai_message: AIMessage
+        self, stream_resp: web.StreamResponse, bot: Any, ai_message: AIMessage, *, sse: bool = False
     ) -> None:
         """FEAT-752 rev 0.3: await the deferred chip task and write ``\\n\\x00{"suggestions", "turn_id"}``.
 
         Writes nothing when there is no task, it times out/fails, or the list is empty. Never raises
         (client cancellation excepted: that propagates so the caller can cancel the task).
+        ``sse=True`` writes the same trailer dictionary in a ``suggestions`` SSE frame.
         """
         task = getattr(ai_message, "_suggestions_task", None)
         if task is None:
@@ -2850,7 +2867,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if payload is None:
             return
         trailer = {"suggestions": payload, "turn_id": str(getattr(ai_message, "turn_id", "") or "")}
-        await stream_resp.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
+        frame = _sse_frame("suggestions", trailer) if sse else b"\n\x00" + json_encoder(trailer).encode("utf-8")
+        await stream_resp.write(frame)
         await stream_resp.drain()
 
     async def _handle_stream_response(
@@ -2871,14 +2889,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
         avatar_bifurcate: bool = False,
         suggestions_trailer: bool = False,
         tenant: Optional[str] = None,
+        sse: bool = False,
         **kwargs,
     ) -> web.StreamResponse:
-        """Stream bot response via HTTP chunked transfer encoding.
+        """Stream the bot response as chunked ``text/plain`` or Server-Sent Events.
 
-        Text chunks are written as-is.  The final yielded element from
-        ``bot.ask_stream`` is an ``AIMessage``; its JSON representation is
-        appended after an ``\\n\\x00`` separator so the client can split
-        text from metadata deterministically.
+        ``sse=False`` preserves the ``chunked-aimessage`` headers, bytes and order. ``sse=True``
+        writes ``text/event-stream`` frames in this order: ``chunk``* → ``message`` → optional
+        ``auth_required`` → optional ``suggestions`` → ``done``. A failure writes one generic
+        ``error`` frame with the turn ID and no ``done``; exception text is logged only. In SSE mode
+        the handler passes ``client_message_id or str(uuid.uuid4())`` to ``ask_stream`` as the turn ID.
 
         When ``avatar_bifurcate=True`` and a FULL mode avatar session is active
         for ``session_id``, structured outputs (``is_structured``, ``data``,
@@ -2899,6 +2919,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if suggestions_trailer:
             # FEAT-752 rev 0.3: opt-in framing — the literal above stays the public default.
             stream_headers["X-Parrot-Stream"] = "chunked-aimessage+suggestions"
+        if sse:
+            # FEAT-952: opt-in SSE framing — the chunked literal above stays the public default.
+            stream_headers.pop("Transfer-Encoding", None)
+            stream_headers["Content-Type"] = "text/event-stream"
+            stream_headers["X-Parrot-Stream"] = "sse"
         stream_resp = web.StreamResponse(status=200, reason="OK", headers=stream_headers)
         await stream_resp.prepare(self.request)
         start_time = time.perf_counter()
@@ -2908,6 +2933,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # ordinary chat. feed() is non-blocking — synthesis happens in a
         # background task so the text stream is never stalled by TTS.
         avatar_speaker = await self._maybe_start_avatar_speaker(session_id)
+        # FEAT-952: the SSE error frame and tool-event scope require a handler-owned turn ID.
+        stream_turn_id = (client_message_id or str(uuid.uuid4())) if sse else client_message_id
         try:
             async for chunk in bot.ask_stream(
                 question=query,
@@ -2918,7 +2945,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 use_vector_context=use_vector_context,
                 use_conversation_history=use_conversation_history,
                 output_mode=output_mode,
-                turn_id=client_message_id,
+                turn_id=stream_turn_id,
                 llm=llm,
                 tenant=tenant,
                 defer_suggestions=suggestions_trailer,
@@ -2927,7 +2954,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 if isinstance(chunk, AIMessage):
                     ai_message = chunk
                 else:
-                    await stream_resp.write(chunk.encode("utf-8"))
+                    if sse:
+                        await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
+                    else:
+                        await stream_resp.write(chunk.encode("utf-8"))
                     await stream_resp.drain()
                     if avatar_speaker is not None:
                         avatar_speaker.feed(chunk)
@@ -2980,12 +3010,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 _suggestions = _suggestions_payload(ai_message)
                 if _suggestions is not None and not suggestions_trailer:
                     envelope["suggestions"] = _suggestions
-                separator = b"\n\x00"
-                await stream_resp.write(separator + json_encoder(envelope).encode("utf-8"))
+                if sse:
+                    await stream_resp.write(_sse_frame("message", envelope))
+                else:
+                    separator = b"\n\x00"
+                    await stream_resp.write(separator + json_encoder(envelope).encode("utf-8"))
                 await stream_resp.drain()
-                await self._write_auth_required_trailer(stream_resp, ai_message)
+                await self._write_auth_required_trailer(stream_resp, ai_message, sse=sse)
                 if suggestions_trailer:
-                    await self._write_suggestions_trailer(stream_resp, bot, ai_message)
+                    await self._write_suggestions_trailer(stream_resp, bot, ai_message, sse=sse)
 
             # FEAT-249 Mode B: publish structured outputs via the Redis transport
             # when avatar_bifurcate is enabled and a FULL session is active.
@@ -3006,13 +3039,22 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 self._detach_avatar_finish(avatar_speaker, agent_name, session_id)
                 avatar_speaker = None
 
+            if sse:
+                await stream_resp.write(_sse_frame("done", {}))
+                await stream_resp.drain()
+
         except asyncio.CancelledError:
             self.logger.info("Stream cancelled by client for agent '%s'.", agent_name)
             self._cancel_suggestions_task(ai_message)
         except Exception as e:
             self._cancel_suggestions_task(ai_message)
-            error_payload = json_encoder({"error": str(e)})
-            await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
+            if sse:
+                await stream_resp.write(
+                    _sse_frame("error", {"error": "Internal streaming error", "turn_id": stream_turn_id})
+                )
+            else:
+                error_payload = json_encoder({"error": str(e)})
+                await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
             self.logger.error("Error in stream response for agent '%s': %s", agent_name, e)
         finally:
             if avatar_speaker is not None:
