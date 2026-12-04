@@ -367,7 +367,7 @@ async def test_cancelled_request_restores_exact_client_bindings() -> None:
 
 
 async def test_setup_failure_restores_bindings_and_pandas_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failure after a Pandas swap but before session entry cannot leak it."""
+    """A failure after the session REPL is bound but before session entry cannot leak it."""
     import parrot.bots.data as data_module
 
     agent = _ScopedAgent()
@@ -379,6 +379,8 @@ async def test_setup_failure_restores_bindings_and_pandas_tool(monkeypatch: pyte
     original_tool.create_session_clone.return_value = session_tool
     original._tools["python_pandas"] = original_tool
     agent._get_python_pandas_tool = lambda: original_tool
+    session_scope = MagicMock(name="session-scope")
+    agent.session_data_tool_scope = MagicMock(return_value=session_scope)
     agent._dataset_manager = SimpleNamespace(set_on_change=MagicMock(side_effect=RuntimeError("setup failed")))
     monkeypatch.setattr(data_module, "PandasAgent", _ScopedAgent)
     handler = _scoped_handler(agent, None)
@@ -389,6 +391,9 @@ async def test_setup_failure_restores_bindings_and_pandas_tool(monkeypatch: pyte
 
     assert agent.tool_manager is original
     assert original._tools["python_pandas"] is original_tool
+    original_tool.redirect_to.assert_called_once_with(session_tool)
+    original_tool.redirect_to.return_value.__exit__.assert_called_once()
+    session_scope.__exit__.assert_called_once()
     assert agent._llm.tool_manager is original
     assert agent._llm.enable_tools is False
     assert not agent._http_request_lock.locked()
