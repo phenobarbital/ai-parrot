@@ -2898,6 +2898,14 @@ class BaseBot(AbstractBot):
                     # FEAT-396 (TASK-2029): run the OUTPUT guardrail pipeline on
                     # the final AIMessage at stream close (chunks were already
                     # covered by the StreamingGuardrail adapters above).
+                    # FEAT-970: same tool-result data fill as ask() (base.py:2000), so a streamed
+                    # turn carries data under the same rule as a non-streamed one.
+                    if ai_message.data is None and ai_message.has_tools and return_sources:
+                        for tool_call in reversed(ai_message.tool_calls):
+                            if tool_call.result is not None and tool_call.error is None:
+                                ai_message.data = self._sanitize_tool_data(tool_call.result)
+                                break
+
                     ai_message = await self._run_output_pipeline(ai_message, method="ask_stream")
 
                     # FEAT-611 (live S4): ask_stream never ran the linked-surface lift ask() does, so a
