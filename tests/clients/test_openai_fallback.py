@@ -88,3 +88,28 @@ class TestOpenAIShouldUseFallback:
         client = _make_openai_client()
         error = Exception("401 Unauthorized")
         assert client._should_use_fallback("gpt-4.1", error) is False
+
+
+def test_openai_retry_strategy_default_and_policy():
+    """No policy → today's stop/wait; policy → derived values; single_attempt still wins."""
+    from tenacity import wait_combine, wait_exponential
+    from parrot.clients.models import LLMRetryPolicy
+
+    client = _make_openai_client()
+    stop, wait = client._retry_strategy()
+    assert stop.max_attempt_number == 3
+    assert isinstance(wait, wait_exponential)
+    assert (wait.multiplier, wait.min, wait.max) == (1, 2, 10)
+
+    client = _make_openai_client(
+        retry_policy=LLMRetryPolicy(max_attempts=5, base_delay=0.5, max_delay=8, backoff_factor=3, jitter=False)
+    )
+    stop, wait = client._retry_strategy()
+    assert stop.max_attempt_number == 5
+    assert isinstance(wait, wait_exponential)
+    assert (wait.multiplier, wait.exp_base, wait.max) == (0.5, 3, 8)
+
+    client = _make_openai_client(retry_policy=LLMRetryPolicy(max_attempts=2, base_delay=0.5))
+    stop, wait = client._retry_strategy()
+    assert stop.max_attempt_number == 2
+    assert isinstance(wait, wait_combine)
