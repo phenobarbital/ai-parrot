@@ -459,3 +459,68 @@ async def test_join_support_requires_use_and_visible_evidence(store: SchemaStore
         await _publish(store, _snapshot((left, right), (candidate,), revision=revision))
         context = await GraphRetriever(store, _limits()).retrieve(request, caller)
         assert len(context.relations) == expected
+
+
+async def test_partial_caller_keeps_supported_prose(store: SchemaStore) -> None:
+    """A partial caller keeps stored prose whose complete support is visible."""
+    visible = _table("public_orders", columns=("id", "account_id"), description="Supported business prose")
+    hidden = _table("private_accounts")
+    evidence = Evidence(
+        kind="llm",
+        source_refs=(visible.node_id, *(encode_column_id(column.ref) for column in visible.columns)),
+        detail="prompt=enrichment-v3",
+        model="model-v1",
+        prompt_digest="private-digest",
+    )
+    visible = visible.model_copy(update={"description_evidence": (evidence,)})
+    snapshot = _snapshot((visible, hidden))
+    await _publish(store, snapshot)
+
+    described = await GraphRetriever(store, _limits()).describe(visible.node_id, _access((visible,)))
+
+    assert described.description == "Supported business prose"
+    assert described.comment is None
+    assert len(described.description_evidence) == 1
+    returned_evidence = described.description_evidence[0]
+    assert returned_evidence.detail == "Visible llm metadata support."
+    assert returned_evidence.model is None
+    assert returned_evidence.prompt_digest is None
+
+
+async def test_partial_caller_falls_back_when_support_hidden_or_comment_derived(store: SchemaStore) -> None:
+    """Hidden support and comment-derived prose both use deterministic visible prose."""
+    visible = _table("public_orders", description="Stored private prose")
+    hidden = _table("private_accounts")
+    access = _access((visible,))
+    retriever = GraphRetriever(store, _limits())
+    hidden_support = Evidence(
+        kind="llm",
+        source_refs=(visible.node_id, encode_column_id(hidden.columns[0].ref)),
+        detail="prompt=enrichment-v3",
+        model="model-v1",
+        prompt_digest="private-digest",
+    )
+    hidden_derived = visible.model_copy(update={"description_evidence": (hidden_support,)})
+    await _publish(store, _snapshot((hidden_derived, hidden)))
+
+    hidden_result = await retriever.describe(visible.node_id, access)
+
+    comment_support = Evidence(kind="comment", source_refs=(visible.node_id,), detail="table comment in prompt")
+    comment_derived = visible.model_copy(
+        update={
+            "description_evidence": (
+                hidden_support.model_copy(update={"source_refs": (visible.node_id,)}),
+                comment_support,
+            )
+        }
+    )
+    await _publish(store, _snapshot((comment_derived, hidden), revision=2))
+
+    comment_result = await retriever.describe(visible.node_id, access)
+
+    expected = "Visible table public.public_orders; columns: id."
+    assert hidden_result.description == expected
+    assert hidden_result.description_evidence == ()
+    assert comment_result.description == expected
+    assert comment_result.description_evidence == ()
+    assert comment_result.comment is None
