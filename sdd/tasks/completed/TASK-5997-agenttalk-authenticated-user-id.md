@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-954 — AgentTalk authenticated user identity
 **Spec**: `sdd/specs/handlers-agent-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -212,8 +212,12 @@ verify the Codebase Contract, implement, run the Validation Commands with
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: Claude Code /sdd-fix session (ledger actor agent:sdd-fix:114521a0)
+**Date**: 2026-12-04
+**Notes**: `_get_user_session` now resolves `request["user_id"]` (host hook) or the authenticated identity
+first; a different client `user_id` is honoured only when `_caller_is_superuser()` is true, otherwise ignored
+with one warning that omits the value. 10 unit tests added; the three Validation Contract files pass
+(51 tests). `ruff check` and `black --check` clean. Unrelated: `test_a2ui_handler.py::TestStream::
+test_delivers_pending_call_renderer_function` fails identically on unmodified dev sources (keepalive frame).
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
