@@ -144,9 +144,12 @@ def _sse_frame(event: str, data: Any) -> bytes:
     return f"event: {event}\ndata: {json_encoder(data)}\n\n".encode("utf-8")
 
 
+_SSE_PUMP_STOP_TIMEOUT = 5.0
+
+
 @contextlib.asynccontextmanager
 async def _sse_tool_events(
-    stream_resp: web.StreamResponse, turn_id: str
+    stream_resp: web.StreamResponse, turn_id: str, *, transport: asyncio.Transport | None = None
 ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
     """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
 
@@ -165,11 +168,12 @@ async def _sse_tool_events(
     ``asyncio.sleep(0)`` turns), waits until every queued event has been written, and stops the task.
     After ``flush()`` returns no further ``tool_event`` frame or keep-alive is written.
 
-    On exit — normal, error or cancellation: cancels the task if still running and removes the three
-    subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
+    Normal and error exits stop the task with a sentinel, allowing its active write to finish.
+    On timeout or cancellation the transport is closed before the pump is cancelled.
+    Every exit removes the three subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
     """
     registry = get_global_registry()
-    queue: "asyncio.Queue[Dict[str, Any]]" = asyncio.Queue()
+    queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
     seq = 0
     started: set[str] = set()
     early: Dict[str, Any] = {}  # call id -> end event dispatched ahead of its start
@@ -195,29 +199,27 @@ async def _sse_tool_events(
 
     async def _pump() -> None:
         while True:
+            queued = False
             try:
-                # Not asyncio.wait_for: on Python 3.11 it can swallow this task's cancellation.
                 async with asyncio.timeout(KEEPALIVE_SECONDS):
                     data = await queue.get()
-            except TimeoutError:
-                try:
-                    await stream_resp.write(b": keep-alive\n\n")
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - response failure must not escape the stream loop
-                    logging.getLogger(__name__).warning("SSE tool_event write failed for turn %s: %s", turn_id, exc)
+                queued = True
+                if data is None:
+                    queue.task_done()
                     return
-                continue
-
+                frame = _sse_frame("tool_event", data)
+            except TimeoutError:
+                frame = b": keep-alive\n\n"
             try:
-                await stream_resp.write(_sse_frame("tool_event", data))
+                await stream_resp.write(frame)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - response failure must not escape the stream loop
+            except Exception as exc:  # noqa: BLE001 - response failure ends this writer
                 logging.getLogger(__name__).warning("SSE tool_event write failed for turn %s: %s", turn_id, exc)
                 return
             finally:
-                queue.task_done()
+                if queued:
+                    queue.task_done()
 
     scope_id = uuid.uuid4().hex
     predicate = in_turn_scope(scope_id)
@@ -228,30 +230,53 @@ async def _sse_tool_events(
     ]
     pump = asyncio.create_task(_pump())
 
+    stopping = False
+
+    def abort() -> None:
+        """Retire the connection before cancelling a potentially shared drain waiter."""
+        stream_resp.force_close()
+        if transport is not None:
+            transport.close()
+        pump.cancel()
+
+    async def stop() -> None:
+        """Let the current write and queued frames finish, with bounded cleanup."""
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            queue.put_nowait(None)
+        try:
+            done, _ = await asyncio.wait({pump}, timeout=_SSE_PUMP_STOP_TIMEOUT)
+        except asyncio.CancelledError:
+            abort()
+            await asyncio.gather(pump, return_exceptions=True)
+            raise
+        if not done:
+            abort()
+            await asyncio.gather(pump, return_exceptions=True)
+            raise TimeoutError("SSE tool-event writer did not finish before shutdown")
+        await pump
+
     async def flush() -> None:
         """Flush queued lifecycle events and stop their writer task."""
         for _ in range(3):
             await asyncio.sleep(0)
-        while early:  # never drop an end event whose start did not arrive
+        while early:
             _publish(early.pop(next(iter(early))))
-        join = asyncio.create_task(queue.join())
-        try:
-            await asyncio.wait({join, pump}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            # Also on client cancellation: asyncio.wait never cancels the tasks it waits for.
-            join.cancel()
-            pump.cancel()
-            await asyncio.gather(join, pump, return_exceptions=True)
+        await stop()
 
     try:
         with lifecycle_turn_scope(scope_id):
             yield flush
+    except asyncio.CancelledError:
+        abort()
+        await asyncio.gather(pump, return_exceptions=True)
+        raise
     finally:
         for sid in sub_ids:
             registry.unsubscribe(sid)
-        pump.cancel()
-        # gather absorbs the pump's cancellation but still propagates one aimed at the stream itself.
-        await asyncio.gather(pump, return_exceptions=True)
+        if not pump.done():
+            await stop()
 
 
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:
@@ -3127,7 +3152,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         stream_turn_id = (client_message_id or str(uuid.uuid4())) if sse else client_message_id
         try:
             async with (
-                _sse_tool_events(stream_resp, stream_turn_id) if sse else contextlib.nullcontext()
+                _sse_tool_events(stream_resp, stream_turn_id, transport=getattr(self.request, "transport", None))
+                if sse
+                else contextlib.nullcontext()
             ) as flush_tool_events:
                 async for chunk in bot.ask_stream(
                     question=query,

@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp.base_protocol import BaseProtocol
 
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
@@ -46,6 +47,9 @@ class _Recorder:
     async def write_eof(self) -> None:
         """Record the response close."""
         self.eof = True
+
+    def force_close(self) -> None:
+        """Match response retirement on a failed or cancelled stream."""
 
     @property
     def body(self) -> bytes:
@@ -600,11 +604,80 @@ async def test_cancel_during_flush_leaves_no_helper_task(monkeypatch: pytest.Mon
         _stream(monkeypatch, _ToolBot(gate), response_factory=_StalledToolWriteRecorder, sse=True)
     )
 
-    await _wait_until(lambda: "Queue.join" in _stream_helper_tasks())
+    await _wait_until(lambda: "_sse_tool_events.<locals>._pump" in _stream_helper_tasks())
+    await asyncio.sleep(0.02)
     task.cancel()
     await asyncio.wait_for(task, timeout=2)
     await asyncio.sleep(0)
 
+    assert _stream_helper_tasks() == []
+
+
+@pytest.mark.parametrize("error_exit", [False, True])
+async def test_shutdown_preserves_shared_aiohttp_drain_waiter(monkeypatch, error_exit: bool) -> None:
+    """Flush/error cleanup waits for an in-flight keepalive without cancelling its waiter."""
+    monkeypatch.setattr(agent_module, "KEEPALIVE_SECONDS", 0.001)
+    protocol = BaseProtocol(asyncio.get_running_loop())
+    protocol.transport = MagicMock()
+    protocol.pause_writing()
+    writing = asyncio.Event()
+    release_body = asyncio.Event()
+    recorder = _Recorder(headers={})
+
+    async def write(data: bytes) -> None:
+        writing.set()
+        await protocol._drain_helper()
+        recorder.writes.append(data)
+
+    recorder.write = write
+
+    async def run() -> None:
+        async with agent_module._sse_tool_events(recorder, "t", transport=protocol.transport) as flush:
+            await release_body.wait()
+            if error_exit:
+                raise ValueError("original")
+            await flush()
+
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(writing.wait(), 1)
+    waiter = protocol._drain_waiter
+    release_body.set()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    assert waiter is not None and not waiter.cancelled()
+    protocol.resume_writing()
+    if error_exit:
+        with pytest.raises(ValueError, match="original"):
+            await task
+    else:
+        await task
+    assert not waiter.cancelled()
+    protocol.transport.close.assert_not_called()
+    await recorder.write(b"terminal frame")
+    assert recorder.writes[-1] == b"terminal frame"
+
+
+async def test_pump_shutdown_timeout_retires_transport_before_cancellation(monkeypatch) -> None:
+    """A stalled writer is bounded and cannot corrupt a connection used for later writes."""
+    monkeypatch.setattr(agent_module, "KEEPALIVE_SECONDS", 0.001)
+    monkeypatch.setattr(agent_module, "_SSE_PUMP_STOP_TIMEOUT", 0.01)
+    transport = MagicMock()
+    started = asyncio.Event()
+    recorder = _Recorder(headers={})
+
+    async def write(data: bytes) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            transport.close.assert_called_once()
+            raise
+
+    recorder.write = write
+    with pytest.raises(TimeoutError, match="shutdown"):
+        async with agent_module._sse_tool_events(recorder, "t", transport=transport) as flush:
+            await asyncio.wait_for(started.wait(), 1)
+            await flush()
     assert _stream_helper_tasks() == []
 
 
