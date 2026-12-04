@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from parrot.flows.dev_loop import DevelopmentOutput, DispatchExecutionError, GoogleCodingDispatchProfile, GoogleCodingDispatcher
+from parrot.flows.dev_loop import (
+    DevelopmentOutput,
+    DispatchExecutionError,
+    GoogleCodingDispatchProfile,
+    GoogleCodingDispatcher,
+)
 from parrot.flows.dev_loop.models import ResearchOutput
 
 
