@@ -1,0 +1,138 @@
+{
+  "feature": "agenttalk-scoped-agent-instances",
+  "feature_id": "FEAT-969",
+  "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T16:40:10+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/unit/registry/test_fresh_instance.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_cache.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_scoped_agents.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_uploads.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_tenant_metadata.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:8830bca6fd07d1ba50776744bbdcdbf02fb9d200d5a797e509b9a4a33c040bc4"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6083",
+      "slug": "scope-inputs-and-fresh-registry-instance",
+      "title": "Scope inputs (UserContext.tenant, scoped_instances, settings) and fresh registry instance",
+      "feature_id": "FEAT-969",
+      "feature": "agenttalk-scoped-agent-instances",
+      "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: additive fields in auth/context.py, bots/abstract.py, conf.py and BotMetadata.get_instance(fresh=) in registry.py; consumed by TASK-6085.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6083-scope-inputs-and-fresh-registry-instance.md"
+    },
+    {
+      "id": "TASK-6084",
+      "slug": "scoped-bot-cache",
+      "title": "ScopedBotCache — scope-keyed lease bookkeeping",
+      "feature_id": "FEAT-969",
+      "feature": "agenttalk-scoped-agent-instances",
+      "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: new module manager/scoped.py with its own test file; runs concurrently with TASK-6083.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6084-scoped-bot-cache.md"
+    },
+    {
+      "id": "TASK-6085",
+      "slug": "botmanager-scoped-lifecycle",
+      "title": "BotManager scoped lifecycle — lease, build, release, sweep, reload, shutdown",
+      "feature_id": "FEAT-969",
+      "feature": "agenttalk-scoped-agent-instances",
+      "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6083",
+        "TASK-6084"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports ScopedBotCache/BotScope/ScopedBotEntry from TASK-6084 (manager/scoped.py); uses UserContext.tenant, AGENT_TALK_SCOPED_* settings, scoped_instances and BotMetadata.get_instance(fresh=True) from TASK-6083.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6085-botmanager-scoped-lifecycle.md"
+    },
+    {
+      "id": "TASK-6086",
+      "slug": "agenttalk-scoped-request",
+      "title": "AgentTalk runs each request on its scope's instance",
+      "feature_id": "FEAT-969",
+      "feature": "agenttalk-scoped-agent-instances",
+      "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6085"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls BotManager.lease_scoped_bot/release_scoped_bot and catches ScopedBotBuildError from TASK-6085 (manager/manager.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6086-agenttalk-scoped-request.md"
+    },
+    {
+      "id": "TASK-6087",
+      "slug": "scoped-agents-documentation",
+      "title": "Documentation — agenttalk-scoped-agents page, handlers-and-manager update",
+      "feature_id": "FEAT-969",
+      "feature": "agenttalk-scoped-agent-instances",
+      "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6085",
+        "TASK-6086"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents BotManager.lease_scoped_bot lifecycle from TASK-6085 (manager/manager.py) and the 429/503 handler behaviour from TASK-6086 (handlers/agent.py); last in the graph.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6087-scoped-agents-documentation.md"
+    }
+  ]
+}
