@@ -222,11 +222,8 @@
     { value: "anthropic:claude-opus-4-6", label: "Claude Opus 4.6" },
     { value: "anthropic:claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },
     // Groq
-    { value: "groq:llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)" },
-    {
-      value: "groq:meta-llama/llama-4-scout-17b-16e-instruct",
-      label: "Llama 4 Scout (Groq)",
-    },
+    { value: "groq:openai/gpt-oss-120b", label: "GPT OSS 120B (Groq)" },
+    { value: "groq:qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)" },
     // xAI
     { value: "xai:grok-4", label: "Grok 4" },
   ];

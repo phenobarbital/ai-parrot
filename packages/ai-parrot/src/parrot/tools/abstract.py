@@ -1390,6 +1390,13 @@ class AbstractTool(EventEmitterMixin, ABC):
             if isinstance(e, HumanInteractionInterrupt):
                 raise
 
+            # FEAT-951: a failed HITL audit write must stop the turn, never
+            # become a tool result the model can continue from.
+            from ..human.journal import HitlAuditUnavailable
+
+            if isinstance(e, HitlAuditUnavailable):
+                raise
+
             # Let ``AuthorizationRequired`` bubble up to ``ToolManager`` so it
             # can be converted into a structured ``authorization_required``
             # ToolResult (FEAT-107, TASK-748).  Imported lazily to avoid a

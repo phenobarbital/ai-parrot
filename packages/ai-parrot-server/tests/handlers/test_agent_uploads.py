@@ -157,7 +157,7 @@ class _FakeAgent:
 def _make_post_handler(*, attachments: dict[str, Any], data: dict[str, Any], agent: _FakeAgent) -> AgentTalk:
     """Build the narrow POST surface needed to exercise the upload branch."""
     handler = _make_handler()
-    handler._request = SimpleNamespace(app={}, match_info={"agent_id": "upload-agent"})
+    handler._request = SimpleNamespace(app={}, headers={}, match_info={"agent_id": "upload-agent"})
     handler.query_parameters = lambda _: {}
     handler.handle_upload = AsyncMock(return_value=(attachments, data))
     handler._check_pbac_agent_access = AsyncMock(return_value=None)

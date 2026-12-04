@@ -25,6 +25,8 @@ from enum import Enum
 
 from ...memory.render import HistoryMessage
 
+from parrot.human.journal import HitlAuditUnavailable
+
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
@@ -570,6 +572,8 @@ class Gemma4Client(AbstractClient):
                 try:
                     result = await self._execute_tool(tc.name, tc.arguments)
                     tc.result = result
+                except HitlAuditUnavailable:
+                    raise
                 except Exception as e:
                     tc.error = str(e)
                     result = f"Error: {e}"

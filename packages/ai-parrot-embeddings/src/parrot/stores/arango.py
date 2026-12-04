@@ -12,6 +12,7 @@ Provides comprehensive vector storage with graph support, including:
 """
 from __future__ import annotations
 from typing import Any, Dict, List, Optional, Union, Callable, TYPE_CHECKING
+import re
 import uuid
 import asyncio
 from collections.abc import Callable as CallableType
@@ -23,6 +24,43 @@ from parrot._imports import lazy_import  # noqa: F401 — python-arango-async is
 from .abstract import AbstractStore
 from .models import Document, SearchResult, DistanceStrategy
 from ..conf import EMBEDDING_DEFAULT_MODEL
+
+
+_ATTRIBUTE_PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def _safe_attribute_path(key: Any) -> str:
+    """Return ``key`` when it is a plain AQL attribute path.
+
+    Filter keys are written into the query text (AQL cannot bind an attribute
+    path in a ``doc.<path>`` access), so only identifiers joined by dots are
+    accepted.
+
+    Args:
+        key: Candidate attribute path, e.g. ``category`` or ``source.kind``.
+
+    Returns:
+        The same key, unchanged.
+
+    Raises:
+        ValueError: If ``key`` is not a string or is not a plain attribute path.
+    """
+    if not isinstance(key, str) or not _ATTRIBUTE_PATH_RE.fullmatch(key):
+        raise ValueError(f"Invalid filter key: {repr(key)[:80]}")
+    return key
+
+
+def _aql_string(value: Any) -> str:
+    """Render ``value`` as an escaped, single-quoted AQL string literal.
+
+    Args:
+        value: Filter value; non-strings are converted with ``str()``.
+
+    Returns:
+        The literal, with backslashes and single quotes escaped.
+    """
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{text}'"
 
 
 class ArangoDBStore(AbstractStore):
@@ -652,9 +690,9 @@ class ArangoDBStore(AbstractStore):
         filter_conditions = []
         bind_vars = {}
 
-        for key, value in filter_dict.items():
-            var_name = f"filter_{key}"
-            filter_conditions.append(f"doc.{key} == @{var_name}")
+        for index, (key, value) in enumerate(filter_dict.items()):
+            var_name = f"filter_{index}"
+            filter_conditions.append(f"doc.{_safe_attribute_path(key)} == @{var_name}")
             bind_vars[var_name] = value
 
         filter_clause = " AND ".join(filter_conditions)
@@ -955,7 +993,7 @@ class ArangoDBStore(AbstractStore):
         if upsert_key and upsert_key in doc_dict:
             query = f"""
             FOR doc IN {collection}
-                FILTER doc.{upsert_key} == @key_value
+                FILTER doc.{_safe_attribute_path(upsert_key)} == @key_value
                 LIMIT 1
                 RETURN doc
             """
@@ -971,10 +1009,12 @@ class ArangoDBStore(AbstractStore):
             conditions = []
             bind_vars = {}
 
-            for key in upsert_metadata_keys:
+            for index, key in enumerate(upsert_metadata_keys):
                 if key in metadata:
-                    var_name = f"meta_{key}"
-                    conditions.append(f"doc.{self.metadata_column}.{key} == @{var_name}")
+                    var_name = f"meta_{index}"
+                    conditions.append(
+                        f"doc.{self.metadata_column}.{_safe_attribute_path(key)} == @{var_name}"
+                    )
                     bind_vars[var_name] = metadata[key]
 
             if conditions:
@@ -1002,13 +1042,14 @@ class ArangoDBStore(AbstractStore):
 
         conditions = []
         for key, value in metadata_filters.items():
+            path = f"doc.{self.metadata_column}.{_safe_attribute_path(key)}"
             if isinstance(value, (list, tuple)):
                 # IN condition
-                values_str = ", ".join([f"'{v}'" for v in value])
-                conditions.append(f"doc.{self.metadata_column}.{key} IN [{values_str}]")
+                values_str = ", ".join(_aql_string(v) for v in value)
+                conditions.append(f"{path} IN [{values_str}]")
             else:
                 # Equality condition
-                conditions.append(f"doc.{self.metadata_column}.{key} == '{value}'")
+                conditions.append(f"{path} == {_aql_string(value)}")
 
         return conditions
 

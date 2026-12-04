@@ -371,3 +371,45 @@ def test_lazy_export_resolves() -> None:
     import parrot.human as ph
     cls = ph.TeamsHumanChannel
     assert cls is TeamsHumanChannel
+
+
+# ── CORS on the webhook route ────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_start_enrols_webhook_in_app_cors() -> None:
+    """start() adds the webhook to the app's CORS table, so a preflight OPTIONS is answered."""
+    import aiohttp_cors
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    app = web.Application()
+    aiohttp_cors.setup(
+        app,
+        defaults={"*": aiohttp_cors.ResourceOptions(allow_methods="*", allow_headers="*")},
+    )
+    channel = _make_channel()
+    channel._app = app
+    await channel.start()
+
+    async with TestClient(TestServer(app)) as client:
+        response = await client.options(
+            _Config.route,
+            headers={"Origin": "https://teams.microsoft.com", "Access-Control-Request-Method": "POST"},
+        )
+        assert response.status == 200
+        assert response.headers["Access-Control-Allow-Origin"] == "https://teams.microsoft.com"
+
+
+@pytest.mark.asyncio
+async def test_start_without_app_cors_only_registers_post() -> None:
+    """Without a CORS table on the app, start() still registers the POST route."""
+    from aiohttp import web
+
+    app = web.Application()
+    channel = _make_channel()
+    channel._app = app
+    await channel.start()
+
+    methods = {route.method for route in app.router.routes()}
+    assert methods == {"POST"}

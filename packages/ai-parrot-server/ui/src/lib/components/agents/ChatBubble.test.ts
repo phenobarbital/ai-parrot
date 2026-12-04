@@ -267,3 +267,20 @@ describe("ChatBubble — suggestion chips", () => {
     expect(screen.queryByTestId("suggestion-chips")).toBeNull();
   });
 });
+
+
+describe("model retry permission", () => {
+  it.each([false, true])("shows model choices only with permission: %s", async (allowed) => {
+    const onRegenerate = vi.fn();
+    render(ChatBubble, {
+      message: makeMessage(), isLastAssistantMessage: true,
+      allow_custom_llm: allowed, onRegenerate,
+    });
+    await fireEvent.click(screen.getByTitle("More actions"));
+    await fireEvent.click(screen.getByText("Regenerate Response"));
+    expect(screen.getByText("Try again")).toBeTruthy();
+    expect(screen.queryByText("Model") !== null).toBe(allowed);
+    await fireEvent.click(screen.getByText("Try again"));
+    expect(onRegenerate).toHaveBeenCalledWith("retry", undefined);
+  });
+});

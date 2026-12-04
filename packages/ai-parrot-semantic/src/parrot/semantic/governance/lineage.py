@@ -6,7 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 from sqlglot import exp
-from sqlglot.optimizer.scope import Scope, build_scope
+
+from parrot.security.sql_analysis import SqlAnalysisError, resolve_qualified_uses
 
 from ..errors import SemanticAccessError
 from ..loader import PhysicalSchema
@@ -19,112 +20,6 @@ class ColumnUse(BaseModel):
     column: str
     table: str
     context: Literal["projection", "where", "having", "join", "group_by", "order_by", "window", "derived"]
-
-
-def _local_columns(scope: Scope) -> list[exp.Column]:
-    """Return columns owned by a scope, including output-alias references."""
-    columns: list[exp.Column] = []
-    for column in scope.expression.find_all(exp.Column):
-        query = column.find_ancestor(exp.Select, exp.Union)
-        if query is scope.expression:
-            columns.append(column)
-    return columns
-
-
-def _physical_table(table: exp.Table, schema: PhysicalSchema) -> str:
-    """Return and validate a schema-map table name."""
-    name = ".".join(part for part in (table.catalog, table.db, table.name) if part)
-    if name not in schema.tables:
-        raise SemanticAccessError("unresolved_lineage", "A physical table is absent from the schema map")
-    return name
-
-
-def _projection(scope: Scope, name: str) -> exp.Expression:
-    """Find exactly one named projection in a derived source."""
-    matches = [selection for selection in scope.expression.selects if selection.alias_or_name == name]
-    if len(matches) != 1:
-        raise SemanticAccessError("unresolved_lineage", "A derived column cannot be resolved uniquely")
-    selection = matches[0]
-    return selection.this if isinstance(selection, exp.Alias) else selection
-
-
-def _resolve_column(
-    column: exp.Column,
-    scope: Scope,
-    schema: PhysicalSchema,
-    active: set[tuple[int, int]],
-) -> set[tuple[str, str]]:
-    """Resolve one scoped column through table, CTE, and subquery sources."""
-    marker = (id(column), id(scope))
-    if marker in active:
-        raise SemanticAccessError("unresolved_lineage", "Column lineage contains a cycle")
-    active.add(marker)
-    try:
-        if not column.table:
-            expression = _projection(scope, column.name)
-            referenced = list(expression.find_all(exp.Column))
-            if isinstance(expression, exp.Column):
-                referenced.insert(0, expression)
-            referenced = list(dict.fromkeys(referenced))
-            if not referenced:
-                raise SemanticAccessError("unresolved_lineage", "An output alias has no physical lineage")
-            resolved: set[tuple[str, str]] = set()
-            for reference in referenced:
-                resolved.update(_resolve_column(reference, scope, schema, active))
-            return resolved
-
-        selected = scope.selected_sources.get(column.table)
-        if selected is None:
-            raise SemanticAccessError("unresolved_lineage", "A column source cannot be resolved")
-        _, source = selected
-        if isinstance(source, exp.Table):
-            table = _physical_table(source, schema)
-            if column.name not in schema.tables[table]:
-                raise SemanticAccessError("unresolved_lineage", "A column is absent from the schema map")
-            return {(table, column.name)}
-        if isinstance(source, Scope):
-            expression = _projection(source, column.name)
-            references = list(expression.find_all(exp.Column))
-            if isinstance(expression, exp.Column):
-                references.insert(0, expression)
-            references = list(dict.fromkeys(references))
-            if not references:
-                raise SemanticAccessError("unresolved_lineage", "A derived column has no physical lineage")
-            resolved = set()
-            for reference in references:
-                resolved.update(_resolve_column(reference, source, schema, active))
-            return resolved
-        raise SemanticAccessError("unresolved_lineage", "An unsupported source has no safe column lineage")
-    finally:
-        active.remove(marker)
-
-
-def _column_context(column: exp.Column, scope: Scope) -> str:
-    """Classify a column by the nearest enclosing SQL clause."""
-    ancestors: list[exp.Expression] = []
-    current = column.parent
-    while current is not None and current is not scope.expression:
-        ancestors.append(current)
-        current = current.parent
-
-    if any(isinstance(node, exp.Window) for node in ancestors):
-        return "window"
-    clause_types: tuple[tuple[type[exp.Expression], str], ...] = (
-        (exp.Where, "where"),
-        (exp.Having, "having"),
-        (exp.Join, "join"),
-        (exp.Group, "group_by"),
-        (exp.Order, "order_by"),
-    )
-    for node in ancestors:
-        for clause_type, context in clause_types:
-            if isinstance(node, clause_type):
-                return context
-
-    selection = next((node for node in ancestors if node.parent is scope.expression), None)
-    if isinstance(selection, exp.Alias):
-        selection = selection.this
-    return "projection" if selection is column else "derived"
 
 
 def resolve_column_uses(tree: exp.Expression, schema: PhysicalSchema) -> list[ColumnUse]:
@@ -140,22 +35,18 @@ def resolve_column_uses(tree: exp.Expression, schema: PhysicalSchema) -> list[Co
     Raises:
         SemanticAccessError: If any column cannot be traced safely.
     """
-    root = build_scope(tree)
-    if root is None:
-        raise SemanticAccessError("unresolved_lineage", "The query has no resolvable scope")
-
-    uses: list[ColumnUse] = []
-    seen: set[tuple[str, str, str]] = set()
-    for scope in root.traverse():
-        for column in _local_columns(scope):
-            context = _column_context(column, scope)
-            for table, name in sorted(_resolve_column(column, scope, schema, set())):
-                key = (table, name, context)
-                if key in seen:
-                    continue
-                seen.add(key)
-                uses.append(ColumnUse(column=name, table=table, context=context))
-    return uses
+    try:
+        uses = resolve_qualified_uses(tree, schema=schema.sqlglot_schema())
+    except SqlAnalysisError as exc:
+        raise SemanticAccessError(exc.code, str(exc)) from exc
+    return [
+        ColumnUse(
+            column=".".join(use.column_path),
+            table=".".join(use.table_parts),
+            context=use.context,
+        )
+        for use in uses
+    ]
 
 
 def enforce_usage_rights(

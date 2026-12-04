@@ -437,7 +437,7 @@ SERPAPI_API_KEY = config.get("SERPAPI_API_KEY")
 
 # Groq API Key:
 GROQ_API_KEY = config.get("GROQ_API_KEY")
-DEFAULT_GROQ_MODEL = config.get("DEFAULT_GROQ_MODEL", fallback="qwen/qwen3-32b")
+DEFAULT_GROQ_MODEL = config.get("DEFAULT_GROQ_MODEL", fallback="openai/gpt-oss-120b")
 
 # Ethical Principle:
 ETHICAL_PRINCIPLE = config.get(

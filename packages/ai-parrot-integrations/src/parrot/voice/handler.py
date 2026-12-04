@@ -34,6 +34,7 @@ from typing import (
 )
 from aiohttp import web, WSMsgType
 from navconfig.logging import logging
+from parrot.human.ingress import _AUDIO_INGRESS_QUESTION, _voice_adapter_scope
 
 if TYPE_CHECKING:
     # Type-check-only import — VoiceProvider itself has no optional runtime
@@ -760,6 +761,12 @@ def _novel_assistant_text(candidate: str, already_sent: str, is_final: bool) -> 
     return candidate
 
 
+def _authenticated_user_id(connection: Any) -> Optional[str]:
+    """Return the verified user of a connection; client-supplied IDs do not count."""
+    user = connection.user if connection.authenticated else None
+    return user.user_id if user is not None else None
+
+
 class _HandlerVoiceSession(VoiceSession):
     """VoiceSession that relays through VoiceChatHandler's existing,
     richer WebSocket frame protocol instead of VoiceSession's own."""
@@ -786,6 +793,15 @@ class _HandlerVoiceSession(VoiceSession):
         # Assistant transcript already relayed this turn — see
         # _novel_assistant_text(); reset at the same turn boundary.
         self._assistant_text_sent: str = ""
+
+    def _turn_scope(self) -> contextlib.AbstractAsyncContextManager:
+        """Record one original message per turn, naming only an authenticated user."""
+        return _voice_adapter_scope(
+            self._connection.bot,
+            question=_AUDIO_INGRESS_QUESTION,
+            user_id=_authenticated_user_id(self._connection),
+            session_id=self.session_id,
+        )
 
     async def _send(self, payload: dict) -> None:
         # Code-review fix: route through the handler's own _send_message()
@@ -2245,39 +2261,45 @@ class VoiceChatHandler:
         streaming = message.get("streaming", True)
 
         try:
-            if streaming:
-                # Streaming mode - send chunks as they arrive
-                async for response in connection.bot.ask(
-                    question=text,
-                    session_id=connection.session_id,
-                    user_id=connection.user_id,
-                ):
-                    await self._send_voice_response(connection, response)
-            else:
-                # Non-streaming mode - accumulate and send complete response
-                full_text = ""
-                full_audio = b""
-                tool_calls = []
+            async with _voice_adapter_scope(
+                connection.bot,
+                question=text,
+                user_id=_authenticated_user_id(connection),
+                session_id=connection.session_id,
+            ):
+                if streaming:
+                    # Streaming mode - send chunks as they arrive
+                    async for response in connection.bot.ask(
+                        question=text,
+                        session_id=connection.session_id,
+                        user_id=connection.user_id,
+                    ):
+                        await self._send_voice_response(connection, response)
+                else:
+                    # Non-streaming mode - accumulate and send complete response
+                    full_text = ""
+                    full_audio = b""
+                    tool_calls = []
 
-                async for response in connection.bot.ask(
-                    question=text,
-                    session_id=connection.session_id,
-                    user_id=connection.user_id,
-                ):
-                    if response.text:
-                        full_text += response.text
-                    if response.audio_data:
-                        full_audio += response.audio_data
-                    if response.tool_calls:
-                        tool_calls.extend(response.tool_calls)
+                    async for response in connection.bot.ask(
+                        question=text,
+                        session_id=connection.session_id,
+                        user_id=connection.user_id,
+                    ):
+                        if response.text:
+                            full_text += response.text
+                        if response.audio_data:
+                            full_audio += response.audio_data
+                        if response.tool_calls:
+                            tool_calls.extend(response.tool_calls)
 
-                # Send complete response
-                await self._send_complete_voice_response(
-                    connection,
-                    text=full_text,
-                    audio_data=full_audio,
-                    tool_calls=tool_calls,
-                )
+                    # Send complete response
+                    await self._send_complete_voice_response(
+                        connection,
+                        text=full_text,
+                        audio_data=full_audio,
+                        tool_calls=tool_calls,
+                    )
 
         except Exception as e:
             self.logger.error("Error processing text: %s", e)
@@ -2340,11 +2362,17 @@ class VoiceChatHandler:
             )
 
             # Use non-streaming ask_voice
-            response = await connection.bot.ask_voice(
-                audio_input=audio_bytes,
+            async with _voice_adapter_scope(
+                connection.bot,
+                question=_AUDIO_INGRESS_QUESTION,
+                user_id=_authenticated_user_id(connection),
                 session_id=connection.session_id,
-                user_id=connection.user_id,
-            )
+            ):
+                response = await connection.bot.ask_voice(
+                    audio_input=audio_bytes,
+                    session_id=connection.session_id,
+                    user_id=connection.user_id,
+                )
 
             # Send complete response
             await self._send_complete_voice_response(
@@ -2381,11 +2409,17 @@ class VoiceChatHandler:
                 },
             )
 
-            response = await connection.bot.ask_voice(
-                audio_input=audio_bytes,
+            async with _voice_adapter_scope(
+                connection.bot,
+                question=_AUDIO_INGRESS_QUESTION,
+                user_id=_authenticated_user_id(connection),
                 session_id=connection.session_id,
-                user_id=connection.user_id,
-            )
+            ):
+                response = await connection.bot.ask_voice(
+                    audio_input=audio_bytes,
+                    session_id=connection.session_id,
+                    user_id=connection.user_id,
+                )
 
             await self._send_complete_voice_response(
                 connection,

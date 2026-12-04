@@ -243,6 +243,48 @@ def _run_in_worktree(
     return subprocess.run(list(argv), cwd=cwd or worktree, env=_worktree_env(worktree), **kwargs)  # type: ignore[arg-type]
 
 
+def _adapter_for(kind: str, worktree: Path, registry_state: object) -> tuple[object | None, object]:
+    """Resolve the runner adapter that parses a non-pytest invocation's evidence, loading the registry once.
+
+    Args:
+        kind: The invocation's runner kind (``parrot-techwiki``, ``vitest``, ...).
+        worktree: Root of the tree whose runner registry is loaded.
+        registry_state: ``None`` before the first load, the loaded registry, or ``False`` once loading failed.
+
+    Returns:
+        The adapter (``None`` when it cannot be resolved, so the caller keeps the junit path) and the
+        registry state to pass to the next call.
+    """
+    if registry_state is None:
+        try:
+            from test_scope.runners.registry import load_registry  # noqa: PLC0415 — path-dependent import
+
+            registry_state = load_registry(worktree)
+        except (ImportError, ValueError, OSError) as exc:
+            print(f"warning: cannot load the runner registry: {exc}", file=sys.stderr)  # noqa: T201 - CLI output
+            registry_state = False
+    if registry_state is False:
+        return None, registry_state
+    try:
+        return registry_state.adapter_for_kind(kind), registry_state  # type: ignore[attr-defined]
+    except (KeyError, ModuleNotFoundError):
+        return None, registry_state
+
+
+def _echo_captured(result: subprocess.CompletedProcess) -> None:
+    """Replay a captured runner's output so the CLI shows what an uncaptured run would have printed.
+
+    Args:
+        result: The completed process run with ``capture_output=True, text=True``.
+    """
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+        sys.stdout.flush()
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+        sys.stderr.flush()
+
+
 def _safe_report_name(value: str) -> str:
     """Make a runner or suite label safe for a report filename."""
     return "".join(character if character.isalnum() or character in {"-", "_"} else "-" for character in value)
@@ -547,6 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     failed_nodeids: list[str] = []
     unclassified_failure = False
     unstartable: set[str] = set()
+    registry_state: object = None
     for ordinal, invocation in enumerate(plan.invocations):
         # FEAT-617: bound each test so a hang fails loudly, named, instead of stalling
         # the whole merge gate. Build a local argv -- invocation.argv is read elsewhere
@@ -575,9 +618,20 @@ def main(argv: list[str] | None = None) -> int:
                 argv = list(report_mod.with_report(invocation_copy, junit))
             except OSError:
                 junit = None
+        # issue:3e39a719b3b2: a non-pytest runner never writes the pytest junit file, so its evidence
+        # must come from its own adapter (stdout, exit code or its own report), not from parse_junit.
+        adapter = None
+        if junit is not None and invocation.runner != "pytest":
+            adapter, registry_state = _adapter_for(invocation.runner, worktree, registry_state)
+            if adapter is not None and invocation.report_format == "junit":
+                argv = [f"--outputFile={junit}" if argument.startswith("--outputFile=") else argument for argument in argv]
         started = time.monotonic()
         try:
-            result = _run_in_worktree(argv, worktree)
+            if adapter is not None:
+                result = _run_in_worktree(argv, worktree, capture_output=True, text=True, check=False)
+                _echo_captured(result)
+            else:
+                result = _run_in_worktree(argv, worktree)
         except OSError as exc:
             # A repo without the planned runner (no pytest in a foreign repo's environment) must
             # stop with one line per runner, never a traceback (FEAT-633 rev 0.5 D2 / C21).
@@ -620,13 +674,25 @@ def main(argv: list[str] | None = None) -> int:
             returncode = 0
         suite = None
         if report_mod is not None and junit is not None:
-            suite = report_mod.parse_junit(
-                junit,
-                suite=report_mod.suite_name(invocation),
-                argv=tuple(argv),
-                exit_code=returncode,
-                duration_s=time.monotonic() - started,
-            )
+            if adapter is not None:
+                run_report = adapter.parse_report(
+                    report_path=junit,
+                    exit_code=returncode,
+                    stdout=result.stdout or "",
+                    stderr=result.stderr or "",
+                    duration_s=time.monotonic() - started,
+                    timed_out=False,
+                    suite=report_mod.suite_name(invocation),
+                )
+                suite = report_mod.suite_from_run_report(run_report, argv=tuple(argv), report_path=junit)
+            else:
+                suite = report_mod.parse_junit(
+                    junit,
+                    suite=report_mod.suite_name(invocation),
+                    argv=tuple(argv),
+                    exit_code=returncode,
+                    duration_s=time.monotonic() - started,
+                )
             suites.append(suite)
             _record_suite(report_mod, args, suite, head_sha=head_sha, base_ref=base_ref)
         if returncode != 0:

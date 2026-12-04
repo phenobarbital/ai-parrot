@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Source verb is 'dar soporte' (add support) -> feature-shaped. Named entities: AgentTalk, SSE, streaming HTTP. Wiki orientation located AgentTalk in packages/ai-parrot-server/src/parrot/handlers/agent.py (L139-3544) and an existing SSE endpoint in handlers/stream.py (StreamHandler.stream_sse) plus PlanogramComplianceHandler._sse_stream.",
+  "queries": [
+    {"id": "Q001", "intent": "Orient: AgentTalk handler and its streaming HTTP path in the knowledge graph.", "type": "wiki_query", "priority": 0, "params": {"question": "AgentTalk handler streaming HTTP response"}},
+    {"id": "Q002", "intent": "Orient: every existing SSE implementation in the workspace.", "type": "wiki_query", "priority": 0, "params": {"question": "Server-Sent Events SSE text/event-stream"}},
+    {"id": "Q003", "intent": "Read the existing SSE endpoint page to get its frame contract.", "type": "wiki_page", "priority": 0, "params": {"page_id": "sym:packages/ai-parrot-server/src/parrot/handlers/stream.py#StreamHandler.stream_sse"}},
+    {"id": "Q004", "intent": "Read the second SSE implementation (job-status stream) as a pattern reference.", "type": "wiki_page", "priority": 0, "params": {"page_id": "sym:packages/ai-parrot-pipelines/src/parrot_pipelines/handlers/planogram_compliance.py#PlanogramComplianceHandler._sse_stream"}},
+    {"id": "Q005", "intent": "Find prior SDD work on ask_stream homologation and streaming event contracts (FEAT-181 and later).", "type": "wiki_query", "priority": 0, "params": {"question": "ask_stream streaming chunks tool events contract"}},
+    {"id": "Q006", "intent": "Find documentation of the AgentTalk HTTP API (stream parameter, output modes).", "type": "wiki_query", "priority": 0, "params": {"question": "AgentTalk chat endpoint API documentation stream parameter"}},
+    {"id": "Q007", "intent": "Discover modules that reference the AgentTalk handler module (routes, UI, tests).", "type": "wiki_related", "priority": 0, "params": {"page_id": "file:packages/ai-parrot-server/src/parrot/handlers/agent.py"}},
+
+    {"id": "Q010", "intent": "Locate every streaming code path inside AgentTalk (flag parsing, StreamResponse, content types).", "type": "grep", "priority": 1, "params": {"pattern": "stream|StreamResponse|content_type|Content-Type", "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py", "case_sensitive": false, "max_results": 80}},
+    {"id": "Q011", "intent": "Read AgentTalk's current streaming implementation end to end (line range from Q010).", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-server/src/parrot/handlers/agent.py", "lines": "from Q010"}},
+    {"id": "Q012", "intent": "Read the existing SSE endpoint and its tool_event frame helpers.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-server/src/parrot/handlers/stream.py", "lines": "1-190"}},
+    {"id": "Q013", "intent": "Read the NDJSON/chunked variants and route registration of StreamHandler.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot-server/src/parrot/handlers/stream.py", "lines": "189-285,484-518"}},
+    {"id": "Q014", "intent": "Find every SSE producer or helper library in the workspace.", "type": "grep", "priority": 1, "params": {"pattern": "text/event-stream|aiohttp_sse|sse_response|EventSourceResponse", "path": "packages/", "case_sensitive": false, "max_results": 40}},
+    {"id": "Q015", "intent": "Read the planogram SSE stream as a second pattern (headers, keep-alive, disconnect handling).", "type": "read", "priority": 3, "params": {"path": "packages/ai-parrot-pipelines/src/parrot_pipelines/handlers/planogram_compliance.py", "lines": "_sse_stream"}},
+    {"id": "Q016", "intent": "Find where the AgentTalk and StreamHandler routes are registered.", "type": "grep", "priority": 2, "params": {"pattern": "AgentTalk|StreamHandler|configure_routes", "path": "packages/ai-parrot-server/src/parrot", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q017", "intent": "List streaming tests in the server package.", "type": "glob", "priority": 2, "params": {"pattern": "packages/ai-parrot-server/tests/**/*stream*"}},
+    {"id": "Q018", "intent": "Read the AgentTalk streaming test to learn the currently asserted wire contract.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot-server/tests/unit/test_agenttalk_auth_required_stream.py", "lines": null}},
+    {"id": "Q019", "intent": "Locate the bot-level ask_stream contract (what it yields: text chunks, final AIMessage, events).", "type": "grep", "priority": 1, "params": {"pattern": "async def ask_stream|def ask_stream", "path": "packages/ai-parrot/src/parrot", "case_sensitive": true, "max_results": 30}},
+    {"id": "Q020", "intent": "Read the bot ask_stream implementation used by AgentTalk.", "type": "read", "priority": 2, "params": {"path": "from Q019", "lines": "ask_stream"}},
+    {"id": "Q021", "intent": "Find tool lifecycle events and the queue that the SSE endpoint drains (tool_event).", "type": "grep", "priority": 2, "params": {"pattern": "tool_event|ToolEvent|on_tool_event|event_queue", "path": "packages/ai-parrot-server/src/parrot/handlers", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q022", "intent": "Find client-side consumers of the AgentTalk stream (admin UI) to gauge the breaking-change surface.", "type": "grep", "priority": 2, "params": {"pattern": "EventSource|getReader\\(|text/event-stream|stream:\\s*true|ask_stream", "path": "packages/ai-parrot-server/ui/src", "case_sensitive": false, "max_results": 40}},
+    {"id": "Q023", "intent": "Check how the streaming path handles HITL pause / auth-required / suggestions envelopes.", "type": "grep", "priority": 3, "params": {"pattern": "PausedEnvelope|_auth_required_from|_suggestions_payload", "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q024", "intent": "Find AgentTalk streaming docs/examples outside the source tree.", "type": "grep", "priority": 4, "params": {"pattern": "stream.*agents/chat|agents/chat.*stream|ask_stream", "path": "docs", "case_sensitive": false, "max_results": 20}},
+
+    {"id": "Q030", "intent": "Recent history of the AgentTalk handler (streaming-related changes).", "type": "git_log", "priority": 1, "params": {"path": "packages/ai-parrot-server/src/parrot/handlers/agent.py", "since": "90.days.ago", "max_results": 25}},
+    {"id": "Q031", "intent": "Recent history of the SSE StreamHandler (who added tool_event frames and why).", "type": "git_log", "priority": 2, "params": {"path": "packages/ai-parrot-server/src/parrot/handlers/stream.py", "since": "180.days.ago", "max_results": 20}},
+    {"id": "Q032", "intent": "Commits mentioning streaming/SSE repo-wide, to find related features.", "type": "git_log", "priority": 3, "params": {"path": ".", "grep": "sse|ask_stream|streaming", "since": "120.days.ago", "max_results": 25}}
+  ],
+  "expected_findings": [
+    "AgentTalk's current streaming wire format and how it is triggered",
+    "Existing SSE frame contract in StreamHandler.stream_sse (reusable helpers)",
+    "What bot.ask_stream yields and which events exist beyond text",
+    "Client consumers and tests pinned to the current stream format",
+    "How HITL pause / auth-required / suggestions travel in stream mode",
+    "Recent history and related SDD features"
+  ],
+  "meta": {
+    "source_signals": {"named_entities": ["AgentTalk", "SSE", "streaming HTTP"], "verbs": ["dar soporte"], "polarity": "positive"},
+    "estimated_budget_use": {"wiki_queries": 7, "files_read": 6, "grep_calls": 9, "git_calls": 3}
+  }
+}

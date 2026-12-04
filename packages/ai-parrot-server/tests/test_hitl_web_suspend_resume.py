@@ -1,26 +1,32 @@
 """HITL-web suspend/resume integration tests (FEAT-204 / TASK-1384).
 
 Tests the full stateless HITL suspend → paused → resume → success cycle and
-its failure modes, wired against a real HumanInteractionManager on fakeredis
-and a deterministic stub agent.
+its failure modes, wired against a real HumanInteractionManager with deterministic
+Redis and journal doubles.
 
 The tests exercise the component interfaces (SuspendedExecutionStore,
 _handle_hitl_resume, SuspendingWebHumanTool) together, providing end-to-end
 coverage of the FEAT-204 contract without requiring a live HTTP server.
 """
+
 from __future__ import annotations
 
-import asyncio
 import json
+from fnmatch import fnmatch
 import pytest
 import pytest_asyncio
-import fakeredis.aioredis
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from parrot.human import HumanInteractionManager, set_default_human_manager
+from parrot.human.channels.base import ESCALATE_OPTION_KEY
+from parrot.human.ingress import current_hitl_message
+from parrot.human.journal import HitlAuditUnavailable, HitlEventJournal
 from parrot.human.models import (
+    EscalationActionType,
+    EscalationPolicy,
+    EscalationTier,
     HumanInteraction,
     HumanResponse,
     InteractionType,
@@ -29,8 +35,6 @@ from parrot.human.models import (
 )
 from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionStore
 from parrot.handlers.agent import AgentTalk, PausedEnvelope
-from parrot.core.exceptions import HumanInteractionInterrupt
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -39,18 +43,167 @@ from parrot.core.exceptions import HumanInteractionInterrupt
 
 @pytest_asyncio.fixture
 async def fake_redis():
-    """Fakeredis async client with decode_responses=True."""
-    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    """Provide the narrow async Redis contract used by this handler suite."""
+
+    class FakeRedis:
+        """In-memory Redis double for non-durability handler regressions."""
+
+        def __init__(self) -> None:
+            self.values: dict[str, Any] = {}
+            self.ttls: dict[str, int] = {}
+            self.published: list[tuple[str, str]] = []
+
+        async def get(self, key: str) -> Any:
+            """Return a stored value."""
+
+            return self.values.get(key)
+
+        async def set(self, key: str, value: Any, nx: bool = False, ex: int | None = None) -> bool | None:
+            """Store a value with Redis-compatible NX semantics."""
+
+            if nx and key in self.values:
+                return None
+            self.values[key] = value
+            if ex is not None:
+                self.ttls[key] = ex
+            return True
+
+        async def setex(self, key: str, ttl: int, value: Any) -> bool:
+            """Store a value and its test-visible TTL."""
+
+            self.values[key] = value
+            self.ttls[key] = ttl
+            return True
+
+        async def delete(self, *keys: str) -> int:
+            """Delete values and return the number removed."""
+
+            removed = 0
+            for key in keys:
+                if key in self.values:
+                    removed += 1
+                    self.values.pop(key)
+                    self.ttls.pop(key, None)
+            return removed
+
+        async def ttl(self, key: str) -> int:
+            """Return the stored TTL or Redis' missing-key sentinel."""
+
+            return self.ttls.get(key, -2)
+
+        async def publish(self, channel: str, message: str) -> None:
+            """Record one rehydration notification."""
+
+            self.published.append((channel, message))
+
+        async def keys(self, pattern: str) -> list[str]:
+            """Return matching keys."""
+
+            return [key for key in self.values if fnmatch(key, pattern)]
+
+        async def scan_iter(self, match: str):
+            """Yield matching keys through the async Redis scan contract."""
+
+            for key in await self.keys(match):
+                yield key
+
+        async def aclose(self) -> None:
+            """Match the externally owned Redis close contract."""
+
+    client = FakeRedis()
     yield client
     await client.aclose()
 
 
+class RecordingJournal(HitlEventJournal):
+    """Deterministic journal double for handler tests unrelated to Redis Lua."""
+
+    def __init__(self, redis: Any) -> None:
+        self.redis = redis
+        self.events = []
+        self._event_ids: set[str] = set()
+
+    async def get(self, event_id: str) -> Any:
+        """Return previously recorded evidence."""
+
+        return next((item for item in self.events if item.event_id == event_id), None)
+
+    async def deliveries(self, interaction_id: str) -> list[dict[str, Any]]:
+        """Mirror the delivery index from seeded mappings and recorded dispatches."""
+
+        seeded = [json.loads(await self.redis.get(key)) for key in await self.redis.keys("hitl:audit:delivery:*")]
+        return [item for item in seeded if item["interaction_id"] == interaction_id] + [
+            {
+                "attempt": event.delivery_id,
+                "channel": event.channel,
+                "interaction_id": event.interaction_id,
+                "recipient": event.recipient,
+                "tier_level": event.tier_level,
+            }
+            for event in self.events
+            if event.event_name == "hitl.dispatch.before" and event.interaction_id == interaction_id
+        ]
+
+    async def append(self, event: Any) -> Any:
+        """Record an immutable event once and assign a sequence."""
+
+        if event.event_id in self._event_ids:
+            return next(item for item in self.events if item.event_id == event.event_id)
+        stored = event.model_copy(update={"sequence": len(self.events) + 1})
+        self._event_ids.add(stored.event_id)
+        self.events.append(stored)
+        return stored
+
+    async def commit_progress(
+        self,
+        *,
+        before: HumanInteraction | None,
+        after: HumanInteraction,
+        responses: list[HumanResponse] | None,
+        events: list[Any],
+        ttl: int,
+    ) -> None:
+        """Persist one progress transition and its evidence."""
+
+        for event in events:
+            await self.append(event)
+        after.revision = 0 if before is None else before.revision + 1
+        await self.redis.setex(
+            f"hitl:interaction:{after.interaction_id}",
+            ttl,
+            after.model_dump_json(),
+        )
+        if responses is not None:
+            await self.redis.setex(
+                f"hitl:responses:{after.interaction_id}",
+                ttl,
+                json.dumps([response.model_dump(mode="json") for response in responses]),
+            )
+
+    async def commit_terminal(
+        self,
+        *,
+        interaction: HumanInteraction,
+        result: InteractionResult,
+        events: list[Any],
+    ) -> bool:
+        """Persist the first terminal result with its evidence."""
+
+        key = f"hitl:result:{interaction.interaction_id}"
+        if await self.redis.get(key) is not None:
+            return False
+        for event in events:
+            await self.append(event)
+        await self.redis.setex(key, 86400, result.model_dump_json())
+        return True
+
+
 @pytest_asyncio.fixture
 async def manager(fake_redis):
-    """HumanInteractionManager wired to fakeredis."""
-    from parrot.human import set_default_human_manager
-    mgr = HumanInteractionManager()
-    mgr._redis = fake_redis  # inject fakeredis directly
+    """HumanInteractionManager wired to Redis and an explicit journal."""
+
+    mgr = HumanInteractionManager(event_journal=RecordingJournal(fake_redis))
+    mgr._redis = fake_redis
     set_default_human_manager(mgr)
     yield mgr
     set_default_human_manager(None)
@@ -58,13 +211,14 @@ async def manager(fake_redis):
 
 @pytest_asyncio.fixture
 async def sus_store(fake_redis):
-    """SuspendedExecutionStore backed by fakeredis."""
+    """SuspendedExecutionStore backed by the deterministic Redis double."""
     return SuspendedExecutionStore(fake_redis)
 
 
 @pytest.fixture
 def view():
     """Minimal fake AgentTalk view for testing _handle_hitl_resume."""
+
     class _FakeView:
         logger = MagicMock()
 
@@ -81,6 +235,7 @@ def view():
             client_message_id=None,
         ):
             from aiohttp import web
+
             return web.json_response({"status": "success", "content": str(ai_message)})
 
         _handle_hitl_resume = AgentTalk._handle_hitl_resume
@@ -89,9 +244,12 @@ def view():
     return _FakeView()
 
 
-def _make_interaction(interaction_id: str = "iid-1",
-                      interaction_type: InteractionType = InteractionType.FREE_TEXT,
-                      options=None) -> HumanInteraction:
+def _make_interaction(
+    interaction_id: str = "iid-1",
+    interaction_type: InteractionType = InteractionType.FREE_TEXT,
+    options=None,
+    **updates: Any,
+) -> HumanInteraction:
     """Build a minimal HumanInteraction for testing."""
     kwargs: dict = dict(
         interaction_id=interaction_id,
@@ -99,10 +257,42 @@ def _make_interaction(interaction_id: str = "iid-1",
         interaction_type=interaction_type,
         timeout=7200.0,
         target_humans=["user-1"],
+        correlation_id="correlation-original",
+        source_message_id="message-original",
+        source_message_received_at=datetime(2026, 12, 4, 9, 30, tzinfo=timezone.utc),
+        source_agent="agent:original",
+        originator="user-1",
+        session_id="sess-original",
+        channel="web",
     )
     if options:
         kwargs["options"] = options
+    kwargs.update(updates)
     return HumanInteraction(**kwargs)
+
+
+async def _record_delivery(
+    redis: Any,
+    *,
+    interaction_id: str,
+    delivery_id: str,
+    recipient: str = "user-1",
+    tier_level: int = 0,
+) -> None:
+    """Persist one server-owned delivery mapping for a response submission."""
+
+    await redis.set(
+        f"hitl:audit:delivery:{delivery_id}",
+        json.dumps(
+            {
+                "attempt": delivery_id,
+                "channel": "web",
+                "interaction_id": interaction_id,
+                "recipient": recipient,
+                "tier_level": tier_level,
+            }
+        ),
+    )
 
 
 def _make_suspended(interaction_id: str = "iid-1") -> SuspendedExecution:
@@ -131,10 +321,9 @@ async def test_e2e_suspend_returns_paused(manager, sus_store, fake_redis):
     - hitl:interaction:{id} exists (NOT deleted by the suspend catch)
     - PausedEnvelope has turn_id, interaction_type, options
     """
-    from parrot.handlers.web_hitl import SuspendingWebHumanTool
-
     # 1. Create and persist a rich interaction via manager.
     from parrot.human.models import ChoiceOption
+
     interaction = _make_interaction(
         interaction_id="iid-suspend-1",
         interaction_type=InteractionType.SINGLE_CHOICE,
@@ -193,20 +382,34 @@ async def test_e2e_resume_to_success(manager, sus_store, fake_redis, view):
     await manager._persist_interaction(interaction)
     suspended = _make_suspended("iid-resume-1")
     await sus_store.save(suspended, ttl=ttl)
+    await _record_delivery(fake_redis, interaction_id="iid-resume-1", delivery_id="delivery-resume-1")
 
     # Build stub agent that returns a final reply from resume()
     session_ctx = MagicMock()
     ai_message_mock = MagicMock()
     ai_message_mock.__str__ = lambda self: "final answer"
     bot_mock = MagicMock()
-    bot_mock.resume = AsyncMock(return_value=ai_message_mock)
+    observed_context = []
+
+    async def resume(**kwargs: Any):
+        """Capture the server-restored original message context."""
+
+        observed_context.append(current_hitl_message())
+        return ai_message_mock
+
+    bot_mock.resume = AsyncMock(side_effect=resume)
     session_ctx.__aenter__ = AsyncMock(return_value=bot_mock)
     session_ctx.__aexit__ = AsyncMock(return_value=False)
     agent = MagicMock()
     agent.name = "test-agent"
     agent.session = MagicMock(return_value=session_ctx)
 
-    hitl_resp = {"turn_id": "iid-resume-1", "value": "yes"}
+    hitl_resp = {
+        "turn_id": "iid-resume-1",
+        "value": "yes",
+        "delivery_id": "delivery-resume-1",
+        "response_id": "response-resume-1",
+    }
     request_session = {"user_id": "user-1"}
 
     with patch("parrot.human.get_default_human_manager", return_value=manager):
@@ -219,10 +422,58 @@ async def test_e2e_resume_to_success(manager, sus_store, fake_redis, view):
         )
 
     import json as _json
+
     data = _json.loads(response.body)
     assert data["status"] == "success"
     # receive_response must have persisted a result in Redis
     assert await fake_redis.get("hitl:result:iid-resume-1") is not None
+    assert observed_context[0] is not None
+    assert observed_context[0].correlation_id == "correlation-original"
+    assert observed_context[0].source_message_id == "message-original"
+    assert observed_context[0].session_id == "sess-original"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [InteractionStatus.TIMEOUT, InteractionStatus.COMPLETED])
+async def test_resume_skipped_when_another_outcome_wins(status, manager, sus_store, fake_redis, view):
+    """A submission that loses the terminal race never resumes the suspended agent."""
+    interaction = _make_interaction(interaction_id="iid-race")
+    ttl = manager._compute_ttl(interaction)
+    await fake_redis.setex("hitl:interaction:iid-race", ttl, interaction.model_dump_json())
+    await sus_store.save(_make_suspended("iid-race"), ttl=ttl)
+    winner = HumanResponse(
+        interaction_id="iid-race",
+        response_id="response-winner",
+        respondent="user-1",
+        response_type=InteractionType.FREE_TEXT,
+        value="first",
+    )
+
+    async def lose_the_race(response: HumanResponse) -> None:
+        """Store an outcome that does not contain the submitted response."""
+
+        result = InteractionResult(
+            interaction_id="iid-race",
+            status=status,
+            responses=[winner] if status == InteractionStatus.COMPLETED else [],
+        )
+        await fake_redis.setex("hitl:result:iid-race", ttl, result.model_dump_json())
+
+    manager.receive_response = lose_the_race
+    agent = MagicMock()
+
+    with patch("parrot.human.get_default_human_manager", return_value=manager):
+        response = await view._handle_hitl_resume(
+            hitl_response={"turn_id": "iid-race", "value": "late", "response_id": "response-late"},
+            agent=agent,
+            session_id="sess-1",
+            user_id="user-1",
+            request_session={"user_id": "user-1"},
+        )
+
+    assert json.loads(response.body)["status"] == "already_answered"
+    agent.session.assert_not_called()
+    assert await sus_store.load("iid-race") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -248,6 +499,7 @@ async def test_resume_expired(manager, view):
         )
 
     import json
+
     data = json.loads(response.body)
     assert data["status"] == "expired"
     agent.session.assert_not_called()
@@ -271,7 +523,7 @@ async def test_resume_already_answered(manager, fake_redis, view):
         status=InteractionStatus.COMPLETED,
         consolidated_value="yes",
     )
-    await manager._persist_result(result)
+    await fake_redis.setex(f"hitl:result:{interaction_id}", 86400, result.model_dump_json())
 
     hitl_resp = {"turn_id": interaction_id, "value": "no"}
     request_session = {"user_id": "user-1"}
@@ -288,6 +540,7 @@ async def test_resume_already_answered(manager, fake_redis, view):
         )
 
     import json
+
     data = json.loads(response.body)
     assert data["status"] == "already_answered"
     agent.session.assert_not_called()  # tool-loop NOT re-run
@@ -338,6 +591,7 @@ async def test_structured_types_survive(manager, sus_store, fake_redis):
             ChoiceOption(key="a", label="Option A"),
             ChoiceOption(key="b", label="Option B"),
         ],
+        delivery_id="delivery-structured",
     )
     ttl = manager._compute_ttl(interaction)
     await manager._persist_interaction(interaction)
@@ -357,12 +611,203 @@ async def test_structured_types_survive(manager, sus_store, fake_redis):
         interaction_type="single_choice",
         question="pick one",
         options=options_data,
+        delivery_id=rehydrated.delivery_id,
     )
     d = paused.model_dump()
     assert d["options"][0]["key"] == "a"
     assert d["options"][1]["key"] == "b"
     assert d["status"] == "paused"
+    assert d["delivery_id"] == "delivery-structured"
 
     # Verify TTL is set on the suspended key
     ttl_remaining = await fake_redis.ttl("hitl:suspended:iid-struct")
     assert ttl_remaining > 0
+
+
+@pytest.mark.asyncio
+async def test_missing_or_ambiguous_delivery_keeps_suspended_state(manager, sus_store, fake_redis, view):
+    """Unknown and ambiguous delivery hints cannot resume or delete state."""
+
+    interaction = _make_interaction(interaction_id="iid-ambiguous", current_tier_level=1)
+    ttl = manager._compute_ttl(interaction)
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-ambiguous"), ttl=ttl)
+    await _record_delivery(
+        fake_redis,
+        interaction_id="iid-ambiguous",
+        delivery_id="delivery-one",
+        tier_level=1,
+    )
+    await _record_delivery(
+        fake_redis,
+        interaction_id="iid-ambiguous",
+        delivery_id="delivery-two",
+        tier_level=1,
+    )
+
+    agent = MagicMock()
+    response = await view._handle_hitl_resume(
+        hitl_response={"turn_id": "iid-ambiguous", "value": "yes", "delivery_id": "delivery-unknown"},
+        agent=agent,
+        session_id="sess-1",
+        user_id="user-1",
+        request_session={"user_id": "user-1"},
+    )
+
+    assert response.status == 202
+    assert await sus_store.load("iid-ambiguous") is not None
+    agent.session.assert_not_called()
+
+    response = await view._handle_hitl_resume(
+        hitl_response={"turn_id": "iid-ambiguous", "value": "yes"},
+        agent=agent,
+        session_id="sess-1",
+        user_id="user-1",
+        request_session={"user_id": "user-1"},
+    )
+
+    assert response.status == 202
+    assert await sus_store.load("iid-ambiguous") is not None
+    stored_events = manager._event_journal.events
+    ignored_causes = {
+        event.cause
+        for event in stored_events
+        if event.interaction_id == "iid-ambiguous" and event.event_name == "hitl.response.ignored"
+    }
+    assert ignored_causes == {"unknown_delivery", "ambiguous_delivery"}
+
+
+@pytest.mark.asyncio
+async def test_partial_response_keeps_suspended_state(manager, sus_store, fake_redis, view):
+    """A durable partial response does not resume a multi-party interaction."""
+
+    interaction = _make_interaction(
+        interaction_id="iid-partial",
+        target_humans=["user-1", "user-2"],
+        consensus_mode="all_required",
+    )
+    ttl = manager._compute_ttl(interaction)
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-partial"), ttl=ttl)
+    await _record_delivery(fake_redis, interaction_id="iid-partial", delivery_id="delivery-partial")
+
+    agent = MagicMock()
+    response = await view._handle_hitl_resume(
+        hitl_response={"turn_id": "iid-partial", "value": "yes", "delivery_id": "delivery-partial"},
+        agent=agent,
+        session_id="sess-1",
+        user_id="user-1",
+        request_session={"user_id": "user-1"},
+    )
+
+    assert response.status == 202
+    assert await sus_store.load("iid-partial") is not None
+    assert await manager.get_result("iid-partial") is None
+    agent.session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_manual_escalation_keeps_suspended_state(manager, sus_store, fake_redis, view):
+    """Manual escalation advances tier without consuming suspended execution."""
+
+    policy = EscalationPolicy(
+        policy_id="policy:resume-escalation",
+        name="Resume escalation",
+        tiers=[
+            EscalationTier(
+                level=1,
+                name="Review",
+                channel_type="web",
+                target_humans=["user-1"],
+                timeout=30,
+                action_type=EscalationActionType.INTERACT,
+            ),
+            EscalationTier(
+                level=2,
+                name="Senior review",
+                channel_type="web",
+                target_humans=["user-2"],
+                timeout=30,
+                action_type=EscalationActionType.INTERACT,
+            ),
+        ],
+    )
+    manager.register_policy(policy)
+    interaction = _make_interaction(
+        interaction_id="iid-escalating",
+        policy_id=policy.policy_id,
+        policy=policy,
+        current_tier_level=1,
+    )
+    ttl = manager._compute_ttl(interaction)
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-escalating"), ttl=ttl)
+    await _record_delivery(
+        fake_redis,
+        interaction_id="iid-escalating",
+        delivery_id="delivery-escalating",
+        tier_level=1,
+    )
+
+    agent = MagicMock()
+    response = await view._handle_hitl_resume(
+        hitl_response={
+            "turn_id": "iid-escalating",
+            "value": ESCALATE_OPTION_KEY,
+            "response_type": "free_text",
+            "delivery_id": "delivery-escalating",
+        },
+        agent=agent,
+        session_id="sess-1",
+        user_id="user-1",
+        request_session={"user_id": "user-1"},
+    )
+
+    assert response.status == 202
+    assert await sus_store.load("iid-escalating") is not None
+    advanced = await manager._load_interaction("iid-escalating")
+    assert advanced is not None
+    assert advanced.current_tier_level == 2
+    assert await manager.get_result("iid-escalating") is None
+    agent.session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_before_resume_is_retryable(manager, sus_store, fake_redis, view):
+    """A durable response-receipt failure returns 503 without consuming suspension."""
+
+    class FailingJournal(HitlEventJournal):
+        """Journal double that simulates durable audit unavailability."""
+
+        async def append(self, event: Any) -> Any:
+            """Reject the response receipt before any transition."""
+
+            raise HitlAuditUnavailable("journal unavailable")
+
+    interaction = _make_interaction(interaction_id="iid-audit-failure")
+    ttl = manager._compute_ttl(interaction)
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-audit-failure"), ttl=ttl)
+    await _record_delivery(
+        fake_redis,
+        interaction_id="iid-audit-failure",
+        delivery_id="delivery-audit-failure",
+    )
+    manager._event_journal = FailingJournal(fake_redis)
+
+    agent = MagicMock()
+    response = await view._handle_hitl_resume(
+        hitl_response={
+            "turn_id": "iid-audit-failure",
+            "value": "yes",
+            "delivery_id": "delivery-audit-failure",
+        },
+        agent=agent,
+        session_id="sess-1",
+        user_id="user-1",
+        request_session={"user_id": "user-1"},
+    )
+
+    assert response.status == 503
+    assert await sus_store.load("iid-audit-failure") is not None
+    agent.session.assert_not_called()

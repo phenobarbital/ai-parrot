@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import apiClient, { ApiError } from "$lib/api/http";
+import apiClient, { ApiError, createApiClient } from "$lib/api/http";
 
 import {
   createAgent,
@@ -11,6 +11,8 @@ import {
   listTools,
   updateAgent,
 } from "./agents";
+
+import { chatWithBot } from "./botChat";
 
 describe("agents API wrappers", () => {
   afterEach(() => {
@@ -109,5 +111,23 @@ describe("agents API wrappers", () => {
     await getCatalog();
 
     expect(get).toHaveBeenCalledWith("/api/v1/admin/catalog");
+  });
+});
+
+
+describe("model capability transport", () => {
+  it("looks up permissions on the same explicit API client as chat", async () => {
+    const client = createApiClient("https://other.invalid");
+    const get = vi.spyOn(client, "get").mockResolvedValue({ data: { name: "bot", source: "database", can_override_llm: true } });
+    expect((await getAgent("bot", client)).can_override_llm).toBe(true);
+    expect(get).toHaveBeenCalledWith("/api/v1/bots/bot");
+  });
+
+  it.each([undefined, "google:chosen-model"])("activates ChatHandler override only when a model is selected: %s", async (llm) => {
+    const client = createApiClient("https://other.invalid");
+    const post = vi.spyOn(client, "post").mockResolvedValue({ data: {} });
+    const request = { query: "hi", session_id: "s1", ...(llm && { llm }) };
+    await chatWithBot("bot", request, client);
+    expect(post).toHaveBeenCalledWith(`/api/v1/chat/bot${llm ? "?llm=1" : ""}`, request, { signal: undefined });
   });
 });

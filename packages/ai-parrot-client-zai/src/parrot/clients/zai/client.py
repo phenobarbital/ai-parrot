@@ -13,6 +13,7 @@ from datamodel.exceptions import ParserError  # pylint: disable=E0611 # noqa
 from datamodel.parsers.json import json_decoder  # pylint: disable=E0611 # noqa
 from navconfig import config
 
+from parrot.human.journal import HitlAuditUnavailable
 from ...models import AIMessage, CompletionUsage, OutputFormat, StructuredOutputConfig, ToolCall
 from ...models.responses import InvokeResult
 from .models import THINKING_CAPABLE_ZAI_MODELS, ZaiModel
@@ -405,6 +406,8 @@ class ZaiClient(OpenAIBaseClient):
                     tool_call.execution_time = time.perf_counter() - started
                     tool_call.result = tool_result
                     content = json.dumps(tool_result, default=str)
+                except HitlAuditUnavailable:
+                    raise
                 except Exception as exc:
                     tool_call.error = str(exc)
                     content = f"Error: {exc}"
@@ -774,6 +777,8 @@ class ZaiClient(OpenAIBaseClient):
                         tool_call.execution_time = time.perf_counter() - tool_started
                         tool_call.result = tool_result
                         tool_content = json.dumps(tool_result, default=str)
+                    except HitlAuditUnavailable:
+                        raise
                     except Exception as exc:
                         tool_call.error = str(exc)
                         tool_content = f"Error: {exc}"
@@ -951,6 +956,9 @@ class ZaiClient(OpenAIBaseClient):
                     content = json.dumps(tool_result, default=str)
                 except Exception as exc:
                     from parrot.core.exceptions import HumanInteractionInterrupt
+
+                    if isinstance(exc, HitlAuditUnavailable):
+                        raise
 
                     if isinstance(exc, HumanInteractionInterrupt):
                         exc.session_id = session_id

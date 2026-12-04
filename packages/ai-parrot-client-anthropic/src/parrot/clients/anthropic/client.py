@@ -913,6 +913,11 @@ class AnthropicClient(AbstractClient):
                         except Exception as e:
                             from parrot.core.exceptions import HumanInteractionInterrupt
 
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(e, HitlAuditUnavailable):
+                                raise
+
                             if isinstance(e, HumanInteractionInterrupt):
                                 e.session_id = current_session_id.get()
                                 # We MUST append the assistant's tool-use message so it is in the history when resuming
@@ -1093,6 +1098,11 @@ class AnthropicClient(AbstractClient):
                             )
                         except Exception as e:
                             from parrot.core.exceptions import HumanInteractionInterrupt
+
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(e, HitlAuditUnavailable):
+                                raise
 
                             if isinstance(e, HumanInteractionInterrupt):
                                 e.session_id = session_id
@@ -1310,6 +1320,11 @@ class AnthropicClient(AbstractClient):
                                         )
                                     except Exception as e:
                                         from parrot.core.exceptions import HumanInteractionInterrupt
+
+                                        from parrot.human.journal import HitlAuditUnavailable
+
+                                        if isinstance(e, HitlAuditUnavailable):
+                                            raise
 
                                         if isinstance(e, HumanInteractionInterrupt):
                                             e.session_id = current_session_id.get()

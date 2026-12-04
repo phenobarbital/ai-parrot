@@ -40,6 +40,7 @@ from ..human import (
     set_default_human_manager,
 )
 from ..human.channels.base import ESCALATE_OPTION_KEY
+from ..human.journal import HitlAuditUnavailable
 from ..human.models import HumanResponse, InteractionType
 
 logger = logging.getLogger(__name__)
@@ -258,6 +259,8 @@ class HITLResponseBody(BaseModel):
         value: The human's response value (type depends on ``interaction_type``).
         response_type: Optional override for the response type. Defaults to the
             interaction's declared type.
+        delivery_id: Optional delivery correlation hint.
+        response_id: Optional stable source response identifier.
     """
 
     interaction_id: str = Field(
@@ -271,6 +274,14 @@ class HITLResponseBody(BaseModel):
     response_type: Optional[str] = Field(
         default=None,
         description="Response type override (optional).",
+    )
+    delivery_id: str | None = Field(
+        default=None,
+        description="Delivery correlation hint validated against server state.",
+    )
+    response_id: str | None = Field(
+        default=None,
+        description="Stable source response identifier for retry deduplication.",
     )
 
 
@@ -313,11 +324,11 @@ class HITLResponseHandler(BaseView):
         """Handle a human response submission.
 
         Returns:
-            200 — ``{"ok": true, "interaction_id": "..."}`` on success.
+            200 — ``{"ok": true, "interaction_id": "..."}`` when receipt is recorded.
             400 — ``{"error": "..."}`` on missing/invalid request body.
             404 — ``{"error": "interaction not found"}`` for unknown IDs.
-            503 — ``{"error": "service unavailable"}`` when the manager is not
-                  configured.
+            503 — ``{"error": "... unavailable"}`` when the manager or audit
+                  journal is unavailable.
         """
         manager: Optional[HumanInteractionManager] = get_default_human_manager()
         if manager is None:
@@ -403,37 +414,10 @@ class HITLResponseHandler(BaseView):
                 body=json.dumps({"error": "forbidden: not the intended respondent"}),
             )
 
-        # Escalate path: web UI sends the sentinel value to trigger advance_chain.
-        # Same auth gate as regular responses (is_valid_respondent already passed).
-        if body.value == ESCALATE_OPTION_KEY:
-            logger.info(
-                "HITLResponseHandler: escalate request for interaction %s by %s",
-                interaction_id,
-                respondent,
-            )
-            try:
-                await manager.advance_chain(interaction_id, cause="reject")
-            except Exception as exc:
-                logger.error(
-                    "HITLResponseHandler: advance_chain failed for %s — %s",
-                    interaction_id,
-                    exc,
-                )
-                return web.Response(
-                    status=500,
-                    content_type="application/json",
-                    body=json.dumps({"error": "Failed to escalate"}),
-                )
-            return web.Response(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({"status": "escalated", "interaction_id": interaction_id}),
-            )
-
         # Determine response type
-        response_type_str: str = (
-            body.response_type or InteractionType.FREE_TEXT.value
-        )
+        response_type_str: str = body.response_type or InteractionType.FREE_TEXT.value
+        if body.value == ESCALATE_OPTION_KEY:
+            response_type_str = InteractionType.FREE_TEXT.value
         try:
             response_type = InteractionType(response_type_str)
         except ValueError:
@@ -441,6 +425,8 @@ class HITLResponseHandler(BaseView):
 
         response = HumanResponse(
             interaction_id=interaction_id,
+            response_id=body.response_id,
+            delivery_id=body.delivery_id,
             respondent=respondent,
             response_type=response_type,
             value=body.value,
@@ -448,6 +434,17 @@ class HITLResponseHandler(BaseView):
 
         try:
             await manager.receive_response(response)
+        except HitlAuditUnavailable as exc:
+            logger.error(
+                "HITLResponseHandler: audit unavailable for %s — %s",
+                interaction_id,
+                exc,
+            )
+            return web.Response(
+                status=503,
+                content_type="application/json",
+                body=json.dumps({"error": "HITL audit unavailable"}),
+            )
         except Exception as exc:
             logger.error(
                 "HITLResponseHandler: receive_response failed for %s — %s",
@@ -461,7 +458,7 @@ class HITLResponseHandler(BaseView):
             )
 
         logger.info(
-            "HITLResponseHandler: resolved interaction %s for respondent %s",
+            "HITLResponseHandler: recorded submission for interaction %s from respondent %s",
             interaction_id,
             respondent,
         )

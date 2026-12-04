@@ -1,0 +1,724 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-964",
+  "mode": "enrichment",
+  "summary_oneline": "Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat: enum + live test first, then a blind 4-way coding benchmark; Ergo is not on bedrock-mantle, so the seat needs a bedrock-runtime OpenAI-compatible route.",
+  "localization": [
+    {
+      "path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/models.py",
+      "symbol": "AmazonModel",
+      "lines": "358-402",
+      "role": "public-id enum (documentation mirror) — gains the Ergo member",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/models.py",
+      "symbol": "PUBLIC_TO_BEDROCK",
+      "lines": "95-153",
+      "role": "authoritative public id → Bedrock base id table — gains the Ergo row",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/models.py",
+      "symbol": "REQUIRES_REGION_PREFIX",
+      "lines": "74-84",
+      "role": "default inference-profile prefix for models with no in-region access — Ergo needs `global`",
+      "evidence": [
+        "F001",
+        "F008",
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/tests/models/test_bedrock_models.py",
+      "symbol": null,
+      "lines": null,
+      "role": "pins enum member values and translation; co-changes with every model addition",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py",
+      "symbol": "CONVERSE_MODELS",
+      "lines": "194-233",
+      "role": "real-credential probe list for the Converse surface — the home of the first live Ergo test",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py",
+      "symbol": "MANTLE_MODELS",
+      "lines": "243-265",
+      "role": "real-credential probe list for the Mantle surface — Ergo does not belong here",
+      "evidence": [
+        "F005",
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/nova.py",
+      "symbol": "NovaCodeDispatcher._create_mantle_client",
+      "lines": "66-142",
+      "role": "builds the OpenAI-compatible client of the `nova` coding seat; model id passed through unvalidated",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/nova.py",
+      "symbol": "NovaCodeDispatcher._resolve_mantle_base_url",
+      "lines": "160-174",
+      "role": "resolves ONE process-wide base URL for every nova seat — the reason Ergo cannot simply be added as a nova seat",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/nova.py",
+      "symbol": "NovaCodeDispatcher._completion_args",
+      "lines": "176-200",
+      "role": "request shape (tools, tool_choice, parallel_tool_calls, max_tokens, optional temperature) — accepted by Ergo except a non-1 temperature",
+      "evidence": [
+        "F002",
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/models/nova.py",
+      "symbol": "NovaCodeDispatchProfile",
+      "lines": "93-127",
+      "role": "nova seat profile: max_tokens default 4096 (cap 32768), below the 8192 AWS advises for Ergo",
+      "evidence": [
+        "F002",
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/models/base.py",
+      "symbol": "DevAgentBackend",
+      "lines": "430-432",
+      "role": "closed Literal of seat backends — changes only if Ergo gets its own backend",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py",
+      "symbol": "RosterSeat",
+      "lines": "158-186",
+      "role": "seat schema (label, kind, backend, model, fallback_model, effort) — has no endpoint field",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py",
+      "symbol": "_KEY_RULES",
+      "lines": "20-24",
+      "role": "static credential probe per backend",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml",
+      "symbol": "roster",
+      "lines": "24-54",
+      "role": "the shipped 'toolkits config' — gains the Ergo seat line",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "examples/sdd-coder-mcp.yaml",
+      "symbol": "roster",
+      "lines": "63-88",
+      "role": "second tracked copy of the roster, already drifted",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md",
+      "symbol": "Seat configuration",
+      "lines": "140-142",
+      "role": "human seat table, already stale (4 seats listed, 8 shipped)",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/observability/cost/pricing/aws.bedrock.json",
+      "symbol": "models",
+      "lines": "7-24",
+      "role": "per-model price table for Bedrock seats — no Ergo row",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/catalog.py",
+      "symbol": "BACKENDS (nova entry)",
+      "lines": "339-358",
+      "role": "console pick-list of nova models (append-only); co-changes with every model addition",
+      "evidence": [
+        "F004",
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/catalog.py",
+      "symbol": "JUDGE_BACKENDS",
+      "lines": "39-45",
+      "role": "who may judge: claude-code, codex, mantle — never gemini / google_coding",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/google_coding.py",
+      "symbol": "GoogleCodingDispatcher",
+      "lines": "540-545",
+      "role": "passes `--model <id>` to agy — the gemini-4-hydrogen arm of the benchmark",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "benchmarks/sdd_lsp/runner.py",
+      "symbol": "run_pilot",
+      "lines": "1-40",
+      "role": "nearest reusable harness: per-attempt isolated dir, deterministic checks, usage from trace, priced report",
+      "evidence": [
+        "F006"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "Ergo is not served on bedrock-mantle (us-east-1, us-west-2); it is served on bedrock-runtime through the inference profiles global.amazon.ergo-1.0 / us.amazon.ergo-1.0 only.",
+      "evidence": [
+        "F008",
+        "F009"
+      ],
+      "implication": "the YAML-only way of adding a nova seat does not work; a route to bedrock-runtime's OpenAI-compatible endpoint is required"
+    },
+    {
+      "statement": "The nova coding seat speaks OpenAI Chat Completions through BedrockMantleClient and its base URL is one process-wide setting.",
+      "evidence": [
+        "F002",
+        "F008"
+      ],
+      "implication": "repointing the setting would break every other nova seat; the endpoint must be chosen per model/seat or by a separate backend"
+    },
+    {
+      "statement": "Ergo accepted the dispatcher's exact request shape and returned a well-formed tool call, but rejects any temperature other than 1 with HTTP 400.",
+      "evidence": [
+        "F008"
+      ],
+      "implication": "the existing tool loop is reusable; the Ergo path must never forward a non-1 temperature"
+    },
+    {
+      "statement": "Ergo always reasons and reasoning counts against the output limit; AWS advises at least 8192 output tokens, while the nova profile defaults to 4096.",
+      "evidence": [
+        "F002",
+        "F009"
+      ],
+      "implication": "the Ergo seat needs a higher max_tokens floor or it can return empty answers with stop reason max_tokens"
+    },
+    {
+      "statement": "AmazonModel is a mirror; translate() is driven by PUBLIC_TO_BEDROCK and REQUIRES_REGION_PREFIX.",
+      "evidence": [
+        "F001"
+      ],
+      "implication": "'add it to the enum' means three coordinated rows plus the pinned test, following commit 4cc517feca"
+    },
+    {
+      "statement": "The live Bedrock matrix reports an unknown or unentitled model id as SKIP, not FAIL.",
+      "evidence": [
+        "F005"
+      ],
+      "implication": "the live Ergo test must assert that the probe actually ran, or be read by a human; a green run is not evidence"
+    },
+    {
+      "statement": "Gemini / agy are development-only backends and are barred from every reviewer and judge role.",
+      "evidence": [
+        "F006"
+      ],
+      "implication": "agy may produce a benchmark candidate; the judge must be claude-code, codex or mantle, and agy's output must be validated by executing tests, never by its own report"
+    },
+    {
+      "statement": "No harness compares coder outputs on the same task with an LLM judge.",
+      "evidence": [
+        "F006",
+        "F007"
+      ],
+      "implication": "the 4-way comparison is new work; benchmarks/sdd_lsp supplies the conventions (tasks fixed before measurement, identical checks across arms, explicit --live)"
+    },
+    {
+      "statement": "The roster exists in three tracked copies and a git-ignored operative file that differs from all of them.",
+      "evidence": [
+        "F004"
+      ],
+      "implication": "shipping the seat in the template does not change the roster in force on an already-seeded machine"
+    },
+    {
+      "statement": "Seats run complex/unknown tasks only when their (backend, model) is also in complexity.strong_models.",
+      "evidence": [
+        "F003",
+        "F004"
+      ],
+      "implication": "whether Ergo is a plain or a strong seat is a separate, explicit decision"
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Ergo rows in the Amazon model tables (public id, base id amazon.ergo-1.0, default prefix global) with the pinned unit test",
+        "if_not_built": "the request's first step ('incorporarlo al enum') is unmet and BedrockConverseClient cannot resolve a public Ergo id"
+      },
+      {
+        "item": "Live Ergo test with real credentials: Converse through the public id, plus one tool-calling round on the OpenAI-compatible bedrock-runtime route, asserting the probe ran (not skipped)",
+        "if_not_built": "the request's 'prueba end-to-end con credenciales reales' is unmet; the only evidence stays the one-off probe in F008"
+      },
+      {
+        "item": "A bedrock-runtime OpenAI-compatible route for the coding seat (per-model endpoint inside the nova backend, or a dedicated backend), with temperature omitted and a max_tokens floor of 8192 for Ergo",
+        "if_not_built": "Ergo cannot be a code seat at all: a nova seat line would be sent to bedrock-mantle, which does not list the model"
+      },
+      {
+        "item": "A 4-way coding comparison run: one fixed task whose reference implementation and tests already exist in the repo; candidates = reference, Ergo, one existing seat model, agy with gemini-4-hydrogen; deterministic checks first (tests, lint, turns, tokens, cost, wall time), then a provenance-blind verdict from a thinking judge on an allowed judge backend; committed report",
+        "if_not_built": "the request's 4-level evaluation and its 'determinación de eficiencia en el coding' are unmet; the seat would ship with no comparative evidence"
+      },
+      {
+        "item": "Ergo seat line in the shipped roster template, with pricing row and console catalog entry",
+        "if_not_built": "the request's 'code seat de sdd-coder' and 'agregarlo al toolkits config' are unmet"
+      }
+    ],
+    "deferred": [
+      {
+        "item": "A general, reusable seat-qualification benchmark (many tasks, many models, scheduled)",
+        "justify_later": "a second model needing the same comparison, or a decision to gate every new seat on it"
+      },
+      {
+        "item": "Ergo through the Responses API or a Converse-native tool loop",
+        "justify_later": "a capability that Chat Completions does not expose (e.g. summarized reasoning) becoming necessary"
+      },
+      {
+        "item": "Per-seat reasoning_effort for the Ergo route",
+        "justify_later": "benchmark evidence that effort materially changes quality or cost; the two documentation sources disagree on whether it is adjustable"
+      },
+      {
+        "item": "Ergo as a strong seat (complexity.strong_models)",
+        "justify_later": "the benchmark plus real sdd-coder telemetry showing it handles complex tasks"
+      },
+      {
+        "item": "Ergo via the Codex CLI Bedrock provider, OpenRouter or self-hosted weights",
+        "justify_later": "the direct route proving inadequate, or a need to compare harnesses rather than models"
+      },
+      {
+        "item": "Cached-input pricing for Bedrock seats",
+        "justify_later": "cost reports for Ergo being materially wrong without it"
+      }
+    ],
+    "modified": [
+      {
+        "path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/models.py",
+        "change": "three rows: AmazonModel member, PUBLIC_TO_BEDROCK, REQUIRES_REGION_PREFIX",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/tests/models/test_bedrock_models.py",
+        "change": "pin the new member and its translation to global.amazon.ergo-1.0",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py",
+        "change": "Ergo in the Converse list; a new OpenAI-compatible bedrock-runtime probe with a tool call",
+        "evidence": [
+          "F005",
+          "F008"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/nova.py",
+        "change": "endpoint selection and Ergo-safe completion args (if the route lives in the nova backend)",
+        "evidence": [
+          "F002",
+          "F008"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/flows/dev_loop/models/nova.py",
+        "change": "output-token handling for Ergo (floor 8192; optional MODEL_MAX_OUTPUT_TOKENS row)",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml",
+        "change": "Ergo seat line and the per-seat comment block",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "examples/sdd-coder-mcp.yaml",
+        "change": "same seat (copy already drifted)",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md",
+        "change": "seat table and credentials",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/observability/cost/pricing/aws.bedrock.json",
+        "change": "Ergo price row ($1 / $3 per 1M on the global profile)",
+        "evidence": [
+          "F004",
+          "F009"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/flows/dev_loop/catalog.py",
+        "change": "Ergo id in the console model list",
+        "evidence": [
+          "F004",
+          "F001"
+        ]
+      }
+    ],
+    "untouched": [
+      "The existing Mantle seats and DEV_LOOP_NOVA_MANTLE_BASE_URL semantics",
+      "The agy reviewer ban and JUDGE_BACKENDS",
+      "packages/ai-parrot/src/parrot/clients/base.py",
+      "The operator-local, git-ignored .parrot/mcp-toolkits.yaml (not committable)",
+      "The pre-existing probe/dispatch key mismatch (BEDROCK_MANTLE_API_KEY accepted by the probe, ignored by the dispatcher)"
+    ],
+    "patterns": [
+      {
+        "pattern": "Model addition as in commit 4cc517feca: three table rows + catalog + pricing + pinned tests in one change",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "pattern": "Seat addition as a template edit plus, when policy changes, one regression test in test_roster.py",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "pattern": "Billable tests behind the real_llm marker and PARROT_TEST_REAL_LLM=1, one list per surface",
+        "evidence": [
+          "F005"
+        ]
+      },
+      {
+        "pattern": "Benchmark conventions of benchmarks/sdd_lsp: tasks fixed before measurement, identical checks across arms, offline by default with explicit --live, missing traces never counted as zero cost",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "pattern": "Live probe → committed evidence, as in the strict-qualification registry",
+        "evidence": [
+          "F007"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Routing Ergo by repointing the nova base URL breaks the other nova seats",
+        "mitigation": "select the endpoint per model or use a dedicated backend; cover with a dispatch test for a Mantle id and an Ergo id side by side",
+        "evidence": [
+          "F008",
+          "F004"
+        ]
+      },
+      {
+        "risk": "Empty answers when reasoning consumes a small max_tokens",
+        "mitigation": "floor of 8192 for Ergo; treat finish_reason=length with no content as a failed attempt, not as output",
+        "evidence": [
+          "F009",
+          "F002"
+        ]
+      },
+      {
+        "risk": "HTTP 400 on temperature",
+        "mitigation": "omit temperature on the Ergo route; unit-test the completion args",
+        "evidence": [
+          "F008"
+        ]
+      },
+      {
+        "risk": "A wrong model id shows as SKIP in the live matrix",
+        "mitigation": "the Ergo live test asserts it was not skipped when credentials are present",
+        "evidence": [
+          "F005"
+        ]
+      },
+      {
+        "risk": "The judge recognises or favours a candidate; agy reports results it did not obtain",
+        "mitigation": "strip provenance and shuffle candidates before judging; every candidate is scored by executed tests before any LLM verdict",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "risk": "One task is a thin basis for 'coding efficiency'",
+        "mitigation": "state the limit in the report; treat the result as a go/no-go signal for a plain seat, not as a ranking",
+        "evidence": [
+          "F006",
+          "F007"
+        ]
+      },
+      {
+        "risk": "Output-limit reservation against the account quota",
+        "mitigation": "keep the seat's max_tokens close to need rather than at the 131072 ceiling",
+        "evidence": [
+          "F009"
+        ]
+      }
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "Adding Ergo to the Amazon model tables means three rows in models.py plus the pinned unit test.",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "high",
+      "reasoning": "direct read of the tables and of the most recent model-addition commit"
+    },
+    {
+      "id": "C2",
+      "statement": "The invocable ids are global.amazon.ergo-1.0 and us.amazon.ergo-1.0; the base id cannot be called in-region.",
+      "evidence": [
+        "F008",
+        "F009"
+      ],
+      "confidence": "high",
+      "reasoning": "control-plane listing on this account agrees with the AWS model card; one successful call with the global id"
+    },
+    {
+      "id": "C3",
+      "statement": "Ergo is not available on bedrock-mantle for this account.",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "model listing of two regions returned no ergo and no amazon.* id; only two regions were listed"
+    },
+    {
+      "id": "C4",
+      "statement": "The existing nova coding seat cannot run Ergo without a code change.",
+      "evidence": [
+        "F002",
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "dispatcher builds a Mantle client from one process-wide base URL; Ergo is not on that surface"
+    },
+    {
+      "id": "C5",
+      "statement": "Ergo works with the repository's OpenAI-style tool loop on bedrock-runtime's /openai/v1 route using the Bedrock key already configured.",
+      "evidence": [
+        "F008",
+        "F009"
+      ],
+      "confidence": "medium",
+      "reasoning": "one single-turn call with one tool succeeded; multi-turn tool results, streaming and a real coding task were not exercised"
+    },
+    {
+      "id": "C6",
+      "statement": "Ergo rejects any temperature other than 1.",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "explicit HTTP 400 message from the service"
+    },
+    {
+      "id": "C7",
+      "statement": "The nova profile's default max_tokens (4096) is too low for Ergo.",
+      "evidence": [
+        "F002",
+        "F009"
+      ],
+      "confidence": "medium",
+      "reasoning": "AWS advises 8192 and documents the empty-answer symptom; the probe at 8192 used only 108 completion tokens on a trivial task"
+    },
+    {
+      "id": "C8",
+      "statement": "A roster seat is pure config and adding one on an existing backend needs no Python change.",
+      "evidence": [
+        "F003",
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "seat schema and probe read directly; history shows template-only seat commits"
+    },
+    {
+      "id": "C9",
+      "statement": "No existing harness can run the requested 4-way comparison.",
+      "evidence": [
+        "F006",
+        "F007"
+      ],
+      "confidence": "medium",
+      "reasoning": "absence from a grep of benchmarks/ and scripts plus lexical wiki search; benchmarks/sdd_lsp was read only at its head"
+    },
+    {
+      "id": "C10",
+      "statement": "agy may generate a benchmark candidate with gemini-4-hydrogen but must not judge.",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "dispatcher passes --model through; catalog lists the model; ban is explicit in code comments and judge tuples"
+    },
+    {
+      "id": "C11",
+      "statement": "The installed agy accepts --model gemini-4-hydrogen on this account.",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "low",
+      "reasoning": "not run; the catalog entry is a pick-list, not proof"
+    },
+    {
+      "id": "C12",
+      "statement": "Adding the seat to the template will not break existing tests.",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "medium",
+      "reasoning": "the one test known to read the template only requires at least two strong MCP seats; eight other files referencing the template path were not read"
+    },
+    {
+      "id": "C13",
+      "statement": "A missing Ergo price row would fail the price-coverage test once the seat is in the published roster.",
+      "evidence": [
+        "F001",
+        "F004"
+      ],
+      "confidence": "low",
+      "reasoning": "the test pins the roster's Bedrock ids to the price table, but its mechanism was only grepped, not read"
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "How should the Ergo seat reach bedrock-runtime: a per-model endpoint inside the existing `nova` backend, a new dedicated backend, or the `codex` backend configured with AWS's Bedrock provider?",
+      "blocks_claims": [
+        "C4",
+        "C5"
+      ],
+      "plausible_answers": [
+        "inside `nova`: route by model id to a second base URL (smallest change, seat line stays `backend: nova`)",
+        "new backend (e.g. `bedrock-runtime`): explicit in the roster, touches the backend Literal, probe rules, builder and catalog",
+        "`codex` backend with the Bedrock provider: no dispatcher change, but the model runs inside the Codex harness and the seat needs provider config the roster cannot express today"
+      ],
+      "ask_user": true,
+      "user_answer": "Inside the `nova` backend: the dispatcher selects the endpoint per model (Mantle or bedrock-runtime); the seat stays `backend: nova, model: global.amazon.ergo-1.0`.",
+      "resolved": true
+    },
+    {
+      "id": "U2",
+      "question": "Which known-good code is the benchmark task?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "plausible_answers": [
+        "`translate()` and its tables in the Amazon models module, checked by test_bedrock_models.py",
+        "the roster probe / chunk assigner in sdd_coder/roster.py, checked by test_roster.py",
+        "one of the twelve fixed tasks of benchmarks/sdd_lsp",
+        "another module you name"
+      ],
+      "ask_user": true,
+      "user_answer": "A task from `benchmarks/sdd_lsp` (one of its twelve fixed tasks). Which one is decided in /sdd-spec, which reads the twelve and proposes one with explicit criteria for the requester to confirm.",
+      "resolved": true
+    },
+    {
+      "id": "U3",
+      "question": "Which existing seat model is the second LLM candidate?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "plausible_answers": [
+        "qwen (qwen.qwen3-coder-480b-a35b-instruct) — the seat Ergo would sit beside, same tool loop",
+        "codex-spark (gpt-5.3-codex-spark)",
+        "gemini-3.6-flash via google-compat"
+      ],
+      "ask_user": true,
+      "user_answer": "Final: a model that is in the roster — `gpt-5.6-luna` on the `codex` backend (verbatim: \"si no es gpt-5.5 uno que esté en el roster, como GPT-5.6-luna\"). The first answer (\"codex gpt-5.5 (creo que codex-spark está siendo deprecated)\") was withdrawn. gpt-5.6-luna is a seat and a strong model in the operator-local .parrot/mcp-toolkits.yaml; the shipped template replaced it with gpt-5.6-sol (68fd3c0887).",
+      "resolved": true
+    },
+    {
+      "id": "U4",
+      "question": "Does the seat ship regardless of the benchmark, or only if Ergo clears a bar — and as a plain seat or also a strong seat?",
+      "blocks_claims": [
+        "C8"
+      ],
+      "plausible_answers": [
+        "plain seat, shipped only if Ergo passes the deterministic checks of the benchmark",
+        "plain seat shipped unconditionally; the benchmark is informative",
+        "strong seat if the judge ranks it at or above the existing strong seats"
+      ],
+      "ask_user": true,
+      "user_answer": "Plain seat (not in complexity.strong_models), shipped only if Ergo's code passes the benchmark's deterministic checks (tests and lint).",
+      "resolved": true
+    },
+    {
+      "id": "U5",
+      "question": "Is the benchmark a one-off evidence run for this feature or the first version of a reusable seat-qualification harness?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "plausible_answers": [
+        "one-off: a script and a committed report under benchmarks/, no generalisation",
+        "reusable: manifest-driven like benchmarks/sdd_lsp, so the next model is a config entry"
+      ],
+      "ask_user": true,
+      "user_answer": "One-off evidence run: a script and a committed report under benchmarks/, no generalisation.",
+      "resolved": true
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Localization is verified and the one architectural fork (how the seat reaches bedrock-runtime) is narrow enough to settle as a proposal question rather than a brainstorm."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009"
+    ],
+    "findings_unused": [],
+    "notes": "Research-answerable follow-ups for /sdd-spec (not user questions): (1) where NovaCodeDispatchProfile.temperature is defined and its default; (2) read tests/sdd_scripts/test_price_coverage.py::test_bundled_tables_price_the_published_roster_models to see how roster ids map to price rows; (3) read the eight other files that reference the template path for seat-count pins; (4) read benchmarks/sdd_lsp/seats/bedrock_mantle_seat.py for reuse; (5) whether OpenAIBaseClient subclasses can be pointed at bedrock-runtime by base_url alone (the F008 probe used raw HTTP, not the client); (6) probe Converse and us.amazon.ergo-1.0. Q024 (bedrock.py head) was skipped and Q013 only partly executed. docs/dev_loop/nova-backend.md, named by a commit in F002, no longer exists at that path. Requester also confirmed (2026-12-04) that the model is Amazon Ergo and supplied the Hugging Face card."
+  }
+}

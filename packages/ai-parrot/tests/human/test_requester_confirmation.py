@@ -41,9 +41,9 @@ def _gate_claims(*managers: HumanInteractionManager) -> None:
     for manager in managers:
         persist_result = manager._persist_result
 
-        async def gated(result, *, persist_result=persist_result):
+        async def gated(result, *, persist_result=persist_result, **kwargs):
             await asyncio.wait_for(barrier.wait(), timeout=10)
-            return await persist_result(result)
+            return await persist_result(result, **kwargs)
 
         manager._persist_result = gated
 
@@ -61,11 +61,12 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
     second = HumanInteractionManager(redis_url=isolated_redis.url, on_event=record_emission)
     first._trigger_rehydration = AsyncMock()
     second._trigger_rehydration = AsyncMock()
+    first.channels["fake"] = AsyncMock(send_interaction=AsyncMock(return_value=True))
 
     try:
         response_race = _interaction()
         isolated_redis.track(response_race.interaction_id)
-        await first._persist_interaction(response_race)
+        await _dispatch(first, response_race)
         _gate_claims(first, second)
 
         await asyncio.gather(
@@ -101,7 +102,7 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
 
         cancel_race = _interaction()
         isolated_redis.track(cancel_race.interaction_id)
-        await first._persist_interaction(cancel_race)
+        await _dispatch(first, cancel_race)
         first._trigger_rehydration.reset_mock()
         second._trigger_rehydration.reset_mock()
 
@@ -131,7 +132,7 @@ async def test_concurrent_terminal_claims(isolated_redis) -> None:
         timeout_race = _interaction()
         timeout_race.timeout = 0.01
         isolated_redis.track(timeout_race.interaction_id)
-        await first._persist_interaction(timeout_race)
+        await _dispatch(first, timeout_race)
         first._trigger_rehydration.reset_mock()
         second._trigger_rehydration.reset_mock()
 
@@ -193,9 +194,15 @@ def _approval_interaction(
     )
 
 
+async def _dispatch(manager, interaction: HumanInteraction) -> None:
+    """Persist *interaction* and record the delivery each reply resolves against."""
+    await manager._persist_interaction(interaction)
+    await manager._dispatch_to_channel(interaction, "fake")
+
+
 async def _resolve_with_response(manager, interaction: HumanInteraction, responses: list[HumanResponse]):
     """Persist *interaction*, submit responses, and return its waiter future."""
-    await manager._persist_interaction(interaction)
+    await _dispatch(manager, interaction)
     future = asyncio.get_running_loop().create_future()
     manager._pending_futures[interaction.interaction_id] = future
     for response in responses:
@@ -256,7 +263,7 @@ async def test_final_notice_on_approval_and_rejection(hitl_manager) -> None:
     assert notices == [(True, "custom approved"), (True, "custom rejected")]
 
     losing = _approval_interaction("losing")
-    await hitl_manager._persist_interaction(losing)
+    await _dispatch(hitl_manager, losing)
     hitl_manager._persist_result = AsyncMock(return_value=False)
     await hitl_manager.receive_response(
         HumanResponse(
@@ -489,7 +496,8 @@ async def test_advance_chain_reconciles_existing_result(hitl_manager) -> None:
     waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
     await _drain()
     winner = InteractionResult(interaction_id=interaction.interaction_id, status=InteractionStatus.COMPLETED)
-    assert await hitl_manager._persist_result(winner)
+    current = await hitl_manager._load_interaction(interaction.interaction_id)
+    assert await hitl_manager._persist_result(winner, interaction=current, events=[])
 
     await hitl_manager.advance_chain(interaction.interaction_id, cause="reject")
 

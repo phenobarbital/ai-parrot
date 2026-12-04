@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from typing import Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
+from typing import AsyncIterator, Awaitable, Callable, Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
 import tempfile
 import os
 import time
@@ -46,10 +46,12 @@ from ..mcp.integration import MCPServerConfig
 from ..tools.context_bound import local_attributes
 from ..tools.manager import ToolManager, get_toolkit_owner
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
+from .client_input import restrict_llm_override, sanitize_search_params
 from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
 from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
-from .scope import resolve_request_tenant
+from .scope import resolve_request_tenant, get_scope_resolver
+from .agent_rate_limit import enforce_agent_talk_rate_limit
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
 from .toolkit_persistence import ToolkitConfigService
@@ -60,6 +62,8 @@ from parrot.auth.pending import collect_auth_requirements
 from parrot.auth.retry_safety import current_turn_tracker, track_turn
 from parrot.security.vault_utils import retrieve_vault_credential
 from parrot.tools.spec import agent_tooling_ref, hydrate_params
+from parrot.human.ingress import HitlMessageContext, hitl_message_scope
+from parrot.human.journal import HitlAuditUnavailable
 
 # Canonical PBAC EvalContext builder (FEAT-446) — single source of truth.
 from parrot.auth.eval_context import build_eval_context as _core_build_eval_context
@@ -69,6 +73,15 @@ from parrot.auth.session_identity import resolve_user_id
 
 # FEAT-204: HumanInteractionInterrupt lives in core.exceptions (no parrot.human dependency)
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.core.events.lifecycle import (
+    AfterToolCallEvent,
+    BeforeToolCallEvent,
+    ToolCallFailedEvent,
+    get_global_registry,
+)
+from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope as lifecycle_turn_scope
+from .stream import _tool_event_frame
+from .connection_events import KEEPALIVE_SECONDS
 
 if TYPE_CHECKING:
     from ..manager import BotManager
@@ -120,6 +133,7 @@ class PausedEnvelope(BaseModel):
     default_response: Any = None
     deadline: Optional[str] = None
     source_agent: Optional[str] = None
+    delivery_id: str | None = None
 
 
 def _suggestions_payload(message: Any) -> Optional[list[dict[str, Any]]]:
@@ -128,6 +142,168 @@ def _suggestions_payload(message: Any) -> Optional[list[dict[str, Any]]]:
     if not chips:
         return None
     return [c.model_dump(mode="json") if hasattr(c, "model_dump") else dict(c) for c in chips]
+
+
+def _sse_frame(event: str, data: Any) -> bytes:
+    """Return one Server-Sent Events frame as UTF-8 bytes.
+
+    ``data`` is serialized with ``json_encoder``, which emits a single line, so a newline inside a
+    text chunk can never split the frame (FEAT-952).
+    """
+    return f"event: {event}\ndata: {json_encoder(data)}\n\n".encode("utf-8")
+
+
+_SSE_PUMP_STOP_TIMEOUT = 5.0
+
+
+@contextlib.asynccontextmanager
+async def _sse_tool_events(
+    stream_resp: web.StreamResponse, turn_id: str, *, transport: asyncio.Transport | None = None
+) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+    """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
+
+    On enter: subscribes ``BeforeToolCallEvent`` / ``AfterToolCallEvent`` / ``ToolCallFailedEvent`` on
+    ``get_global_registry()``, sets a lifecycle ``turn_scope`` for the body, and starts one background
+    task that writes ``_sse_frame("tool_event", _tool_event_frame(event, turn_id=turn_id, seq=n)["data"])``
+    for each event (``seq`` starts at 1 and increases by 1 per frame). When no event arrives for
+    ``KEEPALIVE_SECONDS`` the task writes the comment ``b": keep-alive\\n\\n"`` instead.
+
+    The scope is keyed by a server-minted id, never by ``turn_id``: that value comes from the client, so two
+    requests sharing it would otherwise receive each other's tool names and arguments. A call's end event
+    can be dispatched before its start event (the start is scheduled, the end is awaited), so it is held
+    until the start has been published.
+
+    Yields ``flush``: an awaitable callable that lets pending dispatch tasks run (three
+    ``asyncio.sleep(0)`` turns), waits until every queued event has been written, and stops the task.
+    After ``flush()`` returns no further ``tool_event`` frame or keep-alive is written.
+
+    Normal and error exits stop the task with a sentinel, allowing its active write to finish.
+    On timeout or cancellation the transport is aborted before the pump is cancelled.
+    When the body fails, its exception propagates even if the final flush fails; if the client cancels during
+    that flush, the body's exception is logged here because it can no longer reach the caller.
+    Every exit removes the three subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
+    """
+    logger = logging.getLogger(__name__)
+    registry = get_global_registry()
+    queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
+    seq = 0
+    started: set[str] = set()
+    early: Dict[str, Any] = {}  # call id -> end event dispatched ahead of its start
+
+    def _publish(event: Any) -> None:
+        nonlocal seq
+        seq += 1
+        # The shared wire formatter replaces failed-tool exception text before
+        # the event reaches any AgentTalk SSE response.
+        queue.put_nowait(_tool_event_frame(event, turn_id=turn_id, seq=seq)["data"])
+
+    async def _enqueue(event: Any) -> None:
+        call_id = event.trace_context.span_id
+        if isinstance(event, BeforeToolCallEvent):
+            started.add(call_id)
+            _publish(event)
+            if call_id in early:
+                _publish(early.pop(call_id))
+        elif call_id in started:
+            _publish(event)
+        else:
+            early[call_id] = event
+
+    async def _pump() -> None:
+        while True:
+            queued = False
+            try:
+                async with asyncio.timeout(KEEPALIVE_SECONDS):
+                    data = await queue.get()
+                queued = True
+                if data is None:
+                    queue.task_done()
+                    return
+                frame = _sse_frame("tool_event", data)
+            except TimeoutError:
+                frame = b": keep-alive\n\n"
+            try:
+                await stream_resp.write(frame)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - response failure ends this writer
+                logging.getLogger(__name__).warning("SSE tool_event write failed for turn %s: %s", turn_id, exc)
+                return
+            finally:
+                if queued:
+                    queue.task_done()
+
+    scope_id = uuid.uuid4().hex
+    predicate = in_turn_scope(scope_id)
+    sub_ids = [
+        registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate),
+        registry.subscribe(AfterToolCallEvent, _enqueue, where=predicate),
+        registry.subscribe(ToolCallFailedEvent, _enqueue, where=predicate),
+    ]
+    pump = asyncio.create_task(_pump())
+
+    stopping = False
+
+    def abort() -> None:
+        """Retire the connection before cancelling a potentially shared drain waiter."""
+        stream_resp.force_close()
+        if transport is not None:
+            # close() would wait for the write buffer to drain, which a stalled peer never allows.
+            transport.abort()
+        pump.cancel()
+
+    async def stop() -> None:
+        """Let the current write and queued frames finish, with bounded cleanup."""
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            queue.put_nowait(None)
+        try:
+            done, _ = await asyncio.wait({pump}, timeout=_SSE_PUMP_STOP_TIMEOUT)
+        except asyncio.CancelledError:
+            abort()
+            await asyncio.gather(pump, return_exceptions=True)
+            raise
+        if not done:
+            abort()
+            await asyncio.gather(pump, return_exceptions=True)
+            raise TimeoutError("SSE tool-event writer did not finish before shutdown")
+        await pump
+
+    async def flush() -> None:
+        """Flush queued lifecycle events and stop their writer task."""
+        for _ in range(3):
+            await asyncio.sleep(0)
+        while early:
+            _publish(early.pop(next(iter(early))))
+        await stop()
+
+    try:
+        with lifecycle_turn_scope(scope_id):
+            yield flush
+        if not pump.done():
+            await flush()
+    except asyncio.CancelledError:
+        abort()
+        await asyncio.gather(pump, return_exceptions=True)
+        raise
+    except BaseException as body_error:
+        try:
+            if not pump.done():
+                # Provider failures can precede scheduled lifecycle dispatch.
+                # Keep subscriptions alive until those events reach the writer.
+                await flush()
+        except asyncio.CancelledError:
+            logger.error("Stream failed for turn %s before client cancellation", turn_id, exc_info=body_error)
+            abort()
+            await asyncio.gather(pump, return_exceptions=True)
+            raise
+        except Exception:  # noqa: BLE001 - a secondary failure must not replace the body's exception
+            logger.warning("SSE tool-event flush failed after a stream error for turn %s", turn_id, exc_info=True)
+        raise
+    finally:
+        for sid in sub_ids:
+            registry.unsubscribe(sid)
 
 
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:
@@ -494,6 +670,29 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return "text"
         else:
             return "json"
+
+    def _resolve_stream_format(self, stream_format: Any) -> str:
+        """Return the stream framing for this request: ``"chunked"`` or ``"sse"``.
+
+        ``stream_format`` is the value popped from the request body. A string is compared
+        case-insensitively: ``"sse"`` → ``"sse"``, ``"chunked"`` → ``"chunked"``. ``None`` falls back to
+        the ``Accept`` header: ``text/event-stream`` → ``"sse"``, otherwise ``"chunked"``. The body
+        value wins over the header.
+
+        Raises:
+            ValueError: ``stream_format`` is neither ``None`` nor one of the two names (request input —
+                the caller answers HTTP 400).
+        """
+        if stream_format is None:
+            accept = self.request.headers.get("Accept", "") or ""
+            return "sse" if "text/event-stream" in accept.lower() else "chunked"
+
+        if isinstance(stream_format, str):
+            normalized = stream_format.strip().lower()
+            if normalized in {"chunked", "sse"}:
+                return normalized
+
+        raise ValueError(f"Invalid stream_format {stream_format!r}: expected 'chunked' or 'sse'")
 
     def _get_output_mode(self, request: web.Request) -> OutputMode:
         """
@@ -920,6 +1119,27 @@ class AgentTalk(SafeUploadMixin, BaseView):
         except Exception as e:
             self.logger.error("Error notifying WebSocket channel: %s", e)
 
+    async def _caller_is_superuser(self) -> bool:
+        """Tell whether the request scope marks the caller as a superuser.
+
+        Uses the host-installed ``ScopeResolver`` (or the session default). Fails
+        closed: any resolver error other than an HTTP denial means "not a superuser".
+
+        Returns:
+            ``True`` only when the resolved scope has ``is_superuser`` set to ``True``.
+
+        Raises:
+            web.HTTPException: Re-raised unchanged when the resolver denies the request.
+        """
+        try:
+            scope = await get_scope_resolver(self.request.app).resolve(self.request)
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed, never grant the override
+            self.logger.debug("Unable to resolve request scope: %s", exc)
+            return False
+        return getattr(scope, "is_superuser", False) is True
+
     async def _get_user_session(self, data: dict) -> tuple[Union[str, None], Union[str, None]]:
         """
         Extract user_id and session_id from data or request context.
@@ -929,8 +1149,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         2. Generate new UUID (for new conversations)
         Note: We intentionally do NOT use browser session as it causes history mixing
 
-        Priority for user_id:
-        1. Explicit 'user_id' in request body / query string
+        Priority for user_id (FEAT-954):
+        1. ``request["user_id"]``, a server-side hook for host middleware.
         2. The authenticated identity, resolved backend-independently by
            ``parrot.auth.session_identity.resolve_user_id`` — ``request.user``
            (``Identity.id``) first, then the session's configured
@@ -939,6 +1159,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
            guarantee: each backend has its own ``userid_attribute`` (``id``
            on Azure, ``upn`` on ADFS, ``login`` on GitHub, ...), and nothing
            in navigator-auth ever sets ``request["user_id"]``.
+
+        A ``user_id`` in the request body / query string is always removed from
+        ``data``. One that differs from the identity above is honoured only for
+        a superuser (see ``_caller_is_superuser``); otherwise it is ignored and
+        a warning is logged, so a caller cannot act as another user.
 
         The returned ``user_id`` is always a ``str`` (or ``None``):
         ``Identity.id`` is typed ``Any`` and is an ``int`` primary key for
@@ -952,13 +1177,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """
         # ``request["user_id"]`` is not set by navigator-auth; it is kept as a
         # hook for host apps whose own middleware populates it.
-        user_id = data.pop("user_id", None) or self.request.get("user_id", None)
+        requested_user_id = data.pop("user_id", None)
         session_id = data.pop("session_id", None)
         request_session = None
         with contextlib.suppress(AttributeError):
             request_session = self.request.session or await get_session(self.request)
-        if not user_id:
-            user_id = resolve_user_id(self.request, request_session)
+        user_id = self.request.get("user_id", None) or resolve_user_id(self.request, request_session)
+        if requested_user_id not in (None, "") and str(requested_user_id) != str(user_id):
+            # A client-chosen identity is an impersonation request: superusers only.
+            if await self._caller_is_superuser():
+                user_id = requested_user_id
+            else:
+                self.logger.warning("Ignoring client-supplied user_id for agent request")
         # Generate new session_id if not provided by client (never use browser session)
         if not session_id:
             session_id = uuid.uuid4().hex
@@ -1626,7 +1856,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
         # Lazy imports — keep module-level free of parrot.human dependency.
         from parrot.human import get_default_human_manager as _gm  # noqa: PLC0415
-        from parrot.human.models import HumanResponse, InteractionType  # noqa: PLC0415
+        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType  # noqa: PLC0415
         from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
 
         # ── 1. Parse hitl_response body ──────────────────────────────────
@@ -1720,13 +1950,43 @@ class AgentTalk(SafeUploadMixin, BaseView):
             respondent=respondent,
             response_type=response_type,
             value=value,
+            response_id=hitl_response.get("response_id"),
+            delivery_id=hitl_response.get("delivery_id"),
         )
-        await hitl_manager.receive_response(human_response)
+        try:
+            await hitl_manager.receive_response(human_response)
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
         self.logger.info(
             "AgentTalk resume: recorded response for interaction %s by %s",
             interaction_id,
             respondent,
         )
+
+        # A recorded submission is not necessarily a winning answer. Partial,
+        # ignored, and escalating responses must leave the suspended tool loop
+        # available for the eventual terminal result.
+        result = await hitl_manager.get_result(interaction_id)
+        if result is None:
+            return web.json_response(
+                {"status": "pending", "interaction_id": interaction_id},
+                status=202,
+            )
+        # Another outcome (a timeout, or a concurrent responder) may have won
+        # between the tombstone check above and this submission.
+        lost = result.status != InteractionStatus.COMPLETED or (
+            (bool(result.responses) or result.escalated)
+            and all(item.response_id != human_response.response_id for item in result.responses)
+        )
+        if lost:
+            return web.json_response(
+                {"status": "already_answered", "interaction_id": interaction_id},
+                status=200,
+            )
 
         # ── 7. Load suspended state and resume the agent ──────────────────
         redis_client = await hitl_manager._get_redis()
@@ -1756,25 +2016,69 @@ class AgentTalk(SafeUploadMixin, BaseView):
             suspended.tool_call_id,
         )
 
-        # Delete the suspended-state blob BEFORE calling agent.resume().
-        # If resume raises, the tombstone prevents a duplicate resume attempt —
-        # which is the correct conservative behaviour (one-shot guarantee).
-        await sus_store.delete(interaction_id)
-
         try:
-            async with agent.session(
-                session_id=suspended.session_id,
-                user_id=suspended.user_id or user_id,
-            ) as bot:
-                ai_message = await bot.resume(
-                    session_id=suspended.session_id,
-                    user_input=str(value) if value is not None else "",
-                    state=resume_state,
+            resume_context: HitlMessageContext | None = None
+            resume_journal = None
+            if (
+                interaction_alive.correlation_id is not None
+                and interaction_alive.source_message_id is not None
+                and interaction_alive.source_message_received_at is not None
+                and interaction_alive.source_agent is not None
+            ):
+                resume_context = HitlMessageContext(
+                    correlation_id=interaction_alive.correlation_id,
+                    source_message_id=interaction_alive.source_message_id,
+                    received_at=interaction_alive.source_message_received_at,
+                    source_agent=interaction_alive.source_agent,
+                    user_id=interaction_alive.originator,
+                    session_id=interaction_alive.session_id,
+                    channel=interaction_alive.channel,
                 )
+                resume_journal = await hitl_manager.get_event_journal()
+
+            # Terminal ownership and trusted context are established before
+            # consuming the one-shot suspended state.
+            await sus_store.delete(interaction_id)
+
+            if resume_context is None:
+                async with agent.session(
+                    session_id=suspended.session_id,
+                    user_id=suspended.user_id or user_id,
+                ) as bot:
+                    ai_message = await bot.resume(
+                        session_id=suspended.session_id,
+                        user_input=str(value) if value is not None else "",
+                        state=resume_state,
+                    )
+            else:
+                async with hitl_message_scope(
+                    resume_journal,
+                    question=interaction_alive.question,
+                    source_agent=interaction_alive.source_agent,
+                    user_id=interaction_alive.originator,
+                    session_id=interaction_alive.session_id,
+                    channel=interaction_alive.channel,
+                    resume_context=resume_context,
+                ):
+                    async with agent.session(
+                        session_id=suspended.session_id,
+                        user_id=suspended.user_id or user_id,
+                    ) as bot:
+                        ai_message = await bot.resume(
+                            session_id=suspended.session_id,
+                            user_input=str(value) if value is not None else "",
+                            state=resume_state,
+                        )
         except HumanInteractionInterrupt:
             # A second ask_human during resume → let the TASK-1382 catch handle it
             # by re-raising (the caller AgentTalk.post except block will catch it).
             raise
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk resume: durable HITL audit failed for %s", interaction_id)
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
         except Exception as exc:
             self.logger.exception(
                 "AgentTalk resume: agent.resume failed for session %s: %s",
@@ -1841,6 +2145,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
         - When ``stream=true``: HTTP chunked ``text/plain`` response.  Text
           chunks arrive progressively; the final chunk (after a ``\\n\\x00``
           separator) is a JSON object with the AIMessage metadata envelope.
+        - ``stream_format`` (``"chunked"`` default | ``"sse"``, case-insensitive) or
+          ``Accept: text/event-stream`` selects Server-Sent Events (``X-Parrot-Stream: sse``) with the events
+          chunk, tool_event, message, auth_required, suggestions, done / error; the body field wins; any other
+          value → HTTP 400.
         """
         qs = self.query_parameters(self.request)
         method_name = self.request.match_info.get("method_name", None)
@@ -1854,12 +2162,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if pbac_denied is not None:
             return pbac_denied
 
+        await enforce_agent_talk_rate_limit(self.request)
+
         try:
             attachments, data = await self.handle_upload()
         except web.HTTPUnsupportedMediaType:
             # if no file is provided, then is a JSON request:
             data = await self.request.json()
             attachments = {}
+
+        # Vector-search arguments are client input on every path below.
+        if isinstance(data, dict):
+            sanitize_search_params(data)
 
         # Method for extract session and user information:
         user_id, user_session = await self._get_user_session(data)
@@ -1879,33 +2193,59 @@ class AgentTalk(SafeUploadMixin, BaseView):
             agent_name = self._get_agent_name(data) or "<unknown>"
             return self.error(f"Agent '{agent_name}' not found.", status=404)
         agent: AbstractBot = agent_or_response
-        continuation = self._run_agent_request(
-            agent,
-            data=data,
-            attachments=attachments,
-            qs=qs,
-            method_name=method_name,
-            user_id=user_id,
-            user_session=user_session,
-            request_session=request_session,
-            is_user_bot=is_user_bot,
-        )
-        if method_name and data.get("background", False):
-            # The acknowledgement is published only after method validation.
-            # The task owns the complete session/lock lifetime after responding.
-            self._background_ready = asyncio.get_running_loop().create_future()
-            task = asyncio.create_task(continuation)
-            _BACKGROUND_AGENT_REQUESTS.add(task)
-            task.add_done_callback(self._finish_background_request)
-            try:
-                return await asyncio.shield(self._background_ready)
-            except asyncio.CancelledError:
-                # The continuation still owns its lock/session. If its caller
-                # disconnected before acknowledgement, nobody will await a
-                # later setup failure: explicitly observe that future.
-                self._background_ready.add_done_callback(self._observe_abandoned_background_request)
-                raise
-        return await continuation
+
+        async def continue_request() -> web.Response:
+            """Run the parsed request while preserving its ingress context."""
+
+            continuation = self._run_agent_request(
+                agent,
+                data=data,
+                attachments=attachments,
+                qs=qs,
+                method_name=method_name,
+                user_id=user_id,
+                user_session=user_session,
+                request_session=request_session,
+                is_user_bot=is_user_bot,
+            )
+            if method_name and data.get("background", False):
+                # The acknowledgement is published only after method validation.
+                # The task owns the complete session/lock lifetime after responding.
+                self._background_ready = asyncio.get_running_loop().create_future()
+                task = asyncio.create_task(continuation)
+                _BACKGROUND_AGENT_REQUESTS.add(task)
+                task.add_done_callback(self._finish_background_request)
+                try:
+                    return await asyncio.shield(self._background_ready)
+                except asyncio.CancelledError:
+                    # The continuation still owns its lock/session. If its caller
+                    # disconnected before acknowledgement, nobody will await a
+                    # later setup failure: explicitly observe that future.
+                    self._background_ready.add_done_callback(self._observe_abandoned_background_request)
+                    raise
+            return await continuation
+
+        question = data.get("query")
+        journal = getattr(agent, "_hitl_journal", None)
+        if data.get("hitl_response") is not None or journal is None or not isinstance(question, str):
+            return await continue_request()
+
+        try:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=agent.name,
+                user_id=resolve_user_id(self.request, request_session),
+                session_id=user_session,
+                channel="web",
+            ):
+                return await continue_request()
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk ingress audit failed before request execution")
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
 
     def _observe_abandoned_background_request(self, future: asyncio.Future[web.Response]) -> None:
         """Retrieve setup errors after the HTTP acknowledgement waiter leaves."""
@@ -2020,8 +2360,17 @@ class AgentTalk(SafeUploadMixin, BaseView):
         query = data.pop("query", None)
         # task background:
         use_background = data.pop("background", False)
-        # Chunked HTTP streaming (no SSE/WS/NDJSON):
+        # HTTP streaming: chunked text/plain (default) or Server-Sent Events (FEAT-952):
         use_stream = data.pop("stream", False)
+        # FEAT-952: framing selector, popped unconditionally so it never reaches the bot; a client "sse" key would
+        # collide with the explicit sse= keyword passed to _handle_stream_response next to **data.
+        # Validate before JSON-only and HITL branches too: invalid selectors are always HTTP 400.
+        stream_format = data.pop("stream_format", None)
+        data.pop("sse", None)
+        try:
+            stream_framing = self._resolve_stream_format(stream_format)
+        except ValueError as exc:
+            return self.error(str(exc), status=400)
 
         # Determine output mode
         # output_mode = self._get_output_mode(self.request)
@@ -2093,10 +2442,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         format_kwargs = data.pop("format_kwargs", {})
         response = None
 
-        # Extract Custom LLM
-        if llm := data.pop("llm", None):
-            # TODO: check if is a supported LLM and configure it for the agent
-            pass
+        # Custom LLM: honoured only for a superuser or an agent that opts in (FEAT-956).
+        await restrict_llm_override(self.request, agent, data)
+        llm = data.pop("llm", None)
 
         # Extract ws_channel_id for notification
         ws_channel_id = data.pop("ws_channel_id", None)
@@ -2185,6 +2533,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         client_message_id=client_message_id,
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
+                        sse=(stream_framing == "sse"),
                         tenant=tenant,
                         **data,
                     )
@@ -2266,6 +2615,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             form_schema = None
             default_response = None
             deadline = None
+            delivery_id = None
             try:
                 # Lazy imports to avoid module-level dependency on parrot.human
                 # (which would prevent agent.py from loading in environments
@@ -2314,6 +2664,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         interaction_id,
                         ttl,
                     )
+                    # The root interaction carries no attempt ID: read the dispatch mapping.
+                    delivery_id = await hitl_manager.delivery_id_for(interaction_id)
                 else:
                     self.logger.warning(
                         "AgentTalk: no HITL manager or interaction_id — " "PausedEnvelope will have minimal data"
@@ -2349,6 +2701,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 default_response=default_response,
                 deadline=deadline,
                 source_agent=_agent_name or None,
+                delivery_id=delivery_id,
             )
             return web.json_response(paused.model_dump(), status=200)
         finally:
@@ -2985,8 +3338,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
             reported_tool_calls=reported_tool_calls,
         )
 
-    async def _write_auth_required_trailer(self, stream_resp: web.StreamResponse, ai_message: AIMessage) -> None:
-        """Write the collected auth payload after a streaming response envelope."""
+    async def _write_auth_required_trailer(
+        self, stream_resp: web.StreamResponse, ai_message: AIMessage, *, sse: bool = False
+    ) -> None:
+        """Write the collected auth payload after a streaming response envelope.
+
+        ``sse=False`` writes the unchanged NUL-prefixed JSON trailer; ``sse=True`` writes the same
+        trailer dictionary in an ``auth_required`` SSE frame. Both modes are best-effort.
+        """
         auth = self._turn_auth_requirement(ai_message)
         if auth is None:
             return
@@ -2997,7 +3356,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
             "retry_safe": bool(retry_safe),
         }
         try:
-            await stream_resp.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
+            frame = _sse_frame("auth_required", trailer) if sse else b"\n\x00" + json_encoder(trailer).encode("utf-8")
+            await stream_resp.write(frame)
             await stream_resp.drain()
         except asyncio.CancelledError:
             raise
@@ -3005,12 +3365,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.warning("Auth-required trailer skipped: %s", exc)
 
     async def _write_suggestions_trailer(
-        self, stream_resp: web.StreamResponse, bot: Any, ai_message: AIMessage
+        self, stream_resp: web.StreamResponse, bot: Any, ai_message: AIMessage, *, sse: bool = False
     ) -> None:
         """FEAT-752 rev 0.3: await the deferred chip task and write ``\\n\\x00{"suggestions", "turn_id"}``.
 
         Writes nothing when there is no task, it times out/fails, or the list is empty. Never raises
         (client cancellation excepted: that propagates so the caller can cancel the task).
+        ``sse=True`` writes the same trailer dictionary in a ``suggestions`` SSE frame.
         """
         task = getattr(ai_message, "_suggestions_task", None)
         if task is None:
@@ -3026,7 +3387,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if payload is None:
             return
         trailer = {"suggestions": payload, "turn_id": str(getattr(ai_message, "turn_id", "") or "")}
-        await stream_resp.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
+        frame = _sse_frame("suggestions", trailer) if sse else b"\n\x00" + json_encoder(trailer).encode("utf-8")
+        await stream_resp.write(frame)
         await stream_resp.drain()
 
     async def _handle_stream_response(
@@ -3047,14 +3409,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
         avatar_bifurcate: bool = False,
         suggestions_trailer: bool = False,
         tenant: Optional[str] = None,
+        sse: bool = False,
         **kwargs,
     ) -> web.StreamResponse:
-        """Stream bot response via HTTP chunked transfer encoding.
+        """Stream the bot response as chunked ``text/plain`` or Server-Sent Events.
 
-        Text chunks are written as-is.  The final yielded element from
-        ``bot.ask_stream`` is an ``AIMessage``; its JSON representation is
-        appended after an ``\\n\\x00`` separator so the client can split
-        text from metadata deterministically.
+        ``sse=False`` preserves the ``chunked-aimessage`` headers, bytes and order. ``sse=True``
+        writes ``text/event-stream`` frames in this order: ``chunk``* → ``message`` → optional
+        ``auth_required`` → optional ``suggestions`` → ``done``. A failure writes one generic
+        ``error`` frame with the turn ID and no ``done``; exception text is logged only. In SSE mode
+        the handler passes ``client_message_id or str(uuid.uuid4())`` to ``ask_stream`` as the turn ID.
 
         When ``avatar_bifurcate=True`` and a FULL mode avatar session is active
         for ``session_id``, structured outputs (``is_structured``, ``data``,
@@ -3075,6 +3439,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if suggestions_trailer:
             # FEAT-752 rev 0.3: opt-in framing — the literal above stays the public default.
             stream_headers["X-Parrot-Stream"] = "chunked-aimessage+suggestions"
+        if sse:
+            # FEAT-952: opt-in SSE framing — the chunked literal above stays the public default.
+            stream_headers.pop("Transfer-Encoding", None)
+            stream_headers["Content-Type"] = "text/event-stream"
+            stream_headers["X-Parrot-Stream"] = "sse"
         stream_resp = web.StreamResponse(status=200, reason="OK", headers=stream_headers)
         await stream_resp.prepare(self.request)
         start_time = time.perf_counter()
@@ -3084,29 +3453,42 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # ordinary chat. feed() is non-blocking — synthesis happens in a
         # background task so the text stream is never stalled by TTS.
         avatar_speaker = await self._maybe_start_avatar_speaker(session_id)
+        # FEAT-952: the SSE error frame and tool-event scope require a handler-owned turn ID.
+        stream_turn_id = (client_message_id or str(uuid.uuid4())) if sse else client_message_id
         try:
-            async for chunk in bot.ask_stream(
-                question=query,
-                session_id=session_id,
-                user_id=user_id,
-                search_type=search_type,
-                return_sources=return_sources,
-                use_vector_context=use_vector_context,
-                use_conversation_history=use_conversation_history,
-                output_mode=output_mode,
-                turn_id=client_message_id,
-                llm=llm,
-                tenant=tenant,
-                defer_suggestions=suggestions_trailer,
-                **kwargs,
-            ):
-                if isinstance(chunk, AIMessage):
-                    ai_message = chunk
-                else:
-                    await stream_resp.write(chunk.encode("utf-8"))
-                    await stream_resp.drain()
-                    if avatar_speaker is not None:
-                        avatar_speaker.feed(chunk)
+            async with (
+                _sse_tool_events(stream_resp, stream_turn_id, transport=getattr(self.request, "transport", None))
+                if sse
+                else contextlib.nullcontext()
+            ) as flush_tool_events:
+                async for chunk in bot.ask_stream(
+                    question=query,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    return_sources=return_sources,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    output_mode=output_mode,
+                    turn_id=stream_turn_id,
+                    llm=llm,
+                    tenant=tenant,
+                    defer_suggestions=suggestions_trailer,
+                    **kwargs,
+                ):
+                    if isinstance(chunk, AIMessage):
+                        ai_message = chunk
+                    else:
+                        if sse:
+                            await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
+                        else:
+                            await stream_resp.write(chunk.encode("utf-8"))
+                        await stream_resp.drain()
+                        if avatar_speaker is not None:
+                            avatar_speaker.feed(chunk)
+                if flush_tool_events is not None:
+                    # FEAT-952: every tool_event precedes the message frame (AC11).
+                    await flush_tool_events()
 
             response_time_ms = int((time.perf_counter() - start_time) * 1000)
 
@@ -3156,12 +3538,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 _suggestions = _suggestions_payload(ai_message)
                 if _suggestions is not None and not suggestions_trailer:
                     envelope["suggestions"] = _suggestions
-                separator = b"\n\x00"
-                await stream_resp.write(separator + json_encoder(envelope).encode("utf-8"))
+                if sse:
+                    await stream_resp.write(_sse_frame("message", envelope))
+                else:
+                    separator = b"\n\x00"
+                    await stream_resp.write(separator + json_encoder(envelope).encode("utf-8"))
                 await stream_resp.drain()
-                await self._write_auth_required_trailer(stream_resp, ai_message)
+                await self._write_auth_required_trailer(stream_resp, ai_message, sse=sse)
                 if suggestions_trailer:
-                    await self._write_suggestions_trailer(stream_resp, bot, ai_message)
+                    await self._write_suggestions_trailer(stream_resp, bot, ai_message, sse=sse)
 
             # FEAT-249 Mode B: publish structured outputs via the Redis transport
             # when avatar_bifurcate is enabled and a FULL session is active.
@@ -3182,18 +3567,33 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 self._detach_avatar_finish(avatar_speaker, agent_name, session_id)
                 avatar_speaker = None
 
+            if sse:
+                await stream_resp.write(_sse_frame("done", {}))
+                await stream_resp.drain()
+
         except asyncio.CancelledError:
             self.logger.info("Stream cancelled by client for agent '%s'.", agent_name)
             self._cancel_suggestions_task(ai_message)
         except Exception as e:
             self._cancel_suggestions_task(ai_message)
-            error_payload = json_encoder({"error": str(e)})
-            await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
-            self.logger.error("Error in stream response for agent '%s': %s", agent_name, e)
+            self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
+            try:
+                if sse:
+                    await stream_resp.write(
+                        _sse_frame("error", {"error": "Internal streaming error", "turn_id": stream_turn_id})
+                    )
+                else:
+                    error_payload = json_encoder({"error": "Internal streaming error"})
+                    await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
+            except Exception:
+                self.logger.warning("Unable to deliver stream error for agent '%s'", agent_name, exc_info=True)
         finally:
             if avatar_speaker is not None:
                 await avatar_speaker.aclose()
-            await stream_resp.write_eof()
+            try:
+                await stream_resp.write_eof()
+            except Exception:
+                self.logger.warning("Unable to finish stream response for agent '%s'", agent_name, exc_info=True)
         return stream_resp
 
     def _format_response(

@@ -2,6 +2,18 @@
   "additionalProperties": false,
   "description": "Body accepted by ``PUT /api/v1/bots`` (create) and\n``POST /api/v1/bots/{name}`` (update).\n\nMirrors the user-editable ``BotModel`` fields (``parrot.handlers.\nmodels.bots.BotModel``); codegen descriptor only \u2014 ``ChatbotHandler``\nreads its payload as a plain dict, never this model. All fields are\noptional except ``name`` on create (enforced by the handler, not here).\n\n``model_config`` is a reserved attribute name on ``pydantic.BaseModel``,\nso the wire field is declared as ``model_config_`` with an alias; with\n``populate_by_name=True`` the generated JSON Schema/TS type still\nexposes the wire name ``model_config``.",
   "properties": {
+    "allow_custom_llm": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Allow Custom Llm"
+    },
     "auto_tool_detection": {
       "anyOf": [
         {
@@ -254,6 +266,7 @@
       "anyOf": [
         {
           "enum": [
+            "auto",
             "memory",
             "file",
             "redis"

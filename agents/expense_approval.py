@@ -127,6 +127,7 @@ def build_expense_policy() -> EscalationPolicy:
             EscalationTier.interact(
                 "Teams Approval (Manager A)",
                 [TIER1_APPROVER],
+                timeout=360,
             ),
             EscalationTier.interact(
                 "Teams Approval (Manager B)",
