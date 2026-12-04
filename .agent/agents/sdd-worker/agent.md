@@ -180,6 +180,9 @@ it exists only inside its worktree.
   # Fill in the Completion Note in <task file> without moving it.
   git add "$INDEX" "<task file>"
   ```
+- Review profile (FEAT-965): `PROFILE=$(jq -r '.review_profile // "full"' "$INDEX")`; if the index does not
+  hold exactly one task, use `full` whatever it says. `/sdd-brief` and `/sdd-fix` compute it; never derive it yourself.
+
 ### 2. Never Write Task State on `BASE_BRANCH`
 
 Do NOT mark tasks `in-progress` (or commit anything under `sdd/`) on
@@ -348,6 +351,10 @@ Move to the next task. Do NOT stop between tasks unless divergence was detected.
 
 ## Completion
 
+**Light profile (FEAT-965).** When `PROFILE == light` (Brief Lane only): in step 1 run exactly one
+`code-reviewer` pass and add the line `External cross-check: skip (light profile)` to its brief.
+Otherwise (`full`, or any feature) follow every step below.
+
 After all tasks are done:
 
 1. **Code review** — invoke the `code-reviewer` agent with a neutral adversarial brief.
@@ -389,13 +396,15 @@ After all tasks are done:
 
    ```bash
    wikitoolkit ledger open \
-     --kind bug|tech_debt|feature_gap|vulnerability \
+     --kind bug|tech_debt|feature_gap|vulnerability|lint \
      --severity critical|major|minor|low \
      --discovered-from spec:FEAT-<ID> \
      --about "sym:<repo-relative-file>#<qualname>" \
      --title "<one-line defect>" \
      --body "<what is wrong, where (file + symbol), why it matters, suggested fix>"
    ```
+
+   Use `lint` only when the repository's configured linter fixes the finding by itself.
 
    Map 🟠 → `major`, 🟡 → `minor`, 💡 → `low` (🔴 is always fixed; if you ever
    defer one, file it as `critical` — it blocks `/sdd-done`). Pass `--about` once per
