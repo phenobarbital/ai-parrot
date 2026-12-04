@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
+import socket
 import types
 import uuid
 from contextlib import asynccontextmanager
@@ -770,6 +772,101 @@ async def test_cancel_during_flush_leaves_no_helper_task(monkeypatch: pytest.Mon
     assert _stream_helper_tasks() == []
 
 
+class _Records(logging.Handler):
+    """Collect the records of one logger without depending on propagation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Keep the record."""
+        self.records.append(record)
+
+
+def _failing_tool_bot() -> _ToolBot:
+    """Bot that runs one tool then fails, leaving a ``tool_event`` frame for the error path to flush."""
+    gate = asyncio.Event()
+    gate.set()
+    return _ToolBot(gate, raises_after_tool=True)
+
+
+async def test_flush_timeout_does_not_replace_stream_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled writer during error cleanup leaves the provider failure as the handled exception."""
+    monkeypatch.setattr(agent_module, "_SSE_PUMP_STOP_TIMEOUT", 0.05)
+    logger = MagicMock()
+
+    recorder = await asyncio.wait_for(
+        _stream(monkeypatch, _failing_tool_bot(), response_factory=_StalledToolWriteRecorder, logger=logger, sse=True),
+        timeout=2,
+    )
+
+    logger.error.assert_called_once()
+    assert str(logger.error.call_args.args[2]) == "tool stream failure"
+    assert logger.error.call_args.kwargs["exc_info"] is True
+    assert _frames(recorder)[-1][0] == "error"
+    assert _stream_helper_tasks() == []
+
+
+async def test_cancel_during_error_flush_logs_stream_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client cancel during error cleanup still records the provider failure with its traceback."""
+    handler = _Records()
+    module_logger = logging.getLogger(agent_module.__name__)
+    monkeypatch.setattr(module_logger, "disabled", False)
+    module_logger.addHandler(handler)
+    try:
+        task = asyncio.create_task(
+            _stream(monkeypatch, _failing_tool_bot(), response_factory=_StalledToolWriteRecorder, sse=True)
+        )
+        await _wait_until(lambda: "_sse_tool_events.<locals>._pump" in _stream_helper_tasks())
+        await asyncio.sleep(0.02)
+        task.cancel()
+        await asyncio.wait_for(task, timeout=2)
+    finally:
+        module_logger.removeHandler(handler)
+
+    errors = [record for record in handler.records if record.levelno == logging.ERROR]
+    assert [str(record.exc_info[1]) for record in errors] == ["tool stream failure"]
+    assert _stream_helper_tasks() == []
+
+
+async def test_pump_shutdown_timeout_releases_stalled_peer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On timeout a real connection is released although its peer never drains the write buffer."""
+    monkeypatch.setattr(agent_module, "KEEPALIVE_SECONDS", 0.001)
+    monkeypatch.setattr(agent_module, "_SSE_PUMP_STOP_TIMEOUT", 0.01)
+    loop = asyncio.get_running_loop()
+    connected: asyncio.Future[asyncio.Transport] = loop.create_future()
+    lost = asyncio.Event()
+
+    class _Peer(asyncio.Protocol):
+        def connection_made(self, transport: asyncio.BaseTransport) -> None:
+            connected.set_result(transport)
+
+        def connection_lost(self, exc: Exception | None) -> None:
+            lost.set()
+
+    server = await loop.create_server(_Peer, "127.0.0.1", 0)
+    client = socket.create_connection(server.sockets[0].getsockname())
+    try:
+        transport = await asyncio.wait_for(connected, 1)
+        transport.write(b"x" * 50_000_000)  # the client never reads, so this cannot drain
+        recorder = _Recorder(headers={})
+
+        async def write(data: bytes) -> None:
+            await asyncio.Event().wait()
+
+        recorder.write = write
+        with pytest.raises(TimeoutError, match="shutdown"):
+            async with agent_module._sse_tool_events(recorder, "t", transport=transport) as flush:
+                await asyncio.sleep(0.02)
+                await flush()
+        await asyncio.wait_for(lost.wait(), 1)
+    finally:
+        client.close()
+        server.close()
+        await server.wait_closed()
+
+
 @pytest.mark.parametrize("error_exit", [False, True])
 async def test_shutdown_preserves_shared_aiohttp_drain_waiter(monkeypatch, error_exit: bool) -> None:
     """Flush/error cleanup waits for an in-flight keepalive without cancelling its waiter."""
@@ -827,7 +924,7 @@ async def test_pump_shutdown_timeout_retires_transport_before_cancellation(monke
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
-            transport.close.assert_called_once()
+            transport.abort.assert_called_once()
             raise
 
     recorder.write = write
@@ -835,6 +932,9 @@ async def test_pump_shutdown_timeout_retires_transport_before_cancellation(monke
         async with agent_module._sse_tool_events(recorder, "t", transport=transport) as flush:
             await asyncio.wait_for(started.wait(), 1)
             await flush()
+    # The in-writer assertion above checks ordering, but the cleanup gather would swallow its failure.
+    transport.abort.assert_called_once()
+    transport.close.assert_not_called()
     assert _stream_helper_tasks() == []
 
 

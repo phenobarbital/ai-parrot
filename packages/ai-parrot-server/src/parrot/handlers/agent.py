@@ -169,9 +169,12 @@ async def _sse_tool_events(
     After ``flush()`` returns no further ``tool_event`` frame or keep-alive is written.
 
     Normal and error exits stop the task with a sentinel, allowing its active write to finish.
-    On timeout or cancellation the transport is closed before the pump is cancelled.
+    On timeout or cancellation the transport is aborted before the pump is cancelled.
+    When the body fails, its exception propagates even if the final flush fails; if the client cancels during
+    that flush, the body's exception is logged here because it can no longer reach the caller.
     Every exit removes the three subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
     """
+    logger = logging.getLogger(__name__)
     registry = get_global_registry()
     queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
     seq = 0
@@ -236,7 +239,8 @@ async def _sse_tool_events(
         """Retire the connection before cancelling a potentially shared drain waiter."""
         stream_resp.force_close()
         if transport is not None:
-            transport.close()
+            # close() would wait for the write buffer to drain, which a stalled peer never allows.
+            transport.abort()
         pump.cancel()
 
     async def stop() -> None:
@@ -268,23 +272,29 @@ async def _sse_tool_events(
     try:
         with lifecycle_turn_scope(scope_id):
             yield flush
+        if not pump.done():
+            await flush()
     except asyncio.CancelledError:
         abort()
         await asyncio.gather(pump, return_exceptions=True)
         raise
-    finally:
+    except BaseException as body_error:
         try:
             if not pump.done():
                 # Provider failures can precede scheduled lifecycle dispatch.
                 # Keep subscriptions alive until those events reach the writer.
                 await flush()
         except asyncio.CancelledError:
+            logger.error("Stream failed for turn %s before client cancellation", turn_id, exc_info=body_error)
             abort()
             await asyncio.gather(pump, return_exceptions=True)
             raise
-        finally:
-            for sid in sub_ids:
-                registry.unsubscribe(sid)
+        except Exception:  # noqa: BLE001 - a secondary failure must not replace the body's exception
+            logger.warning("SSE tool-event flush failed after a stream error for turn %s", turn_id, exc_info=True)
+        raise
+    finally:
+        for sid in sub_ids:
+            registry.unsubscribe(sid)
 
 
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:

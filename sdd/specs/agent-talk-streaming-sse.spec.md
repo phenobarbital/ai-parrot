@@ -106,7 +106,7 @@ line, written with a single `write()` call.
 | `done` | `{}` | last frame of a successful stream |
 | `error` | `{"error": "Internal streaming error", "turn_id": "<turn id>"}` | last frame of a failed stream; no `done` follows |
 
-A stream ends with exactly one of `done` or `error`, except when the client disconnects or a stalled writer forces the transport closed.
+A stream ends with exactly one of `done` or `error`, except when the client disconnects or a stalled writer forces the transport to be aborted.
 The only bytes outside this grammar are keep-alive comments (`: keep-alive\n\n`), which SSE
 parsers ignore.
 
@@ -125,7 +125,7 @@ runs the `ask_stream` loop inside `turn_scope(scope_id)`, where `scope_id` is se
 frame as soon as it is queued, so a `started` event reaches the client while the tool is
 still running. Before the `message` frame the handler lets pending dispatch tasks run (three
 `asyncio.sleep(0)` turns, the race documented at `stream.py:160-170`), waits for the queue to
-empty, and stops the task. Subscriptions are removed on every exit. A sentinel stops the task after its current write; a five-second timeout or client cancellation closes the transport before cancelling the task.
+empty, and stops the task. Subscriptions are removed on every exit. A sentinel stops the task after its current write; a five-second timeout or client cancellation aborts the transport before cancelling the task. If the stream body failed, its exception propagates even when this final flush fails, and is logged if the client cancels during the flush.
 
 **Keep-alive.** While the `ask_stream` loop runs, the same background task writes the SSE
 comment `: keep-alive\n\n` each time `KEEPALIVE_SECONDS` (25 s, the constant of
