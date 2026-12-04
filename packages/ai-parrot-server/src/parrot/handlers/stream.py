@@ -15,6 +15,12 @@ from parrot.core.events.lifecycle import (
 )
 from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope  # provided by TASK-3402
 
+from .agent_rate_limit import (
+    enforce_agent_talk_rate_limit,
+    install_agent_talk_rate_limit,
+    resolve_agent_talk_principal,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -309,6 +315,9 @@ class StreamHandler(BaseHandler):
                 # echo it back to the client during the handshake.
                 ws_protocols = ("jwt",)
 
+        if request.app.get("agent_talk_rate_limiter") is not None:
+            await resolve_agent_talk_principal(request)
+
         ws = web.WebSocketResponse(
             heartbeat=30.0,  # Send ping every 30s
             max_msg_size=10 * 1024 * 1024,  # 10MB max message size
@@ -329,9 +338,13 @@ class StreamHandler(BaseHandler):
                     # Handle incoming messages
                     try:
                         data = json_decoder(msg.data)
-                        await self._handle_message(ws, data, bot, request)
                     except Exception:
                         await ws.send_json({"type": "error", "message": "Invalid JSON"})
+                        continue
+                    if not isinstance(data, dict):
+                        await ws.send_json({"type": "error", "message": "Invalid message format"})
+                        continue
+                    await self._handle_message(ws, data, bot, request)
                 elif msg.type == web.WSMsgType.ERROR:
                     # Handle errors
                     self.logger.error("WebSocket error: %s", ws.exception())
@@ -360,11 +373,46 @@ class StreamHandler(BaseHandler):
             self.logger.warning("navigator-auth IdP missing decode_token — " "cannot validate WebSocket token.")
             return False
         try:
-            _, payload = idp.decode_token(code=token)
+            tenant, payload = idp.decode_token(code=token)
         except Exception as exc:
             self.logger.warning("WebSocket token validation failed: %s", exc)
             return False
-        return bool(payload)
+        if not payload:
+            return False
+        if request.app.get("agent_talk_rate_limiter") is None:
+            return True
+
+        missing = object()
+        previous_token = request.get("_agent_talk_validated_token", missing)
+        previous_principal = request.get("_agent_talk_rate_limit_principal", missing)
+        request["_agent_talk_validated_token"] = (tenant, payload)
+        request.pop("_agent_talk_rate_limit_principal", None)
+        try:
+            candidate_principal = await resolve_agent_talk_principal(request)
+        except web.HTTPException:
+            self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
+            return False
+        if previous_principal is not missing and candidate_principal != previous_principal:
+            self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
+            return False
+        return True
+
+    @staticmethod
+    def _restore_rate_limit_identity(
+        request: web.Request,
+        previous_token: object,
+        previous_principal: object,
+        missing: object,
+    ) -> None:
+        """Restore the trusted token and pinned principal after rejected reauthentication."""
+        if previous_token is missing:
+            request.pop("_agent_talk_validated_token", None)
+        else:
+            request["_agent_talk_validated_token"] = previous_token
+        if previous_principal is missing:
+            request.pop("_agent_talk_rate_limit_principal", None)
+        else:
+            request["_agent_talk_rate_limit_principal"] = previous_principal
 
     @web.middleware
     async def _ws_subprotocol_preauth_middleware(self, request: web.Request, handler):
@@ -450,6 +498,37 @@ class StreamHandler(BaseHandler):
             return
 
         if msg_type == "stream_request":
+            try:
+                await enforce_agent_talk_rate_limit(request)
+            except web.HTTPTooManyRequests as exc:
+                await ws.send_json(
+                    {
+                        "type": "error",
+                        "code": "rate_limit_exceeded",
+                        "status": 429,
+                        "message": "AgentTalk rate limit exceeded.",
+                        "retry_after": int(exc.headers["Retry-After"]),
+                    }
+                )
+                return
+            except web.HTTPServiceUnavailable:
+                await ws.send_json(
+                    {
+                        "type": "error",
+                        "code": "rate_limit_unavailable",
+                        "status": 503,
+                        "message": "AgentTalk rate limit is unavailable.",
+                        "retry_after": 1,
+                    }
+                )
+                return
+            except (web.HTTPUnauthorized, web.HTTPForbidden) as exc:
+                code = "rate_limit_identity_required" if exc.status == 401 else "forbidden"
+                message = "AgentTalk rate limit identity is required." if exc.status == 401 else "Forbidden."
+                await ws.send_json({"type": "error", "code": code, "status": exc.status, "message": message})
+                await ws.close(code=1008)
+                return
+
             prompt, ask_kwargs = self._extract_stream_params(data, "type")
 
             # Send acknowledgment
@@ -501,6 +580,8 @@ class StreamHandler(BaseHandler):
         ``Authorization`` header on a WS upgrade) still works now that
         the route is no longer excluded — see that method's docstring.
         """
+        install_agent_talk_rate_limit(app)
+
         # sse endpoint
         app.router.add_post("/bots/{bot_id}/stream/sse", self.stream_sse)
         # ndjson endpoint
