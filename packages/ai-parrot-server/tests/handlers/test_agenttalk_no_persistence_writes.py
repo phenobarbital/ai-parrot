@@ -1,12 +1,23 @@
 """FEAT-886 M17 — AgentTalk owns no persistence (AST fence) and forwards the client turn id."""
+
 from __future__ import annotations
 
 import ast
 from pathlib import Path
 
 _AGENT_SRC = Path(__file__).resolve().parents[2] / "src" / "parrot" / "handlers" / "agent.py"
-_FORBIDDEN_CALLS = {"save_turn", "store_turn", "add_turn", "install_history", "upsert_turn", "create_history",
-                    "update_history", "put_turn", "create_conversation", "update_conversation"}
+_FORBIDDEN_CALLS = {
+    "save_turn",
+    "store_turn",
+    "add_turn",
+    "install_history",
+    "upsert_turn",
+    "create_history",
+    "update_history",
+    "put_turn",
+    "create_conversation",
+    "update_conversation",
+}
 _FORBIDDEN_CTORS = {"RedisConversation", "InMemoryConversation", "FileConversationMemory", "ChatStorage"}
 
 
@@ -29,8 +40,11 @@ def test_agenttalk_has_no_persistence_writes():
 
 
 def _calls_to(attr: str):
-    return [n for n in ast.walk(_tree()) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and n.func.attr == attr]
+    return [
+        n
+        for n in ast.walk(_tree())
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == attr
+    ]
 
 
 def test_ask_and_ask_stream_receive_the_client_turn_id():
@@ -48,8 +62,7 @@ def test_stream_turn_id_is_derived_from_the_client_turn_id():
     values = [
         ast.unparse(n.value)
         for n in ast.walk(_tree())
-        if isinstance(n, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "stream_turn_id" for t in n.targets)
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "stream_turn_id" for t in n.targets)
     ]
     assert values == ["client_message_id or str(uuid.uuid4()) if sse else client_message_id"]
 
