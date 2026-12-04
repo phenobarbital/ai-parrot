@@ -288,7 +288,7 @@ def _check_column_date_format(comp: dict[str, Any], findings: list[_Finding]) ->
                     "dropped",
                 )
             )
-        elif not isinstance(value, str) or not re.match(_ix.DATE_RECIPE_PATTERN, value):
+        elif not isinstance(value, str) or value.endswith("\n") or not re.match(_ix.DATE_RECIPE_PATTERN, value):
             column.pop("dateFormat")
             findings.append(
                 _finding(
