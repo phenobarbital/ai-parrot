@@ -234,10 +234,13 @@ class ToolInterface:
             try:
                 registered.extend(await self._register_toolkit_spec(spec, policy, subject, owner))
             except ToolParamRefused as exc:  # the host hook refused the params: the toolkit is NOT built (fail closed)
-                self._record_tooling_failure(spec.slug, f"params refused by the host hook: {', '.join(exc.params) or '-'}")
+                self._record_tooling_failure(
+                    spec.slug, f"params refused by the host hook: {', '.join(exc.params) or '-'}"
+                )
                 self.logger.error(
                     "Toolkit spec '%s' refused by the host param hook (params: %s); the toolkit is not registered",
-                    exc.item or spec.slug, ", ".join(exc.params) or "-",
+                    exc.item or spec.slug,
+                    ", ".join(exc.params) or "-",
                 )
             except TenantToolingRefused as exc:
                 self._record_tooling_failure(spec.slug, f"refused by tenant policy: {exc.reason}")
@@ -329,9 +332,11 @@ class ToolInterface:
         return [tool.name for tool in tools]
 
     async def _register_dataset_manager(self, spec: ToolkitSpec, params: dict[str, Any]) -> list[str]:
-        """Build (or reuse) the bot's DatasetManager and replay its datasources."""
+        """Build (or reuse) the bot's DatasetManager, replay datasources and attach contexts."""
         registered: list[str] = []
         datasources = params.pop("datasources", [])
+        has_contexts = "contexts" in params
+        contexts = params.pop("contexts", None) or {}
         existing = getattr(self, "_dataset_manager", None)
         if isinstance(existing, DatasetManager):
             dataset_manager = existing
@@ -342,6 +347,8 @@ class ToolInterface:
             self._capture_knowledge_toolkit(dataset_manager)
             self._dataset_manager = dataset_manager
             registered.extend(tool.name for tool in tools)
+        if has_contexts:
+            dataset_manager.contexts = dict(contexts)  # FEAT-949: activated per user session, not replayed here
         await dataset_manager.replay_datasources(datasources)
         return registered
 
@@ -384,21 +391,37 @@ class ToolInterface:
         elif cls_name == "LLMWikiToolkit" and getattr(self, "_llmwiki_toolkit", None) is None:
             self._llmwiki_toolkit = toolkit
 
+    def tool_clients(self) -> List[AbstractClient]:
+        """Return the LLM clients that run this bot's tools.
+
+        :meth:`sync_tools` points each of them at the bot's ``tool_manager``. A request that binds its own
+        manager context-locally (``local_attributes``) binds every one of them, so none keeps serving the
+        shared tool set inside that request. Mixins that add clients extend this list.
+
+        Returns:
+            The bot's main client, or an empty list before one is configured.
+        """
+        llm = getattr(self, "_llm", None)
+        return [llm] if llm is not None else []
+
     def sync_tools(self, llm: AbstractClient = None) -> None:
-        """Assign Bot's ToolManager as a reference to LLM's ToolManager.
+        """Assign Bot's ToolManager as a reference to the LLM clients' ToolManager.
 
         Instead of copying tools via sync(), we share the same ToolManager instance
         so that changes to tools are immediately reflected in both places.
         This allows users to swap the tool_manager at runtime for session-specific toolsets.
+
+        Args:
+            llm: The one client to point at the bot's ToolManager; by default every client of
+                :meth:`tool_clients`.
         """
-        try:
-            if not llm:
-                llm = self._llm
-            # Assign by reference instead of syncing
-            llm.tool_manager = self.tool_manager
-            llm.enable_tools = True
-        except Exception as e:
-            self.logger.error(f"Error assigning tool_manager to LLM: {e}")
+        for client in [llm] if llm else self.tool_clients():
+            try:
+                # Assign by reference instead of syncing
+                client.tool_manager = self.tool_manager
+                client.enable_tools = True
+            except Exception as e:
+                self.logger.error(f"Error assigning tool_manager to LLM: {e}")
 
     def _use_tools(
         self,

@@ -26,6 +26,8 @@ import pytest
 # Resolve source root relative to this test file location
 # ---------------------------------------------------------------------------
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
 def _parrot_source(relative: str) -> Path:
     """Locate a ``parrot.*`` source file across the uv workspace packages.
 
@@ -37,9 +39,7 @@ def _parrot_source(relative: str) -> Path:
         _candidate = _pkg / "src" / relative
         if _candidate.is_file():
             return _candidate
-    raise FileNotFoundError(
-        "{relative!r} not found under any packages/*/src in the workspace"
-    )
+    raise FileNotFoundError("{relative!r} not found under any packages/*/src in the workspace")
 
 
 _SRC_ROOT = _parrot_source("parrot/handlers/agent.py").parents[2]
@@ -53,6 +53,7 @@ try:
     from navigator_auth.abac.policies.evaluator import PolicyEvaluator, PolicyLoader
     from navigator_auth.abac.policies.resources import ResourceType
     from navigator_auth.abac.policies.abstract import PolicyEffect
+
     _PBAC_AVAILABLE = True
 except ImportError:
     PolicyEvaluator = None
@@ -62,14 +63,13 @@ except ImportError:
     _PBAC_AVAILABLE = False
 
 
-_skip_no_pbac = pytest.mark.skipif(
-    not _PBAC_AVAILABLE, reason="navigator-auth PBAC not available"
-)
+_skip_no_pbac = pytest.mark.skipif(not _PBAC_AVAILABLE, reason="navigator-auth PBAC not available")
 
 
 # ---------------------------------------------------------------------------
 # Helper: build EvalContext for tests
 # ---------------------------------------------------------------------------
+
 
 def _make_ctx(
     username: str,
@@ -81,6 +81,7 @@ def _make_ctx(
     if not _PBAC_AVAILABLE:
         return None
     from navigator_auth.abac.context import EvalContext
+
     userinfo = {
         "username": username,
         "user_id": username,
@@ -103,6 +104,7 @@ def _make_ctx(
 # TestPBACResolver — unit tests for PBACPermissionResolver
 # ===========================================================================
 
+
 class TestPBACResolver:
     """Unit tests for PBACPermissionResolver."""
 
@@ -112,6 +114,7 @@ class TestPBACResolver:
         if policy_evaluator is None:
             pytest.skip("PolicyEvaluator could not be loaded")
         from parrot.auth.resolver import PBACPermissionResolver
+
         resolver = PBACPermissionResolver(evaluator=policy_evaluator)
         assert resolver._evaluator is policy_evaluator
 
@@ -123,6 +126,7 @@ class TestPBACResolver:
             pytest.skip("PolicyEvaluator could not be loaded")
         from parrot.auth.resolver import PBACPermissionResolver
         from parrot.auth.permission import UserSession, PermissionContext
+
         resolver = PBACPermissionResolver(evaluator=policy_evaluator)
         session = UserSession(
             user_id="eng-1",
@@ -141,6 +145,7 @@ class TestPBACResolver:
         """PBACPermissionResolver.can_execute returns False when no matching policy."""
         from navigator_auth.abac.policies.evaluator import PolicyEvaluator
         from navigator_auth.abac.policies.abstract import PolicyEffect
+
         # navigator_auth dropped the `default_effect` constructor arg; the
         # default now comes from the ABAC_DEFAULT_EFFECT setting, which is
         # 'deny' — the same behaviour these assertions were written against.
@@ -148,6 +153,7 @@ class TestPBACResolver:
         # No policies loaded — default deny
         from parrot.auth.resolver import PBACPermissionResolver
         from parrot.auth.permission import UserSession, PermissionContext
+
         resolver = PBACPermissionResolver(evaluator=evaluator)
         session = UserSession(
             user_id="guest-1",
@@ -168,6 +174,7 @@ class TestPBACResolver:
         import logging
         from parrot.auth.resolver import PBACPermissionResolver
         from parrot.auth.permission import UserSession, PermissionContext
+
         resolver = PBACPermissionResolver(evaluator=policy_evaluator)
         session = UserSession(
             user_id="guest-1",
@@ -189,6 +196,7 @@ class TestPBACResolver:
             pytest.skip("PolicyEvaluator could not be loaded")
         from parrot.auth.resolver import PBACPermissionResolver
         from parrot.auth.permission import UserSession, PermissionContext
+
         resolver = PBACPermissionResolver(evaluator=policy_evaluator)
         session = UserSession(
             user_id="eng-1",
@@ -217,6 +225,7 @@ class TestPBACResolver:
             pytest.skip("PolicyEvaluator could not be loaded")
         from parrot.auth.resolver import PBACPermissionResolver
         from parrot.auth.permission import UserSession, PermissionContext
+
         resolver = PBACPermissionResolver(evaluator=policy_evaluator)
         session = UserSession(
             user_id="eng-1",
@@ -229,11 +238,10 @@ class TestPBACResolver:
         assert result == []
 
     @_skip_no_pbac
-    def test_context_bridge_permissioncontext_to_evalcontext(
-        self, engineering_user_session
-    ):
+    def test_context_bridge_permissioncontext_to_evalcontext(self, engineering_user_session):
         """to_eval_context() correctly bridges PermissionContext to EvalContext."""
         from parrot.auth.permission import PermissionContext, to_eval_context
+
         ctx = PermissionContext(session=engineering_user_session)
         eval_ctx = to_eval_context(ctx)
         assert eval_ctx is not None
@@ -246,6 +254,7 @@ class TestPBACResolver:
 # TestPBACSetup — unit tests for setup_pbac()
 # ===========================================================================
 
+
 class TestPBACSetup:
     """Unit tests for setup_pbac() initialization function."""
 
@@ -255,6 +264,7 @@ class TestPBACSetup:
         """setup_pbac loads YAML, creates PDP, and returns non-None evaluator."""
         from aiohttp import web
         from parrot.auth.pbac import setup_pbac
+
         app = web.Application()
         # Call setup_pbac directly; PDP.setup may fail in unit-test context
         # (no full aiohttp runner), but the function should return gracefully.
@@ -270,6 +280,7 @@ class TestPBACSetup:
         """setup_pbac returns (None, None, None) when policy dir missing."""
         from aiohttp import web
         from parrot.auth.pbac import setup_pbac
+
         app = web.Application()
         pdp, evaluator, guardian = setup_pbac(
             app,
@@ -283,6 +294,7 @@ class TestPBACSetup:
         """setup_pbac returns (None, None, None) when directory is empty (no YAML)."""
         from aiohttp import web
         from parrot.auth.pbac import setup_pbac
+
         app = web.Application()
         pdp, evaluator, guardian = setup_pbac(
             app,
@@ -298,6 +310,7 @@ class TestPBACSetup:
 # TestPolicyResolution — policy priority and conflict resolution
 # ===========================================================================
 
+
 class TestPolicyResolution:
     """Tests for policy priority and conflict resolution."""
 
@@ -305,6 +318,7 @@ class TestPolicyResolution:
     def test_deny_wins_at_equal_priority(self, tmp_path):
         """DENY takes precedence over ALLOW at equal priority."""
         import yaml
+
         policy_data = {
             "version": "1.0",
             "defaults": {"effect": "deny"},
@@ -351,6 +365,7 @@ class TestPolicyResolution:
     def test_higher_priority_evaluated_first(self, tmp_path):
         """Policy with higher priority is evaluated before lower-priority ones."""
         import yaml
+
         policy_data = {
             "version": "1.0",
             "defaults": {"effect": "deny"},
@@ -398,6 +413,7 @@ class TestPolicyResolution:
     def test_enforcing_policy_short_circuits(self, tmp_path):
         """Enforcing policy stops evaluation immediately."""
         import yaml
+
         policy_data = {
             "version": "1.0",
             "defaults": {"effect": "deny"},
@@ -445,6 +461,7 @@ class TestPolicyResolution:
     def test_default_deny_when_no_match(self, tmp_path):
         """Default DENY applies when no policy matches."""
         import yaml
+
         policy_data = {
             "version": "1.0",
             "defaults": {"effect": "deny"},
@@ -483,6 +500,7 @@ class TestPolicyResolution:
     def test_wildcard_resource_matches_all(self, tmp_path):
         """Policy with tool:* resource matches any tool."""
         import yaml
+
         policy_data = {
             "version": "1.0",
             "defaults": {"effect": "deny"},
@@ -509,15 +527,14 @@ class TestPolicyResolution:
 
         ctx = _make_ctx("eng1", ["engineering"])
         for tool_name in ["jira_create", "github_pr", "any_random_tool"]:
-            result = evaluator.check_access(
-                ctx, ResourceType.TOOL, tool_name, "tool:execute"
-            )
+            result = evaluator.check_access(ctx, ResourceType.TOOL, tool_name, "tool:execute")
             assert result.allowed is True, f"{tool_name} should be allowed"
 
     @_skip_no_pbac
     def test_pattern_matching_jira_prefix(self, tmp_path):
         """Pattern tool:jira_* matches only jira tools."""
         import yaml
+
         policy_data = {
             "version": "1.0",
             "defaults": {"effect": "deny"},
@@ -559,6 +576,7 @@ class TestPolicyResolution:
 # TestCacheBehavior — PolicyEvaluator cache TTL tests
 # ===========================================================================
 
+
 class TestCacheBehavior:
     """Tests for PolicyEvaluator cache TTL behavior."""
 
@@ -568,12 +586,8 @@ class TestCacheBehavior:
         if policy_evaluator is None:
             pytest.skip("PolicyEvaluator not available")
         ctx = _make_ctx("eng1", ["engineering"])
-        result1 = policy_evaluator.check_access(
-            ctx, ResourceType.TOOL, "jira_create", "tool:execute"
-        )
-        result2 = policy_evaluator.check_access(
-            ctx, ResourceType.TOOL, "jira_create", "tool:execute"
-        )
+        result1 = policy_evaluator.check_access(ctx, ResourceType.TOOL, "jira_create", "tool:execute")
+        result2 = policy_evaluator.check_access(ctx, ResourceType.TOOL, "jira_create", "tool:execute")
         # Both should have same allowed value
         assert result1.allowed == result2.allowed
 
@@ -581,6 +595,7 @@ class TestCacheBehavior:
     def test_short_ttl_expires(self, tmp_path):
         """Cache expires after TTL and re-evaluates."""
         import yaml
+
         policy_data = {
             "version": "1.0",
             "defaults": {"effect": "deny"},
@@ -607,18 +622,14 @@ class TestCacheBehavior:
         evaluator.load_policies(policies)
 
         ctx = _make_ctx("eng1", ["engineering"])
-        result1 = evaluator.check_access(
-            ctx, ResourceType.TOOL, "ttl_test", "tool:execute"
-        )
+        result1 = evaluator.check_access(ctx, ResourceType.TOOL, "ttl_test", "tool:execute")
         assert result1.allowed is True
 
         # After 1.5 seconds, cache should expire
         time.sleep(1.5)
-        stats_before = evaluator.get_stats()['cache_hits']
-        result2 = evaluator.check_access(
-            ctx, ResourceType.TOOL, "ttl_test", "tool:execute"
-        )
-        stats_after = evaluator.get_stats()['cache_hits']
+        stats_before = evaluator.get_stats()["cache_hits"]
+        result2 = evaluator.check_access(ctx, ResourceType.TOOL, "ttl_test", "tool:execute")
+        stats_after = evaluator.get_stats()["cache_hits"]
         # Cache hit count should not increase (was a miss)
         assert result2.allowed is True  # Still allowed
         assert stats_after == stats_before  # No cache hit
@@ -627,6 +638,7 @@ class TestCacheBehavior:
 # ===========================================================================
 # TestToolFiltering — tool filtering integration tests
 # ===========================================================================
+
 
 class TestToolFilteringIntegration:
     """Source-code verification of tool filtering integration."""
@@ -641,8 +653,7 @@ class TestToolFilteringIntegration:
         # Should come after the session manager load
         filter_idx = source.index("await self._filter_tools_for_user(")
         session_idx = source.index('session_key = f"{agent_tooling_ref(agent)}_tool_manager"')
-        assert filter_idx > session_idx, \
-            "_filter_tools_for_user should come after session ToolManager load"
+        assert filter_idx > session_idx, "_filter_tools_for_user should come after session ToolManager load"
 
     def test_original_toolmanager_not_modified(self):
         """Verify original_tool_manager is saved before swap."""
@@ -676,6 +687,7 @@ class TestToolFilteringIntegration:
 # TestDatasetFiltering
 # ===========================================================================
 
+
 class TestDatasetFilteringIntegration:
     """Source-code verification of dataset filtering integration."""
 
@@ -685,21 +697,22 @@ class TestDatasetFilteringIntegration:
         source = path.read_text()
         filter_idx = source.index("await self._filter_datasets_for_user(")
         attach_idx = source.index("agent.session_dataset_manager_scope(user_dataset_manager)")
-        assert filter_idx < attach_idx, \
-            "_filter_datasets_for_user should be called before agent.session_dataset_manager_scope()"
-        assert "agent.attach_dm(user_dataset_manager)" not in source, \
-            "the session DatasetManager must stay request-local, never attached to the shared agent"
+        assert (
+            filter_idx < attach_idx
+        ), "_filter_datasets_for_user should be called before agent.session_dataset_manager_scope()"
+        assert (
+            "agent.attach_dm(user_dataset_manager)" not in source
+        ), "the session DatasetManager must stay request-local, never attached to the shared agent"
 
-    def test_dataset_filter_uses_remove_dataset(self):
-        """Verify _filter_datasets_for_user uses dataset_manager.remove_dataset()."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
-        source = path.read_text()
-        assert "dataset_manager.remove_dataset" in source
+    def test_dataset_filter_removes_protected_entries(self):
+        """Verify PBAC removes with remove(), since remove_dataset() refuses protected entries (FEAT-949)."""
+        source = (_SRC_ROOT / "parrot" / "handlers" / "dataset_policy.py").read_text()
+        assert "dataset_manager.remove(ds_name)" in source
+        assert "dataset_manager.remove_dataset" not in source
 
     def test_dataset_filter_checks_dataset_resource_type(self):
         """Verify dataset filtering checks DATASET resource type availability."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
-        source = path.read_text()
+        source = (_SRC_ROOT / "parrot" / "handlers" / "dataset_policy.py").read_text()
         assert "DATASET" in source
         assert "dataset:query" in source
 
@@ -707,6 +720,7 @@ class TestDatasetFilteringIntegration:
 # ===========================================================================
 # TestMCPFiltering
 # ===========================================================================
+
 
 class TestMCPFilteringIntegration:
     """Source-code verification of MCP filtering integration."""
@@ -717,8 +731,7 @@ class TestMCPFilteringIntegration:
         source = path.read_text()
         filter_idx = source.index("await self._filter_mcp_servers_for_user(")
         add_idx = source.index("await self._add_mcp_servers(agent, mcp_servers)")
-        assert filter_idx < add_idx, \
-            "_filter_mcp_servers_for_user should be called before _add_mcp_servers"
+        assert filter_idx < add_idx, "_filter_mcp_servers_for_user should be called before _add_mcp_servers"
 
     def test_mcp_filter_returns_all_when_no_pbac(self):
         """Verify _filter_mcp_servers_for_user returns all configs when no PBAC."""
@@ -737,6 +750,7 @@ class TestMCPFilteringIntegration:
 # TestBackwardCompatibility
 # ===========================================================================
 
+
 class TestBackwardCompatibility:
     """Verify no-PBAC behavior is identical to before."""
 
@@ -745,8 +759,7 @@ class TestBackwardCompatibility:
         path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
         source = path.read_text()
         # Should check guardian is None early and return
-        assert source.count("guardian is None") >= 3, \
-            "Should have at least 3 guardian is None checks"
+        assert source.count("guardian is None") >= 3, "Should have at least 3 guardian is None checks"
 
     def test_chat_handler_no_pbac_fallback(self):
         """ChatHandler fails open when PBAC not available."""
@@ -769,6 +782,7 @@ class TestBackwardCompatibility:
 # TestDefaultPolicies — validate shipped YAML policy files
 # ===========================================================================
 
+
 class TestDefaultPolicies:
     """Validate the shipped YAML policy files in policies/."""
 
@@ -779,6 +793,7 @@ class TestDefaultPolicies:
     def test_all_yaml_files_parse(self, policies_dir):
         """All policy YAML files parse without errors."""
         import yaml
+
         yaml_files = list(policies_dir.glob("*.yaml"))
         assert len(yaml_files) >= 4, f"Expected at least 4 YAML files, got {len(yaml_files)}"
         for f in yaml_files:
@@ -789,12 +804,14 @@ class TestDefaultPolicies:
     def test_defaults_deny_by_default(self, policies_dir):
         """defaults.yaml has deny as default effect."""
         import yaml
+
         data = yaml.safe_load((policies_dir / "defaults.yaml").read_text())
         assert data["defaults"]["effect"] == "deny"
 
     def test_agents_yaml_exists_and_valid(self, policies_dir):
         """agents.yaml exists and is valid."""
         import yaml
+
         data = yaml.safe_load((policies_dir / "agents.yaml").read_text())
         assert data["defaults"]["effect"] == "deny"
         assert len(data["policies"]) >= 3
@@ -802,6 +819,7 @@ class TestDefaultPolicies:
     def test_tools_yaml_exists_and_valid(self, policies_dir):
         """tools.yaml exists and is valid."""
         import yaml
+
         data = yaml.safe_load((policies_dir / "tools.yaml").read_text())
         assert data["defaults"]["effect"] == "deny"
         assert len(data["policies"]) >= 3
@@ -809,6 +827,7 @@ class TestDefaultPolicies:
     def test_mcp_yaml_exists_and_valid(self, policies_dir):
         """mcp.yaml exists and is valid."""
         import yaml
+
         data = yaml.safe_load((policies_dir / "mcp.yaml").read_text())
         assert data["defaults"]["effect"] == "deny"
         assert len(data["policies"]) >= 3
@@ -816,25 +835,25 @@ class TestDefaultPolicies:
     def test_all_policies_have_unique_names(self, policies_dir):
         """Every policy across all files has a unique name."""
         import yaml
+
         names = set()
         for f in policies_dir.glob("*.yaml"):
             data = yaml.safe_load(f.read_text())
             for p in data.get("policies", []):
                 assert "name" in p, f"{f.name}: policy missing 'name'"
-                assert p["name"] not in names, \
-                    f"Duplicate policy name '{p['name']}' in {f.name}"
+                assert p["name"] not in names, f"Duplicate policy name '{p['name']}' in {f.name}"
                 names.add(p["name"])
 
     def test_all_policies_have_required_fields(self, policies_dir):
         """Every policy has effect, resources, actions, and subjects."""
         import yaml
+
         required = {"effect", "resources", "actions", "subjects"}
         for f in policies_dir.glob("*.yaml"):
             data = yaml.safe_load(f.read_text())
             for p in data.get("policies", []):
                 missing = required - set(p.keys())
-                assert not missing, \
-                    f"{f.name}/{p.get('name', '?')}: missing fields {missing}"
+                assert not missing, f"{f.name}/{p.get('name', '?')}: missing fields {missing}"
 
     def test_readme_exists(self, policies_dir):
         """README.md exists in policies/ directory."""
@@ -848,13 +867,13 @@ class TestDefaultPolicies:
     def test_default_policies_loadable_by_policyloader(self, policies_dir):
         """Default policies can be loaded by PolicyLoader without errors."""
         policies = PolicyLoader.load_from_directory(policies_dir)
-        assert len(policies) >= 10, \
-            f"Expected at least 10 policies, loaded {len(policies)}"
+        assert len(policies) >= 10, f"Expected at least 10 policies, loaded {len(policies)}"
 
 
 # ===========================================================================
 # TestFilterResourcesIntegration — filter_resources batch evaluation
 # ===========================================================================
+
 
 class TestFilterResourcesIntegration:
     """Tests for PolicyEvaluator.filter_resources() batch evaluation."""
@@ -873,9 +892,7 @@ class TestFilterResourcesIntegration:
         )
         assert isinstance(result.allowed, list)
         assert isinstance(result.denied, list)
-        assert set(result.allowed + result.denied) == {
-            "jira_create", "public_search", "admin_delete"
-        }
+        assert set(result.allowed + result.denied) == {"jira_create", "public_search", "admin_delete"}
 
     @_skip_no_pbac
     def test_filter_resources_guest_denied_admin_tools(self, policy_evaluator):

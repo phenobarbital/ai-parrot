@@ -8,6 +8,7 @@ with support for multiple output modes and MCP server integration.
 from __future__ import annotations
 import contextlib
 import json
+import re
 from typing import AsyncIterator, Awaitable, Callable, Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
 import tempfile
 import os
@@ -17,7 +18,7 @@ import uuid
 import asyncio
 from aiohttp import web
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 from rich.panel import Panel
 from navconfig.logging import logging
@@ -39,11 +40,15 @@ from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
 from ..bots.search import WebSearchAgent
 from ..models.responses import AIMessage, AgentResponse
+from ..models.datasets import DatasetContextRequest
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
+from ..tools.context_bound import local_attributes, tool_manager_targets
 from ..tools.manager import ToolManager, get_toolkit_owner
+from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
 from .client_input import restrict_llm_override, sanitize_search_params
-from .user_objects import UserObjectsHandler
+from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
+from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant, get_scope_resolver
 from .agent_rate_limit import enforce_agent_talk_rate_limit
@@ -541,80 +546,19 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         strip_brain_admin_tools()
 
-    async def _filter_datasets_for_user(self, dataset_manager: Any) -> None:
-        """Filter datasets in-place using PBAC policies for the current user.
-
-        Uses ``ResourceType.DATASET`` (requires navigator-auth >= 0.19.0).
-        Falls back gracefully if PBAC or DATASET type is not available.
+    async def _filter_datasets_for_user(self, dataset_manager: Any) -> list[str]:
+        """Remove from a session catalog the datasets PBAC denies to the current user.
 
         Args:
-            dataset_manager: DatasetManager instance to filter in-place.
+            dataset_manager: Session DatasetManager, filtered in place.
+
+        Returns:
+            The names removed.
+
+        Raises:
+            DatasetPolicyError: The configured policy could not be evaluated (fail closed).
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return  # PBAC not configured
-
-        if not _PBAC_DECORATORS_AVAILABLE:
-            return
-
-        # ResourceType.DATASET requires navigator-auth >= 0.19.0
-        try:
-            dataset_resource_type = ResourceType.__members__.get("DATASET")
-        except Exception:
-            dataset_resource_type = None
-
-        if dataset_resource_type is None:
-            self.logger.debug("PBAC: ResourceType.DATASET not available — skipping dataset filtering.")
-            return
-
-        dataset_names = list(dataset_manager.list_dataframes().keys())
-        if not dataset_names:
-            return
-
-        try:
-            if hasattr(guardian, "filter_resources"):
-                filtered = await guardian.filter_resources(
-                    resources=dataset_names,
-                    request=self.request,
-                    resource_type=dataset_resource_type,
-                    action="dataset:query",
-                )
-            else:
-                pdp = self.request.app.get("abac")
-                if pdp is None:
-                    return
-                evaluator = getattr(pdp, "_evaluator", None)
-                if evaluator is None:
-                    return
-                from navigator_auth.abac.policies.environment import Environment
-
-                eval_ctx = await self._build_eval_context()
-                if eval_ctx is None:
-                    return
-                filtered = evaluator.filter_resources(
-                    ctx=eval_ctx,
-                    resource_type=dataset_resource_type,
-                    resource_names=dataset_names,
-                    action="dataset:query",
-                    env=Environment(),
-                )
-            if filtered.denied:
-                self.logger.info(
-                    "PBAC filtered %d datasets for user",
-                    len(filtered.denied),
-                )
-                self.logger.debug("PBAC denied datasets: %s", filtered.denied)
-                for ds_name in filtered.denied:
-                    try:
-                        await dataset_manager.remove_dataset(ds_name)
-                    except Exception as remove_exc:
-                        self.logger.warning(
-                            "PBAC: Failed to remove dataset '%s': %s",
-                            ds_name,
-                            remove_exc,
-                        )
-        except Exception as exc:
-            self.logger.error("PBAC dataset filtering failed (fail-open): %s", exc)
+        return await filter_datasets_for_request(dataset_manager, self.request, self.logger)
 
     async def _filter_mcp_servers_for_user(self, mcp_server_configs: list) -> list:
         """Filter MCP server configs using PBAC policies for the current user.
@@ -1347,6 +1291,278 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return self.error(f"Error retrieving agent: {exc}", status=500), False
         return agent, False
 
+    def _validate_dataset_context(
+        self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
+    ) -> Union[web.Response, DatasetContextRequest]:
+        """Validate the dataset-context keys of a PATCH body without changing any state.
+
+        Args:
+            agent: Agent targeted by the request.
+            data: PATCH body, mutated to remove dataset-context keys.
+            request_session: Request-scoped session storage.
+
+        Returns:
+            The validated request, or an HTTP error response.
+        """
+        raw = {key: data.pop(key) for key in ("dataset_context", "query_slugs") if key in data}
+        # A body that also configures tools may carry the keys the tool branch reads (session_id, ...).
+        has_tool_keys = any(key in data for key in ("tools", "mcp_servers", "tool_config"))
+        unknown = [] if has_tool_keys else sorted(str(key) for key in data)
+        if unknown:
+            return self.json_response(
+                {"error": "Invalid dataset context request", "detail": f"Unknown keys: {', '.join(unknown)}"},
+                status=400,
+            )
+        try:
+            request_body = DatasetContextRequest(**raw)
+        except ValidationError as exc:
+            errors = exc.errors(include_url=False, include_input=False, include_context=False)
+            return self.json_response({"error": "Invalid dataset context request", "detail": errors}, status=400)
+
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return self.error(
+                f"Agent '{agent.name}' has no DatasetManager; dataset contexts need a PandasAgent.", status=400
+            )
+        if request_session is None:
+            return self.error("A user session is required to configure a dataset context.", status=400)
+
+        requested = request_body.dataset_context
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+        if requested is not None and requested not in declared:
+            return self.error(f"Agent '{agent.name}' declares no dataset context '{requested}'.", status=404)
+        return request_body
+
+    def _refuse_dataset_request(self, agent: AbstractBot, exc: Exception) -> web.Response:
+        """Return the 503 answer for a dataset policy that could not be applied."""
+        self.logger.error("Refusing dataset request for agent '%s': %s", agent.name, exc)
+        return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
+
+    async def _setup_dataset_context(
+        self, agent: AbstractBot, request_body: DatasetContextRequest, request_session: Any
+    ) -> Union[web.Response, Dict[str, Any]]:
+        """Activate a dataset context and add query slugs from a validated PATCH body.
+
+        Args:
+            agent: Agent whose session dataset manager will be configured.
+            request_body: Request validated by :meth:`_validate_dataset_context`.
+            request_session: Request-scoped session storage.
+
+        Returns:
+            A context summary or an HTTP error response.
+        """
+        handler = self.user_objects_handler
+        previous = handler.get_active_dataset_context(request_session, agent.name)
+        if request_body.clears_context:
+            context = None
+        elif request_body.dataset_context is not None:
+            context = request_body.dataset_context
+        else:
+            declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+            context = previous if previous in declared else None
+
+        try:
+            dataset_manager = await handler.configure_dataset_manager(
+                request_session, agent, agent_name=agent.name, context=context
+            )
+            # Before any change: a policy that cannot be evaluated must leave the session as it was.
+            await self._filter_datasets_for_user(dataset_manager)
+        except UnknownDatasetContextError as exc:
+            return self.error(str(exc), status=404)
+        except DatasetPolicyError as exc:
+            return self._refuse_dataset_request(agent, exc)
+
+        pointer = previous
+        if request_body.clears_context or request_body.dataset_context is not None or context != previous:
+            pointer = context
+            handler.set_active_dataset_context(request_session, agent.name, pointer)
+        added, skipped = handler.add_query_slugs(
+            dataset_manager,
+            request_body.query_slugs,
+            request_session=request_session,
+            agent_name=agent.name,
+            context=context,
+        )
+        try:
+            denied = set(await self._filter_datasets_for_user(dataset_manager)) if added else set()
+        except DatasetPolicyError as exc:
+            for name in added:
+                dataset_manager.remove(name)
+                handler.forget_query_slug(request_session, agent.name, context, name)
+            if pointer != previous:
+                handler.set_active_dataset_context(request_session, agent.name, previous)
+            return self._refuse_dataset_request(agent, exc)
+        skipped += [name for name in added if name in denied]
+        added = [name for name in added if name not in denied]
+        self.logger.info(
+            "Dataset context '%s' active for agent '%s' (%d added slugs).", context, agent.name, len(added)
+        )
+        return {
+            "agent": agent.name,
+            "dataset_context": context,
+            "datasets": list(dataset_manager._datasets),
+            "added_query_slugs": added,
+            "skipped_query_slugs": skipped,
+            "message": "Dataset context saved to session.",
+        }
+
+    async def _resolve_dataset_context(
+        self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
+    ) -> Optional[str]:
+        """Pop and resolve a POST dataset context against the agent's declarations.
+
+        Args:
+            agent: Agent receiving the turn.
+            data: POST body, mutated to remove ``dataset_context``.
+            request_session: Request-scoped session storage.
+
+        Raises:
+            ValueError: The explicit context has an invalid name.
+            UnknownDatasetContextError: The explicit context is not declared by the agent.
+
+        Returns:
+            The effective context name, or ``None`` for the default catalog.
+        """
+        requested = data.pop("dataset_context", None)
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return None
+
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+        if requested is not None:
+            if not isinstance(requested, str) or re.fullmatch(CONTEXT_NAME_PATTERN, requested) is None:
+                raise ValueError("Invalid dataset context.")
+            if requested not in declared:
+                raise UnknownDatasetContextError(f"Agent '{agent.name}' declares no dataset context '{requested}'.")
+            return requested
+
+        if not declared:
+            return None
+
+        active = self.user_objects_handler.get_active_dataset_context(request_session, agent.name)
+        if active is not None and active not in declared:
+            self.user_objects_handler.set_active_dataset_context(request_session, agent.name, None)
+            self.logger.info("Cleared stale dataset context '%s' for agent '%s'.", active, agent.name)
+            return None
+        return active
+
+    async def _suspended_dataset_context(
+        self, agent: AbstractBot, hitl_response: Any, fallback: Optional[str]
+    ) -> Optional[str]:
+        """Return the dataset context of the suspended turn a resume answers.
+
+        Args:
+            agent: Agent receiving the resume.
+            hitl_response: The ``hitl_response`` body; its ``turn_id`` is the interaction id.
+            fallback: Context to use when no suspended state of this agent is found.
+
+        Returns:
+            The recorded context, or ``None`` for the default catalog.
+        """
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None)
+        interaction_id = hitl_response.get("turn_id") if isinstance(hitl_response, dict) else None
+        if not isinstance(declared, dict) or not declared or not interaction_id:
+            return fallback
+        try:
+            from parrot.human import get_default_human_manager  # noqa: PLC0415
+            from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
+
+            manager = get_default_human_manager()
+            if manager is None:
+                return fallback
+            suspended = await SuspendedExecutionStore(await manager._get_redis()).load(str(interaction_id))
+        except Exception as exc:  # noqa: BLE001 - the resume itself reports an unreachable store.
+            self.logger.warning("Could not read the dataset context of interaction %s: %s", interaction_id, exc)
+            return fallback
+        if suspended is None or suspended.bot_name != agent.name:
+            return fallback
+        return suspended.dataset_context if suspended.dataset_context in declared else None
+
+    async def _bind_session_datasets(
+        self,
+        agent: AbstractBot,
+        request_session: Any,
+        dataset_context: Optional[str],
+        turn_scope: contextlib.ExitStack,
+        *,
+        evict_tables: bool = True,
+    ) -> None:
+        """Bind this request's session datasets and REPL to a PandasAgent until ``turn_scope`` closes.
+
+        Does nothing for other agents. The caller holds the agent's HTTP request lock.
+
+        Args:
+            agent: Agent receiving the turn.
+            request_session: Request-scoped session storage.
+            dataset_context: Effective dataset context, or ``None`` for the default catalog.
+            turn_scope: Exit stack that unbinds the catalog and restores the REPL tool.
+            evict_tables: Drop table frames left by the previous turn; ``False`` when resuming a turn.
+        """
+        # Import PandasAgent here to avoid circular imports
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return
+        user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
+            request_session, agent, agent_name=agent.name, context=dataset_context
+        )
+        if user_dataset_manager:
+            # PBAC dataset filtering — remove denied datasets before agent receives them
+            await self._filter_datasets_for_user(user_dataset_manager)
+            # Bind the session DatasetManager to this request only. Attaching it to the shared agent
+            # let a concurrent request read it, or restore the agent's own over it mid-turn.
+            turn_scope.enter_context(agent.session_dataset_manager_scope(user_dataset_manager))
+            # Its callbacks still target the previous turn's discarded REPL clone; silence them for the
+            # eviction below. This request's callbacks are wired once its clone exists.
+            user_dataset_manager.set_on_change(_ignore_dataset_change)
+            # Evict table source DataFrames from the previous turn.
+            # Table sources hold query-specific data (columns/filters vary
+            # per SQL) so the LLM must call fetch_dataset again with a
+            # fresh SQL appropriate to the new question.
+            evicted = user_dataset_manager.evict_table_sources() if evict_tables else 0
+            self.logger.debug(
+                "Bound session DatasetManager to this request on agent '%s' "
+                "(%d datasets, evicted %d stale table sources).",
+                agent.name,
+                len(user_dataset_manager.list_dataframes()),
+                evicted,
+            )
+
+        # Create session-isolated PythonPandasTool so concurrent requests
+        # don't share/overwrite each other's DataFrames in locals/globals.
+        session_pandas_tool = None
+        original_pandas_tool = agent._get_python_pandas_tool()
+        if original_pandas_tool:
+            dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
+            session_pandas_tool = original_pandas_tool.create_session_clone(
+                dataset_manager=dm,
+            )
+            # Bound to this request only; turn_scope unbinds it. The shared registry is never written.
+            turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
+            if not getattr(agent, "_dataset_router_enabled", False):
+                # Router-enabled agents (FEAT-931) hand the clone to the model per request. Other agents
+                # have the shared tool registered, so serve its calls from the clone in this context.
+                turn_scope.enter_context(original_pandas_tool.redirect_to(session_pandas_tool))
+            # Point the sync callback and repl_locals at the session tool
+            if dm:
+                dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
+                dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
+            self.logger.debug(
+                "Created session-isolated PythonPandasTool for agent '%s'.",
+                agent.name,
+            )
+        if user_dataset_manager:
+            # Load this session's frames into the request's REPL clone. dataframes, df_metadata, Prophet and
+            # the prompt catalog already read the bound session DatasetManager; the shared agent is untouched.
+            if session_pandas_tool is not None:
+                self._sync_session_pandas(session_pandas_tool, user_dataset_manager)
+            else:
+                # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
+                user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
+                user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
+
     async def _setup_agent_tools(
         self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
     ) -> Union[web.Response, None]:
@@ -1891,7 +2107,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         )
         except HumanInteractionInterrupt:
             # A second ask_human during resume → let the TASK-1382 catch handle it
-            # by re-raising (the caller AgentTalk.post except block will catch it).
+            # by re-raising (the suspend handler of AgentTalk._post_with_agent catches it).
             raise
         except HitlAuditUnavailable:
             self.logger.exception("AgentTalk resume: durable HITL audit failed for %s", interaction_id)
@@ -2104,24 +2320,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # use the same lock, including requests using the default manager.
             lock = agent._http_request_lock = asyncio.Lock()
         async with lock:
-            original_manager = agent.tool_manager
-            original_enabled = agent.enable_tools
-            client = getattr(agent, "_llm", None)
-            missing = object()
-            client_manager = getattr(client, "tool_manager", missing)
-            client_enabled = getattr(client, "enable_tools", missing)
-            try:
-                return await self._post_with_agent(agent, **kwargs)
-            finally:
-                agent.tool_manager = original_manager
-                agent.enable_tools = original_enabled
-                if client is not None:
-                    for name, value in (("tool_manager", client_manager), ("enable_tools", client_enabled)):
-                        if value is missing:
-                            with contextlib.suppress(AttributeError):
-                                delattr(client, name)
-                        else:
-                            setattr(client, name, value)
+            # The request may swap the user's tool manager in; callers outside it keep the shared one.
+            # Every client that runs the agent's tools is bound, a model-switching secondary included.
+            with local_attributes(*tool_manager_targets(agent)):
+                try:
+                    return await self._post_with_agent(agent, **kwargs)
+                except DatasetPolicyError as exc:
+                    self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
+                    return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
 
     async def _post_with_agent(
         self,
@@ -2143,6 +2349,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
+        explicit_context = data.get("dataset_context") is not None
+        try:
+            dataset_context = await self._resolve_dataset_context(agent, data, request_session)
+        except UnknownDatasetContextError as exc:
+            return self.error(str(exc), status=404)
+        except ValueError as exc:
+            return self.error(str(exc), status=400)
         tenant = await resolve_request_tenant(app, self.request)
 
         # Load user's tool_manager from session (configured via PATCH).
@@ -2234,17 +2447,12 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # FEAT-204: HITL resume branch — detect hitl_response tag in the body.
         # Shape: {"hitl_response": {"turn_id": "<interaction_id>", "value": ...,
         #                           "response_type": "<optional>"}}
-        # Handled BEFORE bot.ask() so the resume can run to a success reply
-        # on the same request that carries the human's answer.
+        # Handled BEFORE bot.ask() (in the turn's try block below) so the resume can
+        # run to a success reply on the same request that carries the human's answer.
         hitl_response = data.pop("hitl_response", None)
-        if hitl_response is not None:
-            return await self._handle_hitl_resume(
-                hitl_response=hitl_response,
-                agent=agent,
-                session_id=session_id,
-                user_id=user_id,
-                request_session=request_session,
-            )
+        if hitl_response is not None and not explicit_context:
+            # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
+            dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
 
         # FEAT-197: Infographic mode is not compatible with streaming — the
         # final envelope must carry the signed URL atomically.
@@ -2273,9 +2481,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
         _ws_originals = {}
         original_tool_manager = agent.tool_manager
         original_enable_tools = agent.enable_tools
-        user_dataset_manager = None
-        original_pandas_tool = None
-        session_pandas_tool = None
         upload_errors = None
         turn_auth = None
         turn_scope = contextlib.ExitStack()
@@ -2312,69 +2517,22 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     user_tool_manager.tool_count(),
                 )
 
-            # Configure session-scoped DatasetManager for PandasAgent
-            # Import PandasAgent here to avoid circular imports
-            from ..bots.data import PandasAgent
-
-            if isinstance(agent, PandasAgent):
-                user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
-                    request_session, agent, agent_name=agent.name
+            if hitl_response is not None:
+                # The resumed tool loop runs with the user's tools, as the suspended turn did. A second
+                # ask_human during it is suspended by the HumanInteractionInterrupt handler below, with
+                # this resume's dataset context.
+                await self._bind_session_datasets(
+                    agent, request_session, dataset_context, turn_scope, evict_tables=False
                 )
-                if user_dataset_manager:
-                    # PBAC dataset filtering — remove denied datasets before agent receives them
-                    await self._filter_datasets_for_user(user_dataset_manager)
-                    # Bind the session DatasetManager to this request only. Attaching it to the shared agent
-                    # let a concurrent request read it, or restore the agent's own over it mid-turn.
-                    turn_scope.enter_context(agent.session_dataset_manager_scope(user_dataset_manager))
-                    # Its callbacks still target the previous turn's discarded REPL clone; silence them for the
-                    # eviction below. This request's callbacks are wired once its clone exists.
-                    user_dataset_manager.set_on_change(_ignore_dataset_change)
-                    # Evict table source DataFrames from the previous turn.
-                    # Table sources hold query-specific data (columns/filters vary
-                    # per SQL) so the LLM must call fetch_dataset again with a
-                    # fresh SQL appropriate to the new question.
-                    evicted = user_dataset_manager.evict_table_sources()
-                    self.logger.debug(
-                        "Bound session DatasetManager to this request on agent '%s' "
-                        "(%d datasets, evicted %d stale table sources).",
-                        agent.name,
-                        len(user_dataset_manager.list_dataframes()),
-                        evicted,
-                    )
+                return await self._handle_hitl_resume(
+                    hitl_response=hitl_response,
+                    agent=agent,
+                    session_id=session_id,
+                    user_id=user_id,
+                    request_session=request_session,
+                )
 
-            # Create session-isolated PythonPandasTool so concurrent requests
-            # don't share/overwrite each other's DataFrames in locals/globals.
-            if isinstance(agent, PandasAgent):
-                original_pandas_tool = agent._get_python_pandas_tool()
-                if original_pandas_tool:
-                    dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
-                    session_pandas_tool = original_pandas_tool.create_session_clone(
-                        dataset_manager=dm,
-                    )
-                    if getattr(agent, "_dataset_router_enabled", False):
-                        # FEAT-931: router-enabled agents keep data tools out of the persistent registry.
-                        # The clone is bound to this request only and restored when turn_scope closes.
-                        turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
-                    else:
-                        # Swap in the ToolManager
-                        agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
-                    # Point the sync callback and repl_locals at the session tool
-                    if dm:
-                        dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
-                        dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
-                    self.logger.debug(
-                        "Created session-isolated PythonPandasTool for agent '%s'.",
-                        agent.name,
-                    )
-                if user_dataset_manager:
-                    # Load this session's frames into the request's REPL clone. dataframes, df_metadata, Prophet and
-                    # the prompt catalog already read the bound session DatasetManager; the shared agent is untouched.
-                    if session_pandas_tool is not None:
-                        self._sync_session_pandas(session_pandas_tool, user_dataset_manager)
-                    else:
-                        # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
-                        user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
-                        user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
+            await self._bind_session_datasets(agent, request_session, dataset_context, turn_scope)
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
@@ -2515,6 +2673,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         agent_name=_agent_name,
                         tool_call_id=exc.tool_call_id or "",
                         messages=exc.messages or [],
+                        dataset_context=dataset_context,
+                        bot_name=agent.name if agent else None,
                     )
                     # 2. Rehydrate the HumanInteraction for type/options/schema.
                     interaction_obj = await hitl_manager._load_interaction(interaction_id)
@@ -2583,13 +2743,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
             return web.json_response(paused.model_dump(), status=200)
         finally:
-            # Restore session-isolated PythonPandasTool
-            if original_pandas_tool and session_pandas_tool and not getattr(agent, "_dataset_router_enabled", False):
-                agent.tool_manager._tools[original_pandas_tool.name] = original_pandas_tool
-                self.logger.debug(
-                    "Restored agent '%s' original PythonPandasTool.",
-                    agent.name,
-                )
             # Restore agent's original tool_manager
             if user_tool_manager is not None:
                 agent.tool_manager = original_tool_manager
@@ -2654,12 +2807,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
     async def patch(self):
         """
-        PATCH /api/v1/agents/chat/{agent_id} — PBAC-guarded via agent:configure.
+        PATCH /api/v1/agents/chat/{agent_id} — configure dataset contexts and tools.
 
-        Configures the agent's tool manager and/or refreshes agent data.
-        Access is checked against PBAC policies for the ``agent:configure``
-        action.  If PBAC is not configured, access is allowed (backward
-        compatible).
+        A body containing only dataset-context keys uses the ``agent:chat``
+        PBAC action. Tool configuration, mixed, and refresh requests use
+        ``agent:configure``. If PBAC is not configured, access is allowed.
 
         Tool configuration request body::
 
@@ -2680,17 +2832,27 @@ class AgentTalk(SafeUploadMixin, BaseView):
         the key ``{agent_id}_tool_manager`` and will be used by subsequent
         POST requests for this agent.
 
-        If no tool/MCP configuration keys are present, falls through to
-        the existing ``refresh_data`` logic.
+        Dataset-context keys are ``dataset_context`` and ``query_slugs``. If
+        no recognized configuration keys are present, the existing
+        ``refresh_data`` logic runs.
         """
         agent_name = self.request.match_info.get("agent_id", None)
         if not agent_name:
             return self.error("Missing Agent Name.", status=400)
 
-        # PBAC agent access guard — agent:configure action
+        try:
+            data = await self.request.json()
+        except Exception:
+            data = {}
+        # A non-object body carries no configuration keys; it is left as sent for the refresh branch.
+        keys = data if isinstance(data, dict) else {}
+        has_tool_config = any(key in keys for key in ("tools", "mcp_servers", "tool_config"))
+        has_dataset_context = any(key in keys for key in ("dataset_context", "query_slugs"))
+
+        # PBAC agent access guard — chat for dataset-only requests, configure otherwise
         pbac_denied = await self._check_pbac_agent_access(
             agent_id=agent_name,
-            action="agent:configure",
+            action="agent:chat" if has_dataset_context and not has_tool_config else "agent:configure",
         )
         if pbac_denied is not None:
             return pbac_denied
@@ -2700,11 +2862,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return self.json_response({"error": "BotManager is not installed."}, status=500)
 
         try:
-            data = await self.request.json()
-        except Exception:
-            data = {}
-
-        try:
             agent: AbstractBot = await manager.get_bot(agent_name)
             if not agent:
                 return self.error(f"Agent '{agent_name}' not found.", status=404)
@@ -2712,8 +2869,23 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("Error retrieving agent %s: %s", agent_name, e)
             return self.error(f"Error retrieving agent: {e}", status=500)
 
+        # --- Dataset context branch (FEAT-949) ---
+        dataset_request: Optional[DatasetContextRequest] = None
+        if has_dataset_context:
+            request_session = None
+            with contextlib.suppress(AttributeError):
+                request_session = self.request.session or await get_session(self.request)
+            validated = self._validate_dataset_context(agent, data, request_session)
+            if isinstance(validated, web.Response):
+                return validated
+            dataset_request = validated
+            if not has_tool_config:
+                dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
+                if isinstance(dataset_result, web.Response):
+                    return dataset_result
+                return self.json_response(dataset_result, status=200)
+
         # --- Tool / MCP configuration branch ---
-        has_tool_config = any(key in data for key in ("tools", "mcp_servers", "tool_config"))
         if has_tool_config:
             request_session = None
             with contextlib.suppress(AttributeError):
@@ -2733,6 +2905,12 @@ class AgentTalk(SafeUploadMixin, BaseView):
             if tool_manager and isinstance(tool_manager, ToolManager):
                 summary["tool_count"] = tool_manager.tool_count()
                 summary["tools"] = list(tool_manager.list_tools())
+            if dataset_request is not None:
+                # Committed only after the tool branch succeeded, so a failed PATCH leaves no dataset state.
+                dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
+                if isinstance(dataset_result, web.Response):
+                    return dataset_result
+                summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
 
             return self.json_response(summary, status=200)
 

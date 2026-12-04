@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-949 — Dataset context profiles for AgentTalk
 **Spec**: `sdd/specs/agenttalk-dataset-context-profiles.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-5949, TASK-5950
@@ -215,10 +215,17 @@ def test_dataset_context_profiles_docs_page() -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-5951
+- Feature: agenttalk-dataset-context-profiles
+- Implementation SHA: 2f7fdf6c2f070c714997d63b395d52e15afca418
+- Closed at (UTC): 2026-12-04T01:43:33+00:00
+- Fix commits: 2f7fdf6c2f070c714997d63b395d52e15afca418
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| coder_feedback_ids | coder-feedback:0e2d7d236c5548d3e7dfe4e5, coder-feedback:222d90c4129812f21be4b435 |
+| delivery_note | Native coder reported auto mode refused its Bash calls, so it did not commit or test; the engine committed the declared files at coder_merge and validation ran through coder_run_validation. Docs page test was rerun directly after the review fix (1 passed). |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |
