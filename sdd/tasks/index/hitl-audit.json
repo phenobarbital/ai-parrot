@@ -191,7 +191,7 @@
       "started_at": "2026-12-03T23:52:04+00:00",
       "completed_at": "2026-12-04T02:51:52+00:00",
       "file": "sdd/tasks/completed/TASK-5987-hitl-audit-response-decisions.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5988",
@@ -233,7 +233,7 @@
       "started_at": "2026-12-03T23:52:04+00:00",
       "completed_at": "2026-12-04T02:51:53+00:00",
       "file": "sdd/tasks/completed/TASK-5989-hitl-audit-basebot-ingress.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-5990",
