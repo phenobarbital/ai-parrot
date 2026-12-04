@@ -84,6 +84,12 @@ class TestNotifyOriginator:
 
         await mgr._notify_originator(interaction, "su caso fue escalado")
         assert channel.notifications == [("sess-1", "su caso fue escalado")]
+        events = mgr._event_journal.events
+        assert [event.event_name for event in events] == [
+            "hitl.notification.before",
+            "hitl.notification.sent",
+        ]
+        assert events[1].causation_id == events[0].event_id
 
     async def test_falls_back_to_originator_recipient(self):
         channel = FakeChannel()
@@ -121,6 +127,12 @@ class TestNotifyOriginator:
         )
         # Must not raise even though the channel raises.
         await mgr._notify_originator(interaction, "x")
+        events = mgr._event_journal.events
+        assert [event.event_name for event in events] == [
+            "hitl.notification.before",
+            "hitl.notification.failed",
+        ]
+        assert events[1].details["error"] == "RuntimeError"
 
 
 # ── message builder ───────────────────────────────────────────────────────────
@@ -182,6 +194,7 @@ class TestEscalationNotifiesUser:
             question="q", policy=policy, policy_id="p", current_tier_level=1,
             notify_channel="web", notify_recipient="emp",
         )
+        mgr._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
 
         await mgr._escalate_to_next_tier(interaction, "web", cause="timeout")
         # Give the fire-and-forget notification task a chance to run.
@@ -210,6 +223,7 @@ class TestEscalationNotifiesUser:
             question="q", policy=policy, policy_id="p", current_tier_level=1,
             originator="emp@corp.com", notify_channel="web", notify_recipient="emp",
         )
+        mgr._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
 
         await mgr._escalate_to_next_tier(interaction, "web", cause="timeout")
         await asyncio.sleep(0)
@@ -226,7 +240,7 @@ class TestEscalationNotifiesUser:
         manager._update_status = AsyncMock()
         ordering: list[str] = []
 
-        async def persist_result(result):
+        async def persist_result(result, **kwargs):
             ordering.append("claim")
             return True
 
@@ -243,6 +257,7 @@ class TestEscalationNotifiesUser:
             ),
             policy_id="p",
         )
+        manager._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
         scheduled: list[str] = []
 
         def capture_task(coroutine):
