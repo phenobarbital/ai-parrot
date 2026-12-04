@@ -40,7 +40,7 @@
       "feature_id": "FEAT-970",
       "feature": "agenttalk-stream-data",
       "spec": "sdd/specs/agenttalk-stream-data.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "No dependencies: only touches handlers/agent.py (_stream_data_payload + call site in _handle_stream_response) and test_agenttalk_sse_stream.py; disjoint from TASK-6100's bots/base.py.",
       "assigned_to": null,
       "started_at": "2026-12-04T21:07:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6099-stream-envelope-data.md"
+      "completed_at": "2026-12-04T21:09:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6099-stream-envelope-data.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6100",
@@ -58,7 +59,7 @@
       "feature_id": "FEAT-970",
       "feature": "agenttalk-stream-data",
       "spec": "sdd/specs/agenttalk-stream-data.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -66,8 +67,9 @@
       "parallelism_notes": "No dependencies: only touches bots/base.py (block before the ask_stream output pipeline) and a new test_ask_stream_data_fill.py; disjoint from TASK-6099's handlers/agent.py.",
       "assigned_to": null,
       "started_at": "2026-12-04T21:07:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6100-ask-stream-data-fill.md"
+      "completed_at": "2026-12-04T21:09:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6100-ask-stream-data-fill.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6101",
