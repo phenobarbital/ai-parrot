@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-03T23:40:09.911997+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T05:15:02+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -374,7 +374,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -393,8 +393,9 @@
       "parallelism_notes": "TASK-5981: documented lifecycle model and catalogue. TASK-5982: documented journal constructor/append/errors. TASK-5983: documented atomic transition API. TASK-5984: documented context/scope API. TASK-5985: documented subscriber API and SQL lifecycle. TASK-5986: documented manager journal binding/dispatch. TASK-5987: documented actor-aware advance and terminal claims. TASK-5989: documented BaseBot binding. TASK-5994: documented setup helper and lazy exports. TASK-5995: verified recovery/ordering evidence for guarantees. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5996-hitl-audit-documentation.md"
+      "completed_at": "2026-12-04T05:15:02+00:00",
+      "file": "sdd/tasks/completed/TASK-5996-hitl-audit-documentation.md",
+      "verification": "verified"
     }
   ]
 }
