@@ -96,6 +96,7 @@ tests:
 - packages/ai-parrot-server/tests/unit/test_stream_auth.py
 markers: none
 
+### Validation Notes
 Run with `PYTHONPATH=packages/ai-parrot-server/src:packages/ai-parrot/src` from the feature worktree.
 
 ## 5. Acceptance criteria
