@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, Dict, Set
 from aiohttp import web
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611 # noqa
 from navigator_session import get_session
-from navigator_session.conf import SESSION_OBJECT
+from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_REQUEST_KEY
 from navigator.views import BaseHandler
 from parrot.auth.eval_context import build_eval_context
 from parrot.auth.session_identity import resolve_user_id
@@ -45,6 +45,8 @@ _WS_TOKEN_SESSION_KEY = "_stream_ws_token_session"
 _RATE_LIMITER_APP_KEY = "agent_talk_rate_limiter"
 _RATE_LIMIT_PRINCIPAL_KEY = "_agent_talk_rate_limit_principal"
 _RATE_LIMIT_TOKEN_KEY = "_agent_talk_validated_token"
+# Request keys navigator-session writes when it loads a session; a rejected reauth must leave them untouched.
+_SESSION_REQUEST_KEYS = (SESSION_OBJECT, SESSION_REQUEST_KEY, SESSION_KEY, SESSION_ID)
 
 _STREAM_BODY_KEYS = frozenset(
     {
@@ -80,8 +82,8 @@ _ASK_PASSTHROUGH_KEYS = _STREAM_BODY_KEYS - {
     "turn_id",
     "output_mode",
 }
-# Provider/model selection requires a superuser or the bot's explicit opt-in.
-_SUPERUSER_ASK_KEYS = ("llm", "model")
+# ask_stream keys only a superuser, or any caller of a bot with ``allow_custom_llm is True``, may set.
+_LLM_OVERRIDE_ASK_KEYS = ("llm", "model")
 _MAX_CLIENT_TOKENS = 32768
 _MAX_CLIENT_ID_LENGTH = 128
 
@@ -275,7 +277,7 @@ class StreamHandler(BaseHandler):
         if connection.is_superuser:
             return
         if getattr(connection.bot, "allow_custom_llm", False) is not True:
-            for key in _SUPERUSER_ASK_KEYS:
+            for key in _LLM_OVERRIDE_ASK_KEYS:
                 if ask_kwargs.pop(key, None) is not None:
                     self.logger.warning("Ignoring client-supplied %s for stream bot %s", key, bot_id)
         ask_kwargs.pop("max_tokens", None)
@@ -732,7 +734,8 @@ class StreamHandler(BaseHandler):
         middleware runs ahead of the session middleware, so ``stream_websocket``
         resolves the principal later. Once pinned, a token may renew the same
         principal but never replace it; a rejected token leaves the previous
-        context and principal intact.
+        context, principal and navigator-session request keys intact (resolving
+        the candidate can load and cache the candidate's session on the request).
 
         Args:
             request: The request the token was presented on.
@@ -750,15 +753,19 @@ class StreamHandler(BaseHandler):
 
         missing = object()
         previous_token = request.get(_RATE_LIMIT_TOKEN_KEY, missing)
+        previous_session = {key: request.get(key, missing) for key in _SESSION_REQUEST_KEYS}
         request[_RATE_LIMIT_TOKEN_KEY] = decoded
         request.pop(_RATE_LIMIT_PRINCIPAL_KEY, None)
         try:
             candidate_principal = await resolve_agent_talk_principal(request)
         except web.HTTPException:
-            self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
+            self._restore_rate_limit_identity(request, previous_token, previous_principal, previous_session, missing)
             return False
+        except BaseException:
+            self._restore_rate_limit_identity(request, previous_token, previous_principal, previous_session, missing)
+            raise
         if candidate_principal != previous_principal:
-            self._restore_rate_limit_identity(request, previous_token, previous_principal, missing)
+            self._restore_rate_limit_identity(request, previous_token, previous_principal, previous_session, missing)
             return False
         return True
 
@@ -767,13 +774,24 @@ class StreamHandler(BaseHandler):
         request: web.Request,
         previous_token: object,
         previous_principal: object,
+        previous_session: Dict[str, object],
         missing: object,
     ) -> None:
-        """Restore the trusted token and pinned principal after rejected reauthentication."""
-        if previous_token is missing:
-            request.pop(_RATE_LIMIT_TOKEN_KEY, None)
-        else:
-            request[_RATE_LIMIT_TOKEN_KEY] = previous_token
+        """Restore the trusted token, pinned principal and session keys after rejected reauthentication.
+
+        Args:
+            request: The request whose reauthentication was rejected.
+            previous_token: The validated token context before the attempt, or ``missing``.
+            previous_principal: The principal pinned before the attempt.
+            previous_session: Each navigator-session request key mapped to its value
+                before the attempt, or to ``missing`` when it was absent.
+            missing: Sentinel marking a key that was absent; such a key is removed.
+        """
+        for key, value in {_RATE_LIMIT_TOKEN_KEY: previous_token, **previous_session}.items():
+            if value is missing:
+                request.pop(key, None)
+            else:
+                request[key] = value
         request[_RATE_LIMIT_PRINCIPAL_KEY] = previous_principal
 
     async def _authenticate_token(self, request: web.Request, token: str) -> bool:
@@ -864,10 +882,12 @@ class StreamHandler(BaseHandler):
         must see the real subject on their first evaluation. The subprotocol
         credential takes precedence over a competing Authorization header,
         matching the route's existing credential precedence.
-        Every other route, and a WS request without a valid subprotocol
-        token, is untouched: normal Authorization-header/session-cookie
-        enforcement still applies (a browser client with a same-origin
-        session cookie authenticates that way instead, unaffected).
+        A WS request that offers ``jwt`` with a missing or invalid token is
+        rejected with 401, even when it also carries a valid cookie or
+        Authorization header. Every other route, and a WS request that does
+        not offer ``jwt``, is untouched: normal Authorization-header/
+        session-cookie enforcement still applies (a browser client with a
+        same-origin session cookie authenticates that way instead, unaffected).
 
         Args:
             request: The incoming aiohttp request.
