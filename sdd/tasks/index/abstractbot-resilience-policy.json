@@ -85,7 +85,7 @@
       "feature_id": "FEAT-968",
       "feature": "abstractbot-resilience-policy",
       "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "Calls AbstractClient._retry_call and reads retry_policy from TASK-6074 (clients/base.py); only the anthropic client package and tests/clients/test_anthropic_fallback.py.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6076-anthropic-wire-call-retry-policy.md"
+      "completed_at": "2026-12-04T16:56:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6076-anthropic-wire-call-retry-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6077",
