@@ -1591,15 +1591,15 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                     )
                     raise primary_err from secondary_err
                 self._emit_switch_event(primary_err, secondary)
-                yield first
                 try:
+                    yield first
                     async for chunk in secondary_stream:
                         yield chunk
                 finally:
                     await self._close_stream(secondary_stream)
             return
-        yield first
         try:
+            yield first
             async for chunk in stream:
                 yield chunk
         finally:

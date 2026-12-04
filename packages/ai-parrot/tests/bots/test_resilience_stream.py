@@ -115,3 +115,40 @@ async def test_stream_secondary_failure_raises_primary_error_and_budget_never_sw
     with pytest.raises(BudgetExhausted):
         await _collect(bot2, budget)
     assert other.streams == 0
+
+
+def _raw_stream(client: StreamClient) -> StreamClient:
+    """Bypass ``budget_entry`` (it wraps ``ask_stream``) so ``aclose()`` reaches the provider generator."""
+
+    async def raw(prompt: str = "", **kwargs: Any):
+        client.streams += 1
+        try:
+            for step in client.script:
+                if isinstance(step, BaseException):
+                    raise step
+                yield step
+        finally:
+            client.closed_streams += 1
+
+    client.ask_stream = raw  # type: ignore[method-assign]
+    return client
+
+
+async def test_stream_early_exit_closes_primary_stream():
+    primary = _raw_stream(StreamClient(["a", "b", "c"]))
+    bot = _bot(primary, resilience=ResiliencePolicy(timeout=1))
+    gen = bot.execute_llm_stream(primary, prompt="q")
+    assert await anext(gen) == "a"
+    await gen.aclose()
+    assert primary.closed_streams == 1
+
+
+async def test_stream_early_exit_closes_secondary_stream():
+    primary = _raw_stream(StreamClient([RuntimeError("down")]))
+    secondary = _raw_stream(StreamClient(["s1", "s2", "s3"]))
+    bot = _bot(primary, resilience=ResiliencePolicy(secondary_llm=secondary))
+    bot._secondary_client = secondary
+    gen = bot.execute_llm_stream(primary, prompt="q")
+    assert await anext(gen) == "s1"
+    await gen.aclose()
+    assert secondary.closed_streams == 1
