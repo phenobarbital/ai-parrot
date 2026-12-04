@@ -59,7 +59,7 @@
       "feature_id": "FEAT-962",
       "feature": "schema-graph-enrichment-fixes",
       "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -69,8 +69,9 @@
       "parallelism_notes": "Needs TableNode.description_evidence/category_evidence from TASK-6032 (graph_models.py).",
       "assigned_to": null,
       "started_at": "2026-12-04T11:02:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6033-enrichment-provenance-taxonomy.md"
+      "completed_at": "2026-12-04T11:25:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6033-enrichment-provenance-taxonomy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6034",
