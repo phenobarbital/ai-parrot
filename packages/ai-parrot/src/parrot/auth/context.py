@@ -58,6 +58,8 @@ class UserContext:
             (e.g. ``{"jira_account_id": ..., "telegram_username": ...}``).
             Frozen-dataclass mutability is intentionally restricted; pass
             a fresh ``UserContext`` when the state changes.
+        tenant: Server-resolved tenant of the user, or ``None`` for the
+            global scope. Never taken from client input.
     """
 
     channel: str
@@ -66,3 +68,5 @@ class UserContext:
     email: Optional[str] = None
     session_id: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    tenant: Optional[str] = None
+    """Server-resolved tenant of the user, or None for the global scope. Never client input."""

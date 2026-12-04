@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-969 — AgentTalk scoped agent instances (no cross-user lock)
 **Spec**: `sdd/specs/agenttalk-scoped-agent-instances.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6085
@@ -253,4 +253,9 @@ Spec §4 Integration Tests (all nine rows).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented `_run_agent_request` (lease -> `_run_locked` -> release in finally; 429 + Retry-After / 503 fixed bodies, both `no-store`), `_run_locked` (old body unchanged) and `_lease_scoped_agent` (tenant only from `resolve_request_tenant`). 9 new tests + existing `test_agent_uploads`, `test_agent_tool_manager_scope`, `test_agenttalk_tenant_metadata`, `test_agenttalk_sse_stream` pass. Mutation check: forcing `target = agent` turns 3 tests RED.
+
+Notes / ESCALATE:
+- AC8: streaming and HITL-pause both exit through the same `finally`; tests exercise normal, paused-envelope response, exception and cancellation. A true SSE/background end-to-end run was not simulated (the finally is the single release point).
+- AC13: asserted via `agent_tooling_ref(scoped) == agent_tooling_ref(base)`; I did not trace everything `_post_with_agent` reads off the shared bot by identity (e.g. `_resolve_bot`/agent-level caches done before the lease in `post()`), only that it receives the scoped instance.
+- Pre-lease work in `post()` (PBAC/access checks on the shared `agent`) is unchanged and runs on the shared bot.

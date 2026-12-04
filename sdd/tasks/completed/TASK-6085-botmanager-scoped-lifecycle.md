@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-969 — AgentTalk scoped agent instances (no cross-user lock)
 **Spec**: `sdd/specs/agenttalk-scoped-agent-instances.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6083, TASK-6084
@@ -310,4 +310,11 @@ Spec §4 Module 4 rows (see CREATE block).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint: `ScopedBotBuildError`, `lease_scoped_bot`, `release_scoped_bot`, `_build_scoped_bot`, `_construct_scoped_bot`, hooks in `reload_agent`, `_cleanup_expired_bots`, `_cleanup_all_bots`. 15 tests pass; test_reload_agent / agent_mount_wiring / dataplane_guard / build_database_bot_tools still pass.
+
+Deviations (small, all within manager.py):
+- `_scoped` is a lazy property+setter (backed by `__dict__['_scoped_cache']`, also assigned in `__init__`) because ~20 existing test modules build `BotManager.__new__(BotManager)` without `__init__`; a plain attribute broke 4 `test_reload_agent` tests via the reload hook.
+- Internal `_ScopedUnbuildable` sentinel exception for waiters of a `None` build; a cancelled build is reported to waiters as `ScopedBotBuildError`.
+- Evicted-instance cleanup runs inside the try so a failure there releases the reservation.
+- Added `from ..registry.registry import AgentKind` (needed for the LOCAL check).
+- `bot._tenant_id` is set via plain assignment; no AbstractBot attribute of that name is declared (only read via getattr by mixins) — ESCALATE (minor): consider declaring it on AbstractBot.

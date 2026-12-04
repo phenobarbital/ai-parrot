@@ -289,6 +289,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     # Shared by every caller of the bot; a request binds its own context-locally (``local_attributes``).
     tool_manager = ContextBoundAttribute("_shared_tool_manager")
     enable_tools = ContextBoundAttribute("_shared_enable_tools")
+    scoped_instances: bool = True
+    """False keeps this agent a single shared instance on AgentTalk (requests are serialized)."""
     # Define system prompt template
     system_prompt_template = BASIC_SYSTEM_PROMPT
     # PBAC policy rules — class-level declaration (optional).
