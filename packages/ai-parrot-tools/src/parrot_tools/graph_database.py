@@ -28,7 +28,13 @@ class GraphDatabaseToolkit(AbstractToolkit):
         super().__init__(**kwargs)
 
     async def search_tables(self, question: str, connection_id: str | None = None) -> GraphContext:
-        """Search authorized tables and bridges, clarifying an ambiguous connection."""
+        """Search authorized tables and bridges, clarifying an ambiguous connection or join.
+
+        A needs_clarification result may list ``alternatives``: each is one join path as an ordered list of
+        relation ids from ``relations``; paths linking the same two end tables are the options for that pair.
+        ``join_paths`` holds only the unambiguous joins. Ask the user which option to use. A relation whose
+        state is not "eligible" is an unverified candidate: never join on it, queries using it are rejected.
+        """
         request = RetrievalRequest(question=question, connection_id=connection_id)
         return await self._runtime.context(request)
 
@@ -37,7 +43,14 @@ class GraphDatabaseToolkit(AbstractToolkit):
         return await self._runtime.describe(table_id)
 
     async def plan_join(self, connection_id: str, table_ids: list[str], question: str = "") -> GraphContext:
-        """Return evidenced join paths without presenting ambiguous paths as executable."""
+        """Return evidenced join paths without presenting ambiguous paths as executable.
+
+        ``join_paths`` holds only the unambiguous joins. When status is needs_clarification, each entry of
+        ``alternatives`` is one join path as an ordered list of relation ids from ``relations``; paths linking
+        the same two end tables are the options for that pair, so ask the user which one to use. A relation
+        whose state is not "eligible" is an unverified candidate: never join on it, queries using it are
+        rejected.
+        """
         request = RetrievalRequest(
             question=question,
             connection_id=connection_id,

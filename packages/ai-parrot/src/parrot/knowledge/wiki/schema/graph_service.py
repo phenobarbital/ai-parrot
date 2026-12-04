@@ -5,10 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
-from parrot.knowledge.wiki.schema.graph_enrichment import GraphEnricher
+from parrot.knowledge.wiki.schema.graph_enrichment import (
+    _MAX_DESCRIPTION_CHARS,
+    _PROMPT_VERSION,
+    GraphEnricher,
+    _snapshot_digest,
+)
 from parrot.knowledge.wiki.schema.graph_models import (
     CatalogScan,
     ConnectionSpec,
+    Evidence,
     GraphAccess,
     GraphError,
     GraphLimits,
@@ -90,6 +96,117 @@ class DatabaseGraphService:
         targets = self._targets(connection, previous, table_ids)
         return await self._refresh(connection, previous, targets, full=not table_ids)
 
+    async def annotate_table(
+        self,
+        connection_id: str,
+        table_id: str,
+        *,
+        author: str,
+        description: str | None = None,
+        category_ids: tuple[str, ...] | None = None,
+        support_refs: tuple[str, ...] | None = None,
+    ) -> RefreshReport:
+        """Publish one revision carrying a human description and/or category annotation.
+
+        Host-only. Validates that the table exists in the published snapshot, that every category id
+        exists in the snapshot categories or the taxonomy, that the description is a non-empty single
+        paragraph of at most _MAX_DESCRIPTION_CHARS, and that every support ref names a table or column
+        of the same partition (default: the table id plus all of its column ids). At least one of
+        description/category_ids is required.
+
+        Args:
+            connection_id: Configured connection whose published graph is annotated.
+            table_id: Canonical table node id inside that partition.
+            author: Host-side author label recorded in the human evidence detail.
+            description: New human description, or None to leave the description unchanged.
+            category_ids: Categories to mark as human-assigned, or None to leave categories unchanged.
+            support_refs: Table/column ids the description depends on; defaults to the whole table.
+
+        Returns:
+            The publication report of the new revision.
+
+        Raises:
+            GraphError: ``invalid_request`` on invalid input, ``stale_context`` on a generation mismatch,
+                or the store's revision conflict when another publication won.
+        """
+        self._assert_open()
+        connection = self._connection(connection_id)
+        previous = await self.store.read_graph(connection_id)
+        if previous.generation != connection.generation:
+            raise GraphError("stale_context", "A new connection generation requires a full build.")
+
+        table = next((item for item in previous.tables if item.node_id == table_id), None)
+        if table is None:
+            raise GraphError("invalid_request", "The table is not in the published graph.")
+        if description is None and not category_ids:
+            raise GraphError("invalid_request", "A description or category annotation is required.")
+
+        normalized_description = None
+        if description is not None:
+            normalized_description = " ".join(description.split())
+            if not normalized_description or len(normalized_description) > _MAX_DESCRIPTION_CHARS:
+                raise GraphError("invalid_request", "The description is invalid.")
+
+        taxonomy_categories = {category.category_id: category for category in self.enricher.taxonomy.categories}
+        snapshot_categories = {category.category_id: category for category in previous.categories}
+        known_categories = {**taxonomy_categories, **snapshot_categories}
+        if category_ids is not None and any(category_id not in known_categories for category_id in category_ids):
+            raise GraphError("invalid_request", "The category is not in the configured taxonomy.")
+
+        allowed_refs = {item.node_id for item in previous.tables}
+        allowed_refs.update(encode_column_id(column.ref) for item in previous.tables for column in item.columns)
+        refs = (
+            support_refs
+            if support_refs is not None
+            else (table_id, *(encode_column_id(column.ref) for column in table.columns))
+        )
+        if not refs or any(reference not in allowed_refs for reference in refs):
+            raise GraphError("invalid_request", "A support reference is not in the published graph.")
+
+        evidence = Evidence(
+            kind="human",
+            source_refs=tuple(sorted(refs)),
+            detail=f"host annotation by {author}",
+        )
+        updated_categories = (
+            tuple(sorted(set(table.category_ids) | set(category_ids)))
+            if category_ids is not None
+            else table.category_ids
+        )
+        updated_evidence = (
+            {**table.category_evidence, **dict.fromkeys(category_ids, (evidence,))}
+            if category_ids is not None
+            else table.category_evidence
+        )
+        updated_table = table.model_copy(
+            update={
+                "description": normalized_description if normalized_description is not None else table.description,
+                "description_evidence": (
+                    (evidence,) if normalized_description is not None else table.description_evidence
+                ),
+                "category_ids": updated_categories,
+                "category_evidence": updated_evidence,
+            }
+        )
+        categories = dict(snapshot_categories)
+        if category_ids is not None:
+            categories.update({category_id: known_categories[category_id] for category_id in category_ids})
+        snapshot = previous.model_copy(
+            update={
+                "tables": tuple(
+                    sorted(
+                        (updated_table if item.node_id == table_id else item for item in previous.tables),
+                        key=lambda item: item.node_id,
+                    )
+                ),
+                "categories": tuple(sorted(categories.values(), key=lambda category: category.category_id)),
+                "revision": previous.revision + 1,
+            }
+        )
+        snapshot = snapshot.model_copy(update={"enrichment_digest": _snapshot_digest(snapshot, snapshot.communities)})
+        snapshot = GraphSnapshot.model_validate(snapshot.model_dump(mode="python"))
+        return await self.store.publish_graph(snapshot, expected_revision=previous.revision)
+
     async def close(self) -> None:
         """Close only adapters owned by this service."""
         if self._closed:
@@ -124,7 +241,7 @@ class DatabaseGraphService:
         candidate = self._merge_scan(connection, previous, scan, old_revision + 1, full=full)
 
         unchanged = previous is not None and self._physical_signature(candidate) == self._physical_signature(previous)
-        if unchanged and not self._can_retry_enrichment(previous):
+        if unchanged and self._enrichment_current(previous) and not self._can_retry_enrichment(previous):
             return self._unchanged_report(previous, scan.failures)
 
         enriched = await self.enricher.enrich(candidate, previous)
@@ -132,7 +249,11 @@ class DatabaseGraphService:
             raise GraphError("metadata_incomplete", "Enrichment returned metadata for another connection generation.")
         if enriched.revision != candidate.revision:
             raise GraphError("metadata_incomplete", "Enrichment changed the candidate graph revision.")
-        if unchanged and self._enriched_facts(enriched) == self._enriched_facts(previous):
+        if (
+            unchanged
+            and self._enrichment_current(previous)
+            and self._enriched_facts(enriched) == self._enriched_facts(previous)
+        ):
             return self._unchanged_report(previous, scan.failures)
         return await self.store.publish_graph(enriched, expected_revision=old_revision)
 
@@ -268,6 +389,22 @@ class DatabaseGraphService:
             )
         )
         return snapshot.generation, tables, relations, failures
+
+    def _enrichment_current(self, snapshot: GraphSnapshot) -> bool:
+        """Whether stored enrichment was produced under the configured taxonomy, model and prompt version."""
+        if snapshot.taxonomy_version != self.enricher.taxonomy.version:
+            return False
+        prompt = f"prompt={_PROMPT_VERSION}"
+        for table in snapshot.tables:
+            evidence = (
+                *table.description_evidence,
+                *(item for values in table.category_evidence.values() for item in values),
+            )
+            if any(
+                item.kind == "llm" and (item.model != self.enricher.model or item.detail != prompt) for item in evidence
+            ):
+                return False
+        return True
 
     def _can_retry_enrichment(self, snapshot: GraphSnapshot) -> bool:
         """Whether a configured LLM client could still complete pending enrichment."""
