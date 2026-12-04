@@ -169,7 +169,7 @@
       "feature_id": "FEAT-968",
       "feature": "abstractbot-resilience-policy",
       "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -179,8 +179,9 @@
       "parallelism_notes": "Inherits _fallback_client/_secondary_client/helpers that TASK-6079 relocates into bots/abstract.py, and edits test_model_switching_mixin.py after TASK-6079 touched it.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6080-model-switching-mixin-delegation.md"
+      "completed_at": "2026-12-04T17:01:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6080-model-switching-mixin-delegation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6081",
