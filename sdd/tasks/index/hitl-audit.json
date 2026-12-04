@@ -52,7 +52,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -60,8 +60,9 @@
       "parallelism_notes": "No dependencies: extends the existing event/model contract and creates its focused tests. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5981-hitl-audit-event-models.md"
+      "completed_at": "2026-12-04T00:05:58+00:00",
+      "file": "sdd/tasks/completed/TASK-5981-hitl-audit-event-models.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5982",
@@ -383,4 +384,3 @@
     }
   ]
 }
-
