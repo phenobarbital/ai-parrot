@@ -100,7 +100,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -108,8 +108,9 @@
       "parallelism_notes": "exclusive: runs check_asset_sync.py --write (regenerates the whole _assets/ tree) after editing sdd/templates/brief.md",
       "assigned_to": null,
       "started_at": "2026-12-04T20:34:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6039-brief-group-metadata.md"
+      "completed_at": "2026-12-04T20:51:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6039-brief-group-metadata.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6040",
