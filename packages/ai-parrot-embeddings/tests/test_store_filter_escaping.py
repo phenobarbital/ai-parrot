@@ -218,3 +218,42 @@ async def test_milvus_delete_documents_plain_value_is_unchanged() -> None:
     store, conn = _milvus(matches=[{"id": "1"}])
     assert await store.delete_documents(values="web") == 1
     assert conn.filters == ['metadata["source_type"] == "web"']
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_milvus_non_finite_float_is_rejected(value: float) -> None:
+    store, _ = _milvus()
+    with pytest.raises(ValueError, match="Non-finite"):
+        MilvusStore._quote_value(value)
+    with pytest.raises(ValueError):
+        store._build_metadata_filter({"score": value})
+    with pytest.raises(ValueError):
+        store._build_metadata_filter({"score": [1.0, value]})
+
+
+def test_milvus_numeric_subclass_cannot_inject_through_str() -> None:
+    class _Int(int):
+        def __str__(self) -> str:
+            return "1 or true"
+
+    class _Float(float):
+        def __repr__(self) -> str:
+            return "1.0 or true"
+
+        __str__ = __repr__
+
+    assert MilvusStore._quote_value(_Int(7)) == "7"
+    assert MilvusStore._quote_value(_Float(2.5)) == "2.5"
+
+
+def test_milvus_key_backslash_is_escaped() -> None:
+    store, _ = _milvus()
+    assert store._build_metadata_filter({"a\\": "x"}) == 'metadata["a\\\\"] == "x"'
+
+
+def test_milvus_bool_in_list_and_none_value() -> None:
+    store, _ = _milvus()
+    assert store._build_metadata_filter({"live": [True, False]}) == (
+        '(metadata["live"] == true or metadata["live"] == false)'
+    )
+    assert store._build_metadata_filter({"k": None}) == 'metadata["k"] == "None"'

@@ -9,6 +9,7 @@ Provides vector similarity search with:
 - Document CRUD operations
 """
 from typing import Any, Dict, List, Optional, Union, Callable
+import math
 import uuid
 import numpy as np
 from navconfig.logging import logging
@@ -929,9 +930,26 @@ class MilvusStore(AbstractStore):
 
     @staticmethod
     def _quote_value(value: Any) -> str:
-        """Quote a filter value for Milvus expression syntax."""
+        """Quote a filter value for Milvus expression syntax.
+
+        Args:
+            value: Filter value.
+
+        Returns:
+            ``true`` / ``false`` for a bool, a numeric literal for an int or a
+            finite float, an escaped string literal otherwise.
+
+        Raises:
+            ValueError: If ``value`` is a non-finite float (nan, inf, -inf),
+                which has no Milvus literal.
+        """
         if isinstance(value, bool):
             return "true" if value else "false"
-        if isinstance(value, (int, float)):
-            return str(value)
+        if isinstance(value, int):
+            return str(int(value))
+        if isinstance(value, float):
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError("Non-finite float is not a valid filter value")
+            return repr(number)
         return MilvusStore._quote_string(value)
