@@ -225,3 +225,68 @@ def test_candidate_commit_uses_the_repo_root_and_flags_a_dirty_tree(tmp_path, mo
     assert module._candidate_commit() == head
     (tmp_path / "f").write_text("b", encoding="utf-8")
     assert module._candidate_commit() == f"{head}-dirty"
+
+
+# --- FEAT-967 TASK-6093 ---------------------------------------------------------------------------------
+# FEAT-1078 section 2 golden FilterBar, copied from the spec (sdd/specs/a2ui-filterbar-catalog-gate.spec.md §4),
+# not from EXAMPLES.
+FEAT_1078_GOLDEN = {
+    "id": "fb",
+    "component": "FilterBar",
+    "cascade": True,
+    "filters": [
+        {"control": "select", "column": "region", "label": "Region", "optionsFrom": {"source": "visits"}},
+        {
+            "control": "select",
+            "column": "fiscal_month",
+            "label": "Fiscal month",
+            "optionsFrom": {"source": "visits"},
+            "sort": "chronological",
+            "default": ["last"],
+            "multiple": False,
+        },
+        {
+            "control": "checkboxes",
+            "column": "gtw",
+            "label": "GTW",
+            "options": [{"label": "Yes", "value": "Yes"}, {"label": "No", "value": "No"}],
+        },
+        {"control": "toggle", "column": "status", "label": "Active only", "value": "Active"},
+        {
+            "control": "dateRange",
+            "column": "termination_date",
+            "label": "Termination date",
+            "boundsFrom": {"source": "visits"},
+        },
+        {
+            "control": "search",
+            "id": "terms",
+            "columns": ["employee", "market", "reason", "termination_date"],
+            "label": "Search",
+            "targets": ["terms_table"],
+            "formats": {"termination_date": {"date": "M/D/YYYY"}},
+        },
+    ],
+}
+
+
+def test_filterbar_line_follows_gate(filterbar_v2_disabled):
+    assert "- FilterBar:" not in build_guide()
+    assert "filterbar_derived" not in build_guide()
+    on = build_guide(frozenset({"filterbar-v2"}))
+    assert "- FilterBar:" in on and "optionsFrom" in on and "filterbar_derived" in on
+
+
+def test_guide_budget_with_filterbar(enable_all_features):
+    assert len(build_guide()) <= GUIDE_MAX_CHARS
+    assert len(build_guide(frozenset({"filterbar-v2"}))) <= GUIDE_MAX_CHARS
+
+
+def test_filterbar_golden_matches_feat_1078():
+    comps = EXAMPLES["filterbar_derived"]["surface"]["createSurface"]["components"]
+    assert next(c for c in comps if c["component"] == "FilterBar") == FEAT_1078_GOLDEN
+
+
+def test_filterbar_example_fails_while_gate_closed(filterbar_v2_disabled):
+    with pytest.raises(Exception):
+        _validate("filterbar_derived")

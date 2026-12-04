@@ -86,6 +86,12 @@
         "cross-filter"
       ]
     },
+    "filterbar_derived": {
+      "degrades": {},
+      "requires": [
+        "filterbar-v2"
+      ]
+    },
     "kpi_aggregate": {
       "degrades": {
         "phase1": 0
