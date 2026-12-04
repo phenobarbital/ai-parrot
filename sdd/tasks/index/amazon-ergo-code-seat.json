@@ -79,7 +79,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
@@ -87,8 +87,9 @@
       "parallelism_notes": "no dependencies; creates benchmarks/coder_seat_compare/{__init__,models,task,score}.py and tests/benchmarks/test_coder_seat_compare.py; reads (never edits) clients/amazon/models.py and test_bedrock_models.py",
       "assigned_to": null,
       "started_at": "2026-12-04T20:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6049-coder-compare-task-and-scoring.md"
+      "completed_at": "2026-12-04T20:41:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6049-coder-compare-task-and-scoring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6050",
