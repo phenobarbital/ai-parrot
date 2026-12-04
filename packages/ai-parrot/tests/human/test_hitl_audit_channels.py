@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import json
+from datetime import timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from botbuilder.schema import Activity, ActivityTypes, ChannelAccount, ConversationAccount
 
+from parrot.handlers.web_hitl import HITLResponseHandler
+from parrot.human import get_default_human_manager, set_default_human_manager
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
+from parrot.human.channels.cli import CLIHumanChannel
 from parrot.human.channels.telegram import TelegramHumanChannel
 from parrot.human.channels.teams import TeamsHumanChannel
+from parrot.human.channels.web import WebHumanChannel
 from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import (
     ChoiceOption,
@@ -476,3 +481,119 @@ class TestTelegramProvenance:
         assert channel._awaiting_text[42] == interaction.interaction_id
         assert channel._awaiting_delivery[42] == "delivery-new"
         assert interaction.interaction_id in channel._pending_by_chat[42]
+
+
+class TestCliWebProvenance:
+    """Verify CLI and Web provenance at their public boundaries."""
+
+    @pytest.mark.asyncio
+    async def test_cli_snapshot_and_utc(self) -> None:
+        """CLI response retains its recipient snapshot and aware UTC time."""
+        channel = CLIHumanChannel.__new__(CLIHumanChannel)
+        channel.console = MagicMock()
+        channel._pending = {}
+        channel._render_interaction = MagicMock()
+        channel._capture_response = AsyncMock(return_value="approved")
+        responses: list[HumanResponse] = []
+
+        async def record(response: HumanResponse) -> None:
+            responses.append(response)
+
+        channel._response_callback = record
+        interaction = HumanInteraction(
+            interaction_id="cli-snapshot",
+            delivery_id="delivery-cli",
+            question="Approve?",
+            interaction_type=InteractionType.FREE_TEXT,
+        )
+
+        delivered = await channel.send_interaction(interaction, "human:cli")
+
+        assert delivered is True
+        assert len(responses) == 1
+        response = responses[0]
+        assert response.response_id is not None
+        assert response.delivery_id == "delivery-cli"
+        assert response.respondent == "human:cli"
+        assert response.value == "approved"
+        assert response.timestamp.tzinfo is not None
+        assert response.timestamp.utcoffset() == timezone.utc.utcoffset(response.timestamp)
+
+    @pytest.mark.asyncio
+    async def test_web_payload_and_authenticated_escalation(self) -> None:
+        """Web emits delivery identity and sends escalation through response ingress."""
+        socket_manager = MagicMock()
+        socket_manager.notify_channel = AsyncMock(return_value=True)
+        channel = WebHumanChannel(socket_manager)
+        interaction = HumanInteraction(
+            interaction_id="web-escalation",
+            delivery_id="delivery-web",
+            question="Approve?",
+            interaction_type=InteractionType.APPROVAL,
+        )
+
+        assert await channel.send_interaction(interaction, "human:web") is True
+        payload = socket_manager.notify_channel.await_args.args[1]
+        assert payload["delivery_id"] == "delivery-web"
+
+        manager = AsyncMock()
+        manager.has_pending = MagicMock(return_value=True)
+        manager.get_result = AsyncMock(return_value=None)
+        manager.is_valid_respondent = AsyncMock(return_value=True)
+        manager.receive_response = AsyncMock()
+        manager.advance_chain = AsyncMock()
+        request = MagicMock()
+        request.json = AsyncMock(
+            return_value={
+                "interaction_id": interaction.interaction_id,
+                "value": ESCALATE_OPTION_KEY,
+                "delivery_id": "delivery-web",
+                "response_id": "response-web",
+                "respondent": "forged",
+            }
+        )
+        request.session = {"user_id": "human:web"}
+        original = get_default_human_manager()
+        try:
+            set_default_human_manager(manager)
+            http_response = await HITLResponseHandler(request).post()
+        finally:
+            set_default_human_manager(original)
+
+        assert http_response.status == 200
+        submitted = manager.receive_response.await_args.args[0]
+        assert submitted.respondent == "human:web"
+        assert submitted.response_type == InteractionType.FREE_TEXT
+        assert submitted.value == ESCALATE_OPTION_KEY
+        assert submitted.delivery_id == "delivery-web"
+        assert submitted.response_id == "response-web"
+        manager.advance_chain.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_web_503_and_ambiguous_delivery(self) -> None:
+        """Audit failure is retryable and a legacy hint is never fabricated."""
+        manager = AsyncMock()
+        manager.has_pending = MagicMock(return_value=True)
+        manager.get_result = AsyncMock(return_value=None)
+        manager.is_valid_respondent = AsyncMock(return_value=True)
+        manager.receive_response = AsyncMock(side_effect=HitlAuditUnavailable("journal unavailable"))
+        request = MagicMock()
+        request.json = AsyncMock(
+            return_value={
+                "interaction_id": "web-ambiguous",
+                "value": "answer",
+                "response_id": "response-ambiguous",
+            }
+        )
+        request.session = {"user_id": "human:web"}
+        original = get_default_human_manager()
+        try:
+            set_default_human_manager(manager)
+            failed = await HITLResponseHandler(request).post()
+        finally:
+            set_default_human_manager(original)
+
+        assert failed.status == 503
+        submitted = manager.receive_response.await_args.args[0]
+        assert submitted.delivery_id is None
+        assert submitted.respondent == "human:web"

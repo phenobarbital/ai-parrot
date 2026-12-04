@@ -2,9 +2,8 @@
 
 TASK-1285 — FEAT-194 hitl-escalation-tier
 
-Verifies that a POST with value="__escalate__" calls
-manager.advance_chain(cause="reject") and returns 2xx, while normal
-values continue through manager.receive_response unchanged.
+Verifies that every authenticated submission enters audited manager response
+ingress, including escalation and explicit rejection values.
 """
 from __future__ import annotations
 
@@ -16,6 +15,8 @@ import pytest
 from parrot.handlers.web_hitl import HITLResponseHandler, HITLResponseBody
 from parrot.human import set_default_human_manager, get_default_human_manager
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
+from parrot.human.journal import HitlAuditUnavailable
+from parrot.human.models import InteractionType
 
 
 # ---------------------------------------------------------------------------
@@ -66,11 +67,19 @@ def _make_request(body_dict: dict, user_id: str = RESPONDENT) -> MagicMock:
 class TestEscalateRoute:
 
     @pytest.mark.asyncio
-    async def test_escalate_value_routes_to_advance_chain(self, mock_manager):
-        """value=ESCALATE_OPTION_KEY calls advance_chain(cause='reject') and returns 200."""
+    async def test_escalate_value_routes_to_receive_response(self, mock_manager):
+        """Escalation preserves authenticated actor and correlation at ingress."""
         set_default_human_manager(mock_manager)
         request = _make_request(
-            {"interaction_id": INTERACTION_ID, "value": ESCALATE_OPTION_KEY}
+            {
+                "interaction_id": INTERACTION_ID,
+                "value": ESCALATE_OPTION_KEY,
+                "response_type": "approval",
+                "delivery_id": "delivery-web-1",
+                "response_id": "response-web-1",
+                "respondent": "forged-actor",
+                "tier_level": 99,
+            }
         )
         handler = HITLResponseHandler(request)
         response = await handler.post()
@@ -84,9 +93,15 @@ class TestEscalateRoute:
         else:
             raw = str(raw)
         data = json.loads(raw)
-        assert data.get("status") == "escalated"
-        mock_manager.advance_chain.assert_awaited_once_with(INTERACTION_ID, cause="reject")
-        mock_manager.receive_response.assert_not_awaited()
+        assert data == {"ok": True, "interaction_id": INTERACTION_ID}
+        submitted = mock_manager.receive_response.await_args.args[0]
+        assert submitted.interaction_id == INTERACTION_ID
+        assert submitted.respondent == RESPONDENT
+        assert submitted.response_type == InteractionType.FREE_TEXT
+        assert submitted.value == ESCALATE_OPTION_KEY
+        assert submitted.delivery_id == "delivery-web-1"
+        assert submitted.response_id == "response-web-1"
+        mock_manager.advance_chain.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_normal_value_routes_to_receive_response(self, mock_manager):
@@ -100,6 +115,28 @@ class TestEscalateRoute:
 
         assert response.status == 200
         mock_manager.receive_response.assert_awaited_once()
+        mock_manager.advance_chain.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_false_rejection_routes_as_approval_response(self, mock_manager):
+        """A false approval stays a response value and is not escalation."""
+        set_default_human_manager(mock_manager)
+        request = _make_request(
+            {
+                "interaction_id": INTERACTION_ID,
+                "value": False,
+                "response_type": "approval",
+                "delivery_id": "delivery-reject",
+            }
+        )
+
+        response = await HITLResponseHandler(request).post()
+
+        assert response.status == 200
+        submitted = mock_manager.receive_response.await_args.args[0]
+        assert submitted.value is False
+        assert submitted.response_type == InteractionType.APPROVAL
+        assert submitted.delivery_id == "delivery-reject"
         mock_manager.advance_chain.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -132,4 +169,24 @@ class TestEscalateRoute:
         response = await handler.post()
 
         assert response.status == 404
+        mock_manager.advance_chain.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_audit_failure_is_retryable_503(self, mock_manager):
+        """Durable receipt failure returns 503 without a direct tier advance."""
+        mock_manager.receive_response = AsyncMock(side_effect=HitlAuditUnavailable("journal unavailable"))
+        set_default_human_manager(mock_manager)
+        request = _make_request(
+            {
+                "interaction_id": INTERACTION_ID,
+                "value": ESCALATE_OPTION_KEY,
+                "delivery_id": "delivery-retry",
+                "response_id": "response-retry",
+            }
+        )
+
+        response = await HITLResponseHandler(request).post()
+
+        assert response.status == 503
+        mock_manager.receive_response.assert_awaited_once()
         mock_manager.advance_chain.assert_not_awaited()
