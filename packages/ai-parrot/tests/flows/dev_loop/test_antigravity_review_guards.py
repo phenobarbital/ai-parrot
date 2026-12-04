@@ -1,0 +1,124 @@
+"""FEAT-966 guards: agy preflight (this task); live opt-in guards are appended by TASK-6062."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from parrot.flows.dev_loop import (
+    DevelopmentOutput,
+    DispatchExecutionError,
+    GoogleCodingDispatchProfile,
+    GoogleCodingDispatcher,
+)
+from parrot.flows.dev_loop.models import ResearchOutput
+
+
+def _install_hook(root: Path, *, matcher: str = "run_command|write_file|edit_file", script: bool = True) -> None:
+    """Write the managed agy hook in launcher form under ``root``."""
+    hooks = {
+        "parrot-sdd-permissions": {
+            "PreToolUse": [
+                {
+                    "matcher": matcher,
+                    "hooks": [{"type": "command", "command": "sh scripts/sdd/agy_hook.sh"}],
+                }
+            ]
+        }
+    }
+    (root / ".agents").mkdir(parents=True, exist_ok=True)
+    (root / ".agents" / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    if script:
+        hook = root / "scripts" / "sdd" / "agy_hook.sh"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\n", encoding="utf-8")
+
+
+def _dispatcher() -> GoogleCodingDispatcher:
+    """Return a dispatcher whose nominal binary is not the community snap."""
+    return GoogleCodingDispatcher(
+        max_concurrent=1,
+        redis_url="redis://localhost:6379/0",
+        stream_ttl_seconds=60,
+        agy_bin="agy",
+    )
+
+
+@pytest.mark.asyncio
+async def test_preflight_missing_hook_no_process(tmp_path: Path, monkeypatch) -> None:
+    """An absent attempt hook fails before schema materialization or process creation."""
+    dispatcher = _dispatcher()
+    create_process = AsyncMock()
+    publish_event = AsyncMock()
+    monkeypatch.setattr(dispatcher, "_create_process", create_process)
+    monkeypatch.setattr(dispatcher, "_publish_event", publish_event)
+    monkeypatch.setattr(
+        "parrot.flows.dev_loop.dispatchers.google_coding.conf.WORKTREE_BASE_PATH",
+        str(tmp_path),
+    )
+    brief = ResearchOutput(
+        jira_issue_key="OPS-1",
+        spec_path="sdd/specs/x.spec.md",
+        feat_id="FEAT-966",
+        branch_name="feat-966",
+        worktree_path=str(tmp_path),
+        log_excerpts=[],
+    )
+
+    with pytest.raises(DispatchExecutionError, match="not installed") as exc_info:
+        await dispatcher.dispatch(
+            brief=brief,
+            profile=GoogleCodingDispatchProfile(),
+            output_model=DevelopmentOutput,
+            run_id="preflight",
+            node_id="development",
+            cwd=str(tmp_path),
+        )
+
+    create_process.assert_not_awaited()
+    assert str(tmp_path) in str(exc_info.value)
+    assert "parrot sdd install --host google" in str(exc_info.value)
+    failed_event = publish_event.await_args_list[-1].kwargs
+    assert failed_event["kind"] == "dispatch.failed"
+    assert failed_event["payload"]["error_class"] == "AgyPreflightError"
+
+
+def test_preflight_stale_hook_no_process(tmp_path: Path) -> None:
+    """A stale hook matcher is refused before a process can start."""
+    _install_hook(tmp_path, matcher="run_command")
+
+    with pytest.raises(DispatchExecutionError, match="stale"):
+        _dispatcher()._preflight_agy(str(tmp_path), GoogleCodingDispatchProfile())
+
+
+def test_preflight_unrunnable_hook_no_process(tmp_path: Path) -> None:
+    """A launcher-form hook without its script is refused."""
+    _install_hook(tmp_path, script=False)
+
+    with pytest.raises(DispatchExecutionError, match="not runnable"):
+        _dispatcher()._preflight_agy(str(tmp_path), GoogleCodingDispatchProfile())
+
+
+def test_main_checkout_hook_does_not_mask_attempt(tmp_path: Path) -> None:
+    """A valid hook in a different checkout never authorizes this attempt."""
+    _install_hook(tmp_path / "main")
+    attempt = tmp_path / "attempt"
+    attempt.mkdir()
+
+    with pytest.raises(DispatchExecutionError, match=str(attempt)):
+        _dispatcher()._preflight_agy(str(attempt), GoogleCodingDispatchProfile())
+
+
+def test_preflight_refuses_snap(tmp_path: Path) -> None:
+    """The community snap is refused before the attempt hook is considered."""
+    _install_hook(tmp_path)
+    snap = tmp_path / "agy"
+    snap.write_text("#!/bin/sh\nsnap run antigravity\n", encoding="utf-8")
+    dispatcher = _dispatcher()
+    dispatcher.resolved_bin = str(snap)
+
+    with pytest.raises(DispatchExecutionError, match="official agy"):
+        dispatcher._preflight_agy(str(tmp_path), GoogleCodingDispatchProfile())

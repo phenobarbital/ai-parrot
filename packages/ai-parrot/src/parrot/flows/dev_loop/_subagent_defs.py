@@ -39,6 +39,7 @@ constructing a programmatic ``claude_agent_sdk.AgentDefinition``.
 from __future__ import annotations
 
 from importlib.resources import files
+from typing import Literal
 
 from parrot.flows.conventions import (  # FEAT-553 re-export; the loader lives in a stdlib-only leaf module
     CODER_RULE_NAMES,
@@ -88,13 +89,15 @@ def _strip_frontmatter(text: str) -> str:
     return body
 
 
-def load_subagent_definition(name: str) -> str:
+def load_subagent_definition(name: str, *, host: Literal["claude", "google"] = "claude") -> str:
     """Return the system-prompt body of an SDD subagent.
 
     Args:
         name: One of ``"sdd-research"``, ``"sdd-worker"``, ``"sdd-qa"``,
             ``"sdd-codereview"``, ``"sdd-secondopinion"``, ``"sdd-planner"``,
             ``"sdd-feedback"``, ``"sdd-coder"``.
+        host: Prompt host. ``"google"`` reads the packaged Antigravity prompt
+            at ``parrot/sdd/_assets/agents/agents/<name>/agent.md``.
 
     Returns:
         The Markdown body of the subagent definition with the YAML
@@ -103,10 +106,16 @@ def load_subagent_definition(name: str) -> str:
     Raises:
         ValueError: If ``name`` is not one of the known subagents.
         FileNotFoundError: If the package-bundled data file is missing
-            (indicates a packaging error).
+            (indicates a packaging error), or the requested host has no
+            packaged prompt.
     """
     if name not in _VALID_NAMES:
         raise ValueError(f"Unknown subagent name {name!r}. Expected one of " f"{sorted(_VALID_NAMES)}.")
+    if host == "google":
+        target = files("parrot.sdd") / "_assets" / "agents" / "agents" / name / "agent.md"
+        if not target.is_file():
+            raise FileNotFoundError(f"no Antigravity prompt is packaged for subagent {name!r}")
+        return _strip_frontmatter(target.read_text(encoding="utf-8"))
     if name in _CORE_ONLY:
         target = files("parrot.flows.dev_loop") / "_subagent_data" / f"{name}.md"
     else:
