@@ -2771,7 +2771,7 @@ class BaseBot(AbstractBot):
                         _stream_blocked = False
                         try:
                             _last_call_cost.set(None)
-                            async for chunk in client.ask_stream(**llm_kwargs):
+                            async for chunk in self.execute_llm_stream(client, **llm_kwargs):
                                 if isinstance(chunk, AIMessage):
                                     ai_message = chunk
                                     _backfill_estimated_cost(ai_message)

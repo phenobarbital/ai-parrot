@@ -1545,6 +1545,76 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self._emit_switch_event(primary_err, response)
         return response
 
+    async def execute_llm_stream(self, client: AbstractClient, **llm_kwargs: Any) -> AsyncIterator[Any]:
+        """Yield the chunks of ``client.ask_stream(**llm_kwargs)``.
+
+        No policy: plain passthrough. With a policy: the first chunk is awaited under ``policy.timeout``
+        (when set). If that raises before anything was yielded, ``_fallback_client()`` is not None and
+        ``should_switch_on(error)``: the primary stream is closed and the secondary's stream is yielded instead
+        (first chunk under the deadline again; its failure raises the PRIMARY error). After the first chunk:
+        passthrough, no deadline, no retry.
+        """
+        if self.resilience is None:
+            async for chunk in client.ask_stream(**llm_kwargs):
+                yield chunk
+            return
+        stream = client.ask_stream(**llm_kwargs)
+        try:
+            first = await self._first_chunk(stream)
+        except StopAsyncIteration:
+            return
+        except Exception as primary_err:  # noqa: BLE001
+            await self._close_stream(stream)
+            secondary = self._fallback_client()
+            if secondary is None or not self.should_switch_on(primary_err):
+                raise
+            self.logger.warning(
+                "Primary LLM stream %s failed before the first chunk (%s: %s) — switching to secondary %s",
+                self._client_label(client),
+                type(primary_err).__name__,
+                primary_err,
+                self._client_label(secondary),
+            )
+            async with secondary as entered:
+                secondary_stream = entered.ask_stream(**llm_kwargs)
+                try:
+                    first = await self._first_chunk(secondary_stream)
+                except StopAsyncIteration:
+                    return
+                except Exception as secondary_err:  # noqa: BLE001
+                    await self._close_stream(secondary_stream)
+                    self.logger.error(
+                        "Secondary LLM stream %s also failed (%s: %s); raising primary error",
+                        self._client_label(secondary),
+                        type(secondary_err).__name__,
+                        secondary_err,
+                    )
+                    raise primary_err from secondary_err
+                self._emit_switch_event(primary_err, secondary)
+                yield first
+                async for chunk in secondary_stream:
+                    yield chunk
+            return
+        yield first
+        async for chunk in stream:
+            yield chunk
+
+    async def _first_chunk(self, stream: AsyncIterator[Any]) -> Any:
+        """``await anext(stream)`` under ``resilience.timeout`` when set."""
+        timeout = self.resilience.timeout if self.resilience is not None else None
+        if timeout is None:
+            return await anext(stream)
+        return await asyncio.wait_for(anext(stream), timeout)
+
+    @staticmethod
+    async def _close_stream(stream: Any) -> None:
+        """Best-effort ``aclose()`` of an async generator; never raises."""
+        aclose = getattr(stream, "aclose", None)
+        if aclose is None:
+            return
+        with contextlib.suppress(Exception):
+            await aclose()
+
     def tool_clients(self) -> List[AbstractClient]:
         """``super().tool_clients()`` plus the bot-level secondary client once configured."""
         clients = list(super().tool_clients())
