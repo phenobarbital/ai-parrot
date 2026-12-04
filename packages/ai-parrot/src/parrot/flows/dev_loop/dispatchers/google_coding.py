@@ -390,6 +390,20 @@ class GoogleCodingDispatcher:
             except Exception:  # noqa: BLE001 - experience memory is fail-open
                 self.logger.debug("experience interceptor unavailable", exc_info=True)
             try:
+                try:
+                    self._preflight_agy(cwd, profile)
+                except DispatchExecutionError as exc:
+                    await self._publish_event(
+                        stream_key,
+                        kind="dispatch.failed",
+                        run_id=run_id,
+                        node_id=node_id,
+                        payload={
+                            "error_class": "AgyPreflightError",
+                            "error_message": str(exc),
+                        },
+                    )
+                    raise
                 schema_path = self._materialize_json_schema(output_model, cwd)
                 prompt = self._build_agy_prompt(profile, brief, output_model, cwd=cwd)
                 command = self._build_command(
@@ -553,7 +567,8 @@ class GoogleCodingDispatcher:
         *,
         cwd: str = "",
     ) -> str:
-        body = load_subagent_definition(profile.subagent)
+        host = "google" if profile.subagent == "sdd-coder" else "claude"
+        body = load_subagent_definition(profile.subagent, host=host)
         conventions = load_project_conventions(cwd or None)
         output_prompt = self._build_prompt(brief, output_model)
         return (
@@ -626,15 +641,40 @@ class GoogleCodingDispatcher:
         if os.path.basename(schema_dir).startswith(_SCHEMA_DIR_PREFIX):
             shutil.rmtree(schema_dir, ignore_errors=True)
 
+    def _preflight_agy(self, cwd: str, profile: GoogleCodingDispatchProfile) -> None:
+        """Fail closed before any agy process starts (FEAT-966 AC-4).
+
+        Order: (1) ``require_official_agy`` on the resolved binary — always; (2) ``_require_agy_hooks(cwd)`` when
+        ``profile.dangerously_skip_permissions``. A valid hook in the main checkout does not satisfy this for a
+        different ``cwd``.
+
+        Raises:
+            DispatchExecutionError: Carrying the launcher's message (checkout path and remedy).
+        """
+        from pathlib import Path  # noqa: PLC0415
+
+        from parrot.flows.dev_loop.feature_launcher import (  # noqa: PLC0415
+            LaunchError,
+            _require_agy_hooks,
+            require_official_agy,
+        )
+
+        try:
+            require_official_agy(Path(self.resolved_bin))
+            if profile.dangerously_skip_permissions:
+                _require_agy_hooks(Path(cwd))
+        except LaunchError as exc:
+            raise DispatchExecutionError(str(exc)) from exc
+
     async def _create_process(
         self,
         command: Sequence[str],
         cwd: str,
         env: Optional[Mapping[str, str]] = None,
     ) -> Any:
-        extra: Dict[str, Any] = {}
-        if env is not None:
-            extra["env"] = {**os.environ, **env}
+        from parrot.flows.dev_loop.feature_launcher import agy_environment  # noqa: PLC0415
+
+        extra: Dict[str, Any] = {"env": agy_environment({**os.environ, **(env or {})}, unattended=True)}
         return await asyncio.create_subprocess_exec(
             *command,
             cwd=cwd,
