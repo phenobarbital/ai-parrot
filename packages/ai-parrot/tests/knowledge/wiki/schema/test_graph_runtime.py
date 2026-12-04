@@ -13,6 +13,7 @@ from sqlglot import exp, parse_one
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
 from parrot.knowledge.wiki.schema.graph_models import (
     CatalogScan,
+    CategoryRecord,
     ColumnFact,
     ColumnGrant,
     ColumnRef,
@@ -876,3 +877,102 @@ async def test_identical_refresh_keeps_revision_with_pending_enrichment(
 
     assert [report.new_revision for report in reports] == [1, 1, 1]
     assert enricher.calls == calls
+
+
+async def test_refresh_reenriches_on_taxonomy_or_model_change(store: SchemaStore) -> None:
+    """Unchanged physical facts publish a re-enriched revision after taxonomy or model changes."""
+    table = _table("orders", ("id", "customer_id"))
+    await _publish(store, _snapshot((table,)))
+    taxonomy_enricher = _Enricher()
+    taxonomy_enricher.taxonomy = SimpleNamespace(version="taxonomy-v2")
+    taxonomy_service = DatabaseGraphService(store, (_connection(),), _limits(), taxonomy_enricher)  # type: ignore[arg-type]
+    taxonomy_service._adapters["warehouse"] = _BuildAdapter([_scan((table,))])  # type: ignore[assignment]
+
+    taxonomy_report = await taxonomy_service.refresh(
+        "warehouse", sample_policy=_sample_policy(), access=_access((table,))
+    )
+    assert taxonomy_report.new_revision == 2
+    assert taxonomy_enricher.calls == 1
+
+    current = await store.read_graph("warehouse")
+    prior_table = table.model_copy(
+        update={
+            "description_evidence": (
+                Evidence(kind="llm", source_refs=(table.node_id,), detail="prompt=enrichment-v3", model="m-old"),
+            )
+        }
+    )
+    prior = current.model_copy(update={"revision": 3, "tables": (prior_table,), "taxonomy_version": "taxonomy-v1"})
+    await store.publish_graph(prior, expected_revision=current.revision)
+    model_enricher = _Enricher()
+    model_enricher.model = "m-new"
+    model_service = DatabaseGraphService(store, (_connection(),), _limits(), model_enricher)  # type: ignore[arg-type]
+    model_service._adapters["warehouse"] = _BuildAdapter([_scan((table,))])  # type: ignore[assignment]
+
+    model_report = await model_service.refresh("warehouse", sample_policy=_sample_policy(), access=_access((table,)))
+    assert model_report.new_revision == 4
+    assert model_enricher.calls == 1
+
+
+async def test_annotate_table_publishes_human_evidence(store: SchemaStore) -> None:
+    """A host annotation publishes one revision with human provenance and no LLM invocation."""
+    table = _table("orders", ("id", "customer_id"))
+    category = CategoryRecord(
+        category_id="sales",
+        label="Sales",
+        aliases=(),
+        description="Sales data.",
+        evidence=(Evidence(kind="catalog", source_refs=(table.node_id,), detail="fixture"),),
+    )
+    snapshot = _snapshot((table,)).model_copy(update={"categories": (category,)})
+    await _publish(store, snapshot)
+    enricher = _Enricher()
+    enricher.taxonomy = SimpleNamespace(version="taxonomy-v1", categories=(category,))
+    service = DatabaseGraphService(store, (_connection(),), _limits(), enricher)  # type: ignore[arg-type]
+
+    report = await service.annotate_table(
+        "warehouse",
+        table.node_id,
+        author="operator",
+        description="  Host maintained orders.  ",
+        category_ids=(category.category_id,),
+    )
+
+    annotated = await store.read_graph("warehouse")
+    assert report.new_revision == 2
+    assert annotated.tables[0].description == "Host maintained orders."
+    assert annotated.tables[0].description_evidence[0].kind == "human"
+    assert all(evidence[0].kind == "human" for evidence in annotated.tables[0].category_evidence.values())
+    assert enricher.calls == 0
+
+
+async def test_annotate_table_rejects_invalid_input(store: SchemaStore) -> None:
+    """Invalid annotations do not publish a revision or expose supplied prose in errors."""
+    table = _table("orders", ("id", "customer_id"))
+    foreign = _table("customers", ("id",))
+    category = CategoryRecord(
+        category_id="sales",
+        label="Sales",
+        aliases=(),
+        description="Sales data.",
+        evidence=(Evidence(kind="catalog", source_refs=(table.node_id,), detail="fixture"),),
+    )
+    await _publish(store, _snapshot((table,)).model_copy(update={"categories": (category,)}))
+    enricher = _Enricher()
+    enricher.taxonomy = SimpleNamespace(version="taxonomy-v1", categories=(category,))
+    service = DatabaseGraphService(store, (_connection(),), _limits(), enricher)  # type: ignore[arg-type]
+
+    invalid = (
+        {"table_id": foreign.node_id, "description": "Known description."},
+        {"table_id": table.node_id},
+        {"table_id": table.node_id, "category_ids": ("unknown",)},
+        {"table_id": table.node_id, "description": ""},
+        {"table_id": table.node_id, "description": "x" * 241},
+        {"table_id": table.node_id, "description": "Known description.", "support_refs": (foreign.node_id,)},
+    )
+    for request in invalid:
+        with pytest.raises(GraphError) as caught:
+            await service.annotate_table("warehouse", author="operator", **request)
+        assert caught.value.code == "invalid_request"
+        assert "Known description." not in str(caught.value)
+        assert (await store.read_graph("warehouse")).revision == 1
