@@ -142,6 +142,10 @@ id, backend, or provider key appears in Python or in either the
 | `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | `gpt-5.3-codex` |
 | `haiku` | native | — | `haiku` | — |
 
+Amazon Ergo was evaluated and not shipped as a seat; see the
+[comparison report](../../../benchmarks/coder_seat_compare/results/report.md) and
+[nova-backend.md § Two surfaces](nova-backend.md#two-surfaces-bedrock-mantle-and-bedrock-runtime-feat-964).
+
 A **probe** runs on the very first tool call (`coder_plan` — there is no
 server startup hook to run it earlier) and decides which seats are actually
 usable right now: missing credentials/CLI drop an `mcp` seat with a
