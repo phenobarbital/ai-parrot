@@ -3,7 +3,7 @@
 **Feature**: FEAT-958 — Database bot LLM opt-in and chat capabilities
 **Spec**: `sdd/specs/bots-abstract-fixes-3.spec.md`
 **Discovered-from**: `issue:383c11dc6159`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -415,3 +415,22 @@ Review correction: getAgent(name) accepts an optional Axios client, defaulting t
 
 ### API regression blueprint
 Extend the existing agents.test.ts HTTP spy fixture: verify getAgent uses an explicit client and chatWithBot adds ?llm=1 only for explicit overrides.
+
+## Completion Note
+
+- Task: TASK-6013
+- Feature: bots-abstract-fixes-3
+- Implementation SHA: 8d3648aa9d4c1a4d7290ded7eff825dec6780327
+- Closed at (UTC): 2026-12-04T01:29:13+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 0 |
+| compaction | unsupported_host |
+| issue | issue:383c11dc6159 |
+| lint | passed |
+| live_database | not exercised: disposable DSN unavailable |
+| tests | 185 passed, 9 skipped; 0 failed |
+| ui_build | passed |
