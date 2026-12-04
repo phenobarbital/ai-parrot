@@ -7,12 +7,15 @@ import inspect
 import json
 import types
 import uuid
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp.base_protocol import BaseProtocol
+from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
@@ -174,6 +177,114 @@ def test_sse_frame_shape() -> None:
     assert lines[1].startswith(b"data: ")
     assert json.loads(lines[1][6:]) == {"text": "a\nb"}
     assert frame.endswith(b"\n\n")
+
+
+def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], accept: str = "") -> tuple[Any, Any]:
+    """Use the real post/request/stream chain with offline session and identity seams."""
+    bot = _Bot(_message())
+    bot.name = "offline"
+    bot.tool_manager = MagicMock()
+    bot.enable_tools = False
+    bot.ask = AsyncMock(return_value=bot.message)
+
+    @asynccontextmanager
+    async def session(**kwargs: Any) -> AsyncIterator[_Bot]:
+        yield bot
+
+    bot.session = session
+    handler = AgentTalk.__new__(AgentTalk)
+    handler._request = make_mocked_request("POST", "/api/v1/agents/chat/offline", headers={"Accept": accept})
+    handler._request["authenticated"] = True
+    handler._request[SESSION_OBJECT] = {}
+    handler.logger = MagicMock()
+    handler.query_parameters = lambda request: {}
+    handler._check_pbac_agent_access = AsyncMock(return_value=None)
+    handler.handle_upload = AsyncMock(return_value=({}, dict(payload)))
+    handler._get_user_session = AsyncMock(return_value=("u1", "s1"))
+    handler._resolve_bot = AsyncMock(return_value=(bot, True))
+    handler._get_output_format = lambda *args: "json"
+    handler._persist_attachments = AsyncMock(return_value={})
+    handler._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+    handler._speak_text_to_avatar = AsyncMock()
+    handler._format_response = MagicMock(return_value=agent_module.web.json_response({"ok": True}))
+    handler._handle_hitl_resume = AsyncMock(return_value=agent_module.web.json_response({"resumed": True}))
+    handler.error = lambda message, status: agent_module.web.json_response({"error": message}, status=status)
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_module.web, "StreamResponse", _Recorder)
+    return handler, bot
+
+
+@pytest.mark.parametrize(
+    ("selector", "accept", "expected"),
+    [
+        ("sSe", "", "sse"),
+        (None, "text/event-stream", "sse"),
+        ("chunked", "text/event-stream", "chunked-aimessage"),
+        (None, "application/json", "chunked-aimessage"),
+    ],
+)
+async def test_post_wires_stream_framing_and_strips_internal_kwargs(monkeypatch, selector, accept, expected) -> None:
+    """Removing the post selector/wiring/pop operations must break this test."""
+    payload = {"query": "hello", "stream": True, "sse": "untrusted"}
+    if selector is not None:
+        payload["stream_format"] = selector
+    handler, bot = _post_handler(monkeypatch, payload, accept)
+    response = await handler.post()
+    assert response.headers["X-Parrot-Stream"] == expected
+    assert len(bot.calls) == 1
+    assert not {"sse", "stream_format", "stream"}.intersection(bot.calls[0])
+    bot.ask.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"stream": True},
+        {"output_mode": "infographic", "stream": True},
+        {"output_mode": "interactive", "stream": True},
+        {"hitl_response": {"turn_id": "t"}},
+    ],
+)
+async def test_post_rejects_invalid_selector_before_bot_execution(monkeypatch, extra) -> None:
+    """Invalid framing is HTTP 400 even on branches that do not stream."""
+    handler, bot = _post_handler(monkeypatch, {"query": "hello", "stream_format": "invalid", **extra})
+    response = await handler.post()
+    assert response.status == 400
+    assert bot.calls == []
+    bot.ask.assert_not_awaited()
+    handler._handle_hitl_resume.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"stream": False},
+        {"stream": True, "output_mode": "infographic"},
+        {"stream": True, "output_mode": "interactive"},
+    ],
+)
+async def test_post_nonstream_branches_strip_framing_kwargs(monkeypatch, extra) -> None:
+    """Valid framing leaves JSON and forced-JSON branches on ask, with clean kwargs."""
+    handler, bot = _post_handler(monkeypatch, {"query": "hello", "stream_format": "sse", "sse": True, **extra})
+    response = await handler.post()
+    assert response.status == 200
+    assert bot.calls == []
+    bot.ask.assert_awaited_once()
+    assert not {"sse", "stream_format", "stream"}.intersection(bot.ask.call_args.kwargs)
+
+
+async def test_post_valid_selector_preserves_hitl_resume(monkeypatch) -> None:
+    """A valid SSE selection never converts HITL resume into a stream."""
+    handler, bot = _post_handler(
+        monkeypatch, {"query": "hello", "stream": True, "stream_format": "sse", "hitl_response": {"turn_id": "t"}}
+    )
+    response = await handler.post()
+    assert response.status == 200
+    handler._handle_hitl_resume.assert_awaited_once()
+    bot.ask.assert_not_awaited()
+    assert bot.calls == []
 
 
 @pytest.mark.parametrize("sse", [False, True])
