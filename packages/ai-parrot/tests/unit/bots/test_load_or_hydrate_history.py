@@ -11,6 +11,7 @@ from parrot.bots.base import BaseBot
 from parrot.clients.base import AbstractClient
 from parrot.memory import ConversationTurn, InMemoryConversation
 from parrot.memory.hydration import (
+    HydrationInvalidError,
     HydrationNotReadyError,
     HydrationSource,
     HydrationUnavailableError,
@@ -175,6 +176,33 @@ async def test_pending_marker_never_overwrites_a_history_installed_meanwhile():
     bot.conversation_memory = mem
     history = await bot._load_or_hydrate_history(mem, "u", "s")
     assert [t.turn_id for t in history.turns] == ["won"]
+
+
+async def test_invalid_index_is_marked_once_and_not_retried():
+    """issue:d92d8b354d1e — an invalid index is terminal: marked once, a hit afterwards, the guard still runs."""
+    source = ScriptedSource(load_exc=HydrationInvalidError("bad timestamp"))
+    bot = await _bot(source)
+    first = await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
+    assert first.metadata["hydration"]["state"] == "invalid"
+    second = await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
+    assert second.metadata["hydration"]["state"] == "invalid"
+    kinds = [call[0] for call in source.calls]
+    assert kinds.count("load_turns") == 1
+    assert kinds.count("is_deleted") == 2  # the deletion guard still runs every round
+
+
+async def test_invalid_index_flips_an_existing_pending_history():
+    source = ScriptedSource(load_exc=HydrationUnavailableError("cold store down"))
+    bot = await _bot(source)
+    first = await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
+    assert first.metadata["hydration"]["state"] == "pending"
+    await bot.conversation_memory.add_turn("u", "s", _turn("live", 50), chatbot_id="uuid-1")
+    source.load_exc = HydrationInvalidError("bad timestamp")
+    flipped = await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
+    assert flipped.metadata["hydration"]["state"] == "invalid"
+    assert [t.turn_id for t in flipped.turns] == ["live"]
+    await bot._load_or_hydrate_history(bot.conversation_memory, "u", "s")
+    assert [call[0] for call in source.calls].count("load_turns") == 2
 
 
 async def test_deletion_guard_runs_even_with_history_disabled():
