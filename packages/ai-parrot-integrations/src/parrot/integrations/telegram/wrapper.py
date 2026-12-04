@@ -74,6 +74,7 @@ from ..media_download import MediaDownloadRefused, allowed_media_hosts, temp_dow
 from ...auth.context import UserContext
 from ...models.outputs import OutputMode
 from parrot.skills.tenancy import set_active_skill
+from parrot.tools.context_bound import local_attributes
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -1718,11 +1719,11 @@ class TelegramAgentWrapper(OperatorCommandsMixin):
     ) -> Tuple[Any, List["AuthRequiredPayload"]]:
         """Call ``agent.ask`` with per-user ToolManager/agent isolation.
 
-        In ``singleton_agent=True`` the shared agent's ``tool_manager``
-        is temporarily swapped to the user's clone under
-        ``self._agent_lock`` (concurrent messages for this wrapper
-        serialize). In ``singleton_agent=False`` the per-user agent is
-        invoked directly — no swap, no lock.
+        In ``singleton_agent=True`` the user's clone is bound as the shared
+        agent's ``tool_manager`` for this call only (``local_attributes``), so
+        other callers of the agent keep its own tools; ``self._agent_lock``
+        still serializes messages for this wrapper. In ``singleton_agent=False``
+        the per-user agent is invoked directly — no binding, no lock.
 
         The permission_context and enriched question are built here so
         the two call sites (private DM and group mention) stay in sync.
@@ -1757,15 +1758,16 @@ class TelegramAgentWrapper(OperatorCommandsMixin):
         timeout = self.config.agent_timeout
 
         if self.config.singleton_agent and user_tm is not None:
+            settings = ("tool_manager", "enable_tools")
+            client = getattr(agent, "_llm", None)
             async with self._agent_lock:
-                original_tm = agent.tool_manager
-                original_enable_tools = agent.enable_tools
-                agent.tool_manager = user_tm
-                if user_tm.tool_count() > 0:
-                    agent.enable_tools = True
-                with contextlib.suppress(Exception):
-                    agent.sync_tools()
-                try:
+                # Bound for this call only: other callers of the shared agent and its client keep their tools.
+                with local_attributes((agent, settings), (client, settings)):
+                    agent.tool_manager = user_tm
+                    if user_tm.tool_count() > 0:
+                        agent.enable_tools = True
+                    with contextlib.suppress(Exception):
+                        agent.sync_tools()
                     if attachments:
                         self.logger.debug(
                             "Chat %s: forwarding attachments to agent.ask (singleton): %s",
@@ -1790,11 +1792,6 @@ class TelegramAgentWrapper(OperatorCommandsMixin):
                             timeout=timeout,
                         )
                     )
-                finally:
-                    agent.tool_manager = original_tm
-                    agent.enable_tools = original_enable_tools
-                    with contextlib.suppress(Exception):
-                        agent.sync_tools()
 
         # Per-user agent mode (or singleton fallback with no cloneable TM):
         # no shared mutation, so no lock required.
