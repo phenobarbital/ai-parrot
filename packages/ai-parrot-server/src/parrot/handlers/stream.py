@@ -897,6 +897,8 @@ class StreamHandler(BaseHandler):
                     {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
                 )
             except Exception as exc:
+                # Private provider/tool failure details belong only in the log;
+                # keep the public error correlated without exposing the cause.
                 self.logger.error("WebSocket stream error: %s", exc, exc_info=True)
                 await ws.send_json(
                     {

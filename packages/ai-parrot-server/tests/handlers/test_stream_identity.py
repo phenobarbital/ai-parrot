@@ -7,6 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
+from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import WSServerHandshakeError, web
@@ -128,6 +129,28 @@ class _WebSocket:
         """Record one outbound WebSocket frame, serializing it as aiohttp would."""
         dumps(frame)
         self.frames.append(frame)
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, ValueError, OSError])
+async def test_websocket_failure_details_stay_in_server_log(error_type: type[Exception]) -> None:
+    """The failure frame is generic and correlated; the logger retains the cause."""
+    handler, request, bot, _ = _handler_request({"prompt": "hello"})
+    error = error_type("private-provider-credential")
+
+    async def fail(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        raise error
+        yield "unreachable"
+
+    bot.ask_stream = fail
+    handler.logger = MagicMock()
+    connection = await handler._resolve_connection(request)
+    ws = _WebSocket()
+    await handler._handle_message(
+        ws, {"type": "stream_request", "prompt": "hello", "turn_id": "t"}, request, connection, "s"
+    )
+    assert ws.frames[-1] == {"type": "error", "message": "Internal streaming error", "session_id": "s", "turn_id": "t"}
+    assert "private-provider-credential" not in json.dumps(ws.frames)
+    handler.logger.error.assert_called_once_with("WebSocket stream error: %s", error, exc_info=True)
 
 
 def _handler_request(
