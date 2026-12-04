@@ -30,6 +30,9 @@ BRIEF_ID_PREFIX: str = "BRIEF-"
 #: Long-lived branches a brief may base on when no ``sdd/config.json`` exists (CLAUDE.md "Git Configuration").
 BRIEF_BASE_BRANCHES: frozenset[str] = frozenset({"main", "dev", "staging"})
 
+#: Review profile the sdd-worker applies to a brief (FEAT-965).
+ReviewProfile = Literal["light", "full"]
+
 
 def brief_base_branches(config: SddConfig) -> frozenset[str]:
     """Return the branches a brief may base on: the configured hotfix, base and (if set) staging branches."""
@@ -93,6 +96,10 @@ class BriefMeta(BaseModel):
     source: BriefSource
     jira_issue_key: str | None = None
     ledger_issue: str | None = None
+    #: Every ledger issue of a fix-group brief, primary first (FEAT-965). Empty for a single-issue brief.
+    ledger_issues: list[str] = Field(default_factory=list)
+    #: Ledger actor that claimed the issue(s); /sdd-done closes and unclaims with it (FEAT-965).
+    claim_actor: str | None = None
     created: str
 
     @field_validator("slug", "key")
@@ -127,6 +134,26 @@ class BriefMeta(BaseModel):
             if self.base_branch != cfg.base_branch:
                 raise ValueError(f"ledger-sourced briefs require base_branch={cfg.base_branch!r}")
         return self
+
+    @model_validator(mode="after")
+    def _primary_issue_in_group(self) -> "BriefMeta":
+        """Reject a ``ledger_issue`` that is set but absent from a non-empty ``ledger_issues``."""
+        if self.ledger_issue and self.ledger_issues and self.ledger_issue not in self.ledger_issues:
+            raise ValueError(
+                f"ledger_issue {self.ledger_issue!r} must be present in ledger_issues {self.ledger_issues!r}"
+            )
+        return self
+
+    @property
+    def issue_ids(self) -> list[str]:
+        """Every ledger issue of the brief, primary first, de-duplicated.
+
+        ``ledger_issues`` when set (with ``ledger_issue`` moved first), else ``[ledger_issue]``, else ``[]``.
+        """
+        issue_ids = [*self.ledger_issues] if self.ledger_issues else [self.ledger_issue] if self.ledger_issue else []
+        if self.ledger_issue:
+            issue_ids.insert(0, self.ledger_issue)
+        return list(dict.fromkeys(issue_ids))
 
     @property
     def feature_id(self) -> str:
@@ -215,13 +242,47 @@ def brief_task_id(meta: BriefMeta, n: int) -> str:
     return f"HOTFIX-{meta.key}-{n}"
 
 
-def write_brief_index(meta: BriefMeta, tasks: list[dict[str, Any]], worktree_root: Path) -> Path:
+def decide_review_profile(
+    *,
+    task_count: int,
+    base_branch: str,
+    max_severity: str | None = None,
+    kinds: Sequence[str] = (),
+    config: SddConfig | None = None,
+) -> ReviewProfile:
+    """Return the sdd-worker review profile for a brief (FEAT-965).
+
+    "light" only when ALL hold: ``task_count == 1``; ``base_branch`` is not the configured
+    ``hotfix_base``; ``max_severity`` is None, "minor" or "low"; "vulnerability" is not in ``kinds``.
+    Otherwise "full". Pure.
+    """
+    cfg = config or load_sdd_config()
+    if (
+        task_count == 1
+        and base_branch != cfg.hotfix_base
+        and max_severity in {None, "minor", "low"}
+        and "vulnerability" not in kinds
+    ):
+        return "light"
+    return "full"
+
+
+def write_brief_index(
+    meta: BriefMeta,
+    tasks: list[dict[str, Any]],
+    worktree_root: Path,
+    *,
+    max_severity: str | None = None,
+    kinds: Sequence[str] = (),
+) -> Path:
     """Write ``sdd/briefs/<slug>.index.json`` and return its path.
 
     Args:
         meta: Validated metadata which supplies the index header.
         tasks: Partial task records containing ``id``, ``slug``, ``title``, and ``file``.
         worktree_root: Root directory in which the brief artifacts are written.
+        max_severity: Highest severity from the issues feeding ``decide_review_profile``.
+        kinds: Ledger issue kinds feeding ``decide_review_profile``.
     """
     header: dict[str, Any] = {
         "feature": meta.slug,
@@ -233,6 +294,11 @@ def write_brief_index(meta: BriefMeta, tasks: list[dict[str, Any]], worktree_roo
         "completed_at": None,
         "parallel_semantics": "exclusive",
         "validation_contract": "required",
+        "review_profile": decide_review_profile(
+            task_count=len(tasks), base_branch=meta.base_branch, max_severity=max_severity, kinds=kinds
+        ),
+        "ledger_issues": meta.issue_ids,
+        "claim_actor": meta.claim_actor,
         "tasks": [],
     }
     for task in tasks:
@@ -277,6 +343,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     index_p.add_argument("brief", help="Path to the brief markdown file.")
     index_p.add_argument("--tasks", required=True, help="JSON file with the partial task records.")
     index_p.add_argument("--worktree-root", required=True, help="Directory the artifacts are written under.")
+    index_p.add_argument("--max-severity", choices=("critical", "major", "minor", "low"), default=None)
+    index_p.add_argument("--kind", action="append", default=[], help="Ledger issue kind; repeatable.")
 
     args = parser.parse_args(list(argv) if argv is not None else sys.argv[1:])
     try:
@@ -286,7 +354,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             meta = parse_brief(Path(args.brief))
             tasks = json.loads(Path(args.tasks).read_text(encoding="utf-8"))
-            print(str(write_brief_index(meta, tasks, Path(args.worktree_root))))
+            path = write_brief_index(
+                meta,
+                tasks,
+                Path(args.worktree_root),
+                max_severity=args.max_severity,
+                kinds=args.kind,
+            )
+            print(str(path))
     except Exception as exc:  # CLI boundary: report and exit non-zero
         sys.stderr.write(f"Error: {exc}\n")
         return 1

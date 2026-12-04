@@ -9,6 +9,8 @@ source:
   url: <source_url>
 jira_issue_key: null
 ledger_issue: null
+ledger_issues: []
+claim_actor: null
 created: <created>
 ---
 

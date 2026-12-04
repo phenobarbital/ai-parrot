@@ -14,7 +14,9 @@ from scripts.sdd.brief_meta import (
     BriefMeta,
     brief_task_id,
     brief_worktree_plan,
+    decide_review_profile,
     emit_brief_frontmatter,
+    main,
     parse_brief,
     plan_brief_worktree,
     write_brief_index,
@@ -154,3 +156,95 @@ def test_brief_task_id() -> None:
     assert brief_task_id(meta, 1) == "HOTFIX-cs-224-1"
     with pytest.raises(ValueError, match=">= 1"):
         brief_task_id(meta, 0)
+
+
+@pytest.mark.parametrize(
+    ("task_count", "base_branch", "max_severity", "kinds", "expected"),
+    [
+        (1, "dev", None, (), "light"),
+        (1, "dev", "minor", (), "light"),
+        (1, "dev", "low", (), "light"),
+        (2, "dev", "low", (), "full"),
+        (1, "main", "low", (), "full"),
+        (1, "dev", "major", (), "full"),
+        (1, "dev", "low", ("vulnerability",), "full"),
+    ],
+)
+def test_decide_review_profile_matrix(
+    task_count: int, base_branch: str, max_severity: str | None, kinds: tuple[str, ...], expected: str
+) -> None:
+    """A brief receives light review only under the complete low-risk condition set."""
+    assert (
+        decide_review_profile(
+            task_count=task_count,
+            base_branch=base_branch,
+            max_severity=max_severity,
+            kinds=kinds,
+            config=SddConfig(),
+        )
+        == expected
+    )
+
+
+def test_issue_ids_primary_first_deduplicated() -> None:
+    """Fix-group issues preserve the primary first while removing repeats."""
+    meta = _meta(ledger_issue="ISSUE-2", ledger_issues=["ISSUE-1", "ISSUE-2", "ISSUE-1", "ISSUE-3"])
+
+    assert meta.issue_ids == ["ISSUE-2", "ISSUE-1", "ISSUE-3"]
+    assert _meta(ledger_issue="ISSUE-1").issue_ids == ["ISSUE-1"]
+
+
+def test_ledger_issue_must_be_in_ledger_issues() -> None:
+    """A primary issue cannot point outside its supplied fix group."""
+    with pytest.raises(ValidationError, match="ledger_issue"):
+        _meta(ledger_issue="ISSUE-1", ledger_issues=["ISSUE-2"])
+
+
+def test_write_brief_index_header_keys(tmp_path: Path) -> None:
+    """The index includes review and fix-group metadata without requiring new call arguments."""
+    meta = _meta(
+        base_branch="dev",
+        ledger_issue="ISSUE-1",
+        ledger_issues=["ISSUE-1", "ISSUE-2"],
+        claim_actor="sdd-fix",
+    )
+    tasks = [{"id": "HOTFIX-cs-224-1", "slug": "fix", "title": "Fix", "file": "sdd/briefs/fix/tasks/one.md"}]
+
+    index = json.loads(write_brief_index(meta, tasks, tmp_path).read_text(encoding="utf-8"))
+
+    assert index["review_profile"] == "light"
+    assert index["ledger_issues"] == ["ISSUE-1", "ISSUE-2"]
+    assert index["claim_actor"] == "sdd-fix"
+
+
+def test_write_index_cli_severity_and_kind(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """CLI severity and kind options are passed into the resulting review-profile decision."""
+    document = tmp_path / "brief.md"
+    document.write_text(emit_brief_frontmatter(_meta(base_branch="dev")), encoding="utf-8")
+    tasks_path = tmp_path / "tasks.json"
+    tasks_path.write_text(
+        json.dumps([{"id": "HOTFIX-cs-224-1", "slug": "fix", "title": "Fix", "file": "sdd/briefs/fix/tasks/one.md"}]),
+        encoding="utf-8",
+    )
+
+    assert (
+        main(
+            [
+                "write-index",
+                str(document),
+                "--tasks",
+                str(tasks_path),
+                "--worktree-root",
+                str(tmp_path),
+                "--max-severity",
+                "major",
+                "--kind",
+                "bug",
+            ]
+        )
+        == 0
+    )
+    index_path = Path(capsys.readouterr().out.strip())
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+
+    assert index["review_profile"] == "full"
