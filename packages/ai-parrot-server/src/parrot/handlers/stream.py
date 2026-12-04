@@ -738,6 +738,15 @@ class StreamHandler(BaseHandler):
         token resolved to, so such a policy applies here as it does to a
         cookie- or header-authenticated client.
 
+        It runs whenever the subprotocol token is used, also when the request
+        carries a cookie or an ``Authorization`` header: ``_authenticate_token``
+        makes the token's user the request identity, so that is the subject
+        the policy must allow.
+
+        Known limit: the middleware's anonymous evaluation still runs first.
+        A policy set whose only URI allow names a group rejects a
+        subprotocol-only client there (428) before this method is reached.
+
         It mirrors ``abac_middleware``: a deny raises the PDP's own HTTP error
         (403, or 428 when no policy matches); a ``TypeError`` or ``KeyError``
         from the backend is logged and ignored. A no-op when no policy
