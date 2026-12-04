@@ -3564,7 +3564,10 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         ``response.response`` is what ``to_text`` (the caller-visible and stored text) prefers. It is either an
         alias of the pre-pipeline ``output`` or a formatter-wrapped string that embeds it: either way an
         unredacted copy must not survive there. An alias is replaced; a wrapped string goes through the same
-        pipeline (its report is discarded, only the rewritten text is used). That holds when ``output`` passed
+        pipeline, and the FLAG reports of that run are merged into ``metadata['guardrails']``. If that run BLOCKs,
+        the wrapper is replaced by the answer that passed and the response is not blocked;
+        ``metadata['output_wrapper_blocked'] = True`` (and ``block_reason`` when given) and a WARNING record it
+        (issue:eabc58316d0a). That holds when ``output`` passed
         too: a wrapper can carry text ``output`` does not, such as ``get_response``'s echoed question and source
         titles. A missing, empty or non-string ``response.response``, or one equal to ``output``, costs no second
         run.
@@ -3578,8 +3581,18 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             response.response = response.output
         else:
             wrapped = await pipeline.run(alias, ctx)
+            if wrapped.flag_reports:
+                response.metadata.setdefault("guardrails", {}).update(wrapped.flag_reports)
             if wrapped.blocked:
+                # The answer itself passed: serve it without the wrapper, and leave a trace (issue:eabc58316d0a).
                 response.response = response.output
+                response.metadata["output_wrapper_blocked"] = True
+                if wrapped.reason:
+                    response.metadata["block_reason"] = wrapped.reason
+                self.logger.warning(
+                    "OUTPUT guardrails blocked the presentation wrapper (reason=%s); serving the answer that passed",
+                    wrapped.reason,
+                )
             else:
                 response.response = wrapped.content if wrapped.content is not None else alias
 
