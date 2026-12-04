@@ -202,4 +202,14 @@ Run with PARROT_TEST_REDIS_URL exported for an isolated test service. Use small 
 
 ## Completion Note
 
-Pending; populated by task finalization with implementation commit and validation evidence.
+BLOCKED (not done) — execution 5bd40999-46d6-4abd-817c-c52060c5f6bc.
+
+- The test file is delivered but NOT merged: branch
+  `feat-FEAT-953-agent-talk-ratelimit--TASK-6006-a3-5bd4099946d64abd817cc52060c5f6bc` (head `94fb72d0bc`).
+- Task-tier validation failed after 3 attempts (gpt-5.6-terra x2, gpt-5.6-sol x1): the 4 tests fail at fixture setup
+  with `PARROT_TEST_REDIS_URL is required for actual Redis rate-limit evidence`. No test Redis was provided.
+- Orchestrator smoke run with an in-memory EVAL stand-in: the two ingress tests (HTTP/WebSocket shared quota;
+  backend failure and recovery) pass. The two Lua tests (concurrency; window/TTL/replay) have never executed.
+  AC9 and the actual-Redis parts of AC2/AC4 are unproven.
+- To unblock: export `PARROT_TEST_REDIS_URL` for a dedicated test Redis in the environment that launches the worker
+  (the validation process must inherit it) and re-run `parrot sdd launch worker FEAT-953`.
