@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T02:49:01+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T02:55:45+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -37,14 +37,17 @@
       "feature_id": "FEAT-963",
       "feature": "stores-arango-fixes-2",
       "spec": "sdd/specs/stores-arango-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "single task; touches only stores/arango.py and its new test file",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-6031-arango-delete-documents.md"
+      "file": "sdd/tasks/completed/TASK-6031-arango-delete-documents.md",
+      "started_at": "2026-12-04T02:49:38+00:00",
+      "completed_at": "2026-12-04T02:55:45+00:00",
+      "verification": "verified"
     }
   ]
 }
