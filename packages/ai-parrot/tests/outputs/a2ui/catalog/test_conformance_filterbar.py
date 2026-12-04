@@ -71,3 +71,72 @@ def test_date_format_gate(filterbar_v2_disabled, monkeypatch):
     assert cols[0]["dateFormat"] == "M/D/YYYY" and "dateFormat" not in cols[1]
     assert [(w["code"], w["prop"]) for w in warns] == [("INVALID_PROP_VALUE", "columns.1.dateFormat")]
     clear_model_cache()
+
+
+# --- TASK-6091: hard codes ----------------------------------------------------------------------------------
+def _codes(components, **kw):
+    issues = validate_components(components, origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, **kw)
+    return [i["code"] for i in issues if i["severity"] == "hard"]
+
+
+def _bar(filters, **props):
+    return _comp(id="fb", component="FilterBar", filters=filters, **props)
+
+
+_SEL = {"control": "select", "column": "status", "label": "S", "options": _OPTS}
+_CASES = {
+    "FILTER_CONTROL_UNKNOWN": [_bar([{"control": "slider", "column": "c", "label": "L"}])],
+    "FILTER_SHAPE_INVALID": [_bar([{**_SEL, "optionsFrom": {}}])],
+    "FILTER_KEY_DUPLICATE": [
+        _bar([{"control": "toggle", "column": "status", "label": "T", "value": "y"}, _SEL]),
+    ],
+    "FILTERBAR_DATE_RANGE_DUPLICATE": [
+        _bar(
+            [
+                {"control": "dateRange", "column": "d1", "label": "A"},
+                {"control": "dateRange", "column": "d2", "label": "B"},
+            ]
+        )
+    ],
+    "FILTER_TARGET_UNKNOWN": [_bar([_SEL], targets=["nope"])],
+}
+
+
+def test_hard_codes(filterbar_v2):
+    for code, comps in _CASES.items():
+        assert code in _codes(comps), code
+    search = {"control": "search", "id": "q", "label": "Q", "columns": ["a"]}
+    assert "FILTER_KEY_DUPLICATE" in _codes([_bar([search, {**search, "label": "Q2"}])])
+    # a search id and a column never collide with each other
+    assert "FILTER_KEY_DUPLICATE" not in _codes([_bar([search, {**_SEL, "column": "q"}])])
+    # search-item targets: unknown id and wrong type
+    assert "FILTER_TARGET_UNKNOWN" in _codes([_bar([{**search, "targets": ["nope"]}])])
+    text = _comp(id="txt", component="Text", text="hi")
+    assert "FILTER_TARGET_UNKNOWN" in _codes([text, _bar([_SEL], targets=["txt"])])
+    table = _comp(id="tbl", component="DataTable", columns=[{"name": "status"}])
+    assert "FILTER_TARGET_UNKNOWN" not in _codes([table, _bar([_SEL], targets=["tbl"])])
+    # unknown item keys are soft, never FILTER_SHAPE_INVALID (AC9)
+    assert "FILTER_SHAPE_INVALID" not in _codes([_bar([{**_SEL, "bogus": 1}])])
+
+
+def test_partial_update_dangling_target(filterbar_v2):
+    bar = _bar([_SEL], targets=["nope"])
+    assert "FILTER_TARGET_UNKNOWN" not in _codes([bar], is_update=True)
+    assert "FILTER_TARGET_UNKNOWN" in _codes([bar], is_update=True, existing_components={})
+    # an unchanged opted-in bar is re-checked only for the cross-component target code
+    table = _comp(id="tbl", component="DataTable", columns=[{"name": "status"}])
+    broken = _bar([{**_SEL, "optionsFrom": {}}], targets=["tbl"])
+    assert _codes([table], is_update=True, existing_components={"fb": broken, "tbl": table}) == []
+    gone = _bar([{**_SEL, "optionsFrom": {}}], targets=["gone"])
+    assert _codes([table], is_update=True, existing_components={"fb": gone, "tbl": table}) == ["FILTER_TARGET_UNKNOWN"]
+
+
+def test_legacy_bar_untouched(filterbar_v2):
+    legacy = {"column": "c", "label": "L", "options": _OPTS}
+    assert _codes([_bar([legacy, {**legacy, "label": "L2"}])]) == []
+    assert _codes([_bar([legacy, {**legacy, "label": "L2"}], summary=False)]) == []
+
+
+def test_hard_codes_off(filterbar_v2_disabled):
+    for code, comps in _CASES.items():
+        assert not [c for c in _codes(comps) if c.startswith("FILTER")], code
