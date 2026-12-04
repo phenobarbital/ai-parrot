@@ -106,7 +106,7 @@ Async I/O only; Pydantic v2, explicit types and Google-style docstrings. Preserv
 
 Activate the shared environment; in the feature worktree use `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-integrations/src:packages/ai-parrot-server/src`. Do not run uv sync in a worktree. Save validation evidence under `artifacts/logs/FEAT-951/`.
 
-Service fixtures are function-scoped and isolated. `hitl_redis` owns a local redis-server Unix socket/process; `hitl_postgres_dsn` owns a UUID-named database on the explicit `HITL_TEST_POSTGRES_ADMIN_DSN` test server. Missing services fail requesting durability tests with diagnostics; a skip is not passing evidence. No network LLM/provider calls are required.
+Service fixtures are function-scoped and isolated. `hitl_redis` owns a local redis-server Unix socket/process; `hitl_postgres_dsn` owns a UUID-named database on the explicit `HITL_TEST_POSTGRES_ADMIN_DSN` test server. Missing services fail requesting durability tests with diagnostics; a skip is not passing evidence. Amendment (operator, 2026-12-04): Redis and PostgreSQL already run on localhost. Without a `redis-server` binary `hitl_redis` uses loopback database 15 (`HITL_TEST_REDIS_URL` overrides), refusing pre-existing HITL keys; without the DSN variable `hitl_postgres_dsn` uses the loopback `DBUSER`/`DBPWD` credentials. Later tasks must keep every test Redis key under `hitl:*` or `parrot:hitl:*`. No network LLM/provider calls are required.
 
 ## Implementation Blueprint
 
