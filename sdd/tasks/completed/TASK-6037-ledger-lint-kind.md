@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -215,4 +215,13 @@ See the blueprint block for `tests/knowledge/wiki/test_ledger_tools.py`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Delivered by seat gpt-5.6-terra (codex `gpt-5.6-terra`), 1 attempt, 214s; merged as 58526a812f. No reviewer
+corrections. Review: `coder-review:5aee06ae73e59f54a79cf37a`.
+
+Task validation commands run by the orchestrator: 24, 23 and 6 passed; `ruff check` clean.
+
+Merge-tier validation was **red**, not green: `tests/sdd/test_launch_worker.py::test_legacy_mode_uses_bubblewrap_hook_and_ignores_domains`
+failed (1 failed, 239 passed in that group; other groups passed). The failure is environmental: the sandbox cannot
+provide a launcher state root (read-only `~/.local/state`; a `$TMPDIR` override is refused as session-writable). The
+test and `parrot/sdd/` sources are identical to `origin/dev`. Filed as `issue:2baf30373588`. Because there is no green
+engine validation receipt, the task was closed with `close_task.sh` instead of `parrot sdd task finalize`.

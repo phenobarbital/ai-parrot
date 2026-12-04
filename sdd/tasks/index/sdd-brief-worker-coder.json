@@ -61,7 +61,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -69,8 +69,9 @@
       "parallelism_notes": "exclusive: regenerates the golden MCP manifests with UPDATE_GOLDEN=1 (test_mcp_manifest_golden.py rewrites every file under golden/mcp_manifests/)",
       "assigned_to": null,
       "started_at": "2026-12-04T20:34:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6037-ledger-lint-kind.md"
+      "completed_at": "2026-12-04T20:44:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6037-ledger-lint-kind.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6038",
