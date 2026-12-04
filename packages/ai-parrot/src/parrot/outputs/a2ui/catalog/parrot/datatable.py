@@ -22,7 +22,11 @@ from parrot.models.outputs import StructuredTableConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
-from parrot.outputs.a2ui.catalog.parrot._interactions import TONE_THRESHOLDS_SCHEMA, interactions_schema
+from parrot.outputs.a2ui.catalog.parrot._interactions import (
+    DATE_RECIPE_SCHEMA,
+    TONE_THRESHOLDS_SCHEMA,
+    interactions_schema,
+)
 from parrot.outputs.a2ui.models import ChildTemplate, Component
 
 DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
@@ -35,6 +39,9 @@ DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
 # frontend-agnostic STRUCTURED_TABLE renderer contract) intentionally carries
 # no visual-style field, so this is NOT derived via `derive_schema`. Values
 # mirror `parrot.models.infographic.TableStyle`.
+# FEAT-967 (FEAT-1078 R3): column date display/search recipe; offered only with `filterbar-v2` (offered_schema).
+DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["dateFormat"] = DATE_RECIPE_SCHEMA
+
 DATATABLE_SCHEMA["properties"]["style"] = {
     "type": "string",
     "enum": ["default", "striped", "bordered", "compact", "comparison", "ledger"],
@@ -133,7 +140,9 @@ DATATABLE_INSTRUCTIONS = (
     "{goodAt, warnAt, direction})."
     "⟦cross-filter| `interactions` takes `rowClick` only; it is emitted by the flat grid "
     "and by `variant` formatted; grouped and pivot emit nothing, nor does a server-paged or capped table "
-    "(`truncated` or `totalRows` present).⟧ Display-only."
+    "(`truncated` or `totalRows` present).⟧"
+    "⟦filterbar-v2| A column may set `dateFormat` (an M/D/YYYY-style recipe) for how its dates display and are searched.⟧"
+    " Display-only."
 )
 
 
