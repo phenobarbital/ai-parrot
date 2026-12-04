@@ -667,6 +667,76 @@ class ArangoDBStore(AbstractStore):
             **kwargs
         )
 
+    async def delete_documents(
+        self,
+        documents: Optional[List[Document]] = None,
+        pk: str = 'source_type',
+        values: Optional[Union[str, List[str]]] = None,
+        table: Optional[str] = None,
+        schema: Optional[str] = None,
+        collection: Optional[str] = None,
+        **kwargs
+    ) -> int:
+        """
+        Delete documents whose metadata field ``pk`` matches one of the given values.
+
+        Args:
+            documents: Documents whose ``metadata[pk]`` values select what to delete.
+                Ignored when ``values`` is given.
+            pk: Metadata key to match (an attribute path such as ``source_type`` or ``source.kind``).
+            values: Value or values to match; takes precedence over ``documents``.
+            table: Collection name, used when ``collection`` is not given.
+            schema: Accepted for interface compatibility; ArangoDB has no schemas.
+            collection: Collection name; defaults to ``self.collection_name``.
+            **kwargs: Additional arguments (unused).
+
+        Returns:
+            Number of documents deleted.
+
+        Raises:
+            ValueError: If ``pk`` is not a plain attribute path, or neither ``documents``
+                nor ``values`` is provided.
+            RuntimeError: If ArangoDB reports an error for the delete query.
+        """
+        path = _safe_attribute_path(pk)
+        collection = collection or table or self.collection_name
+
+        delete_values: List[Any] = []
+        if values is not None:
+            delete_values = [values] if isinstance(values, str) else list(values)
+        elif documents:
+            for doc in documents:
+                metadata = getattr(doc, "metadata", None) or {}
+                value = metadata.get(pk)
+                if value is not None and value not in delete_values:
+                    delete_values.append(value)
+        else:
+            raise ValueError("Either 'documents' or 'values' must be provided")
+
+        if not delete_values:
+            self.logger.warning(f"No values found for field '{pk}' to delete")
+            return 0
+
+        query = f"""
+        FOR doc IN {collection}
+            FILTER doc.{self.metadata_column}.{path} IN @values
+            REMOVE doc IN {collection}
+            RETURN OLD
+        """
+
+        try:
+            results, error = await self._db.query(query, bind_vars={"values": delete_values})
+            if error:
+                raise RuntimeError(error)
+
+            count = len(results) if results else 0
+            self.logger.info(f"Deleted {count} documents with {pk} in {delete_values!r} from {collection}")
+            return count
+
+        except Exception as e:
+            self.logger.error(f"Error deleting documents: {e}")
+            raise
+
     async def delete_documents_by_filter(
         self,
         filter_dict: Dict[str, Any],
