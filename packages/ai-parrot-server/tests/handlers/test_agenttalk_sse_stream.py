@@ -26,13 +26,10 @@ _sse_frame = agent_module._sse_frame
 class _Recorder:
     """Fake StreamResponse recording headers and every write."""
 
-    last: "_Recorder | None" = None
-
     def __init__(self, **kwargs: Any) -> None:
         self.headers = kwargs["headers"]
         self.writes: list[bytes] = []
         self.eof = False
-        _Recorder.last = self
 
     async def prepare(self, request: Any) -> None:
         """Record no state for stream preparation."""
@@ -164,9 +161,9 @@ async def _stream(
         "agent_name": "agent-1",
     }
     params.update(kwargs)
-    await AgentTalk._handle_stream_response(handler, **params)
-    assert _Recorder.last is not None
-    return _Recorder.last
+    response = await AgentTalk._handle_stream_response(handler, **params)
+    assert isinstance(response, _Recorder)
+    return response
 
 
 def test_sse_frame_shape() -> None:
@@ -429,12 +426,19 @@ def _has_tool_event(recorder: _Recorder, event_name: str, *, turn_id: str | None
 async def test_tool_event_is_real_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """The started frame arrives while the corresponding tool execution remains blocked."""
     gate = asyncio.Event()
-    task = asyncio.create_task(_stream(monkeypatch, _ToolBot(gate), sse=True, client_message_id="t-1"))
+    recorder = _Recorder(headers={})
 
-    await _wait_until(lambda: _Recorder.last is not None and _has_tool_event(_Recorder.last, "started", turn_id="t-1"))
-    assert _Recorder.last is not None
+    def factory(**kwargs: Any) -> _Recorder:
+        recorder.headers = kwargs["headers"]
+        return recorder
+
+    task = asyncio.create_task(
+        _stream(monkeypatch, _ToolBot(gate), response_factory=factory, sse=True, client_message_id="t-1")
+    )
+
+    await _wait_until(lambda: _has_tool_event(recorder, "started", turn_id="t-1"))
     assert not gate.is_set()
-    assert not _has_tool_event(_Recorder.last, "finished")
+    assert not _has_tool_event(recorder, "finished")
 
     gate.set()
     await task
@@ -483,7 +487,7 @@ async def test_tool_events_isolated_per_turn(monkeypatch: pytest.MonkeyPatch) ->
     second_gate = asyncio.Event()
     first_gate.set()
     second_gate.set()
-    await asyncio.gather(
+    results = await asyncio.gather(
         _stream(
             monkeypatch,
             _ToolBot(first_gate),
@@ -501,6 +505,8 @@ async def test_tool_events_isolated_per_turn(monkeypatch: pytest.MonkeyPatch) ->
     )
 
     assert len(recorders) == 2
+    assert results == recorders
+    assert results[0] is not results[1]
     for recorder in recorders:
         frames = _frames(recorder)
         message = next(data for event, data in frames if event == "message")
@@ -515,10 +521,17 @@ async def test_sse_keepalive_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     """Idle SSE tool execution emits comments, which cease before message and in chunked mode."""
     monkeypatch.setattr(agent_module, "KEEPALIVE_SECONDS", 0.01)
     gate = asyncio.Event()
-    task = asyncio.create_task(_stream(monkeypatch, _ToolBot(gate), sse=True, client_message_id="idle-turn"))
+    recorder = _Recorder(headers={})
 
-    await _wait_until(lambda: _Recorder.last is not None and b": keep-alive\n\n" in _Recorder.last.writes)
-    assert _Recorder.last is not None
+    def factory(**kwargs: Any) -> _Recorder:
+        recorder.headers = kwargs["headers"]
+        return recorder
+
+    task = asyncio.create_task(
+        _stream(monkeypatch, _ToolBot(gate), response_factory=factory, sse=True, client_message_id="idle-turn")
+    )
+
+    await _wait_until(lambda: b": keep-alive\n\n" in recorder.writes)
     gate.set()
     recorder = await task
 
@@ -562,13 +575,23 @@ async def test_tool_event_subscriptions_released(monkeypatch: pytest.MonkeyPatch
         client_message_id="failure-turn",
     )
 
+    recorder = _Recorder(headers={})
+
+    def factory(**kwargs: Any) -> _Recorder:
+        recorder.headers = kwargs["headers"]
+        return recorder
+
     cancellation_gate = asyncio.Event()
     cancellation = asyncio.create_task(
-        _stream(monkeypatch, _ToolBot(cancellation_gate), sse=True, client_message_id="cancel-turn")
+        _stream(
+            monkeypatch,
+            _ToolBot(cancellation_gate),
+            response_factory=factory,
+            sse=True,
+            client_message_id="cancel-turn",
+        )
     )
-    await _wait_until(
-        lambda: _Recorder.last is not None and _has_tool_event(_Recorder.last, "started", turn_id="cancel-turn")
-    )
+    await _wait_until(lambda: _has_tool_event(recorder, "started", turn_id="cancel-turn"))
     cancellation.cancel()
     await asyncio.wait_for(cancellation, timeout=2)
 
