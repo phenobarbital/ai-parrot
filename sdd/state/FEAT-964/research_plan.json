@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Feature-shaped verbs ('incorporar', 'agregar', 'ejecutar una prueba'). Named entities: Amazon Ergo (confirmed by the requester; typed as Fargo/argo), sdd-coder code seats, toolkits config, Amazon Bedrock Model enum, agy + gemini-4-hydrogen, a thinking judge model. The plan looks for the existing patterns to extend: AmazonModel enum, the nova/mantle dispatchers, the roster template, the live Bedrock matrix test and the google_coding (agy) dispatcher.",
+  "queries": [
+    {"id": "Q001", "intent": "Orient: how a roster seat is declared, probed and admitted in sdd-coder.", "type": "wiki_query", "priority": 0, "params": {"question": "sdd-coder roster seat probe credentials"}},
+    {"id": "Q002", "intent": "API outline of the roster module (seat model, backend vocabulary, probe).", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py"}},
+    {"id": "Q003", "intent": "API outline of the Mantle client, the surface the nova seat credentials point at.", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py"}},
+    {"id": "Q004", "intent": "Who references the sdd-coder toolkit template (installer, roster report, tests).", "type": "wiki_related", "priority": 0, "params": {"page_id": "file:packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml"}},
+    {"id": "Q005", "intent": "Prior design of the nova coding seat (FEAT novaclient-dev-loop) and its decisions.", "type": "wiki_query", "priority": 0, "params": {"question": "novaclient dev-loop nova coding dispatcher"}},
+    {"id": "Q006", "intent": "Prior coding-model benchmark or seat-qualification work to reuse for the 4-way comparison.", "type": "wiki_query", "priority": 0, "params": {"question": "coder seat qualification benchmark model comparison"}},
+
+    {"id": "Q007", "intent": "Read the AmazonModel enum and its neighbours: members, ID prefixes (global./us.), capability tables that a new member must also enter.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/models.py", "lines": null}},
+    {"id": "Q008", "intent": "Read the nova dispatcher: which client it builds, how it resolves the model ID, tool loop, credentials.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/nova.py", "lines": null}},
+    {"id": "Q009", "intent": "Read the roster module: backend vocabulary, credential probe per backend, validation of seat entries.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py", "lines": null}},
+    {"id": "Q010", "intent": "Every place the shipped nova seat model ID is hard-coded (templates, examples, tests, docs) — the blast radius of adding a seat.", "type": "grep", "priority": 1, "params": {"pattern": "qwen3-coder-480b|backend: nova", "path": ".", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q011", "intent": "Read the live Bedrock matrix test: the existing real-credential end-to-end pattern, its markers and env gates.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py", "lines": null}},
+    {"id": "Q012", "intent": "Where AmazonModel members are consumed (model routing, Converse vs Mantle selection, pricing/window tables).", "type": "grep", "priority": 1, "params": {"pattern": "AmazonModel\\.", "path": "packages", "case_sensitive": true, "max_results": 40}},
+
+    {"id": "Q013", "intent": "Read the mantle dispatcher: the second Amazon coding path and how it differs from nova.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/mantle.py", "lines": null}},
+    {"id": "Q014", "intent": "Read the dispatcher registry: how a backend name maps to a dispatcher class.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/__init__.py", "lines": null}},
+    {"id": "Q015", "intent": "Read the google_coding (agy) dispatcher head: how a model such as gemini-4-hydrogen is passed to the agy binary.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/google_coding.py", "lines": "1-220"}},
+    {"id": "Q016", "intent": "Where the agy/google_coding model default is configured and whether gemini-4-hydrogen is already a valid seat model.", "type": "grep", "priority": 2, "params": {"pattern": "google_coding|gemini-4-hydrogen", "path": "packages/ai-parrot/src/parrot/flows", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q017", "intent": "Read the example sdd-coder MCP config — the second 'toolkits config' copy that must stay in step with the template.", "type": "read", "priority": 2, "params": {"path": "examples/sdd-coder-mcp.yaml", "lines": null}},
+    {"id": "Q018", "intent": "Per-model capability / window / pricing / effort tables keyed by model ID that a new Bedrock model must enter.", "type": "grep", "priority": 2, "params": {"pattern": "MODEL_WINDOWS|qwen\\.qwen3|amazon\\.nova-", "path": "packages/ai-parrot/src packages/ai-parrot-client-amazon/src", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q019", "intent": "History of the Amazon models module: how earlier models (qwen, nova 2) were added.", "type": "git_log", "priority": 2, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/models.py", "since": "240.days.ago", "max_results": 15}},
+    {"id": "Q020", "intent": "History of the roster template: how earlier seats were added and which tests moved with them.", "type": "git_log", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml", "since": "240.days.ago", "max_results": 15}},
+
+    {"id": "Q021", "intent": "Roster tests that pin the shipped template (seat count, labels, strong seats) and would fail on a new seat.", "type": "read", "priority": 3, "params": {"path": "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_roster.py", "lines": "1-160"}},
+    {"id": "Q022", "intent": "Installer roster report: static seat availability, env-var names per backend.", "type": "grep", "priority": 3, "params": {"pattern": "_roster_report|BEDROCK_MANTLE_API_KEY|AWS_NOVA_API_KEY", "path": "packages/ai-parrot/src", "case_sensitive": true, "max_results": 30}},
+    {"id": "Q023", "intent": "Existing harness for comparing coder outputs or judging code with an LLM (feedback, review, benchmark scripts).", "type": "grep", "priority": 3, "params": {"pattern": "benchmark|qualif", "path": "packages/ai-parrot/src/parrot/flows/dev_loop scripts", "case_sensitive": false, "max_results": 30}},
+    {"id": "Q024", "intent": "Read the Amazon Bedrock Converse client head: model-ID handling (inference-profile prefixes) and credential resolution.", "type": "read", "priority": 3, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py", "lines": "1-200"}},
+    {"id": "Q025", "intent": "Banned-backend rules (agy as reviewer, review roles) that constrain who may judge the benchmark.", "type": "grep", "priority": 3, "params": {"pattern": "BANNED|banned_review|TestBannedReviewBackends", "path": "packages/ai-parrot/src/parrot/flows/dev_loop packages/ai-parrot/tests/flows/dev_loop", "case_sensitive": false, "max_results": 20}},
+    {"id": "Q026", "intent": "History of the nova dispatcher: recent fixes that a new Amazon model would inherit.", "type": "git_log", "priority": 3, "params": {"path": "packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/nova.py", "since": "180.days.ago", "max_results": 15}},
+
+    {"id": "Q027", "intent": "Documentation that lists the seats (wiki page for the sdd-coder orchestrator) and must be updated.", "type": "grep", "priority": 4, "params": {"pattern": "qwen|codex-spark", "path": "wiki/sdd-tooling docs", "case_sensitive": true, "max_results": 20}},
+    {"id": "Q028", "intent": "Effort support table: whether the nova backend ignores `effort` and what a reasoning-capable Amazon model would need.", "type": "read", "priority": 4, "params": {"path": "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/effort.py", "lines": "1-160"}}
+  ],
+  "expected_findings": [
+    "AmazonModel enum shape, ID-prefix convention and every table a new member must enter",
+    "Which client surface (Converse vs Mantle) the nova seat uses and with which credentials",
+    "Roster/seat declaration contract and the tests pinned to the shipped template",
+    "All copies of the 'toolkits config' (template, example, docs) that list seats",
+    "The existing real-credential test pattern to extend for the Ergo probe",
+    "How agy is driven with gemini-4-hydrogen and what restricts its use",
+    "Whether any benchmark/judge harness exists to reuse for the 4-way comparison"
+  ],
+  "meta": {
+    "source_signals": {
+      "named_entities": ["Amazon Ergo", "sdd-coder", "code seat", "toolkits config", "AmazonModel", "Bedrock", "agy", "gemini-4-hydrogen", "Fable"],
+      "verbs": ["incorporar", "agregar", "ejecutar una prueba", "evalua"],
+      "polarity": "positive"
+    },
+    "estimated_budget_use": {"wiki_queries": 6, "files_read": 11, "grep_calls": 8, "git_calls": 3}
+  }
+}
