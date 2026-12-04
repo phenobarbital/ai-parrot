@@ -1,6 +1,6 @@
 {
-  "next_task_id": 6003,
+  "next_task_id": 6008,
   "next_feature_id": 956,
-  "updated_at": "2026-12-04T00:06:31+00:00",
-  "updated_by": "stores-arango-fixes"
+  "updated_at": "2026-12-04T00:14:47+00:00",
+  "updated_by": "agent-talk-ratelimit"
 }
