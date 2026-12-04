@@ -7,7 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Sequence
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -292,6 +292,142 @@ async def test_dispatch_profile_mismatch(dispatcher, brief):
             node_id="development",
             cwd=brief.worktree_path,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("return_code", [0, 1])
+async def test_usage_event_emitted_once(dispatcher, brief, monkeypatch, return_code) -> None:
+    """One AfterClientCallEvent is emitted per process on success and non-zero exit."""
+    from parrot.observability.context import current_run_id, current_seat
+
+    payload = _development_payload()
+    stream_lines = [
+        json.dumps(
+            {
+                "type": "result",
+                "model": "gemini-3.6-pro",
+                "usage": {
+                    "input_tokens": 31,
+                    "output_tokens": 12,
+                    "cache_read_tokens": 4,
+                    "reasoning_output_tokens": 2,
+                },
+                "total_cost_usd": 0.25,
+                "result": payload,
+            }
+        )
+        + "\n"
+    ]
+    fake_proc = _FakeAgyProcess(stdout_lines=stream_lines, stderr="boom", return_code=return_code)
+    monkeypatch.setattr("asyncio.create_subprocess_exec", AsyncMock(return_value=fake_proc))
+    seen_attribution = []
+
+    async def capture_attribution(_event: Any) -> None:
+        seen_attribution.append((current_run_id.get(), current_seat.get()))
+
+    registry = MagicMock()
+    registry.emit = AsyncMock(side_effect=capture_attribution)
+    dispatcher.set_event_registry_resolver(lambda _run_id: registry)
+
+    dispatch = dispatcher.dispatch(
+        brief=brief,
+        profile=GoogleCodingDispatchProfile(model="auto"),
+        output_model=DevelopmentOutput,
+        run_id="run-agy-usage",
+        node_id="development.w1",
+        cwd=brief.worktree_path,
+    )
+    if return_code:
+        with pytest.raises(DispatchExecutionError):
+            await dispatch
+    else:
+        await dispatch
+
+    registry.emit.assert_awaited_once()
+    registry.forward_to_global.assert_called_once()
+    event = registry.emit.await_args.args[0]
+    assert event.client_name == "agy"
+    assert event.model == "gemini-3.6-pro"
+    assert event.input_tokens == 31
+    assert event.output_tokens == 12
+    assert event.cache_read_tokens == 4
+    assert event.reasoning_output_tokens == 2
+    assert event.source_cost_usd == 0.25
+    assert event.pricing_policy == "billed"
+    assert seen_attribution == [("run-agy-usage", "development.w1")]
+
+
+@pytest.mark.asyncio
+async def test_terminal_telemetry_on_every_exit(dispatcher, brief, monkeypatch) -> None:
+    """Success, failure, timeout, and invalid output each emit terminal telemetry once."""
+
+    class _CapturingHost:
+        def __init__(self) -> None:
+            self.telemetry: list[Any] = []
+
+        def apply(self, action: Any, origin: Any = None) -> None:
+            return None
+
+        def on_attempt_telemetry(self, telemetry: Any) -> None:
+            self.telemetry.append(telemetry)
+
+    class _TimeoutAfterBody:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+            raise TimeoutError
+
+    host = _CapturingHost()
+    profile = GoogleCodingDispatchProfile(model="gemini-3.6-flash")
+
+    async def run_case(process: _FakeAgyProcess, expected_error: type[Exception] | None) -> None:
+        before = len(host.telemetry)
+        monkeypatch.setattr("asyncio.create_subprocess_exec", AsyncMock(return_value=process))
+        dispatch = dispatcher.dispatch(
+            brief=brief,
+            profile=profile,
+            output_model=DevelopmentOutput,
+            run_id=f"run-agy-terminal-{before}",
+            node_id="development",
+            cwd=brief.worktree_path,
+            session_host=host,
+        )
+        if expected_error is None:
+            await dispatch
+        else:
+            with pytest.raises(expected_error):
+                await dispatch
+        assert len(host.telemetry) == before + 1
+
+    valid_line = json.dumps({"type": "result", "result": _development_payload()}) + "\n"
+    await run_case(_FakeAgyProcess(stdout_lines=[valid_line]), None)
+    await run_case(_FakeAgyProcess(return_code=1), DispatchExecutionError)
+
+    with monkeypatch.context() as timeout_patch:
+        timeout_patch.setattr(
+            "parrot.flows.dev_loop.dispatchers.google_coding.asyncio.timeout",
+            lambda _seconds: _TimeoutAfterBody(),
+        )
+        await run_case(_FakeAgyProcess(), DispatchExecutionError)
+
+    invalid_line = json.dumps({"type": "result", "result": "{not valid json}"}) + "\n"
+    await run_case(_FakeAgyProcess(stdout_lines=[invalid_line]), DispatchOutputValidationError)
+
+    assert [item.terminal for item in host.telemetry] == ["completed", "failed", "failed", "failed"]
+    assert [item.error_class for item in host.telemetry] == [
+        "",
+        "DispatchExecutionError",
+        "DispatchExecutionError",
+        "DispatchOutputValidationError",
+    ]
+    for telemetry in host.telemetry:
+        assert telemetry.resolved_model == "gemini-3.6-flash"
+        assert telemetry.provider_input_tokens is None
+        assert telemetry.provider_output_tokens is None
+        assert telemetry.total_cost_usd is None
+        assert telemetry.cost_source == "quota/unavailable"
+        assert telemetry.cost_coverage == "unknown"
 
 
 # ---------------------------------------------------------------------------
