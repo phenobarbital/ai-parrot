@@ -102,3 +102,27 @@ class TestGoogleShouldUseFallback:
         client = _make_google_client()
         error = Exception("503 Service Unavailable")
         assert client._should_use_fallback("", error) is False
+
+
+def test_google_ask_attempts_from_policy():
+    """Backoff from policy; server retryDelay wins over backoff; no policy keeps the legacy formula."""
+    import inspect
+    from parrot.clients.models import LLMRetryPolicy
+
+    legacy = _make_google_client()
+    assert legacy._retry_delay_from_error(1, "boom") == 2
+    assert legacy._retry_delay_from_error(3, "boom") == 8
+    assert legacy._retry_delay_from_error(10, "boom") == 60
+
+    policy = LLMRetryPolicy(max_attempts=4, base_delay=3, backoff_factor=2, max_delay=10)
+    client = _make_google_client(retry_policy=policy)
+    assert client._retry_delay_from_error(1, "boom") == 3
+    assert client._retry_delay_from_error(2, "boom") == 6
+    assert client._retry_delay_from_error(5, "boom") == 10
+    # retryDelay hint (30s -> 31) still wins over the computed backoff
+    assert client._retry_delay_from_error(1, "RESOURCE_EXHAUSTED retryDelay: '30s'") == 31
+
+    # attempts default: the ask() loop bound is taken from the policy, with 2 as the legacy default
+    src = inspect.getsource(GoogleGenAIClient._ask_with_request_tools)
+    assert 'kwargs.pop("max_retries", default_attempts)' in src
+    assert "self.retry_policy.max_attempts if self.retry_policy is not None else 2" in src
