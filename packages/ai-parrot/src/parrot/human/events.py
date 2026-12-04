@@ -243,6 +243,7 @@ _ANSWER_EVENT_NAMES = {
 }
 _ALLOWED_DETAIL_KEYS = {
     "action_kind",
+    "delivery_attribution",
     "error",
     "error_code",
     "form",

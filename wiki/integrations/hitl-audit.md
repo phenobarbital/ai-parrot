@@ -74,11 +74,12 @@ an agent.
 | `hitl:audit:event:<event_id>` | content digest and stored event | none |
 | `hitl:audit:sequence:i:<interaction_id>` or `c:<correlation_id>` | per-aggregate counter | none |
 | `hitl:audit:delivery:<delivery_id>` | recipient, channel, tier and attempt mapping | none |
+| `hitl:audit:deliveries:<interaction_id>` | list of that interaction's mappings, oldest first | none |
 | `hitl:interaction:<id>`, `hitl:responses:<id>` | operational state | bounded, at most 24 h |
 | `hitl:result:<id>` | terminal result | 86400 s |
 
 Keys written by the journal must not get an expiry: the scripts reject an expiring
-stream, event, sequence or delivery key with `HitlAuditUnavailable`.
+stream, event, sequence, delivery or delivery-list key with `HitlAuditUnavailable`.
 
 ### PostgreSQL (audit projection)
 
@@ -324,8 +325,11 @@ Destroy the temporary group afterwards (`XGROUP DESTROY parrot:hitl:events <grou
 
 ### Custom adapters and resume
 
-`BaseBot.ask`, `ask_stream`, `invoke` and `conversation` open a message scope when the
-bot has a bound journal and no scope is active. AgentTalk HTTP opens the outer scope
+`BaseBot.ask`, `ask_stream`, `invoke` and `conversation`, `PandasAgent.ask`, and
+`VoiceBot.ask` and `ask_stream` open a message scope when the bot has a bound journal and
+no scope is active. For voice audio the words are not known at receipt, so the receipt's
+question is `[audio input: transcript unavailable at receipt]`; audio is never stored, and
+one audio stream is one receipt however many spoken turns it carries. AgentTalk HTTP opens the outer scope
 (channel `web`, identity from the authenticated session) after access checks and input
 parsing, before the per-bot request lock; the BaseBot call inside reuses it. Nested agent
 calls inherit it and record no second receipt.
@@ -428,8 +432,8 @@ requires `interaction_id`. The "model requires" column is what validation enforc
 | `hitl.interaction.cancelled` | winning cancellation; `cause` and `details.reason` | |
 | `hitl.interaction.timed_out` | terminal result that timed out | |
 | `hitl.notification.before` | committed before a requester notice | `recipient` |
-| `hitl.notification.sent` | the notice call returned without raising | `recipient` |
-| `hitl.notification.failed` | the notice call raised; `details.error` | `recipient` |
+| `hitl.notification.sent` | the notice call neither raised nor returned `False` | `recipient` |
+| `hitl.notification.failed` | the notice call raised or was refused; `details.error` | `recipient` |
 
 ### Individual answers versus consensus
 
@@ -529,8 +533,12 @@ Sample snapshot of that approval (abridged):
   must deduplicate their side effects; nothing is exactly-once for email or tickets.
 - A response needs a matching server delivery mapping. Without `delivery_id` it is
   accepted only if exactly one attempt matches recipient and current tier; after a retry
-  re-dispatch there are two, so it is ignored as `ambiguous_delivery`. An interaction with
-  no `target_humans` has no mapping, so its responses are ignored.
+  re-dispatch there are two, so it is ignored as `ambiguous_delivery`. Native channels echo
+  `delivery_id`, so their replies are unaffected.
+- Two cases without any mapping are accepted, both only for interactions without a policy:
+  one with no `target_humans` (`details.delivery_attribution=open_broadcast`), and one
+  created before auditing, from a listed target (`pre_audit`).
+- One person has one vote per tier, whichever of their delivery attempts they answer.
 - The respondent must be the dispatched recipient. A channel that identifies people
   differently overrides `HumanChannel.is_recipient_identity()`; Teams resolves a recipient
   email through Graph and compares the AAD object ID. If it cannot be proven, the answer is
@@ -539,8 +547,7 @@ Sample snapshot of that approval (abridged):
   including its timestamp. The same ID with a different answer raises `ValueError`.
 - A submission for an interaction whose state already expired returns silently, with no
   receipt. Requests rejected by an HTTP handler (authentication, respondent gate,
-  validation) never reach the journal. Each response also scans all
-  `hitl:audit:delivery:*` keys, and those keys accumulate.
+  validation) never reach the journal. Delivery keys never expire and accumulate.
 
 ### Redis failure versus PostgreSQL outage
 
@@ -583,9 +590,9 @@ Sample snapshot of that approval (abridged):
 
 ### Context lifetime
 
-- The scope covers the whole await or generator iteration and is reset on return, error,
-  cancellation and stream close. Iterate and close `ask_stream` in one task. While a
-  stream is only partly consumed, the context is still set in the consuming task.
+- The scope covers the whole await and is reset on return, error and cancellation. For a
+  stream it is bound only while the next chunk is produced or the stream is closed, so the
+  consumer never sees it between chunks.
 - A task created inside a scope (such as a timer) inherits it. A later message after the
   scope exits gets a new correlation ID, even in the same session.
 - Inside a scope, an interaction may leave `correlation_id`, `source_message_id`,
@@ -597,22 +604,19 @@ Sample snapshot of that approval (abridged):
 
 ### Current limitations of the implementation
 
-- A reply without `delivery_id` is dropped after a `RETRY` re-dispatch (two attempts at one
-  tier), and an interaction without `target_humans` cannot be answered.
-- Delivery resolution scans the Redis keyspace for `hitl:audit:delivery:*`.
-- A notification the Teams channel failed to send can still be recorded as
-  `notification.sent`.
-- `PandasAgent.ask` and voice bots do not record the original message.
-- While an `ask_stream` is only partly consumed, its context is visible to the consumer.
+- A reply without `delivery_id` is ignored after a `RETRY` re-dispatch, and a tiered
+  interaction that was never dispatched cannot be answered.
+- A voice audio receipt does not contain the spoken words.
+- A requester notification counts as sent unless the channel raises or returns `False`.
 
 ### Upgrade boundary
 
 No history is invented for the time before enabling the feature. Older interactions load
 with `revision=0`, and are journaled from their next observed step, using the interaction
-ID as correlation where none exists. They have no delivery mapping, so **responses to
-cards sent before the upgrade are ignored as `missing_delivery` or `unknown_delivery`**.
-Drain or re-issue pending interactions when enabling, and upgrade every worker together:
-old workers write no evidence.
+ID as correlation where none exists. They have no delivery mapping: a reply from a listed
+target to a non-policy interaction is accepted as `pre_audit`, while **tiered interactions
+sent before the upgrade ignore replies as `missing_delivery`**. Drain or re-issue those
+when enabling, and upgrade every worker together: old workers write no evidence.
 
 ## Related
 

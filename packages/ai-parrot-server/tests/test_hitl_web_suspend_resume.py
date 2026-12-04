@@ -123,6 +123,27 @@ class RecordingJournal(HitlEventJournal):
         self.events = []
         self._event_ids: set[str] = set()
 
+    async def get(self, event_id: str) -> Any:
+        """Return previously recorded evidence."""
+
+        return next((item for item in self.events if item.event_id == event_id), None)
+
+    async def deliveries(self, interaction_id: str) -> list[dict[str, Any]]:
+        """Mirror the delivery index from seeded mappings and recorded dispatches."""
+
+        seeded = [json.loads(await self.redis.get(key)) for key in await self.redis.keys("hitl:audit:delivery:*")]
+        return [item for item in seeded if item["interaction_id"] == interaction_id] + [
+            {
+                "attempt": event.delivery_id,
+                "channel": event.channel,
+                "interaction_id": event.interaction_id,
+                "recipient": event.recipient,
+                "tier_level": event.tier_level,
+            }
+            for event in self.events
+            if event.event_name == "hitl.dispatch.before" and event.interaction_id == interaction_id
+        ]
+
     async def append(self, event: Any) -> Any:
         """Record an immutable event once and assign a sequence."""
 

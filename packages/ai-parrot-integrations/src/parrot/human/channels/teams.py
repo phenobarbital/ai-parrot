@@ -554,7 +554,7 @@ class TeamsHumanChannel(HumanChannel):
         self,
         recipient: str,
         message: str,
-    ) -> None:
+    ) -> bool:
         """Send a one-way notification to a Teams user (no reply expected).
 
         Uses the same proactive 1:1 bootstrap as :meth:`send_interaction` (D2).
@@ -562,6 +562,9 @@ class TeamsHumanChannel(HumanChannel):
         Args:
             recipient: Recipient email address.
             message: Plain-text notification message.
+
+        Returns:
+            ``True`` when Teams accepted the message, ``False`` otherwise.
         """
         resolved = await self._graph_client.get_user_by_email(recipient)
         if resolved is None:
@@ -569,7 +572,7 @@ class TeamsHumanChannel(HumanChannel):
                 "Could not resolve Teams user for email %r; notification not sent.",
                 recipient,
             )
-            return
+            return False
 
         async def _build_activity(turn_context: TurnContext) -> Optional[str]:
             response = await turn_context.send_activity(message)
@@ -583,10 +586,13 @@ class TeamsHumanChannel(HumanChannel):
             self.logger.error(
                 "Notification delivery failed for %r: %s", recipient, exc
             )
+            return False
         except Exception as exc:  # noqa: BLE001
             self.logger.exception(
                 "Unexpected error sending notification to %r: %s", recipient, exc
             )
+            return False
+        return True
 
     async def cancel_interaction(
         self,

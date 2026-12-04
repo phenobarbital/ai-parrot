@@ -542,7 +542,7 @@ class CLIDaemonHumanChannel(HumanChannel):
             self.logger.exception("Failed to queue interaction")
             return False
 
-    async def send_notification(self, recipient: str, message: str) -> None:
+    async def send_notification(self, recipient: str, message: str) -> bool:
         """Send notification via Redis queue."""
         try:
             await self.redis.publish(
@@ -551,6 +551,8 @@ class CLIDaemonHumanChannel(HumanChannel):
             )
         except Exception:
             self.logger.exception("Failed to send notification")
+            return False
+        return True
 
     async def cancel_interaction(
         self, interaction_id: str, recipient: str

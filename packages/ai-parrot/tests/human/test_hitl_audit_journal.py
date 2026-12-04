@@ -570,3 +570,39 @@ class TestLegacyInteractions:
             events=[_event(event_id="00000000-0000-4000-8000-000000000199", interaction_id="interaction-legacy-2")],
         )
         assert won is True
+
+
+class TestDeliveryIndex:
+    """Delivery attempts are listed per interaction without a keyspace scan."""
+
+    @pytest.mark.asyncio
+    async def test_attempts_are_listed_once_oldest_first(self, hitl_redis: Redis) -> None:
+        """Both write paths index a new attempt once and keep interactions apart."""
+        journal = HitlEventJournal(hitl_redis)
+
+        def attempt(number: int, event_name: str = "hitl.dispatch.before", **overrides: object) -> HitlLifecycleEvent:
+            values: dict[str, object] = {
+                "event_id": f"00000000-0000-4000-8000-{number:012d}",
+                "event_name": event_name,
+                "interaction_id": "interaction-atomic",
+                "delivery_id": f"delivery-{number}",
+                "channel": "web",
+                "recipient": "human:ada",
+                "value": None,
+            }
+            values.update(overrides)
+            return _event(**values)
+
+        interaction = _interaction()
+        await journal.commit_progress(before=None, after=interaction, responses=None, events=[attempt(1)], ttl=60)
+        await journal.append(attempt(2))
+        outcome = attempt(3, "hitl.dispatch.sent", delivery_id="delivery-1")
+        stored = await journal.append(outcome)
+        await journal.append(stored)
+        await journal.append(attempt(4, interaction_id="interaction-other"))
+
+        listed = await journal.deliveries("interaction-atomic")
+
+        assert [item["attempt"] for item in listed] == ["delivery-1", "delivery-2"]
+        assert await hitl_redis.ttl("hitl:audit:deliveries:interaction-atomic") == -1
+        assert await journal.deliveries("interaction-unknown") == []

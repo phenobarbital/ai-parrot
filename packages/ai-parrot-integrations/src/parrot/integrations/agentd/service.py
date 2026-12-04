@@ -114,11 +114,13 @@ class _AgentdHumanChannel(HumanChannel):
         )
         return True
 
-    async def send_notification(self, recipient: str, message: str) -> None:
-        """Publish a one-way notification (no response expected)."""
+    async def send_notification(self, recipient: str, message: str) -> bool:
+        """Publish a one-way notification; ``False`` when no server can carry it."""
         server = self._daemon.server
-        if server is not None:
-            await server.event_broker.publish(_HITL_NOTIFY_NOTIFICATION, {"recipient": recipient, "message": message})
+        if server is None:
+            return False
+        await server.event_broker.publish(_HITL_NOTIFY_NOTIFICATION, {"recipient": recipient, "message": message})
+        return True
 
     async def cancel_interaction(self, interaction_id: str, recipient: str) -> bool:
         """Publish a cancellation notice for a pending interaction."""

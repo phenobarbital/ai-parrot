@@ -430,9 +430,9 @@ class TestBaseBotIngress:
 
         stream = bot.ask_stream("Stream", user_id="human:ada", session_id="session-stream")
         assert await anext(stream) == "direct response"
-        active = current_hitl_message()
-        assert active is not None
-        assert active.user_id == "human:ada"
+        # The scope covers the stream's own steps, never the consumer between chunks.
+        assert current_hitl_message() is None
+        assert journal.events[0].actor_id == "human:ada"
         await stream.aclose()
         assert current_hitl_message() is None
         assert len(journal.events) == 1

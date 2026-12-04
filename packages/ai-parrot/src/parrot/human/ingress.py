@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -118,6 +119,46 @@ async def hitl_message_scope(
         yield context
     finally:
         _message_context.reset(token)
+
+
+async def _stream_in_hitl_scope(
+    journal: HitlEventJournal,
+    stream_factory: Callable[[], AsyncIterator[Any]],
+    **message: Any,
+) -> AsyncIterator[Any]:
+    """Run a response stream inside one ingress scope without leaking it.
+
+    The context is bound only while the stream is producing or closing, so the
+    consumer never observes it between chunks.
+
+    Args:
+        journal: Durable journal bound to the current agent.
+        stream_factory: Builds the stream that must run inside the scope.
+        **message: Keyword arguments of :func:`hitl_message_scope`.
+
+    Yields:
+        The items of the wrapped stream.
+    """
+
+    async with hitl_message_scope(journal, **message) as context:
+        pass
+    stream = stream_factory()
+    try:
+        while True:
+            token = _message_context.set(context)
+            try:
+                item = await anext(stream)
+            except StopAsyncIteration:
+                return
+            finally:
+                _message_context.reset(token)
+            yield item
+    finally:
+        token = _message_context.set(context)
+        try:
+            await stream.aclose()
+        finally:
+            _message_context.reset(token)
 
 
 __all__ = ["HitlMessageContext", "current_hitl_message", "hitl_message_scope"]

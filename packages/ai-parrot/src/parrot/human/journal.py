@@ -43,6 +43,7 @@ local sequence_key = KEYS[1]
 local event_key = KEYS[2]
 local stream_key = KEYS[3]
 local delivery_key = KEYS[4]
+local delivery_index_key = KEYS[5]
 local digest = ARGV[1]
 local delivery_mapping = ARGV[2]
 local submitted_sequence = ARGV[3]
@@ -99,6 +100,13 @@ if delivery_mapping ~= "" then
             return {"delivery_conflict", "delivery_id already identifies a different attempt"}
         end
     end
+    local index_type = key_type(delivery_index_key)
+    if index_type ~= "none" and index_type ~= "list" then
+        return {"unavailable", "delivery index has type " .. index_type}
+    end
+    if index_type == "list" and has_expiry(delivery_index_key) then
+        return {"unavailable", "delivery index unexpectedly expires"}
+    end
 end
 
 if submitted_sequence ~= "0" then
@@ -120,6 +128,9 @@ local assigned_envelope = envelope_prefix .. assigned .. envelope_suffix
 redis.call("SET", sequence_key, assigned)
 redis.call("SET", event_key, cjson.encode({digest=digest, event=assigned_event}))
 if delivery_mapping ~= "" then
+    if key_type(delivery_key) == "none" then
+        redis.call("RPUSH", delivery_index_key, delivery_mapping)
+    end
     redis.call("SET", delivery_key, delivery_mapping)
 end
 redis.call("XADD", stream_key, "*", "envelope", assigned_envelope)
@@ -301,6 +312,13 @@ for _, event in ipairs(events) do
                 return {"delivery_conflict", "delivery_id already identifies a different attempt"}
             end
         end
+        local index_type = key_type(event["delivery_index_key"])
+        if index_type ~= "none" and index_type ~= "list" then
+            return {"unavailable", "delivery index has type " .. index_type}
+        end
+        if index_type == "list" and has_expiry(event["delivery_index_key"]) then
+            return {"unavailable", "delivery index unexpectedly expires"}
+        end
     end
 end
 
@@ -314,6 +332,9 @@ for _, event in ipairs(events) do
         redis.call("SET", event["sequence_key"], assigned)
         redis.call("SET", event["event_key"], cjson.encode({digest=event["digest"], event=event["event_prefix"] .. assigned .. event["event_suffix"]}))
         if event["delivery_mapping"] ~= "" then
+            if key_type(event["delivery_key"]) == "none" then
+                redis.call("RPUSH", event["delivery_index_key"], event["delivery_mapping"])
+            end
             redis.call("SET", event["delivery_key"], event["delivery_mapping"])
         end
         redis.call("XADD", stream_key, "*", "envelope", event["envelope_prefix"] .. assigned .. event["envelope_suffix"])
@@ -387,15 +408,17 @@ return {"committed", ""}
         owns_delivery = bool(event.delivery_id) and event.event_name.startswith("hitl.dispatch.")
         delivery_key = f"hitl:audit:delivery:{event.delivery_id}" if owns_delivery else ""
         delivery_mapping = self._delivery_mapping(event) if owns_delivery else ""
+        delivery_index_key = self._delivery_index_key(event.interaction_id) if owns_delivery else ""
 
         try:
             response = await self.redis.eval(
                 self._APPEND_SCRIPT,
-                4,
+                5,
                 sequence_key,
                 event_key,
                 self.stream,
                 delivery_key,
+                delivery_index_key,
                 digest,
                 delivery_mapping,
                 str(event.sequence),
@@ -428,6 +451,18 @@ return {"committed", ""}
             return HitlLifecycleEvent.model_validate_json(json.loads(raw)["event"])
         except Exception as exc:
             raise HitlAuditUnavailable("Redis failed to read durable HITL evidence") from exc
+
+    async def deliveries(self, interaction_id: str) -> list[dict[str, Any]]:
+        """Return one interaction's delivery attempts, oldest first.
+
+        Raises:
+            HitlAuditUnavailable: If Redis cannot be read or a record is invalid.
+        """
+        try:
+            records = await self.redis.lrange(self._delivery_index_key(interaction_id), 0, -1)
+            return [json.loads(record) for record in records]
+        except Exception as exc:
+            raise HitlAuditUnavailable("Redis failed to read HITL delivery evidence") from exc
 
     async def commit_progress(
         self,
@@ -626,6 +661,7 @@ return {"committed", ""}
         envelope_prefix, envelope_suffix = self._split_at(encoded_envelope, placeholder)
         owns_delivery = bool(event.delivery_id) and event.event_name.startswith("hitl.dispatch.")
         return {
+            "delivery_index_key": self._delivery_index_key(event.interaction_id) if owns_delivery else "",
             "delivery_key": f"hitl:audit:delivery:{event.delivery_id}" if owns_delivery else "",
             "delivery_mapping": self._delivery_mapping(event) if owns_delivery else "",
             "digest": digest,
@@ -655,6 +691,11 @@ return {"committed", ""}
         if len(parts) != 2:
             raise HitlAuditUnavailable("pre-encoded HITL evidence has no unique sequence slot")
         return parts[0], parts[1]
+
+    @staticmethod
+    def _delivery_index_key(interaction_id: str | None) -> str:
+        """Return the key listing one interaction's delivery attempts."""
+        return f"hitl:audit:deliveries:{interaction_id}"
 
     @staticmethod
     def _delivery_mapping(event: HitlLifecycleEvent) -> str:

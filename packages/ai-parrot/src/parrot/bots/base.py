@@ -42,7 +42,7 @@ from parrot.memory.agent_memory.runtime import (
     reset_memory_exposure,
     reset_memory_scope,
 )
-from parrot.human.ingress import current_hitl_message, hitl_message_scope
+from parrot.human.ingress import _stream_in_hitl_scope, current_hitl_message, hitl_message_scope
 from parrot.human.journal import HitlEventJournal
 
 # FEAT-176: Lifecycle Events
@@ -2385,14 +2385,9 @@ class BaseBot(AbstractBot):
         """
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
-            async with hitl_message_scope(
-                journal,
-                question=question,
-                source_agent=self.name,
-                user_id=user_id,
-                session_id=session_id,
-            ):
-                stream = BaseBot.ask_stream(
+
+            def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
+                return BaseBot.ask_stream(
                     self,
                     question,
                     session_id=session_id,
@@ -2415,9 +2410,18 @@ class BaseBot(AbstractBot):
                     tenant=tenant,
                     **kwargs,
                 )
-                async with aclosing(stream):
-                    async for item in stream:
-                        yield item
+
+            scoped = _stream_in_hitl_scope(
+                journal,
+                build_stream,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            async with aclosing(scoped):
+                async for item in scoped:
+                    yield item
             return
 
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.

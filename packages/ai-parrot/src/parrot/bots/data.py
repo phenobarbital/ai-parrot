@@ -26,6 +26,7 @@ from ..tools import AbstractTool
 from ..tools.dataset_manager import DatasetManager
 from ..tools.pythonpandas import PythonPandasTool
 from ..tools.json_tool import ToJsonTool
+from ..human.ingress import current_hitl_message, hitl_message_scope
 from .agent import BasicAgent
 from .base import RequestToolPreparation, with_call_identity
 from .mixins.intent_router import IntentRouterMixin
@@ -2061,6 +2062,31 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         Returns:
             AIMessage with the analysis result
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                return await PandasAgent.ask(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    use_conversation_history=use_conversation_history,
+                    memory=memory,
+                    ctx=ctx,
+                    structured_output=structured_output,
+                    output_mode=output_mode,
+                    format_kwargs=format_kwargs,
+                    return_structured=return_structured,
+                    use_tools=use_tools,
+                    **kwargs,
+                )
+
         # Generate IDs if not provided
         _memory_user_id = user_id
         session_id = session_id or str(uuid.uuid4())

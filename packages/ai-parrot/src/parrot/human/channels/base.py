@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Awaitable, Callable, ClassVar
+from typing import TYPE_CHECKING, Awaitable, Callable, ClassVar, Optional
 
 if TYPE_CHECKING:
     from ..models import ChoiceOption, HumanInteraction, HumanResponse
@@ -135,11 +135,15 @@ class HumanChannel(ABC):
         self,
         recipient: str,
         message: str,
-    ) -> None:
+    ) -> Optional[bool]:
         """Send a one-way notification message to a human.
 
-        Used by escalation actions (e.g. ``NotifyAction``) to inform a
-        human without expecting a response.
+        Used to inform a human without expecting a response.
+
+        Returns:
+            ``False`` when the message was not accepted for delivery;
+            ``True`` or ``None`` otherwise. Implementations that swallow a
+            send failure must return ``False`` so it is not recorded as sent.
         """
         ...
 

@@ -151,6 +151,21 @@ class InMemoryRedis:
         return None
 
 
+def _delivery_attempts(events: list[HitlLifecycleEvent], interaction_id: str) -> list[dict[str, object]]:
+    """Mirror the journal's delivery index from recorded dispatch evidence."""
+    return [
+        {
+            "attempt": event.delivery_id,
+            "channel": event.channel,
+            "interaction_id": event.interaction_id,
+            "recipient": event.recipient,
+            "tier_level": event.tier_level,
+        }
+        for event in events
+        if event.event_name == "hitl.dispatch.before" and event.interaction_id == interaction_id
+    ]
+
+
 class _RecordingHitlJournal:
     """Deterministic journal double for manager tests unrelated to Redis Lua."""
 
@@ -183,6 +198,10 @@ class _RecordingHitlJournal:
     async def get(self, event_id: str) -> HitlLifecycleEvent | None:
         """Return previously recorded evidence."""
         return self._event_by_id.get(event_id)
+
+    async def deliveries(self, interaction_id: str) -> list[dict[str, object]]:
+        """Return recorded delivery attempts, oldest first."""
+        return _delivery_attempts(self.events, interaction_id)
 
     async def append(self, event: HitlLifecycleEvent) -> HitlLifecycleEvent:
         """Record immutable evidence once and assign aggregate-local sequence."""

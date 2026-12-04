@@ -458,6 +458,7 @@ class HumanInteractionManager:
         recipient: str | None,
         causation_id: str | None = None,
         cause: str | None = None,
+        attribution: str | None = None,
     ) -> HitlLifecycleEvent:
         """Build immutable response evidence from trusted server context."""
         response_time = response.timestamp
@@ -489,7 +490,10 @@ class HumanInteractionManager:
             delivery_id=response.delivery_id,
             cause=cause,
             value=response.value,
-            details={"response_type": response.response_type.value},
+            details={
+                "response_type": response.response_type.value,
+                **({"delivery_attribution": attribution} if attribution is not None else {}),
+            },
         )
 
     def _terminal_event(
@@ -541,76 +545,71 @@ class HumanInteractionManager:
         )
 
     async def _delivery_records(self, interaction_id: str) -> list[dict[str, Any]]:
-        """Load immutable server delivery mappings for one interaction."""
-        records: dict[str, dict[str, Any]] = {}
-        redis = await self._get_redis()
-        try:
-            iterator = redis.scan_iter(match="hitl:audit:delivery:*")
-            if hasattr(iterator, "__aiter__"):
-                async for key in iterator:
-                    raw = await redis.get(key)
-                    if raw is None:
-                        continue
-                    mapping = json.loads(raw)
-                    if mapping.get("interaction_id") == interaction_id and mapping.get("attempt"):
-                        records[mapping["attempt"]] = mapping
-            elif asyncio.iscoroutine(iterator):
-                iterator.close()
-        except (AttributeError, TypeError):
-            # Minimal Redis doubles do not implement async key scanning. Their
-            # recording journal still exposes the same dispatch evidence.
-            pass
-
+        """Load one interaction's server delivery mappings, oldest first."""
         journal = await self.get_event_journal()
-        for event in getattr(journal, "events", []):
-            if (
-                event.event_name == "hitl.dispatch.before"
-                and event.interaction_id == interaction_id
-                and event.delivery_id
-            ):
-                records[event.delivery_id] = {
-                    "attempt": event.delivery_id,
-                    "channel": event.channel,
-                    "interaction_id": event.interaction_id,
-                    "recipient": event.recipient,
-                    "tier_level": event.tier_level,
-                }
-        return list(records.values())
+        return await journal.deliveries(interaction_id)
 
     async def _resolve_response_delivery(
         self,
         interaction: HumanInteraction,
         response: HumanResponse,
-    ) -> tuple[int, str | None, str | None, str | None]:
-        """Resolve response provenance and return an ignore reason when unsafe."""
-        mappings = await self._delivery_records(interaction.interaction_id)
-        if response.delivery_id is not None:
-            matches = [mapping for mapping in mappings if mapping["attempt"] == response.delivery_id]
-            if len(matches) != 1:
-                return interaction.current_tier_level, interaction.channel, None, "unknown_delivery"
-            mapping = matches[0]
-        else:
-            matches = [
-                mapping
-                for mapping in mappings
-                if mapping.get("recipient") == response.respondent
-                and mapping.get("tier_level") == (interaction.current_tier_level or None)
-            ]
-            if len(matches) != 1:
-                reason = "ambiguous_delivery" if len(matches) > 1 else "missing_delivery"
-                return interaction.current_tier_level, interaction.channel, None, reason
-            mapping = matches[0]
-            response.delivery_id = mapping["attempt"]
+    ) -> tuple[int, str | None, str | None, str | None, str | None]:
+        """Resolve response provenance.
 
+        Returns:
+            Tier level, channel, dispatched recipient, ignore reason when the
+            reply is unsafe, and a marker when no single delivery attempt can
+            be attributed to an otherwise acceptable reply.
+        """
+        mappings = await self._delivery_records(interaction.interaction_id)
+        level = interaction.current_tier_level
+        if response.delivery_id is None:
+            return await self._resolve_unaddressed_response(interaction, response, mappings)
+
+        matches = [mapping for mapping in mappings if mapping["attempt"] == response.delivery_id]
+        if len(matches) != 1:
+            return level, interaction.channel, None, "unknown_delivery", None
+        mapping = matches[0]
         tier_level = mapping.get("tier_level")
         resolved_level = int(tier_level) if tier_level is not None else 0
         channel = mapping.get("channel")
         recipient = mapping.get("recipient")
         if recipient != response.respondent and not await self._is_recipient(channel, recipient, response):
-            return resolved_level, channel, recipient, "respondent_mismatch"
-        if resolved_level != interaction.current_tier_level:
-            return resolved_level, channel, recipient, "stale_tier"
-        return resolved_level, channel, recipient, None
+            return resolved_level, channel, recipient, "respondent_mismatch", None
+        if resolved_level != level:
+            return resolved_level, channel, recipient, "stale_tier", None
+        return resolved_level, channel, recipient, None, None
+
+    async def _resolve_unaddressed_response(
+        self,
+        interaction: HumanInteraction,
+        response: HumanResponse,
+        mappings: list[dict[str, Any]],
+    ) -> tuple[int, str | None, str | None, str | None, str | None]:
+        """Resolve a reply that carries no delivery ID, never guessing between attempts."""
+        level = interaction.current_tier_level
+        matches = [
+            mapping
+            for mapping in mappings
+            if mapping.get("recipient") == response.respondent and mapping.get("tier_level") == (level or None)
+        ]
+        if len(matches) == 1:
+            response.delivery_id = matches[0]["attempt"]
+            return level, matches[0].get("channel"), matches[0].get("recipient"), None, None
+        if matches:
+            return level, interaction.channel, None, "ambiguous_delivery", None
+        # Nothing was ever dispatched. Tiered interactions stay closed: a late
+        # reply from an earlier tier could not be told apart from a current one.
+        if not mappings and interaction.policy_id is None:
+            if not interaction.target_humans:
+                return level, interaction.channel, None, None, "open_broadcast"
+            if interaction.correlation_id is None:
+                # Dispatched before delivery evidence existed: only a listed target counts.
+                for target in interaction.target_humans:
+                    if target == response.respondent or await self._is_recipient(interaction.channel, target, response):
+                        return level, interaction.channel, target, None, "pre_audit"
+                return level, interaction.channel, None, "respondent_mismatch", None
+        return level, interaction.channel, None, "missing_delivery", None
 
     async def _is_recipient(self, channel: str | None, recipient: str | None, response: HumanResponse) -> bool:
         """Ask the delivery channel whether the respondent is the dispatched recipient."""
@@ -1676,7 +1675,14 @@ class HumanInteractionManager:
 
         if response.response_id is None:
             response.response_id = str(uuid4())
-        tier_level, channel, recipient, delivery_error = await self._resolve_response_delivery(interaction, response)
+        journal = await self.get_event_journal()
+        prior = await journal.get(self._response_event_id(response, "hitl.response.received"))
+        if prior is not None and response.delivery_id is None:
+            # A redelivery keeps its first attribution even if a retry added attempts since.
+            response.delivery_id = prior.delivery_id
+        tier_level, channel, recipient, delivery_error, attribution = await self._resolve_response_delivery(
+            interaction, response
+        )
         receipt = self._response_event(
             interaction=interaction,
             response=response,
@@ -1684,9 +1690,8 @@ class HumanInteractionManager:
             tier_level=tier_level,
             channel=channel,
             recipient=recipient,
+            attribution=attribution,
         )
-        journal = await self.get_event_journal()
-        prior = await journal.get(receipt.event_id)
         if prior is not None and self._same_submission(prior, receipt):
             # A transport redelivery rebuilds its timestamp: keep the recorded
             # one so every derived event stays identical.
@@ -1812,11 +1817,8 @@ class HumanInteractionManager:
 
             acc = await self._load_responses(interaction.interaction_id)
             duplicate = any(
-                (
-                    item.delivery_id == response.delivery_id
-                    if response.delivery_id
-                    else item.respondent == response.respondent
-                )
+                item.respondent == response.respondent
+                or (response.delivery_id is not None and item.delivery_id == response.delivery_id)
                 for item in acc
             )
             if duplicate:
@@ -1970,31 +1972,39 @@ class HumanInteractionManager:
             False if there was nothing to cancel (already resolved,
             expired, or unknown id).
         """
-        interaction = await self._load_interaction(interaction_id)
-        if await self.get_result(interaction_id) is not None:
-            await self._reconcile_local_waiter(interaction_id)
-            return False
-        if interaction is None and interaction_id not in self._pending_futures:
-            return False
-        if interaction is None:
-            self.logger.error("Cannot atomically cancel %s without persisted interaction state", interaction_id)
-            return False
+        for attempt in range(3):
+            interaction = await self._load_interaction(interaction_id)
+            if await self.get_result(interaction_id) is not None:
+                await self._reconcile_local_waiter(interaction_id)
+                return False
+            if interaction is None:
+                if interaction_id in self._pending_futures:
+                    self.logger.error("Cannot atomically cancel %s without persisted interaction state", interaction_id)
+                return False
 
-        result = InteractionResult(
-            interaction_id=interaction_id,
-            status=InteractionStatus.CANCELLED,
-            tier_level=interaction.current_tier_level,
-        )
-        terminal_event = self._terminal_event(
-            interaction=interaction,
-            result=result,
-            actor_kind="unknown",
-            actor_id=None,
-            cause=reason,
-        )
-        if not await self._persist_result(result, interaction=interaction, events=[terminal_event]):
-            await self._reconcile_local_waiter(interaction_id)
-            return False
+            result = InteractionResult(
+                interaction_id=interaction_id,
+                status=InteractionStatus.CANCELLED,
+                tier_level=interaction.current_tier_level,
+            )
+            terminal_event = self._terminal_event(
+                interaction=interaction,
+                result=result,
+                actor_kind="unknown",
+                actor_id=None,
+                cause=reason,
+            )
+            try:
+                won = await self._persist_result(result, interaction=interaction, events=[terminal_event])
+            except HitlTransitionConflict:
+                # A concurrent vote or tier change moved the snapshot: reload and try again.
+                if attempt == 2:
+                    raise
+                continue
+            if not won:
+                await self._reconcile_local_waiter(interaction_id)
+                return False
+            break
 
         timeout_task = self._timeout_tasks.pop(interaction_id, None)
         if timeout_task and not timeout_task.done():
@@ -2004,7 +2014,7 @@ class HumanInteractionManager:
         if future is not None and not future.done():
             future.set_result(result)
             self.logger.info("Interaction %s cancelled (reason=%s)", interaction_id, reason)
-        elif interaction is not None:
+        else:
             await self._trigger_rehydration(interaction, result)
             self.logger.info(
                 "Interaction %s cancelled (suspend/resume, reason=%s)",
@@ -2015,20 +2025,15 @@ class HumanInteractionManager:
         event = HitlTierEvent(
             kind="cancelled",
             interaction_id=interaction_id,
-            policy_id=interaction.policy_id if interaction is not None else None,
-            tier_level=interaction.current_tier_level if interaction is not None else 0,
-            tier_name=(
-                self._tier_name(interaction, interaction.current_tier_level) if interaction is not None else None
-            ),
-            originator=interaction.originator if interaction is not None else None,
-            source_agent=interaction.source_agent if interaction is not None else None,
-            question=interaction.question if interaction is not None else None,
+            policy_id=interaction.policy_id,
+            tier_level=interaction.current_tier_level,
+            tier_name=self._tier_name(interaction, interaction.current_tier_level),
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            question=interaction.question,
             action_metadata={"reason": reason},
         )
-        if interaction is None:
-            await self._emit("hitl.interaction.cancelled", event)
-        else:
-            await self._emit("hitl.interaction.cancelled", event, interaction=interaction)
+        await self._emit("hitl.interaction.cancelled", event, interaction=interaction)
         return True
 
     # ------------------------------------------------------------------
@@ -2778,14 +2783,15 @@ class HumanInteractionManager:
             )
         )
 
-        error: Exception | None = None
+        error: str | None = None
         # 1) In-conversation path — a registered HumanChannel.
         channel = self.channels.get(channel_name)
         if channel is not None:
             try:
-                await channel.send_notification(recipient, message)
+                if await channel.send_notification(recipient, message) is False:
+                    error = "not_accepted"
             except Exception as exc:
-                error = exc
+                error = type(exc).__name__
                 self.logger.exception(
                     "notify_originator: HumanChannel %r failed for interaction %s",
                     channel_name,
@@ -2801,7 +2807,7 @@ class HumanInteractionManager:
                     interaction.notify_provider_options,
                 )
             except Exception as exc:
-                error = exc
+                error = type(exc).__name__
                 self.logger.exception(
                     "notify_originator: async-notify provider %r failed for " "interaction %s",
                     channel_name,
@@ -2815,7 +2821,7 @@ class HumanInteractionManager:
                 channel=channel_name,
                 recipient=recipient,
                 causation_id=before.event_id,
-                error=type(error).__name__ if error is not None else None,
+                error=error,
             )
         )
 

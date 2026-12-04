@@ -256,8 +256,8 @@ class TelegramHumanChannel(HumanChannel):
             )
             return False
 
-    async def send_notification(self, recipient: str, message: str) -> None:
-        """Send a simple text notification."""
+    async def send_notification(self, recipient: str, message: str) -> bool:
+        """Send a simple text notification; ``False`` if Telegram did not accept it."""
         try:
             await self.bot.send_message(
                 chat_id=int(recipient),
@@ -268,6 +268,8 @@ class TelegramHumanChannel(HumanChannel):
             self.logger.exception(
                 "Failed to send notification to %s", recipient
             )
+            return False
+        return True
 
     async def cancel_interaction(
         self, interaction_id: str, recipient: str
