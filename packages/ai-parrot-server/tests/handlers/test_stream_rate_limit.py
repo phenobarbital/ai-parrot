@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_REQUEST_KEY
 
 from parrot.handlers.agent_rate_limit import install_agent_talk_rate_limit, resolve_agent_talk_principal
 from parrot.handlers.stream import StreamHandler, _StreamConnection
@@ -370,7 +371,11 @@ def test_limiter_installation_and_disabled_compatibility(monkeypatch: pytest.Mon
 
 @pytest.mark.asyncio
 async def test_ws_preauth_does_not_need_session_storage(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Preauth runs ahead of the session middleware, so it must accept a valid JWT without it."""
+    """Preauth runs ahead of the session middleware, so it must accept a valid JWT without it.
+
+    It forwards the subprotocol token as a bearer header on a request clone and never marks a request
+    authenticated itself: native authentication downstream loads the identity (TASK-6014).
+    """
     app = web.Application()
     app["auth"] = _token_auth({"token": ("tenant-a", {"sub": "alice"})})
     app["redis"] = Mock()
@@ -379,16 +384,82 @@ async def test_ws_preauth_does_not_need_session_storage(monkeypatch: pytest.Monk
     request = make_mocked_request(
         "GET", "/bots/agent/stream/ws", app=app, headers={"Sec-WebSocket-Protocol": "jwt, token"}
     )
+    downstream = AsyncMock(return_value=web.Response())
 
-    await StreamHandler()._ws_subprotocol_preauth_middleware(request, AsyncMock(return_value=web.Response()))
+    await StreamHandler()._ws_subprotocol_preauth_middleware(request, downstream)
 
-    assert request["authenticated"] is True
-    assert request["_agent_talk_validated_token"] == ("tenant-a", {"sub": "alice"})
+    downstream.assert_awaited_once()
+    forwarded = downstream.await_args.args[0]
+    assert forwarded is not request
+    assert forwarded.headers["Authorization"] == "Bearer token"
+    assert "authenticated" not in request
+    assert "authenticated" not in forwarded
+    assert forwarded["_agent_talk_validated_token"] == ("tenant-a", {"sub": "alice"})
     # Downstream of the session middleware the session loads normally (here: no session yet).
     monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", AsyncMock(return_value=None))
-    principal = await resolve_agent_talk_principal(request)
+    principal = await resolve_agent_talk_principal(forwarded)
     # The IdP-returned tenant is the unsigned token prefix, so it never becomes the quota tenant.
     assert (principal.tenant, principal.user_id) == (None, "alice")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned_with_session", [False, True])
+async def test_ws_rejected_reauth_restores_session_keys(
+    monkeypatch: pytest.MonkeyPatch, pinned_with_session: bool
+) -> None:
+    """A rejected principal switch leaves navigator-session's request keys exactly as they were.
+
+    Resolving the candidate loads and caches the candidate's session on the request. Without the
+    restore, the other user's session stays cached and the next same-principal renewal is rejected.
+    """
+    session_keys = (SESSION_OBJECT, SESSION_REQUEST_KEY, SESSION_KEY, SESSION_ID)
+    tokens = {
+        "alice-1": (None, {"user_id": "alice", "generation": 1}),
+        "alice-2": (None, {"user_id": "alice", "generation": 2}),
+        "bob": (None, {"user_id": "bob"}),
+    }
+    stored = {"alice": {"user_id": "alice"}, "bob": {"user_id": "bob"}}
+    if not pinned_with_session:
+        del stored["alice"]  # the handshake finds no session for alice
+
+    async def get_session(
+        request_to_load: web.Request, userdata: dict[str, Any] | None = None, new: bool = False
+    ) -> dict[str, Any] | None:
+        """Mirror navigator-session: return the cached session, else load the token user's and cache it."""
+        session = request_to_load.get(SESSION_OBJECT)
+        if session is None and userdata is not None:
+            user = userdata["user_id"]
+            session = stored.get(user)
+            if session is not None:
+                request_to_load[SESSION_OBJECT] = session
+                request_to_load[SESSION_REQUEST_KEY] = session
+                request_to_load[SESSION_KEY] = f"identity-{user}"
+                request_to_load[SESSION_ID] = f"sid-{user}"
+        return session
+
+    monkeypatch.setattr("parrot.handlers.agent_rate_limit.get_session", get_session)
+    monkeypatch.setattr("parrot.handlers.scope.get_session", get_session)
+    app = web.Application()
+    app["auth"] = _token_auth(tokens)
+    app["redis"] = Mock()
+    monkeypatch.setenv("PARROT_AGENT_TALK_RATE_LIMIT_ENABLED", "true")
+    install_agent_talk_rate_limit(app)
+    request = _ws_request(app)
+    handler = StreamHandler()
+
+    assert await handler._validate_token(request, "alice-1") is True
+    pinned = await resolve_agent_talk_principal(request)  # what stream_websocket does before the upgrade
+    assert pinned.user_id == "alice"
+    before = {key: request.get(key) for key in session_keys}
+    assert all(value is None for value in before.values()) is not pinned_with_session
+
+    assert await handler._validate_token(request, "bob") is False
+
+    assert {key: request.get(key) for key in session_keys} == before
+    assert all((key in request) is (before[key] is not None) for key in session_keys)
+    assert request["_agent_talk_rate_limit_principal"] == pinned
+    assert await handler._validate_token(request, "alice-2") is True
+    assert request["_agent_talk_rate_limit_principal"] == pinned
 
 
 @pytest.mark.asyncio

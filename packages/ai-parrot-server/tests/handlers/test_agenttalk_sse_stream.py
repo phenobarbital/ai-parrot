@@ -426,18 +426,28 @@ def _selector(accept: str | None) -> Any:
         (None, "text/event-stream", "sse"),
         (None, "application/json", "chunked"),
         ("chunked", "text/event-stream", "chunked"),
+        (None, "text/event-stream;q=0", "chunked"),
+        (None, "text/event-stream; q=0.0", "chunked"),
+        (None, "application/json, text/event-stream;q=0.5", "sse"),
+        (None, "TEXT/EVENT-STREAM", "sse"),
+        (None, "text/event-stream;q=abc", "chunked"),
+        (None, "text/event-stream;q=nan", "chunked"),
+        (None, "text/event-streamx", "chunked"),
+        (None, "*/*", "chunked"),
+        (None, "text/event-stream;q=0, text/event-stream;q=1", "sse"),
     ],
 )
 def test_resolve_stream_format(value: Any, accept: str | None, expected: str) -> None:
-    """Body selection takes precedence over Accept-header negotiation."""
+    """Body selection takes precedence over Accept-header negotiation, which honours ``q=0``."""
     assert _selector(accept)._resolve_stream_format(value) == expected
 
 
-@pytest.mark.parametrize("value", ["ndjson", 1, ""])
+@pytest.mark.parametrize("value", ["ndjson", 1, "", "x" * 10_000])
 def test_resolve_stream_format_rejects_unknown(value: Any) -> None:
-    """Unknown request values are rejected before agent dispatch."""
-    with pytest.raises(ValueError):
+    """Unknown request values are rejected before agent dispatch, without echoing the value."""
+    with pytest.raises(ValueError) as excinfo:
         _selector("text/event-stream")._resolve_stream_format(value)
+    assert str(excinfo.value) == "Invalid stream_format: expected 'chunked' or 'sse'"
 
 
 def test_voice_endpoint_inherits_stream_path() -> None:

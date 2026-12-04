@@ -244,6 +244,11 @@ async def _sse_tool_events(
             transport.abort()
         pump.cancel()
 
+    async def _abort_and_reap() -> None:
+        """Abort the connection and the writer task, then wait for the task without raising its outcome."""
+        abort()
+        await asyncio.gather(pump, return_exceptions=True)
+
     async def stop() -> None:
         """Let the current write and queued frames finish, with bounded cleanup."""
         nonlocal stopping
@@ -253,12 +258,10 @@ async def _sse_tool_events(
         try:
             done, _ = await asyncio.wait({pump}, timeout=_SSE_PUMP_STOP_TIMEOUT)
         except asyncio.CancelledError:
-            abort()
-            await asyncio.gather(pump, return_exceptions=True)
+            await _abort_and_reap()
             raise
         if not done:
-            abort()
-            await asyncio.gather(pump, return_exceptions=True)
+            await _abort_and_reap()
             raise TimeoutError("SSE tool-event writer did not finish before shutdown")
         await pump
 
@@ -276,8 +279,7 @@ async def _sse_tool_events(
         if not pump.done():
             await flush()
     except asyncio.CancelledError:
-        abort()
-        await asyncio.gather(pump, return_exceptions=True)
+        await _abort_and_reap()
         raise
     except BaseException as body_error:
         try:
@@ -287,8 +289,7 @@ async def _sse_tool_events(
                 await flush()
         except asyncio.CancelledError:
             logger.error("Stream failed for turn %s before client cancellation", turn_id, exc_info=body_error)
-            abort()
-            await asyncio.gather(pump, return_exceptions=True)
+            await _abort_and_reap()
             raise
         except Exception:  # noqa: BLE001 - a secondary failure must not replace the body's exception
             logger.warning("SSE tool-event flush failed after a stream error for turn %s", turn_id, exc_info=True)
@@ -729,23 +730,37 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         ``stream_format`` is the value popped from the request body. A string is compared
         case-insensitively: ``"sse"`` → ``"sse"``, ``"chunked"`` → ``"chunked"``. ``None`` falls back to
-        the ``Accept`` header: ``text/event-stream`` → ``"sse"``, otherwise ``"chunked"``. The body
-        value wins over the header.
+        the ``Accept`` header: a ``text/event-stream`` media range with ``q`` above 0 → ``"sse"``,
+        otherwise ``"chunked"``. The body value wins over the header.
 
         Raises:
             ValueError: ``stream_format`` is neither ``None`` nor one of the two names (request input —
-                the caller answers HTTP 400).
+                the caller answers HTTP 400). The message never repeats the client value.
         """
         if stream_format is None:
             accept = self.request.headers.get("Accept", "") or ""
-            return "sse" if "text/event-stream" in accept.lower() else "chunked"
+            for media_range in accept.split(","):
+                media_type, *params = (part.strip() for part in media_range.split(";"))
+                if media_type.lower() != "text/event-stream":
+                    continue
+                quality = 1.0
+                for param in params:
+                    name, _, value = param.partition("=")
+                    if name.strip().lower() == "q":
+                        try:
+                            quality = float(value.strip())
+                        except ValueError:
+                            quality = 0.0
+                if quality > 0:  # NaN compares False, so it never selects SSE either
+                    return "sse"
+            return "chunked"
 
         if isinstance(stream_format, str):
             normalized = stream_format.strip().lower()
             if normalized in {"chunked", "sse"}:
                 return normalized
 
-        raise ValueError(f"Invalid stream_format {stream_format!r}: expected 'chunked' or 'sse'")
+        raise ValueError("Invalid stream_format: expected 'chunked' or 'sse'")
 
     def _get_output_mode(self, request: web.Request) -> OutputMode:
         """
