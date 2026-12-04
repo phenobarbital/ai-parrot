@@ -1,0 +1,55 @@
+{
+  "feature": "handlers-agent-fixes-3",
+  "feature_id": "FEAT-956",
+  "spec": "sdd/specs/handlers-agent-fixes-3.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T00:40:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_llm_override_policy.py",
+          "packages/ai-parrot-server/tests/handlers/test_client_input.py",
+          "packages/ai-parrot-server/tests/handlers/test_stream_identity.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_tenant_metadata.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_handler_llm_defaults.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f7da27045b1b5a5bca56655ad381ce220e33aa7257cbb20655e3770dbc863db7"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6008",
+      "slug": "llm-override-policy",
+      "title": "LLM override policy for AgentTalk and ChatHandler",
+      "feature_id": "FEAT-956",
+      "feature": "handlers-agent-fixes-3",
+      "spec": "sdd/specs/handlers-agent-fixes-3.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "single task; touches handlers/client_input.py, agent.py, chat.py, bots/abstract.py and one new test file",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6008-llm-override-policy.md"
+    }
+  ]
+}
