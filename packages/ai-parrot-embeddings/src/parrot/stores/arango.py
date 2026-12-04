@@ -680,10 +680,14 @@ class ArangoDBStore(AbstractStore):
         """
         Delete documents whose metadata field ``pk`` matches one of the given values.
 
+        Connects first when the store has no connection yet. Deleting values that match
+        nothing returns ``0``.
+
         Args:
-            documents: Documents whose ``metadata[pk]`` values select what to delete.
-                Ignored when ``values`` is given.
-            pk: Metadata key to match (an attribute path such as ``source_type`` or ``source.kind``).
+            documents: Documents whose ``metadata[pk]`` values select what to delete; empty
+                values are skipped. Ignored when ``values`` is given.
+            pk: Metadata key to match. A dotted path such as ``source.kind`` addresses a nested
+                attribute, as in this store's metadata filters.
             values: Value or values to match; takes precedence over ``documents``.
             table: Collection name, used when ``collection`` is not given.
             schema: Accepted for interface compatibility; ArangoDB has no schemas.
@@ -706,9 +710,12 @@ class ArangoDBStore(AbstractStore):
             delete_values = [values] if isinstance(values, str) else list(values)
         elif documents:
             for doc in documents:
-                metadata = getattr(doc, "metadata", None) or {}
-                value = metadata.get(pk)
-                if value is not None and value not in delete_values:
+                # A dotted ``pk`` addresses a nested attribute, as it does in the AQL filter below.
+                value: Any = getattr(doc, "metadata", None) or {}
+                for part in path.split("."):
+                    value = value.get(part) if isinstance(value, dict) else None
+                # Empty values are skipped, as in the Postgres and Milvus stores.
+                if value and value not in delete_values:
                     delete_values.append(value)
         else:
             raise ValueError("Either 'documents' or 'values' must be provided")
@@ -716,6 +723,9 @@ class ArangoDBStore(AbstractStore):
         if not delete_values:
             self.logger.warning(f"No values found for field '{pk}' to delete")
             return 0
+
+        if self._db is None:
+            await self.connection()
 
         query = f"""
         FOR doc IN {collection}
@@ -727,6 +737,9 @@ class ArangoDBStore(AbstractStore):
         try:
             results, error = await self._db.query(query, bind_vars={"values": delete_values})
             if error:
+                # asyncdb reports an empty cursor (nothing matched) as a "No Data Found" error.
+                if not results and "No Data Found" in str(error):
+                    return 0
                 raise RuntimeError(error)
 
             count = len(results) if results else 0

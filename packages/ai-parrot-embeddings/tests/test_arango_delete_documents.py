@@ -173,3 +173,65 @@ async def test_custom_metadata_column_is_used() -> None:
     await store.delete_documents(values="x")
 
     assert "FILTER doc.meta.source_type IN @values" in db.calls[0][0]
+
+
+async def test_no_match_reported_by_asyncdb_returns_zero() -> None:
+    # asyncdb 2.16.3 returns ([], "<NoDataFound>") when the cursor is empty, i.e. nothing was removed.
+    store, db = _store(results=[], error="ArangoDB: No Data Found, code: 404")
+
+    assert await store.delete_documents(values="absent") == 0
+    assert len(db.calls) == 1
+
+
+async def test_aql_error_still_raises() -> None:
+    store, _ = _store(results=None, error="AQL Query Error: collection or view not found")
+
+    with pytest.raises(RuntimeError, match="AQL Query Error"):
+        await store.delete_documents(values="x")
+
+
+async def test_connects_first_when_not_connected() -> None:
+    store = ArangoDBStore(collection_name="docs")
+    db = _FakeArangoDB(results=[{"_key": "1"}])
+    connects: list[bool] = []
+
+    async def _connection() -> tuple:
+        connects.append(True)
+        store._db = db
+        return (db, None)
+
+    store.connection = _connection  # type: ignore[method-assign]
+
+    assert await store.delete_documents(values="papers") == 1
+    assert connects == [True]
+    assert len(db.calls) == 1
+
+
+async def test_no_connection_when_nothing_to_delete() -> None:
+    store = ArangoDBStore(collection_name="docs")
+
+    async def _connection() -> tuple:
+        raise AssertionError("must not connect")
+
+    store.connection = _connection  # type: ignore[method-assign]
+
+    assert await store.delete_documents(documents=[_doc(other="x")]) == 0
+
+
+async def test_dotted_pk_resolves_nested_metadata_of_documents() -> None:
+    store, db = _store(results=[])
+    documents = [_doc(source={"kind": "pdf"}), _doc(source={"kind": "html"}), _doc(source="flat")]
+
+    await store.delete_documents(documents=documents, pk="source.kind")
+
+    query, bind_vars = db.calls[0]
+    assert "FILTER doc.metadata.source.kind IN @values" in query
+    assert bind_vars["values"] == ["pdf", "html"]
+
+
+async def test_empty_values_from_documents_are_skipped() -> None:
+    store, db = _store(results=[{"_key": "1"}])
+    documents = [_doc(source_type=""), _doc(source_type=0), _doc(source_type=False), _doc(source_type=None)]
+
+    assert await store.delete_documents(documents=documents) == 0
+    assert db.calls == []
