@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-961 — Graph database follow-ups — targeted refresh keys, no sampling, comment-aware hash, PostgreSQL limits
 **Spec**: `sdd/specs/schema-graph-service-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6026
@@ -203,4 +203,6 @@ use the disabled `_sample_policy()`).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude Opus 5.5 (/sdd-fix, agent:sdd-fix:8e62c18e)
+**Date**: 2026-12-04
+**Notes**: Implemented as blueprinted in the preceding feat commit. _authorize raises sampling_denied ('Sampling is not available in this version.') for an enabled policy after the subject check; the per-column loop and the encode_column_id/encode_table_id imports are gone. _refresh lost its sample_policy/access parameters (only build/refresh called it) and calls enricher.enrich(candidate, previous). test_no_sampling_without_explicit_grants became test_sampling_is_refused_before_any_io: build and refresh with full project+sample grants both fail with sampling_denied, scan_calls/sample_calls and the stored revision are unchanged, the anonymous-subject case still gives access_denied. Validation: test_graph_runtime.py 56 passed; ruff and black clean. Adapter sample() methods untouched (spec non-goal).
