@@ -250,8 +250,10 @@ class ModelSwitchingMixin:
 
     async def _call_secondary(self, method: str, **llm_kwargs: Any) -> Any:
         """Run one call on the secondary client, managing its own context."""
+        # A per-call ``model`` names a primary-provider model; the secondary keeps its own.
+        secondary_kwargs = {k: v for k, v in llm_kwargs.items() if k != "model"}
         async with self._secondary_client as secondary:
-            return await self._with_deadline(getattr(secondary, method)(**llm_kwargs))
+            return await self._with_deadline(getattr(secondary, method)(**secondary_kwargs))
 
     def _combine_outputs(
         self,

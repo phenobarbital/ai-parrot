@@ -508,3 +508,16 @@ class TestMixinReviewFixes:
         assert bot.logger.warning.call_count == 1
         same = Declared(secondary_llm="stub:declared")
         assert same.logger.warning.call_count == 0
+
+
+class TestContrastiveModelKwarg:
+    @pytest.mark.asyncio
+    async def test_per_call_model_not_forwarded_to_contrastive_secondary(self):
+        primary = FakeClient("google", "gemini-x", answer=PRIMARY_OK())
+        secondary = FakeClient("anthropic", "claude-y", answer=SECONDARY_OK())
+        bot = make_bot(ModelSwitchMode.CONTRASTIVE, primary, secondary)
+
+        await bot.execute_llm_call(primary, "ask", prompt="hi", model="primary-only-model")
+
+        assert primary.ask_calls[0]["model"] == "primary-only-model"
+        assert "model" not in secondary.ask_calls[0]
