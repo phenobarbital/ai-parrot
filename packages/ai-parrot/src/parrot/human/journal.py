@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 from .events import HitlLifecycleEvent
 from .models import HumanInteraction, HumanResponse, InteractionResult
 
+
 class HitlAuditUnavailable(RuntimeError):
     """A durable journal operation failed; stop the affected step."""
 
@@ -268,7 +269,7 @@ if mode == "progress" then
         if current["interaction_id"] ~= submitted_interaction["interaction_id"] then
             return {"unavailable", "stored interaction belongs to another key"}
         end
-        if current["revision"] ~= expected_revision then
+        if (current["revision"] or 0) ~= expected_revision then
             return {"transition_conflict", "interaction revision changed"}
         end
     end
@@ -293,7 +294,8 @@ elseif mode == "terminal" then
     if current["interaction_id"] ~= submitted_interaction["interaction_id"] then
         return {"unavailable", "stored interaction belongs to another key"}
     end
-    if current["revision"] ~= expected_revision or current["current_tier_level"] ~= submitted_interaction["current_tier_level"] then
+    if (current["revision"] or 0) ~= expected_revision
+        or (current["current_tier_level"] or 0) ~= submitted_interaction["current_tier_level"] then
         return {"transition_conflict", "interaction revision or tier changed"}
     end
 else

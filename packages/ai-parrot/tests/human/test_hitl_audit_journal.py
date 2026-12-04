@@ -534,3 +534,36 @@ class TestJournalTransitions:
         assert await hitl_redis.exists(f"hitl:audit:event:{event.event_id}")
         assert await hitl_redis.xlen(journal.stream) == 1
         assert await hitl_redis.ttl(f"hitl:audit:event:{event.event_id}") == -1
+
+
+class TestLegacyInteractions:
+    """Verify interactions stored before revisions existed can still progress."""
+
+    @pytest.mark.asyncio
+    async def test_progress_and_terminal_without_stored_revision(self, hitl_redis: Redis) -> None:
+        """Verify a legacy snapshot is journaled from its next observed step."""
+        journal = HitlEventJournal(hitl_redis)
+        interaction = HumanInteraction(interaction_id="interaction-legacy", question="Approve?")
+        legacy = interaction.model_dump(mode="json")
+        del legacy["revision"], legacy["current_tier_level"]
+        await hitl_redis.set("hitl:interaction:interaction-legacy", json.dumps(legacy), ex=60)
+
+        after = interaction.model_copy()
+        await journal.commit_progress(
+            before=interaction,
+            after=after,
+            responses=None,
+            events=[_event(interaction_id="interaction-legacy")],
+            ttl=60,
+        )
+        assert after.revision == 1
+
+        legacy_terminal = interaction.model_copy(update={"interaction_id": "interaction-legacy-2"})
+        stored = {**legacy, "interaction_id": "interaction-legacy-2"}
+        await hitl_redis.set("hitl:interaction:interaction-legacy-2", json.dumps(stored), ex=60)
+        won = await journal.commit_terminal(
+            interaction=legacy_terminal,
+            result=InteractionResult(interaction_id="interaction-legacy-2", status="completed"),
+            events=[_event(event_id="00000000-0000-4000-8000-000000000199", interaction_id="interaction-legacy-2")],
+        )
+        assert won is True
