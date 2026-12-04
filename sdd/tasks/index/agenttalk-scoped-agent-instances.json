@@ -81,7 +81,7 @@
       "feature_id": "FEAT-969",
       "feature": "agenttalk-scoped-agent-instances",
       "spec": "sdd/specs/agenttalk-scoped-agent-instances.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -92,8 +92,9 @@
       "parallelism_notes": "Imports ScopedBotCache/BotScope/ScopedBotEntry from TASK-6084 (manager/scoped.py); uses UserContext.tenant, AGENT_TALK_SCOPED_* settings, scoped_instances and BotMetadata.get_instance(fresh=True) from TASK-6083.",
       "assigned_to": null,
       "started_at": "2026-12-04T16:54:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6085-botmanager-scoped-lifecycle.md"
+      "completed_at": "2026-12-04T16:58:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6085-botmanager-scoped-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6086",
