@@ -44,12 +44,14 @@ runners:
   - packages/ai-parrot/tests/migrations/test_bots_baseline.py
   - packages/ai-parrot/tests/migrations/test_bots_db.py
 - kind: vitest
+  cwd: packages/ai-parrot-server/ui
   tests:
   - src/pages/agents/form/TabsAI.test.ts
   - src/lib/components/agents/ChatBubble.test.ts
   - src/lib/components/agents/AgentChat.test.ts
   - src/pages/agents/AgentChatPage.test.ts
   - src/lib/stores/agent-form.test.ts
+  - src/lib/api/agents.test.ts
 
 ## 5. Acceptance criteria
 1. New and existing DB bots deny custom models by default; opt-in survives CRUD and cold load.
@@ -83,3 +85,5 @@ Existing installed Python and UI dependencies only. FEAT-956 is merged into dev.
 
 ## 8. Worktree strategy
 Implement and validate in feat-FEAT-958-bots-abstract-fixes-3, based on origin/dev. The governing sdd-fix workflow keeps all work isolated and does not switch the main branch.
+
+Review refinement: bot-mode payloads also forward optional `llm` through the existing BotChatRequest interface. Explicit model selections bypass the avatar text endpoint, which has no model parameter.

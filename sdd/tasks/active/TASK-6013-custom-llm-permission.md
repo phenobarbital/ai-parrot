@@ -44,6 +44,14 @@ Implement the spec's single vertical configuration path and regression coverage.
 | `packages/ai-parrot-server/ui/src/lib/types/generated/BotsListResponse.d.ts` | MODIFY | LLM opt-in configuration, capability or validation |
 | `packages/ai-parrot-server/ui/src/lib/types/generated/BotWritePayload.d.ts` | MODIFY | LLM opt-in configuration, capability or validation |
 
+| `packages/ai-parrot-server/ui/src/lib/types/bot-chat.ts` | MODIFY | Carry selected model to ChatHandler |
+
+| `packages/ai-parrot-server/ui/src/lib/api/agents.ts` | MODIFY | Complete permission lookup or model transport regression |
+| `packages/ai-parrot-server/ui/src/lib/api/botChat.ts` | MODIFY | Complete permission lookup or model transport regression |
+| `packages/ai-parrot-server/ui/src/pages/agents/AgentChatPage.test.ts` | MODIFY | Complete permission lookup or model transport regression |
+
+| `packages/ai-parrot-server/ui/src/lib/api/agents.test.ts` | MODIFY | Verify origin and query flag contracts |
+
 ## Codebase Contract
 ### Verified Imports
 ```python
@@ -163,6 +171,26 @@ No handlers/models.py file or can_override_llm field currently exists. Do not us
     },
     {
       "path": "packages/ai-parrot-server/ui/src/lib/types/generated/BotWritePayload.d.ts",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/types/bot-chat.ts",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/api/agents.ts",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/api/botChat.ts",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/pages/agents/AgentChatPage.test.ts",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/api/agents.test.ts",
       "action": "MODIFY"
     }
   ],
@@ -372,8 +400,18 @@ Regenerate from the changed Python descriptors using the existing exporter and p
 - `pnpm test src/pages/agents/AgentChatPage.test.ts`
 - `pnpm test src/lib/stores/agent-form.test.ts`
 
+- `pnpm test src/lib/api/agents.test.ts`
+
 ## Test Specification
 Exercise false/true/false persistence, explicit versus absent configuration, user/superuser matrix, registry instance policy, failure defaults, component toggle/payload and retry visibility. Tests use existing in-memory HTTP fixtures; no provider credentials required.
 
 ## Agent Instructions
 Implement only scoped files in the feature worktree. Run relevant validation and record semantic review before finalizing TASK-6013 through parrot sdd task finalize.
+
+### Review scope correction
+`BotChatRequest` is defined in `packages/ai-parrot-server/ui/src/lib/types/bot-chat.ts`; add `llm?: string` after the unique `query: string;` anchor and forward it in botPayload. Explicit LLM selections bypass avatar text transport because that API cannot carry a model.
+
+Review correction: getAgent(name) accepts an optional Axios client, defaulting to apiClient. botChat activates the existing ChatHandler query-flag contract when request.llm is set. AgentChatPage.load uses a request generation to drop obsolete success/error/finally updates; add deferred-response coverage.
+
+### API regression blueprint
+Extend the existing agents.test.ts HTTP spy fixture: verify getAgent uses an explicit client and chatWithBot adds ?llm=1 only for explicit overrides.

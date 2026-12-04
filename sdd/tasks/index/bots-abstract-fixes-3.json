@@ -36,9 +36,12 @@
           "src/lib/components/agents/ChatBubble.test.ts",
           "src/lib/components/agents/AgentChat.test.ts",
           "src/pages/agents/AgentChatPage.test.ts",
-          "src/lib/stores/agent-form.test.ts"
+          "src/lib/stores/agent-form.test.ts",
+          "src/lib/api/agents.test.ts"
         ],
-        "settings": {},
+        "settings": {
+          "cwd": "packages/ai-parrot-server/ui"
+        },
         "tiers": [
           "task",
           "merge",
@@ -46,7 +49,7 @@
         ]
       }
     ],
-    "digest": "sha256:70d95392410bcae2fa97f005cf53d14f2daa7d8ba26e22ac95487d1ee7978bb2"
+    "digest": "sha256:414df7eb8105b0985102acf27a83c3861a46ccebaf98b54479a6f4df3a17e50c"
   },
   "tasks": [
     {
