@@ -504,20 +504,21 @@ class UserObjectsHandler:
         """
         if agent_dm is None:
             return
-        try:
-            for name, entry in list(agent_dm._datasets.items()):
-                if name in dataset_manager._inherited_names:
-                    continue
-                dataset_manager._inherited_names.add(name)
-                if name not in dataset_manager._datasets:
-                    dataset_manager._datasets[name] = copy_entry(name, entry)
-                    self.logger.debug("Copied dataset entry '%s' from agent to user DatasetManager", name)
-            for attribute in ("_filter_defs", "_file_entries"):
-                own = getattr(dataset_manager, attribute)
-                for key, value in dict(getattr(agent_dm, attribute, None) or {}).items():
-                    own.setdefault(key, value)
-        except Exception as exc:  # noqa: BLE001 - a partial copy must not fail the request.
-            self.logger.warning("Failed to copy datasets from agent DatasetManager: %s", exc)
+        for name, entry in list((getattr(agent_dm, "_datasets", None) or {}).items()):
+            if name in dataset_manager._inherited_names:
+                continue
+            dataset_manager._inherited_names.add(name)
+            if name in dataset_manager._datasets:
+                continue
+            try:
+                dataset_manager._datasets[name] = copy_entry(name, entry)
+                self.logger.debug("Copied dataset entry '%s' from agent to user DatasetManager", name)
+            except Exception as exc:  # noqa: BLE001 - one uncopyable entry must not drop the others.
+                self.logger.warning("Failed to clone dataset '%s' from agent: %s", name, exc)
+        for attribute in ("_filter_defs", "_file_entries"):
+            own = getattr(dataset_manager, attribute)
+            for key, value in dict(getattr(agent_dm, attribute, None) or {}).items():
+                own.setdefault(key, value)
 
     async def _configure_context_dataset_manager(
         self, request_session: Any, agent: "PandasAgent", agent_name: Optional[str], context: str
