@@ -24,6 +24,13 @@ class HydrationNotReadyError(HydrationError):
     """The chronological index is not backfilled yet. Retryable once the backfill completes."""
 
 
+class HydrationInvalidError(HydrationNotReadyError):
+    """The chronological index is invalid (a turn has a missing or unparseable timestamp).
+
+    Terminal until the stored data is repaired: retrying the read cannot succeed.
+    """
+
+
 class SessionDeletedError(HydrationError):
     """The conversation identity is tombstoned. Terminal: never hydrate, never retry."""
 

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-957 — AbstractBot fixes: terminal invalid-index hydration and a visible wrapper BLOCK
 **Spec**: `sdd/specs/bots-abstract-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6009
@@ -222,4 +222,6 @@ See the blueprint block for the test file.
 
 ## Completion Note
 
-*(filled in when the task is closed)*
+Done in `50878fd0cf`. `_hydrate_history` handles `HydrationInvalidError` before the not-ready clause: NX install with state `invalid`, or flip + `update_history` on an existing pending history; one WARNING. Tests: `test_load_or_hydrate_history.py` (13 passed), two new. The deletion guard still runs every round (asserted). Deviation from the blueprint (spec rev 0.2, commit that follows `bfc6e0545f`): the code review found that `update_history` rewrites the whole record and could drop a turn another worker added; both cases now go through one `install_history` call, so a settled pending history has its marker cleared instead of reading `invalid`.
+
+Validation contract run in the worktree (2026-12-04): 88 passed, 12 skipped.

@@ -53,6 +53,7 @@ from ..memory import (
 )
 from ..memory.hydration import (
     HydrationError,
+    HydrationInvalidError,
     HydrationNotReadyError,
     HydrationSource,
     HydrationUnavailableError,
@@ -3149,10 +3150,28 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         session_id: str,
         existing: Optional[ConversationHistory],
     ) -> ConversationHistory:
-        """Load the newest window, install it atomically, recheck the guard, return the history."""
+        """Load the newest window, install it atomically, recheck the guard, return the history.
+
+        ``HydrationInvalidError`` is terminal: one WARNING is logged and later rounds are history hits. A new
+        history is installed (NX) with ``metadata['hydration'] = {'state': 'invalid'}``; an existing pending
+        history has its pending marker cleared by the same atomic install, which keeps every turn it holds.
+        Not-ready / unavailable stay ``pending`` and are retried.
+        """
         key = self.memory_key_id
         try:
             turns = await source.load_turns(self.name, user_id, session_id, self._hydration_window())
+        except HydrationInvalidError as exc:
+            # Terminal: the stored data must be repaired first, so do not retry on every round (issue:d92d8b354d1e).
+            self.logger.warning("hydration disabled for %s/%s: %s", user_id, session_id, exc)
+            # One atomic install covers both cases: no history -> installed with the "invalid" marker; a pending
+            # history -> merged in place (nothing to prepend), which clears its pending marker without rewriting
+            # turns another worker may have added meanwhile.
+            await memory.install_history(
+                user_id, session_id, [], chatbot_id=key, metadata={"hydration": {"state": "invalid"}}
+            )
+            return await memory.get_history(user_id, session_id, chatbot_id=key) or await memory.create_history(
+                user_id, session_id, chatbot_id=key
+            )
         except (HydrationNotReadyError, HydrationUnavailableError) as exc:
             self.logger.warning("hydration pending for %s/%s: %s", user_id, session_id, exc)
             if existing is not None:
@@ -3551,7 +3570,10 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         ``response.response`` is what ``to_text`` (the caller-visible and stored text) prefers. It is either an
         alias of the pre-pipeline ``output`` or a formatter-wrapped string that embeds it: either way an
         unredacted copy must not survive there. An alias is replaced; a wrapped string goes through the same
-        pipeline (its report is discarded, only the rewritten text is used). That holds when ``output`` passed
+        pipeline, and the FLAG reports of that run are merged into ``metadata['guardrails']``. If that run BLOCKs,
+        the wrapper is replaced by the answer that passed and the response is not blocked;
+        ``metadata['output_wrapper_blocked'] = True`` (and ``block_reason`` when given) and a WARNING record it
+        (issue:eabc58316d0a). That holds when ``output`` passed
         too: a wrapper can carry text ``output`` does not, such as ``get_response``'s echoed question and source
         titles. A missing, empty or non-string ``response.response``, or one equal to ``output``, costs no second
         run.
@@ -3565,8 +3587,18 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             response.response = response.output
         else:
             wrapped = await pipeline.run(alias, ctx)
+            if wrapped.flag_reports:
+                response.metadata.setdefault("guardrails", {}).update(wrapped.flag_reports)
             if wrapped.blocked:
+                # The answer itself passed: serve it without the wrapper, and leave a trace (issue:eabc58316d0a).
                 response.response = response.output
+                response.metadata["output_wrapper_blocked"] = True
+                if wrapped.reason:
+                    response.metadata["block_reason"] = wrapped.reason
+                self.logger.warning(
+                    "OUTPUT guardrails blocked the presentation wrapper (reason=%s); serving the answer that passed",
+                    wrapped.reason,
+                )
             else:
                 response.response = wrapped.content if wrapped.content is not None else alias
 
