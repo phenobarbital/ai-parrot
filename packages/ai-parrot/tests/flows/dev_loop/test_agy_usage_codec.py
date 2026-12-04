@@ -1,0 +1,77 @@
+"""FEAT-966 M3: AgyUsageCodec."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from parrot.flows.dev_loop.dispatchers.agy_usage import AgyUsageCodec
+
+FIXTURE = Path(__file__).parent / "fixtures" / "agy_1_5_24_usage.jsonl"
+
+
+def test_agy_codec_usage_present() -> None:
+    """Usage keys in a terminal event are extracted."""
+    codec = AgyUsageCodec()
+    codec.observe(
+        {
+            "type": "result",
+            "result": {"num_turns": 2},
+            "usage": {"input_tokens": 10, "output_tokens": 4},
+            "total_cost_usd": 0.25,
+        }
+    )
+
+    usage = codec.result()
+    assert usage is not None
+    assert usage.input_tokens == 10
+    assert usage.output_tokens == 4
+    assert codec.turns == 2
+    assert codec.source_cost_usd == pytest.approx(0.25)
+    assert codec.cost_fields() == (0.25, "provider", "unknown")
+
+
+def test_agy_codec_usage_absent() -> None:
+    """No usage -> result() is None, cost (None, 'quota/unavailable', 'unknown')."""
+    codec = AgyUsageCodec()
+    codec.observe({"type": "result", "result": {"text": "done"}})
+
+    assert codec.result() is None
+    assert codec.source_cost_usd is None
+    assert codec.cost_fields() == (None, "quota/unavailable", "unknown")
+
+
+def test_agy_codec_ignores_tool_payload_usage() -> None:
+    """A usage key inside tool output is not taken."""
+    codec = AgyUsageCodec()
+    codec.observe(
+        {
+            "type": "step_update",
+            "step_update": {"output": {"usage": {"input_tokens": 999, "output_tokens": 999}}},
+        }
+    )
+
+    assert codec.result() is None
+
+
+def test_agy_codec_reads_init_nested_model() -> None:
+    """The init payload's model is retained for terminal telemetry."""
+    codec = AgyUsageCodec()
+    codec.observe({"type": "init", "init": {"model": "gemini-4-neon-medium"}})
+
+    assert codec.resolved_model == "gemini-4-neon-medium"
+
+
+@pytest.mark.skipif(not FIXTURE.exists(), reason="captured by the FEAT-966 Phase 0 probe (TASK-6063)")
+def test_agy_codec_fixture_1_5_24() -> None:
+    """The captured agy 1.5.24 stream parses without error."""
+    codec = AgyUsageCodec()
+    for line in FIXTURE.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            codec.observe(json.loads(line))
+
+    assert codec.cost_fields()[1] in {"provider", "quota/unavailable"}
+    usage = codec.result()
+    assert usage is None or usage.input_tokens > 0 or usage.output_tokens > 0
