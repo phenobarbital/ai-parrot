@@ -7,6 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
+from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import WSServerHandshakeError, web
@@ -130,6 +131,28 @@ class _WebSocket:
         self.frames.append(frame)
 
 
+@pytest.mark.parametrize("error_type", [RuntimeError, ValueError, OSError])
+async def test_websocket_failure_details_stay_in_server_log(error_type: type[Exception]) -> None:
+    """The failure frame is generic and correlated; the logger retains the cause."""
+    handler, request, bot, _ = _handler_request({"prompt": "hello"})
+    error = error_type("private-provider-credential")
+
+    async def fail(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        raise error
+        yield "unreachable"
+
+    bot.ask_stream = fail
+    handler.logger = MagicMock()
+    connection = await handler._resolve_connection(request)
+    ws = _WebSocket()
+    await handler._handle_message(
+        ws, {"type": "stream_request", "prompt": "hello", "turn_id": "t"}, request, connection, "s"
+    )
+    assert ws.frames[-1] == {"type": "error", "message": "Internal streaming error", "session_id": "s", "turn_id": "t"}
+    assert "private-provider-credential" not in json.dumps(ws.frames)
+    handler.logger.error.assert_called_once_with("WebSocket stream error: %s", error, exc_info=True)
+
+
 def _handler_request(
     payload: Any,
     *,
@@ -181,6 +204,25 @@ async def test_non_superuser_cannot_override_identity_or_server_context(monkeypa
     assert frames[-1]["data"]["session_id"] == "session-a"
     assert bot.sessions[0]["user_id"] == "authenticated-user"
     assert bot.sessions[0]["session_id"] == "session-a"
+
+
+@pytest.mark.parametrize("opt_in", [True, False, "true", 1, None])
+@pytest.mark.parametrize("transport", ["stream_sse", "stream_ndjson", "stream_chunked", "websocket"])
+async def test_bot_opt_in_controls_model_overrides(opt_in: Any, transport: str, monkeypatch) -> None:
+    """Only exact True opts ordinary callers in; token limits still apply."""
+    payload = {"prompt": "hello", "llm": "openai:test", "model": "test", "max_tokens": 999999}
+    handler, request, bot, _ = _handler_request(payload)
+    bot.allow_custom_llm = opt_in
+    monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
+    if transport == "websocket":
+        connection = await handler._resolve_connection(request)
+        await handler._handle_message(_WebSocket(), {"type": "stream_request", **payload}, request, connection, "s")
+    else:
+        await getattr(handler, transport)(request)
+    call = bot.calls[0]
+    assert (call.get("llm") == "openai:test") is (opt_in is True)
+    assert (call.get("model") == "test") is (opt_in is True)
+    assert call["max_tokens"] == 32768
 
 
 async def test_superuser_can_supply_user_id_and_generated_session_is_returned(monkeypatch) -> None:

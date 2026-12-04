@@ -2,21 +2,9 @@
 
 A browser WebSocket cannot send an ``Authorization`` header, so
 ``/bots/{bot_id}/stream/ws`` also accepts ``Sec-WebSocket-Protocol: jwt, <token>``.
-``StreamHandler._ws_subprotocol_preauth_middleware`` validates that token ahead of
-the session middleware and marks the request authenticated, but it cannot attach a
-session there. With a policy decision point installed, navigator-auth's
-``abac_middleware`` therefore evaluates the URI policy for such a request against an
-anonymous subject (no user, no groups): a URI policy that names a group never
-matches the caller.
-
-These tests build the real navigator-auth stack and a real PDP, and prove that
-``stream_websocket`` evaluates the URI policy again with the identity the token
-resolves to, so a group-scoped deny applies to subprotocol-only clients too.
-
-Known limit, pinned by ``test_group_scoped_allow_is_still_denied_by_the_middleware``:
-the middleware's anonymous evaluation still runs first, so a policy set whose only
-URI allow names a group rejects a subprotocol-only client with 428 before the
-handler runs.
+The subprotocol adapter feeds native bearer authentication before URI ABAC.
+These tests use the real authentication middleware and PDP and substitute only
+session/user storage, so every policy evaluation must see the token identity.
 """
 
 from __future__ import annotations
@@ -28,6 +16,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from navigator_auth import AuthHandler
+from navigator_auth import auth as auth_module
+from navigator_auth.abac import pdp as pdp_module
+from navigator_session.conf import SESSION_OBJECT
 from navigator_auth.conf import AUTH_SESSION_OBJECT, exclude_list
 from parrot.auth.pbac import setup_pbac
 from parrot.handlers import stream as stream_module
@@ -71,6 +62,14 @@ policies:
         - "contractors"
     priority: 90
     enforcing: true
+
+  - name: allow_staff_agent
+    effect: allow
+    resources: ["agent:*"]
+    actions: ["agent:chat"]
+    subjects:
+      groups: ["staff"]
+    priority: 1
 """
 
 
@@ -92,21 +91,32 @@ def _clean_exclude_list():
     exclude_list[:] = before
 
 
-def _build_app(tmp_path, monkeypatch, policies: str) -> web.Application:
+def _build_app(tmp_path, monkeypatch, policies: str, *, auth_first: bool = True) -> web.Application:
     """Real auth stack, real stream routes and a real PDP loaded with ``policies``.
 
     ``app["calls"]`` records the subject of every ``PDP.authorize`` evaluation.
     ``app["groups"]`` sets the groups of the user the token resolves to.
     """
     (tmp_path / "uri.yaml").write_text(policies, encoding="utf-8")
+    # Keep the real PDP and auth middleware while replacing external audit IO.
+    monkeypatch.setattr(pdp_module, "AuditLog", MagicMock)
     app = web.Application()
-    AuthHandler(app_name="auth").setup(app)
+    if auth_first:
+        AuthHandler(app_name="auth").setup(app)
     bot_manager = MagicMock()
     bot_manager.get_bot = AsyncMock(return_value=None)
+    bot_manager.get_user_bot = AsyncMock(return_value=None)
     app["bot_manager"] = bot_manager
     StreamHandler().configure_routes(app)
     pdp, _evaluator, _guardian = setup_pbac(app, policy_dir=str(tmp_path))
     assert pdp is not None
+    if not auth_first:
+        AuthHandler(app_name="auth").setup(app)
+    # Policies are loaded above; session/user storage is supplied below. These
+    # tests must never start configured production database or vault services.
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    monkeypatch.setattr(app["auth"], "_token_is_revoked", AsyncMock(return_value=False))
 
     app["groups"] = ["staff"]
     app["calls"] = []
@@ -123,8 +133,12 @@ def _build_app(tmp_path, monkeypatch, policies: str) -> web.Application:
     monkeypatch.setattr(pdp, "authorize", recording_authorize)
 
     async def fake_get_session(request, *args, **kwargs):
+        if not args or args[0] is None:
+            return request.get(SESSION_OBJECT)
         userinfo = {"user_id": 7, "username": "tester", "groups": list(app["groups"])}
-        return _FakeSession({AUTH_SESSION_OBJECT: userinfo, "user_id": 7})
+        session = _FakeSession({AUTH_SESSION_OBJECT: userinfo, "user_id": 7})
+        request[SESSION_OBJECT] = session
+        return session
 
     async def fake_get_session_user(session):
         user = MagicMock()
@@ -135,6 +149,7 @@ def _build_app(tmp_path, monkeypatch, policies: str) -> web.Application:
     # Only the token's user lookup is substituted: the token itself is a real
     # JWT, validated by the real IdP in both the middleware and the handler.
     monkeypatch.setattr(stream_module, "get_session", fake_get_session)
+    monkeypatch.setattr(auth_module, "get_session", fake_get_session)
     monkeypatch.setattr(app["auth"], "get_session_user", fake_get_session_user)
     return app
 
@@ -145,11 +160,11 @@ def pdp_app(tmp_path, monkeypatch):
     return _build_app(tmp_path, monkeypatch, POLICIES)
 
 
-@pytest.fixture
-def group_allow_app(tmp_path, monkeypatch):
+@pytest.fixture(params=[True, False], ids=["auth-first", "policy-first"])
+def group_allow_app(tmp_path, monkeypatch, request):
     """The only URI allow names the ``staff`` group (no wildcard)."""
     assert GROUP_SCOPED_ALLOW != POLICIES
-    return _build_app(tmp_path, monkeypatch, GROUP_SCOPED_ALLOW)
+    return _build_app(tmp_path, monkeypatch, GROUP_SCOPED_ALLOW, auth_first=request.param)
 
 
 def _token(app: web.Application) -> str:
@@ -165,8 +180,8 @@ class TestSubprotocolOnlyUriPolicy:
         resp = await client.get(WS_PATH, headers={"Sec-WebSocket-Protocol": f"jwt, {_token(pdp_app)}"})
 
         assert resp.status == 403
-        # The middleware saw an anonymous subject; the handler evaluated the real one.
-        assert pdp_app["calls"] == [None, ["contractors"]]
+        # The middleware rejects the real subject before the route runs.
+        assert pdp_app["calls"] == [["contractors"]]
         pdp_app["bot_manager"].get_bot.assert_not_awaited()
 
     async def test_allowed_group_passes_the_uri_policy(self, aiohttp_client, pdp_app):
@@ -175,8 +190,8 @@ class TestSubprotocolOnlyUriPolicy:
 
         resp = await client.get(WS_PATH, headers={"Sec-WebSocket-Protocol": f"jwt, {_token(pdp_app)}"})
 
-        assert resp.status not in (401, 403, 428)
-        assert pdp_app["calls"] == [None, ["staff"]]
+        assert resp.status == 404
+        assert pdp_app["calls"] == [["staff"], ["staff"]]
 
     async def test_invalid_token_is_rejected_before_any_policy_evaluation(self, aiohttp_client, pdp_app):
         pdp_app["groups"] = ["contractors"]
@@ -195,15 +210,45 @@ class TestSubprotocolOnlyUriPolicy:
         assert resp.status == 401
         assert pdp_app["calls"] == []
 
-    async def test_group_scoped_allow_is_still_denied_by_the_middleware(self, aiohttp_client, group_allow_app):
-        """Known limit: the anonymous middleware pass matches no group-scoped allow."""
+    async def test_group_scoped_allow_accepts_the_token_identity(self, aiohttp_client, group_allow_app):
+        """The first URI evaluation sees the group from the token session."""
         group_allow_app["groups"] = ["staff"]
         client = await aiohttp_client(group_allow_app)
 
         resp = await client.get(WS_PATH, headers={"Sec-WebSocket-Protocol": f"jwt, {_token(group_allow_app)}"})
 
-        assert resp.status == 428
-        assert group_allow_app["calls"] == [None]
+        assert resp.status == 404
+        assert group_allow_app["calls"] == [["staff"], ["staff"]]
+
+    async def test_revoked_token_never_reaches_policy(self, aiohttp_client, group_allow_app, monkeypatch):
+        """Revocation is checked before any identity is trusted."""
+        monkeypatch.setattr(group_allow_app["auth"], "_token_is_revoked", AsyncMock(return_value=True))
+        client = await aiohttp_client(group_allow_app)
+        resp = await client.get(WS_PATH, headers={"Sec-WebSocket-Protocol": f"jwt, {_token(group_allow_app)}"})
+        assert resp.status == 401
+        assert group_allow_app["calls"] == []
+
+    async def test_unresolved_user_never_reaches_policy(self, aiohttp_client, group_allow_app, monkeypatch):
+        """A signed token alone does not establish a policy subject."""
+        monkeypatch.setattr(group_allow_app["auth"], "get_session_user", AsyncMock(return_value=None))
+        monkeypatch.setattr(group_allow_app["auth"]._idp, "get_user", AsyncMock(return_value=None))
+        client = await aiohttp_client(group_allow_app)
+        resp = await client.get(WS_PATH, headers={"Sec-WebSocket-Protocol": f"jwt, {_token(group_allow_app)}"})
+        assert resp.status == 401
+        assert group_allow_app["calls"] == []
+
+    async def test_subprotocol_takes_precedence_over_header(self, aiohttp_client, group_allow_app):
+        """The native auth path and route both use the same subprotocol identity."""
+        client = await aiohttp_client(group_allow_app)
+        resp = await client.get(
+            WS_PATH,
+            headers={
+                "Sec-WebSocket-Protocol": f"jwt, {_token(group_allow_app)}",
+                "Authorization": "Bearer invalid-other-credential",
+            },
+        )
+        assert resp.status == 404
+        assert group_allow_app["calls"] == [["staff"], ["staff"]]
 
 
 class _Request(dict):
