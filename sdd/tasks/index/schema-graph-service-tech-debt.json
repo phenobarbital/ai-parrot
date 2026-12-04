@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T02:40:10+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-04T02:54:41+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -120,7 +120,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -132,8 +132,9 @@
       "parallelism_notes": "documents the sampling refusal of TASK-6027, the comment-aware hash of TASK-6028 and the PostgreSQL codes of TASK-6029",
       "assigned_to": null,
       "started_at": "2026-12-04T02:53:42Z",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6030-docs-graph-database-toolkit.md"
+      "completed_at": "2026-12-04T02:54:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6030-docs-graph-database-toolkit.md",
+      "verification": "verified"
     }
   ]
 }
