@@ -856,7 +856,9 @@ class TestDurableRecovery:
             await subscriber.close()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("race_kind", ["response_response", "response_timeout", "response_cancel", "response_escalation"])
+    @pytest.mark.parametrize(
+        "race_kind", ["response_response", "response_timeout", "response_cancel", "response_escalation"]
+    )
     async def test_cross_worker_terminal_races(self, hitl_redis, hitl_postgres_dsn, race_kind: str) -> None:
         """Verify competing workers create one terminal result and one terminal batch."""
         del hitl_postgres_dsn
@@ -895,9 +897,7 @@ class TestDurableRecovery:
         elif race_kind == "response_cancel":
             competitor = second_manager.cancel_pending(interaction.interaction_id)
         else:
-            competitor = second_manager.advance_chain(
-                interaction.interaction_id, "reject", actor_id="human:escalator"
-            )
+            competitor = second_manager.advance_chain(interaction.interaction_id, "reject", actor_id="human:escalator")
         await asyncio.gather(first_manager.receive_response(response), competitor)
 
         result = await first_manager.get_result(interaction.interaction_id)
@@ -971,6 +971,7 @@ class TestDurableRecovery:
         event = await journal.append(_standalone_event())
         await subscriber.start(hitl_redis, stream=journal.stream)
         try:
+
             async def projected() -> bool:
                 return bool(await subscriber.history(interaction_id=event.interaction_id))
 
