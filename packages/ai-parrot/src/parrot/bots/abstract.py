@@ -298,6 +298,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     _default_llm: str = "google"
     # LLM:
     llm_client: str = "google"
+    # Default shared by code-defined and database-defined bots; only explicit True opts in.
+    allow_custom_llm: bool = False
     default_model: str = None
     temperature: float = 0.1
     description: str = None

@@ -12,7 +12,7 @@ export const chatWithBot = async (
 ): Promise<BotChatResponse> => {
   const http = client ?? apiClient;
   const response = await http.post<BotChatResponse>(
-    `${BOT_BASE_PATH}/${chatbotId}`,
+    `${BOT_BASE_PATH}/${chatbotId}${request.llm ? "?llm=1" : ""}`,
     request,
     { signal },
   );

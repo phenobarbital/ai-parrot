@@ -56,6 +56,7 @@ def test_bots_fold_resources_are_complete_and_isolated() -> None:
         "003_fold_llm.sql",
         "004_tool_names.sql",
         "005_language_schema.sql",
+        "006_allow_custom_llm.sql",
     ]
     successors = migrations[1:]
     assert all("users_bots" not in migration.sql for migration in successors)
@@ -77,6 +78,7 @@ async def test_fresh_current_schema_replays_and_reports_healthy(
         "bots/003_fold_llm.sql",
         "bots/004_tool_names.sql",
         "bots/005_language_schema.sql",
+        "bots/006_allow_custom_llm.sql",
     ]
     assert await connection.fetchval("SELECT to_regclass($1) IS NULL", f'"{schema}"."users_bots"') is True
     replay = await _upgrade(dsn)
@@ -262,6 +264,7 @@ async def test_incompatible_config_rolls_back_backfill_and_drop_atomically(
         "bots/003_fold_llm.sql",
         "bots/004_tool_names.sql",
         "bots/005_language_schema.sql",
+        "bots/006_allow_custom_llm.sql",
     ]
     assert (
         await connection.fetchval(
