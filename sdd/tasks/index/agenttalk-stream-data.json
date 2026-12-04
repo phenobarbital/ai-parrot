@@ -1,0 +1,94 @@
+{
+  "feature": "agenttalk-stream-data",
+  "feature_id": "FEAT-970",
+  "spec": "sdd/specs/agenttalk-stream-data.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T21:06:19+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_a2ui_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_stream_tool_events.py",
+          "packages/ai-parrot/tests/unit/bots/test_ask_stream_data_fill.py",
+          "packages/ai-parrot/tests/unit/bots/test_ask_stream_compaction_commit.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:b0e16e09bf06a28fcf578d90823398c3c2d626a1a0f19ff3c6c95c22449c7aa4"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6099",
+      "slug": "stream-envelope-data",
+      "title": "Stream envelope carries data (M1)",
+      "feature_id": "FEAT-970",
+      "feature": "agenttalk-stream-data",
+      "spec": "sdd/specs/agenttalk-stream-data.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: only touches handlers/agent.py (_stream_data_payload + call site in _handle_stream_response) and test_agenttalk_sse_stream.py; disjoint from TASK-6100's bots/base.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6099-stream-envelope-data.md"
+    },
+    {
+      "id": "TASK-6100",
+      "slug": "ask-stream-data-fill",
+      "title": "ask_stream fills data from the last tool result (M2)",
+      "feature_id": "FEAT-970",
+      "feature": "agenttalk-stream-data",
+      "spec": "sdd/specs/agenttalk-stream-data.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: only touches bots/base.py (block before the ask_stream output pipeline) and a new test_ask_stream_data_fill.py; disjoint from TASK-6099's handlers/agent.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6100-ask-stream-data-fill.md"
+    },
+    {
+      "id": "TASK-6101",
+      "slug": "docs-agenttalk-streaming-data",
+      "title": "Documentation — wiki/server/agenttalk-streaming.md (M3)",
+      "feature_id": "FEAT-970",
+      "feature": "agenttalk-stream-data",
+      "spec": "sdd/specs/agenttalk-stream-data.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6099",
+        "TASK-6100"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents _stream_data_payload/data_omitted from TASK-6099 (handlers/agent.py) and the ask_stream fill from TASK-6100 (bots/base.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6101-docs-agenttalk-streaming-data.md"
+    }
+  ]
+}
