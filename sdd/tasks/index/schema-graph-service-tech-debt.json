@@ -78,7 +78,7 @@
       "feature_id": "FEAT-961",
       "feature": "schema-graph-service-tech-debt",
       "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -87,7 +87,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6027 also modifies test_graph_runtime.py; graph_adapters.py/test_graph_adapters.py overlap TASK-6026 (transitive)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-04T02:44:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6028-comment-aware-hash-and-cancellation.md"
     },
