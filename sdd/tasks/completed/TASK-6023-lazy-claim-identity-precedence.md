@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-959 — AgentTalk rate-limit identity precedence fixes
 **Spec**: `sdd/specs/handlers-agent-rate-limit-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -305,10 +305,20 @@ See the blueprint test stubs above. Each must assert on the returned `AgentTalkP
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: agent:sdd-fix:0b572177 (Claude Opus 5.5, /sdd-fix session)
+**Date**: 2026-12-04
+**Notes**: Replaced `_token_user_id` with `_configured_claim_user_id` and `_subject_user_id`. Removed the eager claim
+read at the top of `resolve_agent_talk_principal`. Claims are now read only in the default branch: the configured ID
+claim is the only value compared with session/scope identity, and `sub` is read only when no other identity exists.
+In `test_trusted_principal_matrix` the sub-only token now resolves to the session user (`alice`, tenant `None`,
+because that point of the test patches in an empty-scope resolver), and a configured-claim mismatch still raises 401.
+Added the custom-resolver authority test, the session-suffices test, the real-chain HTTP/JWT key agreement test
+(fake navigator-session storage under `SESSION_STORAGE`, no mocking of the resolver, `get_session` or
+`get_scope_resolver`) and the tenant `None`/`"global"`/separator key-isolation test.
+Validation: `test_agent_rate_limit.py` 12 passed. Contract run: 28 passed, 1 failed. The failure is
+`test_stream_rate_limit.py::test_ws_preauth_does_not_need_session_storage`, which fails identically on an unmodified
+baseline of 437a78e4b1. TASK-6014 (87f4208618) removed `request["authenticated"] = True` from the WS preauth
+middleware, and the FEAT-953 test still asserts it. That is merge fallout under `issue:895772a07d6a`, claimed by
+another session, and out of scope here. ruff and black are clean.
 
 **Deviations from spec**: none

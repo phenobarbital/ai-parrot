@@ -39,7 +39,7 @@
       "feature_id": "FEAT-959",
       "feature": "handlers-agent-rate-limit-fixes",
       "spec": "sdd/specs/handlers-agent-rate-limit-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -47,9 +47,10 @@
       "parallelism_notes": "no dependencies; sole owner of agent_rate_limit.py and tests/unit/test_agent_rate_limit.py",
       "assigned_to": "agent:sdd-fix:0b572177",
       "started_at": "2026-12-04T02:32:31+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-04T02:35:24+00:00",
       "discovered_from": "issue:505ba5bfc33e",
-      "file": "sdd/tasks/active/TASK-6023-lazy-claim-identity-precedence.md"
+      "file": "sdd/tasks/completed/TASK-6023-lazy-claim-identity-precedence.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6024",
