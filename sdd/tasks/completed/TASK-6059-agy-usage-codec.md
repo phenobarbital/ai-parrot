@@ -285,3 +285,5 @@ See the CREATE block: `test_agy_codec_usage_present`, `test_agy_codec_usage_abse
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 274.9s · Tokens: n/a |
+
+Post-close code review fix 86b42f5b80d: usage without both token counts is now unknown instead of zero (coder-feedback:c0b43d5d94747381dc77f374).

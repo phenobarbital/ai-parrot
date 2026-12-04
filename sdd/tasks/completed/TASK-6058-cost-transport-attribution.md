@@ -337,3 +337,5 @@ See the MODIFY block for the test file: nine tests from spec §4 (M2 rows plus
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 472.3s · Tokens: n/a |
+
+Post-close code review: the cancellation path of AC-9 is covered only at collector level; a cancelled attempt is not recorded by the engine (issue:41f79fb1ad56, open).

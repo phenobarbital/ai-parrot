@@ -275,3 +275,5 @@ async def test_terminal_telemetry_on_every_exit(dispatcher, brief, monkeypatch) 
 | validation_refs | 1 |
 | fix_commits | 1 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 388.1s · Tokens: n/a |
+
+Review fix 3ddbb7d6a8: out-of-range stream values no longer break the dispatch finally block (coder-feedback:07d9bc79b68d388bb0a79694).

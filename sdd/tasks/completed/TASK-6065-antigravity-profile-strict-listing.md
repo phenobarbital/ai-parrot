@@ -231,3 +231,5 @@ async def test_list_environment_files_strict(monkeypatch) -> None:
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 211.3s · Tokens: n/a |
+
+Post-close code review fix c28bd580d6: strict listing also raises on a repeated page token or a missing file list (coder-feedback:dfb5a326f23b2a9741dafc26).
