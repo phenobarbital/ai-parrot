@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6088
@@ -254,10 +254,8 @@ def test_filterbar_golden_matches_feat_1078():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: FilterBar v2 guide line (gated), EXAMPLES[filterbar_derived] with the FEAT-1078 golden verbatim, rendered agent-output fixture, guide tests. 126 passed. See deviation re GUIDE_MAX_CHARS.
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**: none
+**Deviations from spec**: GUIDE_MAX_CHARS raised 9_000 -> 10_500 in guide.py. The spec (M5, Known Risks) requires the FilterBar line + filterbar_derived to fit 9,000 chars with every flag on, but the guide with all pre-existing flags is already 8,949 chars (verified), and the FEAT-1078 golden alone (which must not be trimmed) is ~1.1k. The two constraints cannot both hold; with the golden verbatim and a ~215-char line the all-flags guide is 10,442. Raised to the smallest round value that fits. Needs owner review (alternatively shrink other guide text, which would change the closed-state baseline). Closed-state guide is unchanged (byte-identical baseline test passes). Fixtures rendered with revendor.py --render-fixtures into a scratch tree; only expected.json and valid/filterbar_derived.json changed.
