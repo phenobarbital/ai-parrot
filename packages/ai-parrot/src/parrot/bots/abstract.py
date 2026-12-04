@@ -41,6 +41,7 @@ from ..clients.models import LLMConfig
 from ..models import AIMessage, MultiSearch, SourceDocument, StructuredOutputConfig
 from ..tools import AbstractTool
 from ..tools.manager import ToolManager, ToolDefinition
+from ..tools.context_bound import ContextBoundAttribute
 from ..memory import (
     ConversationMemory,
     ConversationTurn,
@@ -284,6 +285,9 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     """
 
     __slots__ = ("name", "_llm", "_llm_config", "_llm_kwargs", "_prompt_pipeline")
+    # Shared by every caller of the bot; a request binds its own context-locally (``local_attributes``).
+    tool_manager = ContextBoundAttribute("_shared_tool_manager")
+    enable_tools = ContextBoundAttribute("_shared_enable_tools")
     # Define system prompt template
     system_prompt_template = BASIC_SYSTEM_PROMPT
     # PBAC policy rules — class-level declaration (optional).

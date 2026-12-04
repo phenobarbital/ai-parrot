@@ -57,6 +57,7 @@ from ..models.responses import InvokeResult
 from ..models.basic import CompletionUsage
 from ..exceptions import InvokeError, TruncatedResponseError
 from ..tools.abstract import AbstractTool, ToolResult
+from ..tools.context_bound import ContextBoundAttribute
 from ..tools.manager import ToolManager, ToolFormat, ToolDefinition
 
 # FEAT-550: Core Entry Guards
@@ -1017,15 +1018,10 @@ $backstory
                 exc_info=True,
             )
 
-    @property
-    def tool_manager(self) -> ToolManager:
-        """Get the tool manager."""
-        return self._tool_manager
-
-    @tool_manager.setter
-    def tool_manager(self, manager: ToolManager) -> None:
-        """Set the tool manager (allows reference swapping at runtime)."""
-        self._tool_manager = manager
+    #: The tool manager, swappable at runtime; a request can bind its own context-locally (``local_attributes``).
+    tool_manager = ContextBoundAttribute("_tool_manager")
+    #: Whether tool calling is on; bound together with ``tool_manager``.
+    enable_tools = ContextBoundAttribute("_enable_tools")
 
     @property
     def client(self) -> Optional[Any]:

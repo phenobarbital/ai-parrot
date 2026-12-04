@@ -43,6 +43,7 @@ from ..models.responses import AIMessage, AgentResponse
 from ..models.datasets import DatasetContextRequest
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
+from ..tools.context_bound import local_attributes
 from ..tools.manager import ToolManager, get_toolkit_owner
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
 from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
@@ -1943,27 +1944,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # use the same lock, including requests using the default manager.
             lock = agent._http_request_lock = asyncio.Lock()
         async with lock:
-            original_manager = agent.tool_manager
-            original_enabled = agent.enable_tools
+            settings = ("tool_manager", "enable_tools")
             client = getattr(agent, "_llm", None)
-            missing = object()
-            client_manager = getattr(client, "tool_manager", missing)
-            client_enabled = getattr(client, "enable_tools", missing)
-            try:
-                return await self._post_with_agent(agent, **kwargs)
-            except DatasetPolicyError as exc:
-                self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
-                return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
-            finally:
-                agent.tool_manager = original_manager
-                agent.enable_tools = original_enabled
-                if client is not None:
-                    for name, value in (("tool_manager", client_manager), ("enable_tools", client_enabled)):
-                        if value is missing:
-                            with contextlib.suppress(AttributeError):
-                                delattr(client, name)
-                        else:
-                            setattr(client, name, value)
+            # The request may swap the user's tool manager in; callers outside it keep the shared one.
+            with local_attributes((agent, settings), (client, settings)):
+                try:
+                    return await self._post_with_agent(agent, **kwargs)
+                except DatasetPolicyError as exc:
+                    self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
+                    return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
 
     async def _post_with_agent(
         self,

@@ -1,0 +1,169 @@
+"""A request's user ToolManager never reaches other callers of the shared agent (issue:76c448c780dd)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from parrot.bots.data import PandasAgent
+from parrot.clients.base import AbstractClient
+from parrot.handlers import agent as agent_module
+from parrot.handlers.agent import AgentTalk
+from parrot.handlers.user_objects import UserObjectsHandler
+from parrot.tools.context_bound import local_attributes
+from parrot.tools.decorators import tool
+from parrot.tools.manager import ToolManager
+from parrot.tools.spec import agent_tooling_ref
+
+SETTINGS = ("tool_manager", "enable_tools")
+
+
+class _Client(AbstractClient):
+    """A real client class with the provider calls left out."""
+
+
+_Client.__abstractmethods__ = frozenset()
+
+
+class _Session(dict):
+    """Plain request session storage."""
+
+
+@tool
+async def user_secret() -> str:
+    """Return the user's secret."""
+    return "s3cr3t"
+
+
+def _agent() -> PandasAgent:
+    """A shared agent with a real LLM client holding its own ToolManager."""
+    agent = PandasAgent(name="shared_agent", generate_eda=False, python_repl_execution_mode="inprocess")
+    agent._llm = _Client(tool_manager=agent.tool_manager, use_tools=False)
+    agent.enable_tools = False
+    return agent
+
+
+def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
+    """The narrow AgentTalk POST surface."""
+    talk = AgentTalk.__new__(AgentTalk)
+    talk.logger = MagicMock(spec=logging.Logger)
+    talk._request = SimpleNamespace(app={})
+    talk._get_output_format = lambda *_: "json"
+    talk._apply_user_toolkit_overrides = AsyncMock(side_effect=lambda _agent, _session, manager: manager)
+    talk._speak_text_to_avatar = AsyncMock()
+    talk._turn_auth_requirement = MagicMock(return_value=None)
+    talk._format_response = MagicMock(return_value=SimpleNamespace(status=200))
+    talk._user_objects_handler = UserObjectsHandler()
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    return talk
+
+
+def _request(talk: AgentTalk, agent: PandasAgent, session: _Session) -> Any:
+    """One POST turn of a system agent."""
+    return talk._run_agent_request(
+        agent,
+        data={"query": "hello"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=False,
+    )
+
+
+def _user_session(agent: PandasAgent) -> tuple[_Session, ToolManager]:
+    """A session whose user configured a private tool."""
+    manager = ToolManager()
+    manager.register_tool(user_secret)
+    assert manager.list_tools() == ["user_secret"]
+    return _Session({f"{agent_tooling_ref(agent)}_tool_manager": manager}), manager
+
+
+@pytest.mark.asyncio
+async def test_user_tool_manager_is_invisible_outside_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """While a turn runs, a caller outside it sees and runs only the agent's own tools."""
+    agent = _agent()
+    shared, client = agent.tool_manager, agent._llm
+    session, user_manager = _user_session(agent)
+    entered, release = asyncio.Event(), asyncio.Event()
+    inside: list[tuple[Any, ...]] = []
+
+    async def ask(**_: Any) -> str:
+        entered.set()
+        await release.wait()
+        inside.append((agent.tool_manager, agent.enable_tools, client.tool_manager, client.enable_tools))
+        return "done"
+
+    agent.ask = ask
+    turn = asyncio.create_task(_request(_talk(monkeypatch), agent, session))
+    await asyncio.wait_for(entered.wait(), 10)
+    try:
+        assert agent.tool_manager is shared and client.tool_manager is shared
+        assert agent.enable_tools is False and client.enable_tools is False
+        assert "user_secret" not in client.tool_manager.list_tools()
+        agent.sync_tools()  # a programmatic caller must not pick the user's manager up either
+        assert client.tool_manager is shared
+    finally:
+        release.set()
+    await asyncio.wait_for(turn, 10)
+
+    assert inside == [(user_manager, True, user_manager, True)]
+    assert agent.tool_manager is shared and client.tool_manager is shared
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_failed_turn_leaves_the_shared_agent_alone(
+    monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
+) -> None:
+    """Errors and cancellation end the binding."""
+    agent = _agent()
+    shared, client = agent.tool_manager, agent._llm
+    session, _ = _user_session(agent)
+    agent.ask = AsyncMock(side_effect=failure("boom"))
+
+    with pytest.raises(failure):
+        await _request(_talk(monkeypatch), agent, session)
+
+    assert agent.tool_manager is shared and client.tool_manager is shared
+    assert agent.__dict__["_shared_tool_manager"] is shared and client.__dict__["_tool_manager"] is shared
+
+
+@pytest.mark.asyncio
+async def test_task_outliving_the_binding_reads_the_shared_value() -> None:
+    """A task started inside a request does not keep the user's values after it ends."""
+    agent = _agent()
+    shared = agent.tool_manager
+    private = ToolManager()
+    release = asyncio.Event()
+
+    async def later() -> tuple[Any, Any]:
+        during = agent.tool_manager
+        await release.wait()
+        return during, agent.tool_manager
+
+    with local_attributes((agent, SETTINGS), (None, SETTINGS)):
+        agent.tool_manager = private
+        task = asyncio.create_task(later())
+        await asyncio.sleep(0)
+    release.set()
+
+    assert await task == (private, shared)
+
+
+def test_objects_without_the_descriptor_are_restored() -> None:
+    """Stand-ins that do not declare the descriptor still get their values back."""
+    plain = SimpleNamespace(tool_manager="own")
+
+    with local_attributes((plain, SETTINGS)):
+        plain.tool_manager = "user"
+        plain.enable_tools = True
+
+    assert vars(plain) == {"tool_manager": "own"}
