@@ -97,3 +97,96 @@ def test_blanked_candidate_fails_deterministic_checks(tmp_path):
     score = score_candidate("blank", pristine / "models.py", pristine)
     assert not score.deterministic_pass
     assert score.changed_lines == 0
+
+
+def test_packet_hides_provenance():
+    from benchmarks.coder_seat_compare.judge import build_packet
+    from benchmarks.coder_seat_compare.models import Score
+
+    source = "\n\n".join(f"def {name}():\n    return True" for name in TARGET_FUNCTIONS)
+    candidates = dict.fromkeys(("reference", "ergo", "codex", "agy"), source)
+    scores = [
+        Score(
+            arm=arm,
+            tests_passed=10,
+            tests_total=10,
+            lint_clean=True,
+            changed_lines=index + 1,
+            deterministic_pass=True,
+        )
+        for index, arm in enumerate(candidates)
+    ]
+
+    packet, label_map = build_packet(candidates, scores, seed=964)
+    _, same_map = build_packet(candidates, scores, seed=964)
+    for forbidden in ("reference", "ergo", "codex", "agy", "gpt-5.6", "gemini", "global.amazon", "/packages"):
+        assert forbidden not in packet.lower()
+    assert set(label_map) == {"A", "B", "C", "D"}
+    assert set(label_map.values()) == set(candidates)
+    assert label_map == same_map
+
+
+@pytest.mark.asyncio
+async def test_missing_usage_is_none_not_zero(tmp_path):
+    import sys
+
+    from benchmarks.coder_seat_compare.arms import run_cli_arm
+
+    workdir = tmp_path / "codex"
+    workdir.mkdir()
+    run = await run_cli_arm("codex", [sys.executable, "-c", "pass"], workdir)
+    assert run.launched and run.failure_reason is None
+    assert run.input_tokens is None and run.output_tokens is None and run.cost_usd is None
+
+
+def test_offline_run_makes_no_subprocess_for_model_arms(tmp_path, monkeypatch):
+    import json
+    import os
+
+    from benchmarks.coder_seat_compare import __main__ as cli
+    from benchmarks.coder_seat_compare import arms, judge
+
+    async def unexpected_call(*args, **kwargs):
+        raise AssertionError("offline mode called a model arm or judge")
+
+    monkeypatch.delenv("WORKTREE_BASE_PATH", raising=False)
+    monkeypatch.setattr(arms, "run_cli_arm", unexpected_call)
+    monkeypatch.setattr(arms, "run_ergo_arm", unexpected_call)
+    monkeypatch.setattr(judge, "judge", unexpected_call)
+
+    assert cli.main(["--output-dir", str(tmp_path)]) == 0
+    payload = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert len(payload["runs"]) == 1 and payload["runs"][0]["arm"] == "reference"
+    assert payload["scores"][0]["deterministic_pass"] is True
+    assert payload["verdict"] is None
+    assert "WORKTREE_BASE_PATH" not in os.environ
+
+
+def test_judge_rejects_unknown_label():
+    import json
+
+    from benchmarks.coder_seat_compare.judge import _parse_verdict
+
+    with pytest.raises(ValueError):
+        _parse_verdict("not json", ("A", "B"))
+    with pytest.raises(ValueError):
+        _parse_verdict(json.dumps({"result": '{"ranking": ["A", "E"]}'}), ("A", "B"))
+    with pytest.raises(ValueError):
+        _parse_verdict(
+            json.dumps({"result": '{"ranking": ["A", "B"], "notes": {"E": "unknown"}}'}),
+            ("A", "B"),
+        )
+
+    result = _parse_verdict(
+        json.dumps({"result": '```json\n{"ranking": ["B", "A"], "notes": {"A": "x"}}\n```'}),
+        ("A", "B"),
+    )
+    assert result.ranking == ["B", "A"] and result.notes == {"A": "x"}
+
+
+def test_codex_argv_shape(tmp_path):
+    from benchmarks.coder_seat_compare.arms import CODEX_MODEL, codex_argv
+
+    argv = codex_argv(tmp_path, "do it")
+    assert argv[:2] == ["codex", "exec"] and "--skip-git-repo-check" in argv
+    assert argv[argv.index("-m") + 1] == CODEX_MODEL and argv[-1] == "do it"

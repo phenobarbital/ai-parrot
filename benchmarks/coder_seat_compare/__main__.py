@@ -1,0 +1,105 @@
+"""CLI for the FEAT-964 coder-seat comparison."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from benchmarks.coder_seat_compare.models import ArmRun, CompareReport
+from benchmarks.coder_seat_compare.score import score_candidate
+from benchmarks.coder_seat_compare.task import SOURCE_FILE, materialize
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_OUTPUT = _REPO_ROOT / "benchmarks" / "coder_seat_compare" / "results"
+_FIXED_LIMITS = [
+    "One task, one repetition: a go/no-go for a plain seat, not a ranking of models.",
+    "Ergo runs the parrot nova seat loop; codex (gpt-5.6-luna, a strong model) and agy run their own harnesses.",
+    "Arms are isolated by directory only; a CLI arm could read files outside its workdir.",
+    "agy runs with --dangerously-skip-permissions; codex with --skip-git-repo-check.",
+]
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser."""
+    parser = argparse.ArgumentParser(prog="python -m benchmarks.coder_seat_compare")
+    parser.add_argument("--live", action="store_true", help="run the three model arms and the judge (costs money)")
+    parser.add_argument("--output-dir", type=Path, default=_DEFAULT_OUTPUT)
+    parser.add_argument("--seed", type=int, default=964)
+    return parser
+
+
+async def _amain(args: argparse.Namespace) -> CompareReport:
+    """Materialize, execute, and score the requested comparison mode."""
+    work_root = Path(tempfile.mkdtemp(prefix="coder-seat-compare-"))
+    if args.live:
+        os.environ["WORKTREE_BASE_PATH"] = str(work_root)
+    pristine = work_root / "pristine"
+    task_sha = materialize(_REPO_ROOT, pristine)
+    runs = [ArmRun(arm="reference", launched=True)]
+    scores = [await asyncio.to_thread(score_candidate, "reference", _REPO_ROOT / SOURCE_FILE, pristine)]
+    limits = list(_FIXED_LIMITS)
+    verdict = None
+    if args.live:
+        from benchmarks.coder_seat_compare.arms import (
+            _ARM_PROMPT,
+            agy_argv,
+            codex_argv,
+            run_cli_arm,
+            run_ergo_arm,
+        )
+        from benchmarks.coder_seat_compare.judge import build_packet, judge
+
+        candidates = {"reference": (_REPO_ROOT / SOURCE_FILE).read_text(encoding="utf-8")}
+        for arm in ("ergo", "codex", "agy"):
+            workdir = work_root / arm
+            materialize(_REPO_ROOT, workdir)
+            if arm == "ergo":
+                run = await run_ergo_arm(workdir, _ARM_PROMPT)
+            elif arm == "codex":
+                run = await run_cli_arm(arm, codex_argv(workdir, _ARM_PROMPT), workdir)
+            else:
+                run = await run_cli_arm(arm, agy_argv(_ARM_PROMPT), workdir)
+            runs.append(run)
+            scores.append(await asyncio.to_thread(score_candidate, arm, workdir / "models.py", pristine))
+            candidates[arm] = (workdir / "models.py").read_text(encoding="utf-8")
+            if run.failure_reason:
+                limits.append(f"{arm} arm failed: {run.failure_reason}")
+
+        packet, label_map = build_packet(candidates, scores, args.seed)
+        try:
+            verdict = await judge(packet)
+        except ValueError as exc:
+            limits.append(f"Blind judge unavailable: {exc}")
+        else:
+            verdict.label_map = label_map
+    return CompareReport(
+        task_sha256=task_sha,
+        seed=args.seed,
+        runs=runs,
+        scores=scores,
+        verdict=verdict,
+        limits=limits,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the comparison and write its report, returning zero on success."""
+    args = _build_parser().parse_args(argv)
+    try:
+        report = asyncio.run(_amain(args))
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        print(f"coder_seat_compare: {exc}", file=sys.stderr)
+        return 1
+    from benchmarks.coder_seat_compare.report import write_report
+
+    json_path, md_path = write_report(report, args.output_dir)
+    print(f"wrote {json_path} and {md_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
