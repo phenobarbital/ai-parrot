@@ -26,19 +26,19 @@ are covered, but voice-specific preprocessing before that call is not.
 
 ## Public API
 
-- [AgentTalkRateLimitConfig](ref:parrot.handlers.agent_rate_limit.AgentTalkRateLimitConfig) — Immutable validated
+- [AgentTalkRateLimitConfig](ref:parrot.handlers.agent_rate_limit) — Immutable validated
   opt-in quota configuration.
-- [AgentTalkPrincipal](ref:parrot.handlers.agent_rate_limit.AgentTalkPrincipal) — Trusted canonical user and optional
+- [AgentTalkPrincipal](ref:parrot.handlers.agent_rate_limit) — Trusted canonical user and optional
   tenant identity.
-- [AgentTalkRateLimitDecision](ref:parrot.handlers.agent_rate_limit.AgentTalkRateLimitDecision) — Admission result and
+- [AgentTalkRateLimitDecision](ref:parrot.handlers.agent_rate_limit) — Admission result and
   retry delay.
-- [AgentTalkRateLimiter](ref:parrot.handlers.agent_rate_limit.AgentTalkRateLimiter) — Redis-backed rolling-window
+- [AgentTalkRateLimiter](ref:parrot.handlers.agent_rate_limit) — Redis-backed rolling-window
   admission policy that borrows the application's client.
-- [install_agent_talk_rate_limit](ref:parrot.handlers.agent_rate_limit.install_agent_talk_rate_limit) — Validates the
+- [install_agent_talk_rate_limit](ref:parrot.handlers.agent_rate_limit) — Validates the
   environment and installs the limiter once during application setup.
-- [resolve_agent_talk_principal](ref:parrot.handlers.agent_rate_limit.resolve_agent_talk_principal) — Resolves the
+- [resolve_agent_talk_principal](ref:parrot.handlers.agent_rate_limit) — Resolves the
   authenticated server-side principal from scope, session, and validated JWT state.
-- [enforce_agent_talk_rate_limit](ref:parrot.handlers.agent_rate_limit.enforce_agent_talk_rate_limit) — Admits a request
+- [enforce_agent_talk_rate_limit](ref:parrot.handlers.agent_rate_limit) — Admits a request
   or raises the transport-neutral HTTP 401, 429, or 503 response used by the handlers.
 
 ## Configuration & Parameters
