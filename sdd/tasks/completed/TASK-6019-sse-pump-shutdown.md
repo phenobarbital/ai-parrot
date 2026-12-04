@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-952 — AgentTalk streaming follow-ups
 **Spec**: `sdd/specs/agent-talk-streaming-sse.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6018
@@ -109,3 +109,19 @@ Exercise the cases listed in Scope through existing offline harnesses. Assert bo
 ## Agent Instructions
 
 Implement only declared files in the feature worktree. Record real validation and semantic review evidence, then finalize with parrot sdd task finalize.
+
+## Completion Note
+
+- Task: TASK-6019
+- Feature: agent-talk-streaming-sse
+- Implementation SHA: 23d8e10497f4e80201bded21a200c8802f5bfd98
+- Closed at (UTC): 2026-12-04T01:50:06+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| lint | passed |
+| summary | 32 tests pass; real aiohttp shared drain waiter survives normal/error cleanup, timeout closes transport before cancellation, and no pump tasks survive; lint passes. |
+| tests | passed |
