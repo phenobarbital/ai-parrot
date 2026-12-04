@@ -19,7 +19,7 @@ LedgerEventKind = Literal[
     "insight.superseded",
 ]
 
-IssueKind = Literal["bug", "tech_debt", "feature_gap", "vulnerability"]
+IssueKind = Literal["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]
 IssueSeverity = Literal["critical", "major", "minor", "low"]
 IssueStatus = Literal["open", "claimed", "closed", "superseded"]
 

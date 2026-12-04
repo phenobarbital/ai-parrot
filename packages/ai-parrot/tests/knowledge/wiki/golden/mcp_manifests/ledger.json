@@ -143,7 +143,8 @@
                 "bug",
                 "tech_debt",
                 "feature_gap",
-                "vulnerability"
+                "vulnerability",
+                "lint"
               ],
               "type": "string"
             },
@@ -236,12 +237,13 @@
         },
         "kind": {
           "default": "bug",
-          "description": "Issue kind: bug|tech_debt|feature_gap|vulnerability",
+          "description": "Issue kind: bug|tech_debt|feature_gap|vulnerability|lint",
           "enum": [
             "bug",
             "tech_debt",
             "feature_gap",
-            "vulnerability"
+            "vulnerability",
+            "lint"
           ],
           "title": "Kind",
           "type": "string"
@@ -286,7 +288,8 @@
                 "bug",
                 "tech_debt",
                 "feature_gap",
-                "vulnerability"
+                "vulnerability",
+                "lint"
               ],
               "type": "string"
             },
@@ -295,7 +298,7 @@
             }
           ],
           "default": null,
-          "description": "Filter by issue kind: bug|tech_debt|feature_gap|vulnerability",
+          "description": "Filter by issue kind: bug|tech_debt|feature_gap|vulnerability|lint",
           "title": "Kind"
         }
       },

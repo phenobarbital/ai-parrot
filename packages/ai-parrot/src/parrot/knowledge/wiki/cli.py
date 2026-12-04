@@ -3366,7 +3366,7 @@ def ledger() -> None:
 
 
 @ledger.command("open")
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default="bug")
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default="bug")
 @click.option("--severity", type=click.Choice(["critical", "major", "minor", "low"]), default="minor")
 @click.option("--discovered-from", required=True, help="Source: spec:<FEAT-ID>, task:<TASK-ID>, review:<TASK-ID>")
 @click.option("--about", multiple=True, help="Symbol/file IDs affected by this issue.")
@@ -3417,7 +3417,7 @@ def ledger_open(
 
 
 @ledger.command("ready")
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default=None)
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default=None)
 @remote_cli.remote_aware(proxied=True, tool="ledger_ready")
 def ledger_ready(kind: str | None) -> None:
     """List unclaimed, open issues."""
@@ -3445,7 +3445,7 @@ def ledger_ready(kind: str | None) -> None:
     type=click.Choice(["open", "claimed", "closed", "superseded", "all"]),
     help="Repeatable; default open+claimed.",
 )
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default=None)
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default=None)
 @click.option("--severity", type=click.Choice(["critical", "major", "minor", "low"]), default=None)
 @click.option("--about", "about_prefix", default=None, help="Keep issues whose about starts with this prefix.")
 @click.option("--json", "as_json", is_flag=True, help="Emit raw JSON.")
@@ -3633,7 +3633,7 @@ def ledger_close(issue_id: str, reason: str, actor: str, resolved_by: str | None
 
 
 @ledger.command("plan-fix")
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default=None)
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default=None)
 @click.option("--severity", type=click.Choice(["critical", "major", "minor", "low"]), default=None)
 @click.option("--lane", type=click.Choice(["fast", "sdd"]), default=None, help="Force the lane for every group.")
 @click.option("--json", "as_json", is_flag=True, help="Emit the FixPlan as JSON (stdout only).")
