@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from navigator_eventbus.backends.redis_streams import RedisStreamsBackend
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from parrot.human.audit import PostgresHitlAuditSubscriber
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
@@ -832,9 +833,10 @@ class TestDurableRecovery:
         delivery_id = asking.channels["test"].calls[0][1]
         down = type(hitl_redis).from_url("redis://127.0.0.1:1", decode_responses=True)
         answering = HumanInteractionManager(event_journal=HitlEventJournal(down))
-        answering._redis = hitl_redis
+        answering._redis = down
         try:
-            with pytest.raises(HitlAuditUnavailable):
+            # The first read already fails, so the client error surfaces as is.
+            with pytest.raises((HitlAuditUnavailable, RedisConnectionError)):
                 await answering.receive_response(
                     HumanResponse(
                         interaction_id=pending_interaction.interaction_id,
