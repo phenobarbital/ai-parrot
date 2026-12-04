@@ -10,6 +10,7 @@ from .models import EscalationPolicy
 if TYPE_CHECKING:
     from .actions.notify import NotifyConfig
     from .approval import HumanApprovalTool
+    from parrot.bots.base import BaseBot
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ async def setup_hitl_policy(
     manager: Any = None,
     notify: Optional["NotifyConfig"] = None,
     tools: Sequence["HumanApprovalTool"] = (),
+    agents: Sequence["BaseBot"] = (),
 ) -> bool:
     """Wire ``policy`` on ``manager`` (default: ``get_default_human_manager()``).
 
@@ -39,6 +41,7 @@ async def setup_hitl_policy(
         manager: The manager to wire; ``None`` resolves the process-wide default once.
         notify: Per-policy async-notify configuration for NOTIFY tiers.
         tools: Approval tools to bind to ``policy`` and the resolved manager.
+        agents: Agents that should use this manager's shared durable event journal.
 
     Returns:
         ``True`` when the policy was registered and the tools bound, ``False`` without a manager.
@@ -56,6 +59,11 @@ async def setup_hitl_policy(
             policy.policy_id,
         )
         return False
+
+    if agents:
+        journal = await resolved.get_event_journal()
+        for agent in agents:
+            agent.bind_hitl_journal(journal)
 
     needs_teams = any(tier.channel_type == "teams" for tier in policy.tiers)
     if needs_teams and "teams" not in resolved.channels:

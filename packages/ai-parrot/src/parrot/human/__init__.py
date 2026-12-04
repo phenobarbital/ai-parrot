@@ -48,6 +48,15 @@ _LAZY_EXPORTS: dict[str, str] = {
     "HumanDecisionNode": ".node",
     "TelegramHumanChannel": ".channels.telegram",
     "TeamsHumanChannel": ".channels.teams",  # FEAT-205: botbuilder — lazy to avoid aiogram clash
+    "HitlLifecycleEvent": ".events",
+    "HitlEventName": ".events",
+    "HitlEventJournal": ".journal",
+    "HitlAuditUnavailable": ".journal",
+    "HitlTransitionConflict": ".journal",
+    "PostgresHitlAuditSubscriber": ".audit",
+    "HitlMessageContext": ".ingress",
+    "hitl_message_scope": ".ingress",
+    "current_hitl_message": ".ingress",
 }
 
 
@@ -92,6 +101,10 @@ if TYPE_CHECKING:
     from .node import HumanDecisionNode
     from .channels.telegram import TelegramHumanChannel
     from parrot.human.channels.teams import TeamsHumanChannel  # FEAT-205 — lazy export
+    from .events import HitlEventName, HitlLifecycleEvent
+    from .journal import HitlAuditUnavailable, HitlEventJournal, HitlTransitionConflict
+    from .audit import PostgresHitlAuditSubscriber
+    from .ingress import HitlMessageContext, current_hitl_message, hitl_message_scope
 
 
 # Process-wide default HumanInteractionManager.
@@ -146,4 +159,13 @@ __all__ = [
     "EscalationActionType",
     "HitlTierEvent",
     "TierCallback",
+    "HitlLifecycleEvent",
+    "HitlEventName",
+    "HitlEventJournal",
+    "HitlAuditUnavailable",
+    "HitlTransitionConflict",
+    "PostgresHitlAuditSubscriber",
+    "HitlMessageContext",
+    "hitl_message_scope",
+    "current_hitl_message",
 ]
