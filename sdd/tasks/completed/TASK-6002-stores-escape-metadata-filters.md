@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-955 — Arango and Milvus stores escape metadata filters
 **Spec**: `sdd/specs/stores-arango-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -249,10 +249,17 @@ then close the task.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude (sdd-fix, actor agent:sdd-fix:84776869)
+**Date**: 2026-12-04
+**Notes**: Implemented in 6756ed102d and cf78348ca2. Arango: `_safe_attribute_path` + `_aql_string`, used in
+`_build_filter_conditions`, `delete_documents_by_filter` and `_find_existing_document`; bind variables named by
+position. Milvus: `_quote_string`, used for keys, string values and `delete_documents`. 55 tests pass across the
+two contract files; `ruff check` reports only the 7 findings already on `dev` for the two store files.
+The escape rules (AQL `\\` / `\'`, Milvus `\\` / `\"`) were checked against documentation, not against a
+running ArangoDB or Milvus server.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: one, from the independent review. `MilvusStore._quote_value` now raises `ValueError`
+for a non-finite float (it rendered `nan` / `inf` as bare identifiers) and renders numbers from `int(value)` /
+`float(value)` instead of `str(value)`. Not adopted: escaping control characters in string literals (parser
+behaviour unverified, not an injection path). The test file subclasses `ArangoDBStore` because the class leaves
+`delete_documents` abstract on `dev` (pre-existing, not fixed here).
