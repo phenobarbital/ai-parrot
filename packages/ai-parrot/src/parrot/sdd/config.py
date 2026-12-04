@@ -66,6 +66,8 @@ class SddConfig(BaseModel):
     techwiki: TechwikiConfig | None = None
     #: FEAT-891 — procedure-graph settings; ``None`` means defaults.
     procedure: ProcedureSettings | None = None
+    #: FEAT-965 — most workers one /sdd-fix run may leave running (counts every live worker of the repository).
+    fix_max_workers: int = Field(default=3, ge=1)
 
     @field_validator("test_command")
     @classmethod

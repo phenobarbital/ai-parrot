@@ -722,6 +722,46 @@ def tmux_session_exists(name: str) -> bool:
         return False
 
 
+def live_worker_sessions(primary: Path) -> list[str]:
+    """Names (sorted) of this repository's live worker tmux sessions (FEAT-965).
+
+    A session counts when its name starts with ``sdd-``, its start directory is inside ``primary``
+    (``_session_path``) and its pane is not dead (``_dead_worker_status``). No tmux, or no server ⇒ ``[]``.
+    Read-only.
+
+    Args:
+        primary: The repository's primary checkout.
+
+    Returns:
+        Sorted session names.
+    """
+    if shutil.which("tmux") is None:
+        return []
+    try:
+        result = _run(["tmux", "list-sessions", "-F", "#{session_name}"], cwd=Path.cwd())
+    except LaunchError:
+        return []
+    if result.returncode != 0:
+        return []
+
+    primary = primary.resolve()
+    live: list[str] = []
+    for name in result.stdout.splitlines():
+        name = name.strip()
+        if not name.startswith("sdd-"):
+            continue
+        session_path = _session_path(name)
+        if session_path is None:
+            continue
+        try:
+            in_primary = session_path.resolve().is_relative_to(primary)
+        except OSError:
+            continue
+        if in_primary and _dead_worker_status(name) is None:
+            live.append(name)
+    return sorted(live)
+
+
 # A detached launch polls the new pane until the launcher process has exec'ed into claude (the
 # worker started) or the pane died. The child imports parrot first, which takes seconds, so a fixed
 # short sleep would report success before a failure could happen.

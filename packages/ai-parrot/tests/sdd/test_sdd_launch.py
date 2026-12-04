@@ -1093,6 +1093,70 @@ def test_dead_worker_status_parsing(
     assert launcher._dead_worker_status("sdd-FEAT-768") == expected
 
 
+def test_live_worker_sessions_filters_repo_and_dead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only live ``sdd-`` sessions rooted in this repository consume a worker slot."""
+    primary = tmp_path / "primary"
+    worker_a = primary / ".parrot" / "worktrees" / "worker-a"
+    worker_b = primary / ".parrot" / "worktrees" / "worker-b"
+    foreign = tmp_path / "foreign"
+    for path in (worker_a, worker_b, foreign):
+        path.mkdir(parents=True)
+    paths = {
+        "sdd-worker-a": worker_a,
+        "sdd-worker-b": worker_b,
+        "sdd-dead": worker_a,
+        "sdd-foreign": foreign,
+    }
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], *, cwd: Path, env=None) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        if argv[:2] == ["tmux", "list-sessions"]:
+            return _result(argv, stdout="sdd-worker-b\nsdd-dead\nsdd-foreign\nother\nsdd-worker-a\n")
+        name = argv[argv.index("-t") + 1][1:-1]
+        if argv[-1] == "#{session_path}":
+            path = paths.get(name)
+            return _result(argv, 1) if path is None else _result(argv, stdout=f"{path}\n")
+        if argv[-1].startswith("#{pane_dead}"):
+            return _result(argv, stdout="1|2||python\n" if name == "sdd-dead" else "0|||claude\n")
+        raise AssertionError(f"unexpected tmux command: {argv}")
+
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "/usr/bin/tmux" if name == "tmux" else None)
+    monkeypatch.setattr(launcher, "_run", fake_run)
+
+    assert launcher.live_worker_sessions(primary) == ["sdd-worker-a", "sdd-worker-b"]
+    assert not any(command[1] in {"kill-session", "new-session"} for command in calls)
+
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: None)
+    assert launcher.live_worker_sessions(primary) == []
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "/usr/bin/tmux")
+    monkeypatch.setattr(launcher, "_run", lambda argv, *, cwd: _result(argv, 1))
+    assert launcher.live_worker_sessions(primary) == []
+    monkeypatch.setattr(
+        launcher,
+        "_run",
+        lambda argv, *, cwd: (_ for _ in ()).throw(launcher.LaunchError(1, "tmux unavailable")),
+    )
+    assert launcher.live_worker_sessions(primary) == []
+
+
+def test_launch_workers_json_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read-only workers command reports JSON capacity and human-readable slots."""
+    primary = _primary(tmp_path)
+    (primary / "sdd" / "config.json").write_text('{"fix_max_workers": 2}', encoding="utf-8")
+    monkeypatch.setattr(launcher, "_invocation_dir", lambda: primary)
+    monkeypatch.setattr(launcher, "resolve_primary_checkout", lambda cwd: primary)
+    monkeypatch.setattr(launcher, "live_worker_sessions", lambda checkout: ["sdd-a", "sdd-b", "sdd-c"])
+
+    result = CliRunner().invoke(devloop, ["sdd", "launch", "workers", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"live": ["sdd-a", "sdd-b", "sdd-c"], "cap": 2, "available": 0}
+    result = CliRunner().invoke(devloop, ["sdd", "launch", "workers"])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == ["sdd-a", "sdd-b", "sdd-c", "0/2 worker slot(s) free"]
+
+
 # --- issue:82503cfbb76a: navconfig-loaded secrets must never reach the worker -----------------------------
 
 
@@ -1445,11 +1509,11 @@ def test_launch_cli_google_host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         assert launcher.native_claude_sandbox.BACKEND_ENV not in session_env
 
 
-def test_launch_help_lists_three_verbs() -> None:
-    """The launch noun carries worker, brief and fix; the devloop spelling is gone."""
+def test_launch_help_lists_four_verbs() -> None:
+    """The launch noun carries worker, brief, fix and workers; the devloop spelling is gone."""
     result = CliRunner().invoke(devloop, ["sdd", "launch", "--help"])
     assert result.exit_code == 0
-    for verb in ("worker", "brief", "fix"):
+    for verb in ("worker", "brief", "fix", "workers"):
         assert verb in result.output
     assert "Usage" in CliRunner().invoke(devloop, ["devloop", "launch-worker"]).output
 
