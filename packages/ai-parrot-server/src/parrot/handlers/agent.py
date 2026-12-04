@@ -43,7 +43,7 @@ from ..models.responses import AIMessage, AgentResponse
 from ..models.datasets import DatasetContextRequest
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
-from ..tools.context_bound import local_attributes
+from ..tools.context_bound import local_attributes, tool_manager_targets
 from ..tools.manager import ToolManager, get_toolkit_owner
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
 from .client_input import restrict_llm_override, sanitize_search_params
@@ -2284,10 +2284,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # use the same lock, including requests using the default manager.
             lock = agent._http_request_lock = asyncio.Lock()
         async with lock:
-            settings = ("tool_manager", "enable_tools")
-            client = getattr(agent, "_llm", None)
             # The request may swap the user's tool manager in; callers outside it keep the shared one.
-            with local_attributes((agent, settings), (client, settings)):
+            # Every client that runs the agent's tools is bound, a model-switching secondary included.
+            with local_attributes(*tool_manager_targets(agent)):
                 try:
                     return await self._post_with_agent(agent, **kwargs)
                 except DatasetPolicyError as exc:
@@ -2412,24 +2411,12 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # FEAT-204: HITL resume branch — detect hitl_response tag in the body.
         # Shape: {"hitl_response": {"turn_id": "<interaction_id>", "value": ...,
         #                           "response_type": "<optional>"}}
-        # Handled BEFORE bot.ask() so the resume can run to a success reply
-        # on the same request that carries the human's answer.
+        # Handled BEFORE bot.ask() (in the turn's try block below) so the resume can
+        # run to a success reply on the same request that carries the human's answer.
         hitl_response = data.pop("hitl_response", None)
-        if hitl_response is not None:
+        if hitl_response is not None and not explicit_context:
             # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
-            if not explicit_context:
-                dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
-            with contextlib.ExitStack() as resume_scope:
-                await self._bind_session_datasets(
-                    agent, request_session, dataset_context, resume_scope, evict_tables=False
-                )
-                return await self._handle_hitl_resume(
-                    hitl_response=hitl_response,
-                    agent=agent,
-                    session_id=session_id,
-                    user_id=user_id,
-                    request_session=request_session,
-                )
+            dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
 
         # FEAT-197: Infographic mode is not compatible with streaming — the
         # final envelope must carry the signed URL atomically.
@@ -2492,6 +2479,21 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     "Swapped agent '%s' tool_manager with user's session ToolManager (%d tools).",
                     agent.name,
                     user_tool_manager.tool_count(),
+                )
+
+            if hitl_response is not None:
+                # The resumed tool loop runs with the user's tools, as the suspended turn did. A second
+                # ask_human during it is suspended by the HumanInteractionInterrupt handler below, with
+                # this resume's dataset context.
+                await self._bind_session_datasets(
+                    agent, request_session, dataset_context, turn_scope, evict_tables=False
+                )
+                return await self._handle_hitl_resume(
+                    hitl_response=hitl_response,
+                    agent=agent,
+                    session_id=session_id,
+                    user_id=user_id,
+                    request_session=request_session,
                 )
 
             await self._bind_session_datasets(agent, request_session, dataset_context, turn_scope)

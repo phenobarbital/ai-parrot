@@ -1,4 +1,7 @@
-"""A request's user ToolManager never reaches other callers of the shared agent (issue:76c448c780dd)."""
+"""A request's user ToolManager never reaches other callers of the shared agent (issue:76c448c780dd).
+
+The HITL resume path and a model-switching secondary client run with it too (issue:914860494830).
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from parrot.bots.data import PandasAgent
+from parrot.bots.mixins import ModelSwitchingMixin
 from parrot.clients.base import AbstractClient
 from parrot.handlers import agent as agent_module
 from parrot.handlers.agent import AgentTalk
@@ -48,6 +52,19 @@ def _agent() -> PandasAgent:
     return agent
 
 
+class _SwitchingAgent(ModelSwitchingMixin, PandasAgent):
+    """A shared agent with a model-switching secondary client."""
+
+
+def _switching_agent() -> PandasAgent:
+    """A shared agent whose primary and secondary clients both hold its own ToolManager."""
+    agent = _SwitchingAgent(name="shared_agent", generate_eda=False, python_repl_execution_mode="inprocess")
+    agent._llm = _Client(tool_manager=agent.tool_manager, use_tools=False)
+    agent._secondary_client = _Client(tool_manager=agent.tool_manager, use_tools=False)
+    agent.enable_tools = False
+    return agent
+
+
 def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     """The narrow AgentTalk POST surface."""
     talk = AgentTalk.__new__(AgentTalk)
@@ -63,11 +80,11 @@ def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     return talk
 
 
-def _request(talk: AgentTalk, agent: PandasAgent, session: _Session) -> Any:
+def _request(talk: AgentTalk, agent: PandasAgent, session: _Session, data: dict | None = None) -> Any:
     """One POST turn of a system agent."""
     return talk._run_agent_request(
         agent,
-        data={"query": "hello"},
+        data=data or {"query": "hello"},
         attachments={},
         qs={},
         method_name=None,
@@ -134,6 +151,71 @@ async def test_failed_turn_leaves_the_shared_agent_alone(
 
     assert agent.tool_manager is shared and client.tool_manager is shared
     assert agent.__dict__["_shared_tool_manager"] is shared and client.__dict__["_tool_manager"] is shared
+
+
+@pytest.mark.asyncio
+async def test_secondary_client_runs_the_user_tools_only_inside_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fallback or contrastive call inside the turn uses the user's tools; other callers keep the shared ones."""
+    agent = _switching_agent()
+    shared, secondary = agent.tool_manager, agent._secondary_client
+    session, user_manager = _user_session(agent)
+    entered, release = asyncio.Event(), asyncio.Event()
+    inside: list[tuple[Any, ...]] = []
+
+    async def ask(**_: Any) -> str:
+        entered.set()
+        await release.wait()
+        inside.append((secondary.tool_manager, secondary.enable_tools))
+        return "done"
+
+    agent.ask = ask
+    turn = asyncio.create_task(_request(_talk(monkeypatch), agent, session))
+    await asyncio.wait_for(entered.wait(), 10)
+    try:
+        assert secondary.tool_manager is shared and secondary.enable_tools is False
+        agent.sync_tools()  # a programmatic caller must not pick the user's manager up either
+        assert secondary.tool_manager is shared
+    finally:
+        release.set()
+    await asyncio.wait_for(turn, 10)
+
+    assert inside == [(user_manager, True)]
+    assert secondary.tool_manager is shared and secondary.__dict__["_tool_manager"] is shared
+
+
+@pytest.mark.asyncio
+async def test_hitl_resume_runs_with_the_user_tool_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resumed tool loop sees the user's tools, as the suspended turn did, and only inside the request."""
+    agent = _agent()
+    shared, client = agent.tool_manager, agent._llm
+    session, user_manager = _user_session(agent)
+    seen: list[tuple[Any, ...]] = []
+
+    async def resume(**_: Any) -> SimpleNamespace:
+        seen.append((agent.tool_manager, agent.enable_tools, client.tool_manager, client.enable_tools))
+        return SimpleNamespace(status=200)
+
+    talk = _talk(monkeypatch)
+    talk._handle_hitl_resume = AsyncMock(side_effect=resume)
+
+    response = await _request(talk, agent, session, {"hitl_response": {"turn_id": "t1", "value": "yes"}})
+
+    assert response.status == 200
+    assert seen == [(user_manager, True, user_manager, True)]
+    assert agent.tool_manager is shared and client.tool_manager is shared
+
+
+def test_sync_tools_reaches_every_tool_client() -> None:
+    """``sync_tools()`` points the secondary client at the bot's manager along with the primary."""
+    agent = _switching_agent()
+    private = ToolManager()
+
+    assert agent.tool_clients() == [agent._llm, agent._secondary_client]
+    with local_attributes(*[(instance, SETTINGS) for instance in (agent, *agent.tool_clients())]):
+        agent.tool_manager = private
+        agent.sync_tools()
+        assert agent._llm.tool_manager is private and agent._secondary_client.tool_manager is private
+    assert agent._secondary_client.tool_manager is agent.tool_manager
 
 
 @pytest.mark.asyncio

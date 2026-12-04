@@ -87,6 +87,27 @@ class ContextBoundAttribute:
         return AttributeError(f"'{type(instance).__name__}' object has no attribute '{self.name}'")
 
 
+#: The attributes a request binds to give a shared bot, and the LLM clients running its tools, its own tool manager.
+TOOL_SETTINGS: Tuple[str, ...] = ("tool_manager", "enable_tools")
+
+
+def tool_manager_targets(bot: Any) -> List[Tuple[Any, Tuple[str, ...]]]:
+    """Return the :func:`local_attributes` targets that keep a request's tool manager off a shared bot.
+
+    They are the bot and every LLM client that runs its tools (``bot.tool_clients()``, a model-switching secondary
+    included), so none of them keeps serving the shared tool set inside the request. A bot without
+    ``tool_clients`` contributes its ``_llm``.
+
+    Args:
+        bot: The shared bot.
+
+    Returns:
+        ``(instance, TOOL_SETTINGS)`` pairs, the bot first.
+    """
+    clients = bot.tool_clients() if hasattr(bot, "tool_clients") else [getattr(bot, "_llm", None)]
+    return [(bot, TOOL_SETTINGS), *((client, TOOL_SETTINGS) for client in clients)]
+
+
 @contextlib.contextmanager
 def local_attributes(*targets: Tuple[Any, Tuple[str, ...]]) -> Iterator[None]:
     """Keep changes to the named attributes inside the current context until the block exits.

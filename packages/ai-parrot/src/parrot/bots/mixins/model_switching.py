@@ -41,7 +41,7 @@ from __future__ import annotations
 import asyncio
 import time
 from enum import Enum
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from ...clients.base import AbstractClient
 from ...core.exceptions import BudgetError
@@ -146,6 +146,20 @@ class ModelSwitchingMixin:
             self._client_label(getattr(self, "_llm", None)),
             self._client_label(self._secondary_client),
         )
+
+    def tool_clients(self) -> List[AbstractClient]:
+        """Return the bot's clients plus the secondary, which must run the same tools as the primary.
+
+        A fallback or contrastive call inside a request that bound the user's ToolManager would
+        otherwise reach the secondary with the shared tool set.
+
+        Returns:
+            The clients of the next class in the MRO, then the secondary client once configured.
+        """
+        clients = list(super().tool_clients())
+        if self._secondary_client is not None:
+            clients.append(self._secondary_client)
+        return clients
 
     # ── Policy hooks ─────────────────────────────────────────────────────
 

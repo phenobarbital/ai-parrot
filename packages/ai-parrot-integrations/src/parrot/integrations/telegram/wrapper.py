@@ -74,7 +74,7 @@ from ..media_download import MediaDownloadRefused, allowed_media_hosts, temp_dow
 from ...auth.context import UserContext
 from ...models.outputs import OutputMode
 from parrot.skills.tenancy import set_active_skill
-from parrot.tools.context_bound import local_attributes
+from parrot.tools.context_bound import local_attributes, tool_manager_targets
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -1758,11 +1758,10 @@ class TelegramAgentWrapper(OperatorCommandsMixin):
         timeout = self.config.agent_timeout
 
         if self.config.singleton_agent and user_tm is not None:
-            settings = ("tool_manager", "enable_tools")
-            client = getattr(agent, "_llm", None)
             async with self._agent_lock:
-                # Bound for this call only: other callers of the shared agent and its client keep their tools.
-                with local_attributes((agent, settings), (client, settings)):
+                # Bound for this call only: other callers of the shared agent and its clients (a model-switching
+                # secondary included) keep their tools.
+                with local_attributes(*tool_manager_targets(agent)):
                     agent.tool_manager = user_tm
                     if user_tm.tool_count() > 0:
                         agent.enable_tools = True
