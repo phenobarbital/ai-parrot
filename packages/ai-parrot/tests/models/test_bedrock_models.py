@@ -141,6 +141,25 @@ class TestPassThrough:
         assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
+class TestAmazonErgo:
+    """Amazon Ergo 1.0 — inference-profile only, default global prefix (FEAT-964)."""
+
+    def test_ergo_public_id_translates_to_global_profile(self):
+        assert translate("ergo-1.0") == "global.amazon.ergo-1.0"
+        assert translate("ergo-1.0", region_prefix="us") == "us.amazon.ergo-1.0"
+        assert AmazonModel.ERGO_1_0.value == "ergo-1.0"
+        assert PUBLIC_TO_BEDROCK["ergo-1.0"] == "amazon.ergo-1.0"
+        assert REQUIRES_REGION_PREFIX["ergo-1.0"] == "global"
+
+    def test_ergo_prefixed_ids_pass_through(self):
+        assert translate("global.amazon.ergo-1.0") == "global.amazon.ergo-1.0"
+        assert translate("us.amazon.ergo-1.0") == "us.amazon.ergo-1.0"
+
+    def test_ergo_bare_base_id_gets_default_prefix(self):
+        # The base id is not invocable in-region; the repair path adds the default prefix.
+        assert translate("amazon.ergo-1.0") == "global.amazon.ergo-1.0"
+
+
 class TestNewMapEntries:
     """Claude Opus 5 / Fable 5 — 2026 generation, no ``-vN:0`` suffix."""
 

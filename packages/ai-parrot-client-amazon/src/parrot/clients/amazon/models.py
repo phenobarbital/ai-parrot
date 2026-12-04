@@ -81,6 +81,9 @@ REQUIRES_REGION_PREFIX: dict[str, str] = {
     # Meta Llama 4 Maverick has NO in-region access in any US region — the
     # "us." geo inference profile is the only way to call it.
     "llama4-maverick-17b-instruct": "us",
+    # Amazon Ergo 1.0 is served only through inference profiles (global. / us.);
+    # its base id cannot be invoked in-region.
+    "ergo-1.0": "global",
 }
 
 # Static map: public model ID → Bedrock base ID.
@@ -150,6 +153,8 @@ PUBLIC_TO_BEDROCK: dict[str, str] = {
     # ── Amazon Nova 2 ─────────────────────────────────────────────────────
     "nova-2-sonic": "amazon.nova-2-sonic-v1:0",
     "nova-2-lite": "amazon.nova-2-lite-v1:0",
+    # ── Amazon Ergo ───────────────────────────────────────────────────────
+    "ergo-1.0": "amazon.ergo-1.0",
 }
 
 
@@ -400,6 +405,8 @@ class AmazonModel(str, Enum):
     # Amazon Nova 2
     NOVA_2_SONIC = "nova-2-sonic"
     NOVA_2_LITE = "nova-2-lite"
+    # Amazon Ergo
+    ERGO_1_0 = "ergo-1.0"
 
 
 __all__ = [
