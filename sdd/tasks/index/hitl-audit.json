@@ -200,7 +200,7 @@
       "feature_id": "FEAT-951",
       "feature": "hitl-audit",
       "spec": "sdd/specs/hitl-audit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -210,8 +210,9 @@
       "parallelism_notes": "TASK-5987: actor-aware advance and terminal claims; overlapping manager/integration files. Parallel-safe outside dependency paths: declared files only; any service tests own isolated resources.",
       "assigned_to": null,
       "started_at": "2026-12-03T23:52:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5988-hitl-audit-tier-lifecycle.md"
+      "completed_at": "2026-12-04T03:35:49+00:00",
+      "file": "sdd/tasks/completed/TASK-5988-hitl-audit-tier-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-5989",
