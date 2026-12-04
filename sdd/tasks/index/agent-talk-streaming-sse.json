@@ -47,7 +47,7 @@
       "effort": "M",
       "depends_on": [],
       "parallel": true,
-      "parallelism_notes": "No dependency. Creates _sse_frame, the `sse` keyword on _handle_stream_response and the two trailer writers, and tests/handlers/test_agenttalk_sse_stream.py (_Recorder/_frames/_stream helpers) \u2014 TASK-5999 and TASK-6000 build on all of them.",
+      "parallelism_notes": "No dependency. Creates _sse_frame, the `sse` keyword on _handle_stream_response and the two trailer writers, and tests/handlers/test_agenttalk_sse_stream.py (_Recorder/_frames/_stream helpers) — TASK-5999 and TASK-6000 build on all of them.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:58+00:00",
       "completed_at": "2026-12-04T00:43:49+00:00",
@@ -57,7 +57,7 @@
     {
       "id": "TASK-5999",
       "slug": "agenttalk-sse-selector",
-      "title": "SSE selector in AgentTalk.post \u2014 stream_format and Accept (M2)",
+      "title": "SSE selector in AgentTalk.post — stream_format and Accept (M2)",
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
@@ -90,7 +90,7 @@
         "TASK-5999"
       ],
       "parallel": true,
-      "parallelism_notes": "Uses _sse_frame and stream_turn_id from TASK-5998 (handlers/agent.py). Serialized after TASK-5999 only because both modify handlers/agent.py and test_agenttalk_sse_stream.py (file overlap, lower id first) \u2014 no symbol dependency on TASK-5999.",
+      "parallelism_notes": "Uses _sse_frame and stream_turn_id from TASK-5998 (handlers/agent.py). Serialized after TASK-5999 only because both modify handlers/agent.py and test_agenttalk_sse_stream.py (file overlap, lower id first) — no symbol dependency on TASK-5999.",
       "assigned_to": null,
       "started_at": "2026-12-04T00:33:58+00:00",
       "completed_at": "2026-12-04T01:02:30+00:00",
@@ -100,7 +100,7 @@
     {
       "id": "TASK-6001",
       "slug": "agenttalk-streaming-docs",
-      "title": "Documentation \u2014 wiki/server/agenttalk-streaming.md (M4)",
+      "title": "Documentation — wiki/server/agenttalk-streaming.md (M4)",
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
@@ -270,7 +270,7 @@
       "feature_id": "FEAT-952",
       "feature": "agent-talk-streaming-sse",
       "spec": "sdd/specs/agent-talk-streaming-sse.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -280,8 +280,9 @@
       "parallelism_notes": "Shares scoped files with TASK-6020; serialize edits after TASK-6020.",
       "assigned_to": null,
       "started_at": "2026-12-04T01:51:16.062994+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6021-sse-post-contract.md"
+      "completed_at": "2026-12-04T01:53:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6021-sse-post-contract.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6022",
