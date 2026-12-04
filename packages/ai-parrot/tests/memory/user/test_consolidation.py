@@ -197,3 +197,59 @@ async def test_embeddings_only_with_provider(tmp_path: Path) -> None:
         )
         assert forgotten.status == "applied"
         assert await _embedding_row(store, with_id) is None
+
+
+async def _seed_unkeyed(store: UserMemoryStore, scope: MemoryRequestScope, kind: str, value: str) -> str:
+    """Insert one active explicit atom without a normalized key and return its identifier."""
+    receipt = await store.upsert(
+        UserKnowledgeCommand(
+            event_id=f"unkeyed-{kind}-{value}",
+            candidate=UserKnowledgeCandidate(
+                kind=kind,
+                value=value,
+                provenance="explicit",
+                evidence_refs=(f"event:{kind}-{value}",),
+            ),
+        ),
+        scope=scope,
+    )
+    assert receipt.status == "applied"
+    assert receipt.knowledge_id is not None
+    return receipt.knowledge_id
+
+
+@pytest.mark.asyncio
+async def test_unkeyed_vectorless_records_do_not_cluster_together(tmp_path: Path) -> None:
+    """Unrelated unkeyed facts of one kind stay separate clusters instead of forming one admitted group."""
+    scope = _scope()
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        for value in ("tea", "coffee", "water"):
+            await _seed_unkeyed(store, scope, "fact", value)
+
+        result = await UserConsolidator(store, config=GateConfig(min_new_items=1)).run(
+            scope=scope,
+            now=datetime.now(timezone.utc),
+        )
+
+    assert result is not None
+    cluster_receipt = next(receipt for receipt in result.receipts if receipt.stage == "cluster")
+    assert cluster_receipt.counts == {"items": 3, "clusters": 3}
+    assert result.admitted == ()
+
+
+@pytest.mark.asyncio
+async def test_fact_and_goal_with_same_unkeyed_value_do_not_collapse(tmp_path: Path) -> None:
+    """A fact and a goal with the same unkeyed value both survive deduplication."""
+    scope = _scope()
+    async with UserMemoryStore(tmp_path / "memory.sqlite3") as store:
+        await _seed_unkeyed(store, scope, "fact", "sunny")
+        await _seed_unkeyed(store, scope, "goal", "sunny")
+
+        result = await UserConsolidator(store, config=GateConfig(min_new_items=1)).run(
+            scope=scope,
+            now=datetime.now(timezone.utc),
+        )
+
+    assert result is not None
+    dedup_receipt = next(receipt for receipt in result.receipts if receipt.stage == "dedup")
+    assert dedup_receipt.counts == {"items": 2, "duplicates": 0}

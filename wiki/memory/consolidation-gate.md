@@ -64,9 +64,12 @@ Every integer must be at least 1, every threshold must lie in (0, 1], and
 | `budget` | `within_budget` | `admitted`, `deferred` | no |
 | `budget` | `deferred` | `admitted`, `deferred` | no |
 
-Clustering never crosses a partition. Items with vectors cluster by connected components; items without vectors group
-by an equal group key. For user knowledge the partition is the record context and the group key is kind plus
-normalized key. The adapter passes no anchors, since schemas are not shipped.
+Deduplication (the exact `dedup_key` check and the cosine check) and clustering never cross a partition. Equal claims
+held in two partitions both survive. Items with vectors cluster by connected components; items without vectors group
+by an equal group key. For user knowledge the partition is the record context. The group key is kind plus normalized
+key; an unkeyed item without a vector gets a group key unique to itself, so it never clusters with another. The
+`dedup_key` of user knowledge hashes kind, normalized key and value, so a fact and a goal with the same unkeyed value
+do not collapse. The adapter passes no anchors, since schemas are not shipped.
 
 ### Receipts and embeddings
 
@@ -108,7 +111,13 @@ ORDER BY created_at, run_id, stage;
   sessions on one day then count as one.
 - Enabling `user_embedding` does not rerun an unchanged input: the `run_id` does not include the embedding model, and a
   run that degraded to the path without vectors is not repeated until the records or thresholds change.
-- Deduplication is applied before partitioning, so equal claims held in two contexts count once.
+- Deduplication is applied within one partition only. Equal claims held in two contexts both survive and cluster
+  separately, and a duplicate is counted only against a record of the same context.
+- Keyed records cannot reach `min_support` without vectors. The store keeps one active record per kind, normalized
+  key and context, so a keyed cluster never holds more than one item unless vectors link different records. Keyed
+  clusters therefore need `user_embedding`. This is a design limitation: the store and the support rules are unchanged.
+- Unkeyed records without a vector never cluster with each other, so each one is a singleton and is not admitted
+  alone. Unkeyed records need vectors to form a cluster.
 - Clustering compares every pair of vectors in pure Python and the number of records is not capped. It runs in a
   worker thread, but a few hundred records with vectors already take seconds.
 

@@ -40,7 +40,8 @@ class UserConsolidator:
         With a provider, atoms lacking an embedding for the provider's model identity are
         embedded from ``searchable_text`` in one batch and stored; an embedding failure
         degrades to the vector-less path. Item mapping: ``partition`` = context_key,
-        ``group_key`` = kind + normalized_key, ``dedup_key`` = hash of normalized_key + value,
+        ``group_key`` = kind + normalized_key (an unkeyed atom without a vector gets a group key
+        unique to its knowledge_id), ``dedup_key`` = hash of kind + normalized_key + value,
         ``session_key`` = session of the first ChatStorage evidence ref, else the creation date.
         Atoms of another identity can never be read: every query binds the identity triple.
         """
@@ -160,7 +161,15 @@ class UserConsolidator:
         """Map one user atom to the gate's content-free decision surface."""
         knowledge = atom[0]
         value_json = json.dumps(knowledge.value, sort_keys=True)
-        dedup_material = f"{knowledge.normalized_key or ''}{value_json}"
+        # The kind is part of the key so a fact and a goal with the same unkeyed value never collapse.
+        dedup_material = json.dumps([knowledge.kind, knowledge.normalized_key or "", value_json])
+        if knowledge.normalized_key:
+            group_key = f"{knowledge.kind}:{knowledge.normalized_key}"
+        elif vector is None:
+            # Unkeyed and vectorless: no evidence links it to another record, so it clusters alone.
+            group_key = f"{knowledge.kind}:#{knowledge.knowledge_id}"
+        else:
+            group_key = f"{knowledge.kind}:"
         session_key = knowledge.created_at.date().isoformat()
         for reference in knowledge.evidence_refs:
             try:
@@ -171,7 +180,7 @@ class UserConsolidator:
         return GateItem(
             item_id=knowledge.knowledge_id,
             dedup_key=hashlib.sha256(dedup_material.encode()).hexdigest(),
-            group_key=f"{knowledge.kind}:{knowledge.normalized_key or ''}",
+            group_key=group_key,
             partition=UserMemoryStore._context_key(knowledge.context),
             session_key=session_key,
             observed_at=knowledge.created_at,

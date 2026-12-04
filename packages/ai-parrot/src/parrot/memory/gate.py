@@ -175,13 +175,17 @@ def run_gate(
         return GateResult(run_id=run_id, receipts=tuple(receipts))
 
     deduplicated: list[GateItem] = []
-    seen_keys: set[str] = set()
+    seen_keys: set[tuple[str, str]] = set()
     for item in ordered:
-        if item.dedup_key in seen_keys:
+        # Duplicates are only ever detected inside one partition: equal claims in two contexts both survive.
+        partition_key = (item.partition, item.dedup_key)
+        if partition_key in seen_keys:
             continue
-        seen_keys.add(item.dedup_key)
+        seen_keys.add(partition_key)
         if item.vector is not None and any(
-            kept.vector is not None and _cosine(item.vector, kept.vector) >= config.dup_threshold
+            kept.partition == item.partition
+            and kept.vector is not None
+            and _cosine(item.vector, kept.vector) >= config.dup_threshold
             for kept in deduplicated
         ):
             continue

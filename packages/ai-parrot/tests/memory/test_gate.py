@@ -128,6 +128,46 @@ def test_partition_never_mixes() -> None:
     ]
 
 
+def test_equal_claims_survive_in_each_partition() -> None:
+    """An exact dedup key held in two partitions is kept once per partition, not collapsed across them."""
+    result = run_gate(
+        [
+            _item("a", partition="home", session="s1", day=0, dedup="claim"),
+            _item("h2", partition="home", session="s2", day=1, dedup="other-home"),
+            _item("b", partition="work", session="s1", day=0, dedup="claim"),
+            _item("w2", partition="work", session="s2", day=1, dedup="other-work"),
+        ],
+        GateConfig(min_new_items=1, min_support=2, min_sessions=2, min_span_days=1),
+        run_id="exact-across-partitions",
+    )
+
+    assert result.receipts[1].counts == {"items": 4, "duplicates": 0}
+    assert [(cluster.partition, cluster.item_ids) for cluster in result.admitted] == [
+        ("home", ("a", "h2")),
+        ("work", ("b", "w2")),
+    ]
+
+
+def test_cosine_duplicates_survive_across_partitions() -> None:
+    """A vector duplicate in another partition is not dropped; both partitions still cluster."""
+    result = run_gate(
+        [
+            _item("a", partition="home", session="s1", day=0, vector=(1.0, 0.0)),
+            _item("h2", partition="home", session="s2", day=1, vector=(0.866, 0.5)),
+            _item("b", partition="work", session="s1", day=0, vector=(1.0, 0.0)),
+            _item("w2", partition="work", session="s2", day=1, vector=(0.866, 0.5)),
+        ],
+        GateConfig(min_new_items=1, min_support=2, min_sessions=2, min_span_days=1),
+        run_id="cosine-across-partitions",
+    )
+
+    assert result.receipts[1].counts == {"items": 4, "duplicates": 0}
+    assert [(cluster.partition, cluster.item_ids) for cluster in result.admitted] == [
+        ("home", ("a", "h2")),
+        ("work", ("b", "w2")),
+    ]
+
+
 def test_attach_and_budget() -> None:
     """Anchored clusters are attached; overflow is deferred deterministically."""
     config = GateConfig(min_new_items=1, min_support=1, min_sessions=1, min_span_days=1)

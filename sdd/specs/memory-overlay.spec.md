@@ -150,7 +150,10 @@ schema, optionally embeds them with the shared MiniLM worker (opt-in `user_embed
 persisted in two new `user_knowledge` columns), runs the gate and persists the receipts. It
 runs in the background write path, right after extraction applied new records, and is skipped
 when its input is unchanged. Without embeddings the gate still works: exact-hash dedup and
-grouping by `(kind, normalized_key)` inside one `context`.
+grouping by `(kind, normalized_key)` inside one `context`. Dedup never crosses a context.
+An unkeyed record without a vector is never grouped with another. Known limitation: the
+store keeps one active record per `(kind, normalized_key, context)`, so keyed records reach
+`min_support` only with embeddings.
 `DreamCycleRunner` gets the same connected-components clustering behind
 `DreamConfig.deterministic_clustering` (default `False`).
 
@@ -666,8 +669,8 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 
       No I/O, no clock, no randomness: the same items in any order give the same result.
       triage: fewer than ``min_new_items`` -> reason ``insufficient_new_evidence``.
-      dedup: equal ``dedup_key``; then cosine >= ``dup_threshold`` when both items have vectors
-          (the smaller ``item_id`` survives).
+      dedup: only inside one ``partition``; equal ``dedup_key``, then cosine >= ``dup_threshold``
+          when both items have vectors (the smaller ``item_id`` survives).
       cluster: only inside one ``partition``; items with vectors by ``connected_components`` at
           ``link_threshold``, items without by equal ``group_key``.
       attach: a cluster goes to an anchor of the same partition when centroid cosine >=
@@ -705,7 +708,8 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
           With a provider, atoms lacking an embedding for the provider's model identity are
           embedded from ``searchable_text`` in one batch and stored; an embedding failure
           degrades to the vector-less path. Item mapping: ``partition`` = context_key,
-          ``group_key`` = kind + normalized_key, ``dedup_key`` = hash of normalized_key + value,
+          ``group_key`` = kind + normalized_key (unique to the item when unkeyed and vectorless),
+          ``dedup_key`` = hash of kind + normalized_key + value,
           ``session_key`` = session of the first ChatStorage evidence ref, else the creation date.
           Atoms of another identity can never be read: every query binds the identity triple.
           """
