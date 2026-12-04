@@ -736,6 +736,31 @@ async def test_context_and_describe_reauthorize(store: SchemaStore) -> None:
         await runtime.context(RetrievalRequest(question="orders", connection_id="warehouse"))
 
 
+async def test_two_valid_join_paths_return_alternatives(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runtime preserves retriever join alternatives for an authorized snapshot."""
+    documents = _table("documents", ("id", "created_by_id", "updated_by_id"))
+    users = _table("users", ("id",))
+    created_by = _relation(documents, users, (("created_by_id", "id"),), relation_id="documents-created-by")
+    updated_by = _relation(documents, users, (("updated_by_id", "id"),), relation_id="documents-updated-by")
+    snapshot = _snapshot((documents, users), (created_by, updated_by))
+    await _publish(store, snapshot)
+    access = _access(snapshot.tables)
+    runtime, _ = _pg_runtime(store, access, monkeypatch)
+
+    context = await runtime.context(
+        RetrievalRequest(
+            question="",
+            connection_id="warehouse",
+            table_ids=(documents.node_id, users.node_id),
+        )
+    )
+
+    assert context.status == "needs_clarification"
+    assert {table.ref.table for table in context.tables} == {"documents", "users"}
+    assert {relation.relation_id for relation in context.relations} == {"documents-created-by", "documents-updated-by"}
+    assert context.alternatives == (("documents-created-by",), ("documents-updated-by",))
+
+
 async def test_partial_and_targeted_refresh_keep_facts(store: SchemaStore) -> None:
     """A failed facet preserves the table; a targeted change cannot silently drop a declared key."""
     orders = _table("orders", ("id", "customer_id"))

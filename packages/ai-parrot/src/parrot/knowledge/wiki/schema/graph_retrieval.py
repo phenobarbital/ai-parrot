@@ -35,6 +35,7 @@ from parrot.knowledge.wiki.schema.store import SchemaStore
 
 _CONNECTION_CLARIFICATION = "Specify one authorized connection."
 _PATH_CLARIFICATION = "Specify which authorized join path to use."
+_MAX_ALTERNATIVE_PATHS = 4
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _STOPWORDS = frozenset(
     "a an and are as at be by do each every for from get give has have how id in is it list me many much of on or our "
@@ -149,20 +150,36 @@ class GraphRetriever:
 
         adjacency = _adjacency(view)
         paths: dict[tuple[str, str], _Path] = {}
+        ambiguous: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {}
         for left, right in itertools.combinations(candidates, 2):
             path = _shortest_path(adjacency, view.relations, left, right, self.limits.max_hops)
             if path is None:
                 continue
             if path.ambiguous:
-                return _clarification_context(view.snapshot, _PATH_CLARIFICATION, truncated)
+                ambiguous[left, right] = _shortest_paths(
+                    adjacency, left, right, self.limits.max_hops, _MAX_ALTERNATIVE_PATHS
+                )
+                continue
             paths[left, right] = path
 
         accepted: list[str] = []
         selected: set[str] = set()
         join_paths: list[_Path] = []
+        alternative_paths: list[tuple[str, ...]] = []
+        node_ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
         for candidate in candidates:
             linking = [paths[previous, candidate] for previous in accepted if (previous, candidate) in paths]
-            nodes = {candidate}.union(*(path.node_ids for path in linking))
+            alternatives = [
+                ambiguous[previous, candidate] for previous in accepted if (previous, candidate) in ambiguous
+            ]
+            alternative_nodes = {
+                node_ids_by_ref[table_ref]
+                for found in alternatives
+                for path in found
+                for relation_id in path
+                for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
+            }
+            nodes = {candidate, *alternative_nodes}.union(*(path.node_ids for path in linking))
             if len(selected | nodes) > cap:
                 # A join is returned whole or not at all.
                 if explicit or (linking and len(accepted) < 2):
@@ -172,9 +189,16 @@ class GraphRetriever:
             accepted.append(candidate)
             selected |= nodes
             join_paths.extend(linking)
+            alternative_paths.extend(path for found in alternatives for path in found)
 
         order = [*accepted, *sorted(selected - set(accepted))]
-        relation_ids = sorted({relation_id for path in join_paths for relation_id in path.relation_ids})
+        alternatives = tuple(sorted(set(alternative_paths), key=lambda item: (len(item), item)))
+        relation_ids = sorted(
+            {
+                *(relation_id for path in join_paths for relation_id in path.relation_ids),
+                *(relation_id for path in alternatives for relation_id in path),
+            }
+        )
         relations = [view.relations[relation_id] for relation_id in relation_ids]
         join_columns = {ref for relation in relations for pair in relation.column_pairs for ref in pair}
 
@@ -189,7 +213,15 @@ class GraphRetriever:
             tables.append(capped)
 
         path_ids = sorted({path.relation_ids for path in join_paths}, key=lambda item: (len(item), item))
-        joined = {node_id for path in join_paths for node_id in path.node_ids}
+        joined = {
+            *{node_id for path in join_paths for node_id in path.node_ids},
+            *{
+                node_ids_by_ref[table_ref]
+                for path in alternatives
+                for relation_id in path
+                for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
+            },
+        }
         return self._fit_context(
             view,
             tables,
@@ -198,6 +230,7 @@ class GraphRetriever:
             tuple(path_ids),
             join_columns,
             joined,
+            alternatives=alternatives,
             explicit=explicit,
             truncated=truncated,
         )
@@ -212,6 +245,7 @@ class GraphRetriever:
         join_columns: set[ColumnRef],
         joined: set[str],
         *,
+        alternatives: tuple[tuple[str, ...], ...] = (),
         explicit: bool,
         truncated: bool,
     ) -> GraphContext:
@@ -225,9 +259,10 @@ class GraphRetriever:
                 relations=tuple(relations),
                 communities=tuple(communities),
                 join_paths=join_paths,
-                status="ready",
-                clarification=None,
+                status="needs_clarification" if alternatives else "ready",
+                clarification=_PATH_CLARIFICATION if alternatives else None,
                 truncated=truncated,
+                alternatives=alternatives,
             )
             if len(context.model_dump_json()) <= self.limits.max_context_chars:
                 return context
@@ -537,6 +572,60 @@ def _adjacency(view: _View) -> dict[str, list[tuple[str, str]]]:
         adjacency.setdefault(source, []).append((target, relation_id))
         adjacency.setdefault(target, []).append((source, relation_id))
     return adjacency
+
+
+def _shortest_paths(
+    adjacency: dict[str, list[tuple[str, str]]], source: str, target: str, max_hops: int, limit: int
+) -> tuple[tuple[str, ...], ...]:
+    """Enumerate up to ``limit`` shortest relation-id paths between two tables within ``max_hops``.
+
+    Args:
+        adjacency: Undirected join adjacency from ``_adjacency``.
+        source: Left table node id.
+        target: Right table node id.
+        max_hops: Maximum path length in relations.
+        limit: Maximum number of paths returned.
+
+    Returns:
+        Paths sorted by length then relation ids; empty when the tables are not connected.
+    """
+    if limit <= 0 or source == target:
+        return ()
+
+    distances = {source: 0}
+    parents: dict[str, list[tuple[str, str]]] = {}
+    frontier = [source]
+    for depth in range(max_hops):
+        reached: set[str] = set()
+        for node in sorted(frontier):
+            for neighbor, relation_id in sorted(adjacency.get(node, ())):
+                if neighbor not in distances:
+                    distances[neighbor] = depth + 1
+                    parents[neighbor] = [(node, relation_id)]
+                    reached.add(neighbor)
+                elif distances[neighbor] == depth + 1:
+                    parents[neighbor].append((node, relation_id))
+        if target in reached:
+            break
+        frontier = sorted(reached)
+    else:
+        return ()
+
+    paths_by_node: dict[str, tuple[tuple[str, ...], ...]] = {source: ((),)}
+
+    def paths_to(node: str) -> tuple[tuple[str, ...], ...]:
+        """Return the bounded lexicographically first paths to one BFS node."""
+        if node in paths_by_node:
+            return paths_by_node[node]
+        paths = tuple(
+            sorted((prefix + (relation_id,) for parent, relation_id in parents[node] for prefix in paths_to(parent)))[
+                :limit
+            ]
+        )
+        paths_by_node[node] = paths
+        return paths
+
+    return tuple(sorted(paths_to(target), key=lambda path: (len(path), path))[:limit])
 
 
 def _shortest_path(
