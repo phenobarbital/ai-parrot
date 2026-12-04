@@ -34,7 +34,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
-
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 

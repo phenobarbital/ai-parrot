@@ -1,4 +1,5 @@
 """Focused FEAT-951 regression coverage."""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -8,7 +9,6 @@ from pydantic import ValidationError
 
 from parrot.human.events import HitlLifecycleEvent, HitlTierEvent
 from parrot.human.models import HumanInteraction, HumanResponse, InteractionResult
-
 
 EVENT_ID = "00000000-0000-4000-8000-000000000001"
 TIMESTAMP = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
