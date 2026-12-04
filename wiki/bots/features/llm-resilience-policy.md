@@ -1,0 +1,110 @@
+---
+title: "LLM resilience policy (timeout, retry, fallback)"
+summary: "Declare one ResiliencePolicy on a bot to bound, retry and fail over its LLM calls."
+---
+
+# LLM resilience policy (timeout, retry, fallback)
+
+## Purpose
+
+Before FEAT-968 a bot's LLM calls were defended by scattered, partly hard-coded mechanisms: each client had
+its own retry numbers, `fallback_model` lived on the client, and cross-provider failover required
+`ModelSwitchingMixin`. There was no deadline at all. A bot now declares **one** `ResiliencePolicy` and
+`AbstractBot` enforces it for every provider:
+
+- `timeout` — a deadline on the whole LLM call (`ask`).
+- `retry` — an `LLMRetryPolicy` handed to the client for its non-streaming wire call.
+- `fallback_model` — the client's same-provider fallback model.
+- `secondary_llm` — a second client, possibly another provider, that serves the call when the primary fails.
+
+With `resilience = None` (the default) nothing changes: the same calls run in the same order, with no
+deadline, no secondary client and no `retry_policy` passed to any client.
+
+## Public API
+
+- [`ResiliencePolicy`](ref:parrot.clients.models.ResiliencePolicy) — what a bot declares
+- [`LLMRetryPolicy`](ref:parrot.clients.models.LLMRetryPolicy) — retry/backoff handed to clients
+- [`AbstractBot.execute_llm_call`](ref:parrot.bots.abstract.AbstractBot.execute_llm_call) — deadline + cross-provider fallback
+- [`AbstractBot.execute_llm_stream`](ref:parrot.bots.abstract.AbstractBot.execute_llm_stream) — first-chunk guard
+- [`AbstractBot.should_switch_on`](ref:parrot.bots.abstract.AbstractBot.should_switch_on) — which errors trigger the secondary
+
+## Configuration & Parameters
+
+| Part | Field | Enforced by | Default |
+|---|---|---|---|
+| Deadline | `timeout` (seconds, `> 0`) | `AbstractBot.execute_llm_call` via `asyncio.timeout`; raises built-in `TimeoutError` | `None` (no deadline) |
+| Retry | `retry` (`LLMRetryPolicy`) | the client: `AbstractClient.retry_policy` | `None` (each client keeps its own retries) |
+| Same-provider fallback | `fallback_model` | the client: `_fallback_model` | `None` (the client class default) |
+| Cross-provider fallback | `secondary_llm` | `AbstractBot` (`post_configure` builds it once; `execute_llm_call` uses it) | `None` |
+
+`LLMRetryPolicy`: `max_attempts` (1–10, counts the first attempt, default 3), `base_delay` (1.0 s),
+`max_delay` (60 s), `backoff_factor` (≥ 1, default 2.0), `jitter` (default `True`, wait randomised to 50–100 %).
+Both models forbid unknown fields, so a typo in a dict fails when the bot is constructed.
+
+`secondary_llm` accepts everything `llm` accepts: a `"provider:model"` string, a client class or instance,
+or a `model_config` dict.
+
+**Order of defence.** Client retries (`retry_policy`) → client same-provider `fallback_model` → the bot's
+`timeout` bounds both → the bot's cross-provider `secondary_llm`. The secondary runs once, under a fresh
+deadline. `should_switch_on` is true for every exception except `asyncio.CancelledError` and `BudgetError`
+(`TimeoutError` does switch); override it for finer control. If the secondary also fails the **primary**
+error is raised, chained `from` the secondary one.
+
+The response carries `metadata["model_switching"]` (`mode: "fallback"`, `switched`, `primary`, `served_by`)
+and a switch emits the `model_switched` event, exactly as `ModelSwitchingMixin` did.
+
+**How the policy reaches clients.** `AbstractBot._create_llm_client` forwards `retry_policy=` and
+`fallback_model=` to the client constructor unless `config.extra` already names them. For an injected client
+instance the bot assigns them on the instance (the bot declaration wins and an INFO line is logged).
+
+## Usage Examples
+
+```python
+from parrot.bots.agent import Agent
+from parrot.clients.models import LLMRetryPolicy, ResiliencePolicy
+
+
+class SupportAgent(Agent):
+    resilience = ResiliencePolicy(
+        timeout=90,
+        retry=LLMRetryPolicy(max_attempts=3),
+        fallback_model="claude-haiku-4-5",
+        secondary_llm="google:gemini-3.5-flash-lite",
+    )
+
+
+# the constructor kwarg overrides the class attribute; a dict is validated into the model
+agent = Agent(name="x", llm="anthropic:claude-sonnet-5", resilience={"timeout": 60})
+```
+
+## Gotchas
+
+- **The deadline cancels a running tool.** `timeout` covers the whole `execute_llm_call`, including the tool
+  loop that runs inside the client's `ask()`. When it fires, the running tool is cancelled, and the secondary
+  may run the same tool again. Size `timeout` for the whole tool loop, not for one HTTP round-trip.
+- **The deadline is per attempt of the bot-level call, not per HTTP request.** The primary gets `timeout`
+  and the secondary gets a fresh `timeout`, so the worst case is `2 × timeout`.
+- **Streaming is guarded at the first chunk only.** `execute_llm_stream` waits for the first chunk under
+  `timeout`; if that fails before anything was yielded it streams from the secondary instead. After the
+  first chunk it is a passthrough — no deadline, no retry, no resume.
+- **The Anthropic "Streaming failed" text chunk is not an error.** It arrives as a normal chunk, so it never
+  triggers the fallback.
+- **A shared client instance gets the policy of the last bot that applies it.** Injecting one client object
+  into several bots with different policies means the last assignment wins; give each bot its own client.
+- **Budgeted calls keep one attempt.** Budget-enforced attempt paths and `BudgetError` are untouched: a
+  budget error never retries and never switches, and `ctx["single_attempt"]` still forces one attempt.
+- **The secondary is built through `configure_llm`**, so it also receives the policy's `retry` and
+  `fallback_model`. `fallback_model` names a model of the primary provider; a secondary on another provider
+  gets a name it does not know. Pass `fallback_model` only when that is acceptable, or configure the
+  secondary explicitly.
+- **There is no `LLMTimeoutError`.** The deadline raises the built-in `TimeoutError`.
+
+**Migrating from `ModelSwitchingMixin`.** Nothing breaks: `secondary_llm`, `model_switch_mode` and
+`enable_model_switching` keep working as class attributes or constructor kwargs. In `fallback` mode the mixin
+only copies `secondary_llm` into `resilience` (a copy; an explicit `resilience.secondary_llm` wins) and the
+bot does the fallback. `contrastive` mode still lives in the mixin and disables the bot-level fallback so a
+primary error never triggers a second secondary call. New code should declare `resilience` directly.
+
+## Related
+
+- [AbstractClient](../../clients/abstract-client.md) — how each provider applies `retry_policy`
