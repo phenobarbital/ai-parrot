@@ -740,12 +740,8 @@ async def test_two_valid_join_paths_return_alternatives(store: SchemaStore, monk
     """The runtime preserves retriever join alternatives for an authorized snapshot."""
     documents = _table("documents", ("id", "created_by_id", "updated_by_id"))
     users = _table("users", ("id",))
-    created_by = _relation(
-        documents, users, (("created_by_id", "id"),), relation_id="documents-created-by"
-    )
-    updated_by = _relation(
-        documents, users, (("updated_by_id", "id"),), relation_id="documents-updated-by"
-    )
+    created_by = _relation(documents, users, (("created_by_id", "id"),), relation_id="documents-created-by")
+    updated_by = _relation(documents, users, (("updated_by_id", "id"),), relation_id="documents-updated-by")
     snapshot = _snapshot((documents, users), (created_by, updated_by))
     await _publish(store, snapshot)
     access = _access(snapshot.tables)

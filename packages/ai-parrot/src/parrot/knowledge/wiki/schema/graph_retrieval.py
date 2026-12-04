@@ -618,13 +618,9 @@ def _shortest_paths(
         if node in paths_by_node:
             return paths_by_node[node]
         paths = tuple(
-            sorted(
-                (
-                    prefix + (relation_id,)
-                    for parent, relation_id in parents[node]
-                    for prefix in paths_to(parent)
-                )
-            )[:limit]
+            sorted((prefix + (relation_id,) for parent, relation_id in parents[node] for prefix in paths_to(parent)))[
+                :limit
+            ]
         )
         paths_by_node[node] = paths
         return paths
