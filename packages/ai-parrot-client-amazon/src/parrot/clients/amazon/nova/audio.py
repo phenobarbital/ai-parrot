@@ -56,6 +56,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional
 
+from parrot.human.journal import HitlAuditUnavailable
+
 from ..models import translate as translate_bedrock_model
 from ....models.voice import (
     LiveCompletionUsage,
@@ -1139,7 +1141,7 @@ class NovaAudio:
             provider_result, display_data, tool_status = self._map_tool_result_to_nova(tool_result)
             if tool_status != "success" or tool_result.success is not True:
                 pending.error = tool_result.error or f"Tool failed with status={tool_status}"
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, HitlAuditUnavailable):
             raise
         except Exception as exc:
             pending.error = str(exc)
@@ -1244,6 +1246,8 @@ class NovaAudio:
                 provider_result, display_data, tool_status = self._map_tool_result_to_nova(tool_result)
                 if tool_status != "success" or tool_result.success is not True:
                     pending.error = tool_result.error or f"Tool failed with status={tool_status}"
+            except HitlAuditUnavailable:
+                raise
             except Exception as exc:
                 pending.error = str(exc)
                 provider_result = {"error": str(exc), "status": "error"}
@@ -1256,8 +1260,11 @@ class NovaAudio:
             return provider_result, display_data, tool_status
 
         if parallel_tool_execution and len(pending_tools) > 1:
-            async with asyncio.TaskGroup() as tg:
-                tasks = [tg.create_task(_run_one(pending, raw_input)) for pending, raw_input in pending_tools]
+            try:
+                async with asyncio.TaskGroup() as tg:
+                    tasks = [tg.create_task(_run_one(pending, raw_input)) for pending, raw_input in pending_tools]
+            except* HitlAuditUnavailable as group:
+                raise group.exceptions[0] from group
             outcomes = [task.result() for task in tasks]
         else:
             outcomes = [await _run_one(pending, raw_input) for pending, raw_input in pending_tools]
@@ -2182,6 +2189,9 @@ class NovaAudio:
                 )
         except asyncio.CancelledError:
             self.logger.info("Nova Sonic session %s cancelled", session_id)
+            raise
+        except HitlAuditUnavailable as exc:
+            _lc_error = exc
             raise
         except Exception as exc:
             # The SDK's modelled service errors (AccessDeniedException,
