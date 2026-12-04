@@ -41,7 +41,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "no dependencies; touches only clients/amazon/models.py and tests/models/test_bedrock_models.py",
       "assigned_to": null,
       "started_at": "2026-12-04T20:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6047-ergo-amazon-model-tables.md"
+      "completed_at": "2026-12-04T20:41:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6047-ergo-amazon-model-tables.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6048",
