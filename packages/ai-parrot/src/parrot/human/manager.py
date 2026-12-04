@@ -16,6 +16,7 @@ from .channels.base import ESCALATE_OPTION_KEY, HumanChannel
 from .escalation_intent import RejectIntentDetector
 from .events import (
     HitlChainExhaustedEvent,
+    HitlLifecycleEvent,
     HitlTierActionExecutedEvent,
     HitlTierActionFailedEvent,
     HitlTierAdvancedEvent,
@@ -23,6 +24,8 @@ from .events import (
     HitlTierEvent,
     TierCallback,
 )
+from .ingress import current_hitl_message
+from .journal import HitlEventJournal, HitlTransitionConflict
 from .models import (
     ConsensusMode,
     EscalationActionType,
@@ -83,11 +86,14 @@ class HumanInteractionManager:
         redis_url: Optional[str] = None,
         reject_detector: Optional[RejectIntentDetector] = None,
         on_event: Optional[Callable[[str, Any], Awaitable[None]]] = None,
+        *,
+        event_journal: HitlEventJournal | None = None,
     ) -> None:
         self.channels: Dict[str, HumanChannel] = channels or {}
         self._redis_url = redis_url
         self._redis = None
         self._redis_lock = asyncio.Lock()
+        self._event_journal = event_journal
         self._pending_futures: Dict[str, asyncio.Future] = {}
         self._timeout_tasks: Dict[str, asyncio.Task] = {}
         self.logger = logging.getLogger("parrot.human.manager")
@@ -306,6 +312,39 @@ class HumanInteractionManager:
             self._redis = aioredis.from_url(url, decode_responses=True)
         return self._redis
 
+    async def get_event_journal(self) -> HitlEventJournal:
+        """Return the durable journal bound to this manager's Redis database.
+
+        Returns:
+            The configured journal, creating one lazily when necessary.
+
+        Raises:
+            ValueError: If an injected journal uses a different Redis database.
+        """
+        redis = await self._get_redis()
+        async with self._redis_lock:
+            if self._event_journal is None:
+                self._event_journal = HitlEventJournal(redis)
+            elif not self._redis_clients_match(redis, self._event_journal.redis):
+                raise ValueError("event_journal must use the manager's Redis database")
+            return self._event_journal
+
+    @staticmethod
+    def _redis_clients_match(manager_redis: Any, journal_redis: Any) -> bool:
+        """Return whether two Redis clients identify the same database."""
+        if manager_redis is journal_redis:
+            return True
+        manager_pool = getattr(manager_redis, "connection_pool", None)
+        journal_pool = getattr(journal_redis, "connection_pool", None)
+        manager_options = getattr(manager_pool, "connection_kwargs", None)
+        journal_options = getattr(journal_pool, "connection_kwargs", None)
+        if not isinstance(manager_options, dict) or not isinstance(journal_options, dict):
+            return False
+        identity_fields = ("host", "port", "db", "path", "username")
+        return tuple(manager_options.get(field) for field in identity_fields) == tuple(
+            journal_options.get(field) for field in identity_fields
+        )
+
     def _compute_ttl(self, interaction: HumanInteraction) -> int:
         """Compute a Redis TTL that covers the full multi-tier chain.
 
@@ -474,6 +513,122 @@ class HumanInteractionManager:
                 "Registered response + cancel handlers for channel: %s", name
             )
 
+    async def _commit_requested(self, interaction: HumanInteraction) -> None:
+        """Bind trusted correlation and durably create one pending interaction."""
+        message = current_hitl_message()
+        if message is not None:
+            trusted_fields = {
+                "correlation_id": message.correlation_id,
+                "source_message_id": message.source_message_id,
+                "source_message_received_at": message.received_at,
+                "session_id": message.session_id,
+                "source_agent": message.source_agent,
+            }
+            for field_name, trusted_value in trusted_fields.items():
+                current_value = getattr(interaction, field_name)
+                if current_value is None:
+                    setattr(interaction, field_name, trusted_value)
+                elif current_value != trusted_value:
+                    raise ValueError(f"interaction {field_name} conflicts with trusted HITL context")
+        elif interaction.correlation_id is None:
+            interaction.correlation_id = str(uuid4())
+
+        actor_id = interaction.source_agent
+        requested = HitlLifecycleEvent(
+            event_id=str(uuid4()),
+            event_name="hitl.interaction.requested",
+            occurred_at=datetime.now(timezone.utc),
+            correlation_id=interaction.correlation_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            policy_id=interaction.policy_id,
+            actor_kind="agent" if actor_id else "unknown",
+            actor_id=actor_id,
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            details={
+                "question": interaction.question,
+                "requested_targets": list(interaction.target_humans),
+            },
+        )
+        journal = await self.get_event_journal()
+        await journal.commit_progress(
+            before=None,
+            after=interaction,
+            responses=None,
+            events=[requested],
+            ttl=self._compute_ttl(interaction),
+        )
+
+    def _dispatch_event(
+        self,
+        *,
+        event_name: Literal["hitl.dispatch.before", "hitl.dispatch.sent", "hitl.dispatch.failed"],
+        interaction: HumanInteraction,
+        channel: str,
+        recipient: str,
+        delivery_id: str,
+        causation_id: str | None = None,
+        error_code: str | None = None,
+    ) -> HitlLifecycleEvent:
+        """Build immutable evidence for one recipient delivery attempt."""
+        details: Dict[str, Any] = {"purpose": "human_input"}
+        if error_code is not None:
+            details["error_code"] = error_code
+        return HitlLifecycleEvent(
+            event_id=str(uuid4()),
+            event_name=event_name,
+            occurred_at=datetime.now(timezone.utc),
+            correlation_id=interaction.correlation_id,
+            interaction_id=interaction.interaction_id,
+            source_message_id=interaction.source_message_id,
+            causation_id=causation_id,
+            policy_id=interaction.policy_id,
+            tier_level=interaction.current_tier_level or None,
+            tier_name=self._tier_name(interaction, interaction.current_tier_level),
+            actor_kind="agent" if interaction.source_agent else "system",
+            actor_id=interaction.source_agent or "human_interaction_manager",
+            originator=interaction.originator,
+            source_agent=interaction.source_agent,
+            source_flow=interaction.source_flow,
+            source_node=interaction.source_node,
+            session_id=interaction.session_id,
+            channel=channel,
+            recipient=recipient,
+            delivery_id=delivery_id,
+            details=details,
+        )
+
+    async def _record_delivery_status(
+        self,
+        *,
+        before: HumanInteraction,
+        interaction: HumanInteraction,
+        outcome: HitlLifecycleEvent,
+        delivered: bool,
+    ) -> None:
+        """Persist a known delivery outcome without overwriting newer state."""
+        journal = await self.get_event_journal()
+        stored_outcome = await journal.append(outcome)
+        if not delivered:
+            return
+        after = before.model_copy(update={"status": InteractionStatus.DELIVERED})
+        try:
+            await journal.commit_progress(
+                before=before,
+                after=after,
+                responses=None,
+                events=[stored_outcome],
+                ttl=self._compute_ttl(after),
+            )
+        except HitlTransitionConflict:
+            return
+        interaction.status = after.status
+        interaction.revision = after.revision
+
     # ------------------------------------------------------------------
     # Public API: long-polling mode
     # ------------------------------------------------------------------
@@ -539,32 +694,42 @@ class HumanInteractionManager:
         callback inline — so the future must already exist for
         ``receive_response`` to resolve it.
         """
-        # 1. Resolve Policy (sets starting tier via select_starting_tier)
+        # 1. Create durable request evidence before policy selection or dispatch.
+        await self._commit_requested(interaction)
+
+        # 2. Resolve Policy (sets starting tier via select_starting_tier)
         await self._resolve_interaction_policy(interaction)
 
-        # 1b. If policy set but no applicable starting tier, terminate immediately.
+        # 2b. If policy set but no applicable starting tier, terminate immediately.
         if interaction.policy and interaction.current_tier_level == 0:
             return await self._terminate_no_applicable_tier(interaction)
 
-        # 2. Persist
+        # 3. Persist resolved routing before any external effect.
+        interaction.channel = channel
         await self._persist_interaction(interaction)
 
-        # 3. Create awaitable future BEFORE dispatch
+        # 4. Create awaitable future BEFORE dispatch
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
         self._pending_futures[interaction.interaction_id] = future
 
-        # 4. Schedule timeout handler
+        # 5. Schedule timeout handler
         timeout_task = asyncio.create_task(
             self._handle_timeout(interaction, channel)
         )
         self._timeout_tasks[interaction.interaction_id] = timeout_task
 
-        # 5. Dispatch to channel (may resolve the future synchronously
+        # 6. Dispatch to channel (may resolve the future synchronously
         #    for CLI-style channels)
-        await self._dispatch_to_channel(interaction, channel)
+        try:
+            await self._dispatch_to_channel(interaction, channel)
+        except Exception:
+            timeout_task.cancel()
+            self._pending_futures.pop(interaction.interaction_id, None)
+            self._timeout_tasks.pop(interaction.interaction_id, None)
+            raise
 
-        # 6. Wait for resolution
+        # 7. Wait for resolution
         try:
             result: InteractionResult = await future
             timeout_task.cancel()
@@ -636,33 +801,77 @@ class HumanInteractionManager:
     async def _dispatch_to_channel(
         self, interaction: HumanInteraction, channel: str
     ) -> None:
-        """Send the interaction through the specified channel."""
-        if channel not in self.channels:
-            self.logger.warning(
-                "Channel '%s' not registered; interaction %s was persisted "
-                "but not dispatched.",
-                channel,
-                interaction.interaction_id,
-            )
-            return
-
-        # Record the originating channel on the interaction so advance_chain
-        # can target the same channel when re-escalating (Issue 7).
+        """Send one independently journaled attempt to every recipient."""
+        if interaction.correlation_id is None:
+            # Compatible pre-audit interactions have no request event to supply a
+            # correlation key. Their stable interaction identity is the only
+            # server-owned key available; never fabricate an original message.
+            interaction.correlation_id = interaction.interaction_id
         interaction.channel = channel
-
-        channel_impl = self.channels[channel]
+        channel_impl = self.channels.get(channel)
+        journal = await self.get_event_journal()
         delivered_count = 0
         failed: List[str] = []
         for human_id in interaction.target_humans:
-            delivered = await channel_impl.send_interaction(
-                interaction, human_id
+            delivery_id = str(uuid4())
+            state_before = interaction.model_copy(deep=True)
+            delivery_snapshot = state_before.model_copy(
+                deep=True,
+                update={"channel": channel, "delivery_id": delivery_id},
+            )
+            before_event = self._dispatch_event(
+                event_name="hitl.dispatch.before",
+                interaction=delivery_snapshot,
+                channel=channel,
+                recipient=human_id,
+                delivery_id=delivery_id,
+            )
+            stored_before = await journal.append(before_event)
+
+            delivered = False
+            error_code: str | None = None
+            if channel_impl is None:
+                error_code = "channel_not_registered"
+            else:
+                try:
+                    delivered = bool(await channel_impl.send_interaction(delivery_snapshot, human_id))
+                    if not delivered:
+                        error_code = "not_accepted"
+                except Exception as exc:
+                    error_code = type(exc).__name__
+                    self.logger.exception(
+                        "Interaction %s: channel '%s' raised for recipient %s",
+                        interaction.interaction_id,
+                        channel,
+                        human_id,
+                    )
+
+            outcome = self._dispatch_event(
+                event_name="hitl.dispatch.sent" if delivered else "hitl.dispatch.failed",
+                interaction=delivery_snapshot,
+                channel=channel,
+                recipient=human_id,
+                delivery_id=delivery_id,
+                causation_id=stored_before.event_id,
+                error_code=error_code,
+            )
+            await self._record_delivery_status(
+                before=state_before,
+                interaction=interaction,
+                outcome=outcome,
+                delivered=delivered,
             )
             if delivered:
                 delivered_count += 1
-                interaction.status = InteractionStatus.DELIVERED
             else:
                 failed.append(human_id)
 
+        if channel_impl is None:
+            self.logger.warning(
+                "Channel '%s' not registered; interaction %s was persisted but not dispatched.",
+                channel,
+                interaction.interaction_id,
+            )
         if interaction.target_humans and delivered_count == 0:
             self.logger.warning(
                 "Interaction %s not delivered to any target on channel '%s' "
@@ -678,7 +887,6 @@ class HumanInteractionManager:
                 channel,
                 failed,
             )
-        await self._update_status(interaction)
 
     # ------------------------------------------------------------------
     # Public API: hybrid mode (hot wait + suspend)
@@ -699,13 +907,24 @@ class HumanInteractionManager:
           resolve it (but if the agent is already suspended,
           rehydration kicks in instead)
         """
+        await self._commit_requested(interaction)
         await self._resolve_interaction_policy(interaction)
-        await self._persist_interaction(interaction)
-        await self._dispatch_to_channel(interaction, channel)
-
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
         self._pending_futures[interaction.interaction_id] = future
+
+        if interaction.policy and interaction.current_tier_level == 0:
+            result = await self._terminate_no_applicable_tier(interaction)
+            future.set_result(result)
+            return future
+
+        interaction.channel = channel
+        await self._persist_interaction(interaction)
+        try:
+            await self._dispatch_to_channel(interaction, channel)
+        except Exception:
+            self._pending_futures.pop(interaction.interaction_id, None)
+            raise
 
         return future
 
@@ -735,6 +954,7 @@ class HumanInteractionManager:
                 timeout task.  The interaction TTL in Redis provides the
                 only expiry guarantee in that mode.
         """
+        await self._commit_requested(interaction)
         await self._resolve_interaction_policy(interaction)
 
         # If policy set but no applicable starting tier, terminate immediately:
@@ -744,20 +964,27 @@ class HumanInteractionManager:
             await self._terminate_no_applicable_tier(interaction)
             return interaction.interaction_id
 
+        interaction.channel = channel
         await self._persist_interaction(interaction)
-
-        if channel in self.channels:
-            channel_impl = self.channels[channel]
-            for human_id in interaction.target_humans:
-                await channel_impl.send_interaction(interaction, human_id)
+        await self._dispatch_to_channel(interaction, channel)
 
         # Store callback metadata for rehydration
         redis = await self._get_redis()
-        callback_data = json.dumps({
-            "source_agent": interaction.source_agent,
-            "source_flow": interaction.source_flow,
-            "source_node": interaction.source_node,
-        })
+        callback_data = json.dumps(
+            {
+                "source_agent": interaction.source_agent,
+                "source_flow": interaction.source_flow,
+                "source_node": interaction.source_node,
+                "correlation_id": interaction.correlation_id,
+                "source_message_id": interaction.source_message_id,
+                "source_message_received_at": (
+                    interaction.source_message_received_at.isoformat()
+                    if interaction.source_message_received_at is not None
+                    else None
+                ),
+                "session_id": interaction.session_id,
+            }
+        )
         ttl = int(interaction.timeout)
         await redis.setex(
             f"hitl:callback:{interaction.interaction_id}",
@@ -1813,12 +2040,22 @@ class HumanInteractionManager:
             redis = await self._get_redis()
             await redis.publish(
                 "hitl:completed",
-                json.dumps({
-                    "interaction_id": interaction.interaction_id,
-                    "source_agent": interaction.source_agent,
-                    "source_flow": interaction.source_flow,
-                    "source_node": interaction.source_node,
-                }),
+                json.dumps(
+                    {
+                        "interaction_id": interaction.interaction_id,
+                        "source_agent": interaction.source_agent,
+                        "source_flow": interaction.source_flow,
+                        "source_node": interaction.source_node,
+                        "correlation_id": interaction.correlation_id,
+                        "source_message_id": interaction.source_message_id,
+                        "source_message_received_at": (
+                            interaction.source_message_received_at.isoformat()
+                            if interaction.source_message_received_at is not None
+                            else None
+                        ),
+                        "session_id": interaction.session_id,
+                    }
+                ),
             )
         except Exception:
             self.logger.exception(

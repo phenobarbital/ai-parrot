@@ -7,7 +7,7 @@ from parrot.human.models import (
     HumanInteraction, Severity,
 )
 from parrot.human.manager import HumanInteractionManager
-
+from .conftest import _RecordingHitlJournal
 
 def _make_policy_two_notify_tiers() -> EscalationPolicy:
     """Two NOTIFY tiers; both will be mocked to fail."""
@@ -42,7 +42,7 @@ def _make_manager_with_redis(interaction: HumanInteraction) -> HumanInteractionM
     redis.publish = AsyncMock()
     redis.close = AsyncMock()
 
-    manager = HumanInteractionManager()
+    manager = HumanInteractionManager(event_journal=_RecordingHitlJournal(redis))
     manager._redis = redis
     return manager
 

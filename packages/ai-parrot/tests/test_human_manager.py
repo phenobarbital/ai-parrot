@@ -22,7 +22,7 @@ from parrot.human.models import (
     Severity,
     TimeoutAction,
 )
-
+from .human.conftest import _RecordingHitlJournal
 
 @pytest.fixture
 def mock_channel():
@@ -50,7 +50,10 @@ def mock_redis():
 @pytest.fixture
 def manager(mock_channel, mock_redis):
     """Create a manager with mocked dependencies."""
-    mgr = HumanInteractionManager(channels={"test": mock_channel})
+    mgr = HumanInteractionManager(
+        channels={"test": mock_channel},
+        event_journal=_RecordingHitlJournal(mock_redis),
+    )
     mgr._redis = mock_redis
     return mgr
 
@@ -1012,7 +1015,7 @@ def mgr_with_redis():
     redis.get = AsyncMock(return_value=None)
     redis.publish = AsyncMock()
     redis.close = AsyncMock()
-    mgr = HumanInteractionManager()
+    mgr = HumanInteractionManager(event_journal=_RecordingHitlJournal(redis))
     mgr._redis = redis
     return mgr
 

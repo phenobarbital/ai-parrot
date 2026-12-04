@@ -37,7 +37,7 @@ from parrot.human.models import (
 )
 from parrot.agents.demo import HITLDemoAgent, BookFlightTool
 from parrot.core.exceptions import HumanInteractionInterrupt
-
+from .conftest import _RecordingHitlJournal
 
 # ---------------------------------------------------------------------------
 # In-process fake Redis (dict-backed, no external dependency)
@@ -150,6 +150,7 @@ async def real_manager(fake_socket_manager, fake_redis):
     manager = HumanInteractionManager(
         channels={"web": channel},
         redis_url="redis://localhost",  # overridden below
+        event_journal=_RecordingHitlJournal(fake_redis),
     )
     # Patch Redis with in-process store to avoid external dependency
     manager._redis = fake_redis  # type: ignore[attr-defined]

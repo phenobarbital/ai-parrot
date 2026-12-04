@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import os
 import shutil
 import socket
@@ -22,6 +23,9 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
+from parrot.human.events import HitlLifecycleEvent
+from parrot.human.journal import HitlTransitionConflict
+from parrot.human.models import HumanInteraction, HumanResponse, InteractionResult
 
 @pytest.fixture
 def notify_log(monkeypatch):
@@ -144,6 +148,115 @@ class InMemoryRedis:
     async def close(self) -> None:
         """Match the Redis client close interface."""
         return None
+
+
+class _RecordingHitlJournal:
+    """Deterministic journal double for manager tests unrelated to Redis Lua."""
+
+    def __init__(self, redis: object) -> None:
+        self.redis = redis
+        self.stream = "test:hitl:events"
+        self.events: list[HitlLifecycleEvent] = []
+        self.interactions: dict[str, HumanInteraction] = {}
+        self.results: dict[str, InteractionResult] = {}
+        self.responses: dict[str, list[HumanResponse]] = {}
+        self._event_by_id: dict[str, HitlLifecycleEvent] = {}
+        self._sequences: dict[str, int] = {}
+
+    def _redis_values(self) -> dict[str, object] | None:
+        """Return the backing dictionary exposed by a supported fake Redis."""
+        values = getattr(self.redis, "values", None)
+        if not isinstance(values, dict):
+            values = getattr(self.redis, "_store", None)
+        return values if isinstance(values, dict) else None
+
+    def _stored_interaction(self, interaction_id: str) -> HumanInteraction | None:
+        """Load the latest snapshot from journal state or the shared fake."""
+        stored = self.interactions.get(interaction_id)
+        values = self._redis_values()
+        raw = values.get(f"hitl:interaction:{interaction_id}") if values is not None else None
+        if isinstance(raw, (str, bytes)):
+            stored = HumanInteraction.model_validate_json(raw)
+        return stored
+
+    async def append(self, event: HitlLifecycleEvent) -> HitlLifecycleEvent:
+        """Record immutable evidence once and assign aggregate-local sequence."""
+        existing = self._event_by_id.get(event.event_id)
+        if existing is not None:
+            comparable = event.model_copy(update={"sequence": existing.sequence})
+            if comparable != existing:
+                raise ValueError("event_id already identifies different content")
+            return existing
+        aggregate = event.interaction_id or f"correlation:{event.correlation_id}"
+        sequence = self._sequences.get(aggregate, 0) + 1
+        self._sequences[aggregate] = sequence
+        stored = event.model_copy(update={"sequence": sequence})
+        self.events.append(stored)
+        self._event_by_id[stored.event_id] = stored
+        return stored
+
+    async def commit_progress(
+        self,
+        *,
+        before: HumanInteraction | None,
+        after: HumanInteraction,
+        responses: list[HumanResponse] | None,
+        events: list[HitlLifecycleEvent],
+        ttl: int,
+    ) -> None:
+        """Compare revisions and record one deterministic progress transition."""
+        if ttl <= 0:
+            raise ValueError("ttl must be positive")
+        stored = self._stored_interaction(after.interaction_id)
+        values = self._redis_values()
+        if before is None:
+            if stored is not None:
+                raise HitlTransitionConflict("interaction already exists")
+            next_revision = after.revision
+        else:
+            if stored is None or stored.revision != before.revision:
+                raise HitlTransitionConflict("interaction revision changed")
+            if after.interaction_id in self.results or (
+                values is not None and f"hitl:result:{after.interaction_id}" in values
+            ):
+                raise HitlTransitionConflict("a terminal result already exists")
+            next_revision = before.revision + 1
+        for event in events:
+            await self.append(event)
+        after.revision = next_revision
+        snapshot = after.model_copy(deep=True)
+        self.interactions[after.interaction_id] = snapshot
+        if responses is not None:
+            self.responses[after.interaction_id] = [response.model_copy(deep=True) for response in responses]
+        if isinstance(values, dict):
+            values[f"hitl:interaction:{after.interaction_id}"] = snapshot.model_dump_json()
+            if responses is not None:
+                values[f"hitl:responses:{after.interaction_id}"] = json.dumps(
+                    [response.model_dump(mode="json") for response in responses]
+                )
+
+    async def commit_terminal(
+        self,
+        *,
+        interaction: HumanInteraction,
+        result: InteractionResult,
+        events: list[HitlLifecycleEvent],
+    ) -> bool:
+        """Record exactly one terminal result and its assigned events."""
+        values = self._redis_values()
+        if interaction.interaction_id in self.results or (
+            values is not None and f"hitl:result:{interaction.interaction_id}" in values
+        ):
+            return False
+        stored = self._stored_interaction(interaction.interaction_id)
+        if stored is None or stored.revision != interaction.revision:
+            raise HitlTransitionConflict("interaction revision changed")
+        for event in events:
+            await self.append(event)
+        self.results[interaction.interaction_id] = result.model_copy(deep=True)
+        if values is not None:
+            values[f"hitl:result:{interaction.interaction_id}"] = result.model_dump_json()
+        return True
 
 
 _HITL_KEY_PATTERNS = ("hitl:*", "parrot:hitl:*")
@@ -340,8 +453,12 @@ def hitl_manager():
     """Provide a manager backed by in-memory Redis and a fake channel."""
     from parrot.human.manager import HumanInteractionManager
 
-    manager = HumanInteractionManager(channels={"fake": FakeHumanChannel()})
-    manager._redis = InMemoryRedis()
+    redis = InMemoryRedis()
+    manager = HumanInteractionManager(
+        channels={"fake": FakeHumanChannel()},
+        event_journal=_RecordingHitlJournal(redis),
+    )
+    manager._redis = redis
     return manager
 
 
