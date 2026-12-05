@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-03T21:50:07+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T05:34:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -430,7 +430,7 @@
       "feature_id": "FEAT-950",
       "feature": "a2ui-catalog-system-a-interactions",
       "spec": "sdd/specs/a2ui-catalog-system-a-interactions.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -444,8 +444,9 @@
       "parallelism_notes": "EXCLUSIVE: flips the shared gate and regenerates the committed artifact/lock/fixtures that other tests read. PRECONDITION OUTSIDE THIS REPO: navigator-svelte FEAT-1075 M1-M8 (and M10 for `aggregate`) merged to its dev; do not start before that.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-5979-open-phase1-gate.md"
+      "completed_at": "2026-12-05T05:34:12+00:00",
+      "file": "sdd/tasks/completed/TASK-5979-open-phase1-gate.md",
+      "verification": "verified"
     }
   ]
 }
