@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-05T04:39:10+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T05:21:30+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -111,7 +111,7 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -122,8 +122,9 @@
       "parallelism_notes": "Depends on TASK-6125: passes authorized_identity to AbstractBot.session and its join test uses identity_eval_context/the real explicit branch. Depends on TASK-6124: both edit handlers/agent.py and handlers/chat.py (different hunks) - serialized, lower id first; techwiki check needs TASK-6124's memory page section.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:47+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6126-agenttalk-session-identity-and-dispatch-guard.md"
+      "completed_at": "2026-12-05T05:21:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6126-agenttalk-session-identity-and-dispatch-guard.md",
+      "verification": "verified"
     }
   ]
 }
