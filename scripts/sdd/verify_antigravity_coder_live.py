@@ -95,7 +95,7 @@ def _write_mini_feature(root: Path) -> None:
 | File | Action | Description |
 |---|---|---|
 | `mini_feature.py` | CREATE | greeting function |
-| `tests/test_mini_feature.py` | CREATE | focused passing test |
+| `test_mini_feature.py` | CREATE | focused passing test |
 
 ## Acceptance Criteria
 
@@ -109,7 +109,7 @@ def _write_mini_feature(root: Path) -> None:
   "schema_version": 1,
   "targets": [
     {{"path": "mini_feature.py", "action": "CREATE"}},
-    {{"path": "tests/test_mini_feature.py", "action": "CREATE"}}
+    {{"path": "test_mini_feature.py", "action": "CREATE"}}
   ],
   "contract_symbols": []
 }}
@@ -117,7 +117,7 @@ def _write_mini_feature(root: Path) -> None:
 
 ## Validation Commands
 
-- `python -m pytest -q tests/test_mini_feature.py`
+- `python -m pytest -q test_mini_feature.py`
 """,
         encoding="utf-8",
     )
@@ -202,15 +202,19 @@ def _write_toolkit_config(repo: Path, backend: str) -> Path:
         "PARROT_LIVE_ANTIGRAVITY_API_MODEL" if backend == "google_antigravity" else "PARROT_LIVE_AGY_MODEL",
         ANTIGRAVITY_MODEL_DEFAULT if backend == "google_antigravity" else AGY_MODEL_DEFAULT,
     )
+    base = repo.resolve().parent
+    # The engine needs a durable root outside the worktree base; without one its task gate refuses every merge.
+    telemetry = base.parent / f"{backend}-telemetry"
     config = f"""toolkits:
   sdd-coder:
     class: parrot.flows.dev_loop.sdd_coder.toolkit.SddCoderToolkit
     kwargs:
-      worktree_base_path: {json.dumps(str(repo.resolve().parent))}
+      worktree_base_path: {json.dumps(str(base))}
+      telemetry_dir: {json.dumps(str(telemetry))}
       roster:
         - {{label: {backend}, kind: mcp, backend: {backend}, model: {model}}}
 """
-    path = repo.resolve().parent / "mcp-toolkits.yaml"
+    path = base / "mcp-toolkits.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(config, encoding="utf-8")
     return path
@@ -371,7 +375,7 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
                     merges.append(merge.get("outcome") == "merged")
                 completed = await asyncio.to_thread(
                     subprocess.run,
-                    [sys.executable, "-m", "pytest", "-q", "tests/test_mini_feature.py"],
+                    [sys.executable, "-m", "pytest", "-q", "test_mini_feature.py"],
                     cwd=str(repo),
                     capture_output=True,
                     text=True,
@@ -487,9 +491,31 @@ def write_reports(rows: Sequence[Mapping[str, Any]], out: Path) -> tuple[Path, P
     return json_path, markdown_path
 
 
+def _configured_api_key(name: str) -> Optional[str]:
+    """Read one setting through navconfig, which changes the process working directory on first import."""
+    try:
+        from navconfig import config  # noqa: PLC0415
+    except ImportError:
+        return None
+    return config.get(name)
+
+
+def _has_api_key() -> bool:
+    """Whether an API key is available, exporting a navconfig-only one so the MCP server inherits it."""
+    names = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    if any(os.environ.get(name) for name in names):
+        return True
+    for name in names:
+        value = _configured_api_key(name)
+        if value:
+            os.environ[name] = value
+            return True
+    return False
+
+
 def _missing_prerequisite(backends: Sequence[str], *, native_agy: bool) -> Optional[str]:
     """Return one missing prerequisite, if any, before starting a server."""
-    if "google_antigravity" in backends and not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+    if "google_antigravity" in backends and not _has_api_key():
         return "GEMINI_API_KEY or GOOGLE_API_KEY is required for google_antigravity"
     if "google_coding" in backends or native_agy:
         agy = shutil.which("agy")
@@ -507,12 +533,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         logger.error("--native-agy is not implemented: no parity probe would run")
         return 2
     backends = ("google_antigravity", "google_coding") if args.backend == "both" else (args.backend,)
+    # Resolved before the key lookup, which may change the working directory.
+    output_dir = args.out.resolve()
     missing = _missing_prerequisite(backends, native_agy=args.native_agy)
     if missing:
         logger.error("missing prerequisite: %s", missing)
         return 2
 
-    output_dir = args.out.resolve()
     disposable = Path(tempfile.mkdtemp(prefix="antigravity-coder-"))
     rows: list[Dict[str, Any]] = []
     try:
