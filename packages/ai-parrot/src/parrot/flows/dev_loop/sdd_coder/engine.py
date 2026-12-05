@@ -4991,7 +4991,9 @@ class SddCoderEngine:
                     else:
                         results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=type(raw).__name__))
                 elif isinstance(raw, BaseException):
-                    results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw) or type(raw).__name__))
+                    results.append(
+                        TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw) or type(raw).__name__)
+                    )
             snapshot = self._jobs.snapshot(job.job_id)
             await self._journal(ctx.worktree, snapshot.model_copy(update={"tasks": results}))
             # FEAT-584 M8/R8: settle the SAME registered handle with the real
