@@ -435,6 +435,8 @@ async def test_probe_c2_remote_sandbox_roundtrip(tmp_path: Path) -> None:
             verdict["c2_listing_scope"] = "project_only"
         detail["listing_count"] = len(listing)
         detail["listing_keys"] = sorted({key for item in listing for key in item})
+        # Sandbox paths and types only: the dispatcher builds its manifest from this shape.
+        detail["listing_entries"] = [{key: item.get(key) for key in ("path", "type", "size_bytes")} for item in listing]
         detail["listing_missing"] = missing
 
         contract = uploads["project/CONTRACT.md"]
