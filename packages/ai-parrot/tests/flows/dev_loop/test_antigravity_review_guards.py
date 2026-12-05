@@ -194,3 +194,17 @@ def test_live_collection_is_offline(monkeypatch) -> None:
 
     assert attempts == []
     assert module.pytestmark
+
+
+def test_probe_c1_recognises_required_environment_refusal() -> None:
+    """The provider's refusal of ``environment=None`` is told apart from other 400s."""
+    spec = importlib.util.spec_from_file_location("agy_live_probe", Path(__file__).with_name("test_antigravity_live.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class _Refusal(Exception):
+        code = 400
+
+    assert module._is_environment_required(_Refusal("Missing required field 'environment'"))
+    assert not module._is_environment_required(_Refusal("Missing required field 'model'"))
+    assert not module._is_environment_required(RuntimeError("Missing required field 'environment'"))

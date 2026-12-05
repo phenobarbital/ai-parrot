@@ -97,6 +97,12 @@ def _is_local_tool_rejection(exc: BaseException) -> bool:
     return _error_summary(exc)["code"] in (400, 501) and ("tool" in message or "function" in message)
 
 
+def _is_environment_required(exc: BaseException) -> bool:
+    """Whether the API refused a request because the managed agent cannot run without an environment."""
+    message = str(exc).lower()
+    return _error_summary(exc)["code"] == 400 and "missing required field 'environment'" in message
+
+
 def _environment_id(created: dict[str, Any]) -> str:
     """Extract the identifier of a newly created remote environment."""
     for key in ("id", "environment_id", "name"):
@@ -166,7 +172,7 @@ async def test_probe_c1_local_function_tools(tmp_path: Path) -> None:
                 failures.append(AssertionError(f"C1 inconclusive (environment={label}): the tool was never called"))
         except Exception as exc:  # noqa: BLE001 - classified, recorded and re-raised below
             detail = {"tool_called": bool(calls), "error": _error_summary(exc)}
-            if _is_local_tool_rejection(exc):
+            if _is_local_tool_rejection(exc) or (label == "none" and _is_environment_required(exc)):
                 detail["outcome"] = "unsupported"
             else:
                 detail["outcome"] = "error"
