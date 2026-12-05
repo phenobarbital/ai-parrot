@@ -112,7 +112,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -122,8 +122,9 @@
       "parallelism_notes": "Depends on TASK-6145: inserts after the StructuredChartConfig.sign_display field TASK-6145 creates (models/outputs.py), and shares chart.py and the artifact.",
       "assigned_to": null,
       "started_at": "2026-12-05T20:22:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6146-chart-styling-props.md"
+      "completed_at": "2026-12-05T20:30:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6146-chart-styling-props.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6147",
