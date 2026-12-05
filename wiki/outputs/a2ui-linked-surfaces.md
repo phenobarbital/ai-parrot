@@ -50,6 +50,7 @@ Every entry carries a `kind` discriminator (a descriptor without one is a `query
 |---|---|---|
 | `query_slug` | A fetched source: one QuerySource call per run | the table above |
 | `derived` | A **view computed from a sibling source's frame** with the transform DSL — never fetched, no params, no refresh policy of its own | `from` (sibling key), `transform` (`ops` only; `ref` is rejected), `target`, `snapshot_at`, `snapshot_truncated` |
+| `host_endpoint` | A source the **host application serves** from its own backend; the renderer fetches it, ai-parrot's server lanes never execute it | `host`, `name`, `endpoint`, `params`, `locked`, `transform` (`ops` or `ref`; `python` is rejected), `target`, `snapshot_at`, `snapshot_truncated`, `refresh` |
 
 A derived source is the wire form of "my data comes from the Dashboard": the dashboard fetches `from` once, and
 any number of derived views (and any number of components bound directly to `/<from>/rows`) reuse that frame.
@@ -57,6 +58,75 @@ Its base is the parent's **full fetched frame** (bounded by the 5000-row fetch c
 snapshot; its own rows are snapshotted like any other source, so bake/HTML lanes and renderers without a lane see
 the computed view. Validation (`DATA_SOURCE_INVALID`) requires `from` to name another key of the same surface, a
 parent without a `transform.ref`, and no dependency cycle; a FilterBar `parrot_param` may not target a derived key.
+
+#### `host_endpoint` (FEAT-972)
+
+```json
+"sales": {
+  "kind": "host_endpoint",
+  "host": "reportbuilder",
+  "name": "entity:sales",
+  "endpoint": "/reports/42/sources/sales/data",
+  "params": {"region": {"type": "string", "editable": true, "required": false}},
+  "locked": [],
+  "transform": {"ops": [{"op": "group_by", "by": ["region"], "aggregate": {"amount": "sum"}}]},
+  "target": "/sales/rows",
+  "snapshot_at": null, "snapshot_truncated": false,
+  "refresh": {"policy": "on_mount"}
+}
+```
+
+Choose it over `query_slug` when the data does not live in QuerySource but behind the host application's own
+API (for example a report builder's entity sources): the renderer POSTs to the host, with the viewer's own
+credentials, and ai-parrot never sees the request.
+
+**`host` is an identifier, never an address.** It matches `^[a-z][a-z0-9_-]{0,63}$` and defaults to `default`.
+The renderer holds a map from identifier to `{baseUrl, headers}` supplied by the embedding application (the
+`hosts` prop of `A2UISurface` / `hosts` option of `createLinkedLane`) — never taken from the envelope. A source
+whose host is not configured keeps its snapshot and is never fetched.
+
+**`endpoint` is a path, never an address.** It must match
+`^(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}){1,32}$` — an allow-list identical in Python (`HostDataSource`) and
+TypeScript (`isSafeHostEndpoint`), exercised from one shared case list
+(`linked/contract/fixtures/host_endpoints.json`). It excludes by construction a scheme or host (`:` `@`), `//`,
+`.` / `..` segments, `?`, `#`, backslashes, whitespace, non-ASCII and every `%` (so no percent-encoded
+separator or traversal, no double encoding). A deny-list is not enough: `/.%2e%2fadmin` has no literal `..`
+segment yet a decoding proxy can normalise it out of the base path. The renderer re-checks the rule itself
+because a descriptor can reach it without ever passing Python validation.
+
+Wire contract of the host endpoint:
+
+| | |
+|---|---|
+| Request | `POST <hostBaseUrl><endpoint>`, JSON `{"params": {…}, "refresh": true?}` — `refresh` only on a manual refresh |
+| `params` | current overrides of parameters declared in `params`, not `locked` and not `editable: false` (defaults and locked values are the host's to apply) |
+| Auth | the headers from the renderer's host configuration |
+| 200 | `{"rows": [ … ]}`; other keys are ignored |
+| 204 | zero rows |
+| 404 | "unavailable", never "denied" |
+| other | the source reports `error` and keeps its last rows |
+
+**Static on a pinned surface.** For the Python server a host source — and every source that depends on one
+through `from`, `join.with` or `union.sources` — is *static*: it is never authorized, executed or re-fetched.
+
+| Lane | Static sources |
+|---|---|
+| pin (`validate_for_persistence`) | must already carry a snapshot (`snapshot_at` and `dataModel[<key>].rows`), else 422 `HOST_SOURCE_SNAPSHOT_REQUIRED`; no authorization call |
+| `/refresh` | rows and `snapshot_at` untouched; warning `source <key>: static` |
+| `/sources/{key}/data` | 404 `source_not_found`, decided before any authorization |
+| pin with `recipe_name` | a host source is refused: 422 `HOST_SOURCE_RECIPE_BACKED` (the recipe refresh lane would replace the envelope and bypass the static rule) |
+
+The renderer still fetches a pinned host source live when it has the host configured; the server's `/refresh`
+response never overwrites those keys. Envelope validation applies the target-root, sibling-key, `locked` and
+`transform.ref` manifest checks to a host source but skips the `conditions == derive_conditions(request)` check
+(a host source has no `request`). A FilterBar `param` naming a host parameter with `editable: false` is
+`FILTER_PARAM_UNDECLARED` (slug sources keep today's rule).
+
+Compatibility: a renderer that predates the kind (including `examples/a2ui/static/linked.js`) is not guaranteed
+to show the snapshot, so producers should emit `host_endpoint` only to renderers known to implement it. The
+catalog artifact version was bumped with this feature (KPICard `trend` / `comparisonPeriod` are now bindable);
+consumers re-vendor with `scripts/a2ui/revendor.py`. Worked example:
+`linked/contract/fixtures/envelopes/linked_host_endpoint.json`.
 
 ## 2b. Linked dashboards — dashboard-owned sources
 
