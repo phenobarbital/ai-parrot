@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-974 — sdd-coder engine fixes 6 (cancelled attempts are recorded; a runner error is not a silent test failure)
 **Spec**: `sdd/specs/sdd-coder-engine-fixes-6.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6103
@@ -253,10 +253,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6105
+- Feature: sdd-coder-engine-fixes-6
+- Implementation SHA: 22393a4be71dd4d2ea3d40d6239d93faf80bdbcd
+- Closed at (UTC): 2026-12-05T02:29:15+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 315s · Tokens: n/a |
