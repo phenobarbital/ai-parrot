@@ -996,3 +996,70 @@ async def test_no_route_is_shown_when_the_character_budget_narrows_alternatives(
         for route in (("alpha-left", "left-omega"), ("alpha-right", "right-omega")):
             offered = any(set(path) == set(route) for path in result.alternatives)
             assert offered or not set(route) <= shown, (max_context_chars, result.join_paths)
+
+
+async def test_larger_cap_never_trades_the_top_candidate_for_a_withheld_route(store: SchemaStore) -> None:
+    """Withholding a route drops its worst-ranked candidate, never a better-ranked one."""
+    ta = _table("ta", columns=("id", "c_id", "d_id"), description="kappa lambda")
+    tb = _table("tb", columns=("id", "c_id", "d_id"), description="kappa")
+    tc = _table("tc", description="kappa lambda sigma")
+    td = _table("td", description="none")
+    snapshot = _snapshot(
+        (ta, tb, tc, td),
+        (
+            _relation("a-c", ta, tc, source_column=1),
+            _relation("a-d", ta, td, source_column=2),
+            _relation("b-c", tb, tc, source_column=1),
+            _relation("b-d", tb, td, source_column=2),
+        ),
+    )
+    await _publish(store, snapshot)
+    request = RetrievalRequest(question="kappa lambda sigma", connection_id="warehouse")
+
+    results = {
+        cap: await GraphRetriever(store, _limits(max_context_tables=cap)).retrieve(request, _access(snapshot.tables))
+        for cap in (2, 3)
+    }
+
+    for cap, result in results.items():
+        assert {table.ref.table for table in result.tables} == {"tc", "ta"}, cap
+        assert result.join_paths == (("a-c",),), cap
+    assert (results[3].status, results[3].truncated) == ("needs_clarification", True)
+
+
+async def test_route_ending_on_a_bridge_table_is_not_shown(store: SchemaStore) -> None:
+    """A complete route of an ambiguous pair is withheld even when one of its ends is only a bridge."""
+    columns = ("id", "c0", "c1", "c2", "c3", "c4", "c5")
+    names = ("ta", "tb", "tc", "td", "te", "tf")
+    descriptions = {"tc": "kappa " * 1, "te": "none"}
+    ranked = {
+        "tc": "kappa lambda sigma theta omicron upsilon",
+        "te": "kappa lambda sigma theta omicron",
+        "tb": "kappa lambda sigma theta",
+        "ta": "kappa lambda sigma",
+        "tf": "kappa lambda",
+        "td": "kappa",
+    }
+    descriptions.update(ranked)
+    tables = {name: _table(name, columns=columns, description=descriptions[name]) for name in names}
+    edges = ("ad", "bc", "bd", "ce", "de", "df", "ef")
+    snapshot = _snapshot(
+        tuple(tables.values()),
+        tuple(
+            _relation(edge, tables[f"t{edge[0]}"], tables[f"t{edge[1]}"], source_column=names.index(f"t{edge[1]}") + 1)
+            for edge in edges
+        ),
+    )
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits(max_context_tables=5)).retrieve(
+        RetrievalRequest(question="kappa lambda sigma theta omicron upsilon", connection_id="warehouse"),
+        _access(snapshot.tables),
+    )
+
+    shown = {relation_id for path in result.join_paths for relation_id in path}
+    for route in (("bc", "bd"), ("ce", "de")):
+        offered = any(set(path) == set(route) for path in result.alternatives)
+        assert offered or not set(route) <= shown, result.join_paths
+    assert result.status == "needs_clarification"
+    assert "tc" in {table.ref.table for table in result.tables}

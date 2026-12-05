@@ -633,9 +633,9 @@ def _apply_llm_output(
 ) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]:
     """Apply validated replies and return updated tables and category records.
 
-    Each target is updated only from its own validated reply from ``_answers`` with model evidence from
-    ``_llm_evidence`` plus ``_comment_evidence`` when its prompt showed a table comment. A target without a
-    validated reply stays ``enrichment_pending``; human descriptions and categories are never replaced.
+    Each target is updated only from its own validated reply that answers it (``_answers``), with model evidence
+    from ``_llm_evidence`` plus ``_comment_evidence`` when its prompt showed a table comment. A target without
+    such a reply stays ``enrichment_pending``; human descriptions and categories are never replaced.
     Proposals are accepted per reply through ``_accept_proposals``, capped at ``_MAX_NEW_CATEGORIES`` per run.
     A model category asserted by an answering target whose evidence cites a removed table or column is refreshed
     once by the first asserting target: stale references are pruned, the target's model evidence is used only when

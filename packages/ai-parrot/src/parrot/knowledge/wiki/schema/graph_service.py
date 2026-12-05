@@ -28,7 +28,6 @@ from parrot.knowledge.wiki.schema.graph_models import (
 )
 from parrot.knowledge.wiki.schema.store import SchemaStore
 
-
 _MAX_AUTHOR_CHARS = 64
 
 
