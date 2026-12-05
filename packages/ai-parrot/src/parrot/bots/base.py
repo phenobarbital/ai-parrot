@@ -169,6 +169,79 @@ _LIFTABLE_SURFACE_ARTIFACT_TYPES = frozenset({"a2ui_linked_surface", "a2ui_surfa
 _skill_direct_response: ContextVar[Optional[str]] = ContextVar("_skill_direct_response", default=None)
 
 
+#: FEAT-971 — terminal invoke-event dispatches still running; holds a strong ref until each finishes.
+_TERMINAL_DISPATCHES: set["asyncio.Task[None]"] = set()
+
+
+async def _emit_terminal(events: Any, event: Any) -> None:
+    """Dispatch a terminal invoke event to every subscriber even if the caller is cancelled (FEAT-971).
+
+    Runs ``events.emit(event)`` as a task kept in ``_TERMINAL_DISPATCHES`` until done and awaits
+    it through ``asyncio.shield``: a cancellation of the caller propagates at once, the dispatch
+    completes. Never raises anything but the caller's own cancellation.
+    """
+    task = asyncio.ensure_future(events.emit(event))
+    _TERMINAL_DISPATCHES.add(task)
+    task.add_done_callback(_TERMINAL_DISPATCHES.discard)
+    await asyncio.shield(task)
+
+
+def _invoke_content(
+    question: Any, message: Any, text: Optional[str] = None, *, has_text: bool = True
+) -> dict[str, Optional[str]]:
+    """Return the ``question``, ``response`` and ``turn_id`` fields for ``AfterInvokeEvent`` (FEAT-971).
+
+    ``question`` is ``str(question)`` when ``question`` is not None, else None — it never depends
+    on ``message``. ``response`` is None when ``has_text`` is False (the client returned no text
+    answer before formatting), or when ``message.output`` is not a ``str`` and ``message.response``
+    is not a non-empty ``str`` (structured output — never stringified). Otherwise it is ``text``
+    whenever ``text`` is a ``str`` — the persisted answer, authoritative even when ``""`` — else
+    ``message.response`` when a non-empty string, else ``message.output`` when a non-empty string,
+    else None. ``message.to_text`` is never read. ``turn_id`` is ``str(message.turn_id)`` when set.
+    Any attribute that is missing or raises yields None for that field; ``message=None`` yields
+    ``response=text`` (when ``has_text`` and ``text`` is a ``str``, else None) and ``turn_id=None``
+    and keeps ``question``. Never raises.
+    """
+
+    def _attr(name: str) -> Any:
+        try:
+            return getattr(message, name, None)
+        except Exception:  # a property may raise — the event field then stays None
+            return None
+
+    try:
+        question_text: Optional[str] = None if question is None else str(question)
+    except Exception:
+        question_text = None
+
+    response: Optional[str] = None
+    if has_text:
+        if message is None:
+            response = text if isinstance(text, str) else None
+        else:
+            output = _attr("output")
+            answer = _attr("response")
+            has_answer = isinstance(answer, str) and bool(answer)
+            if not isinstance(output, str) and not has_answer:
+                response = None
+            elif isinstance(text, str):
+                response = text
+            elif has_answer:
+                response = answer
+            elif isinstance(output, str) and output:
+                response = output
+
+    turn_id: Optional[str] = None
+    if message is not None:
+        raw_turn_id = _attr("turn_id")
+        if raw_turn_id:
+            try:
+                turn_id = str(raw_turn_id)
+            except Exception:
+                turn_id = None
+    return {"question": question_text, "response": response, "turn_id": turn_id}
+
+
 class BaseBot(AbstractBot):
     """
     Base Bot implementation providing concrete implementations of
