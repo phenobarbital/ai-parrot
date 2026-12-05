@@ -164,7 +164,9 @@ Rows from `sdd/state/FEAT-966/live-rows.json` (rows 1-2 single-seat lifecycles, 
 
 **Defect in these rows, fixed**: both `google_coding` rows have a JSON-schema fragment as `resolved_model`. A later
 operator run of the `google_coding` lifecycle passed (57.63s) with the `AgyUsageCodec` fix, and the rows in
-`artifacts/logs/feat966-live/live-rows.json` read `gemini-4-neon-medium`.
+`artifacts/logs/feat966-live/live-rows.json` read `gemini-4-neon-medium`. Rows 5-8 of
+`sdd/state/FEAT-966/live-rows.json`, appended after the run above (its pytest output was not shared), also read model
+names: two rows per backend, all `completed`.
 
 **Probe verdict** (`probe-verdict.json`): `local_tools` supported with a remote environment · `remote_sync` supported,
 listing complete, environment deleted · `agy` 1.5.24: the out-of-checkout command was blocked by the sandbox, not by a
