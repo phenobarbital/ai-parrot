@@ -183,6 +183,9 @@ class CoderFailure(Exception):
 #: never reports a timeout at the very instant its children were about to settle (issue:3edabb9b953e).
 _GATE_WAIT_MARGIN_S = 5
 
+#: Error text of an attempt cancelled during dispatch (issue:41f79fb1ad56); also the TaskResult diagnostic.
+_CANCELLED_ATTEMPT_ERROR = "CancelledError: attempt cancelled during dispatch"
+
 #: Highest sub-worktree attempt number `_free_attempt` hands out for one task+execution.
 _MAX_ATTEMPT_NUMBER = 20
 
@@ -4017,6 +4020,30 @@ class SddCoderEngine:
                 error = "BannedImport: " + "; ".join(violations)
                 collector.error = error
                 output = None
+        except asyncio.CancelledError:
+            # issue:41f79fb1ad56: CancelledError is a BaseException, so `except Exception` below never sees it.
+            # Record the attempt (usage collected so far included), release its pool reservation and write its
+            # telemetry row -- shielded from the cancellation in progress -- then let the cancellation propagate.
+            collector.error = _CANCELLED_ATTEMPT_ERROR
+            collector.error_class = "CancelledError"
+            self.logger.warning("attempt %d of %s on %s cancelled during dispatch", attempt, task.task_id, seat.label)
+            try:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(
+                        self._settle_cancelled_attempt(
+                            ctx,
+                            task,
+                            collector,
+                            assessment=assessment,
+                            attempt=attempt,
+                            attempt_uid=attempt_uid,
+                            job_id=job_id,
+                            pool=pool,
+                        )
+                    )
+            except Exception:  # noqa: BLE001 -- settlement must never replace the cancellation
+                self.logger.warning("settling cancelled attempt %d of %s failed", attempt, task.task_id, exc_info=True)
+            raise
         except Exception as exc:  # noqa: BLE001 — DispatchExecutionError/DispatchOutputValidationError/
             # asyncio.TimeoutError all subclass Exception; every failure becomes an attempt error, the
             # ladder (attempt 2 on a different seat, then "failed") decides what happens next.
@@ -4096,6 +4123,67 @@ class SddCoderEngine:
         if output is not None and not error:
             await self._record_lessons(ctx, task, output, session=attempt_uid, seat=seat.label)
         return record, output, error, manager, branch, path
+
+    async def _settle_cancelled_attempt(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        collector: AttemptTelemetryCollector,
+        *,
+        assessment: Optional[ComplexityAssessment],
+        attempt: int,
+        attempt_uid: str,
+        job_id: str,
+        pool: Optional["ExecutionPool"],
+    ) -> AttemptRecord:
+        """Record a cancelled attempt: pool release, ``AttemptRecord``, telemetry row (issue:41f79fb1ad56).
+
+        Mirrors the success path of `_run_attempt` (record, pool release, sink row) without lessons or the
+        model-mismatch check. Runs under ``asyncio.shield``; a failing step is logged, never raised.
+
+        Args:
+            ctx: The feature context of the attempt.
+            task: The task the attempt dispatched.
+            collector: The attempt's collector, its ``error``/``error_class`` already set.
+            assessment: The complexity assessment the attempt ran under, if any.
+            attempt: The attempt number (for logs).
+            attempt_uid: The attempt's reservation / telemetry id.
+            job_id: The job that owns the attempt.
+            pool: The execution pool holding the attempt's reservation, if any.
+
+        Returns:
+            The cancelled attempt's record, also stored in ``self._latest_attempt[task.task_id]``.
+        """
+        if pool is not None:
+            try:
+                await pool.release(attempt_uid)
+            except Exception:  # noqa: BLE001 -- settlement must never raise
+                self.logger.warning("failed to release pool reservation for attempt_uid=%s", attempt_uid, exc_info=True)
+
+        record = collector.record().model_copy(
+            update={
+                "development_output": None,
+                "assessment_id": assessment.assessment_id if assessment is not None else "",
+            }
+        )
+        self._latest_attempt[task.task_id] = record
+        if self._sink is not None:
+            try:
+                await self._sink.write_attempt(
+                    build_attempt_row(
+                        record,
+                        feature_id=ctx.feature_id,
+                        job_id=job_id,
+                        task_id=task.task_id,
+                        declared_files=record.declared_files,
+                        spec_rows=await self._spec_rows_for(ctx.feature_id),
+                    )
+                )
+            except Exception:  # noqa: BLE001 -- settlement must never raise
+                self.logger.warning(
+                    "telemetry attempt-row write failed for %s attempt %d", task.task_id, attempt, exc_info=True
+                )
+        return record
 
     async def _experience_briefing_for(self, ctx: _FeatureCtx, task: PlannedTask) -> str:
         """Return task-scoped known pitfalls, or empty text on disabled/error paths."""
@@ -4885,8 +4973,27 @@ class SddCoderEngine:
             for tid, raw in zip(task_ids, raw_results, strict=True):
                 if isinstance(raw, TaskResult):
                     results.append(raw)
+                elif isinstance(raw, asyncio.CancelledError):
+                    cancelled = self._latest_attempt.get(tid)
+                    if (
+                        cancelled is not None
+                        and cancelled.error_class == "CancelledError"
+                        and cancelled.job_id == job.job_id
+                    ):
+                        results.append(
+                            TaskResult(
+                                task_id=tid,
+                                outcome="failed",
+                                diagnostics=_CANCELLED_ATTEMPT_ERROR,
+                                attempts=[cancelled],
+                            )
+                        )
+                    else:
+                        results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=type(raw).__name__))
                 elif isinstance(raw, BaseException):
-                    results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw)))
+                    results.append(
+                        TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw) or type(raw).__name__)
+                    )
             snapshot = self._jobs.snapshot(job.job_id)
             await self._journal(ctx.worktree, snapshot.model_copy(update={"tasks": results}))
             # FEAT-584 M8/R8: settle the SAME registered handle with the real
