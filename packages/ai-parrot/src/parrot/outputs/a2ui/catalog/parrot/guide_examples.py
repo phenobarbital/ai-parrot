@@ -496,4 +496,40 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             {"revenue": 5458085},
         ),
     },
+    # FEAT-977 D7 - bubbles sized by headcount and coloured by region (fixture-only; ungated).
+    "map_bubbles": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "Map",
+                    "title": "Headcount by state",
+                    "layers": [
+                        {
+                            "layer": "states",
+                            "dataShape": "rows",
+                            "labelField": "state",
+                            "sizeField": "headcount",
+                            "colorField": "region",
+                            "columns": [
+                                {"name": "state", "type": "string", "title": "State"},
+                                {"name": "region", "type": "string", "title": "Region"},
+                                {"name": "headcount", "type": "integer", "title": "Headcount"},
+                            ],
+                            "data": {"path": "/states"},
+                        }
+                    ],
+                }
+            ],
+            {
+                "states": [
+                    {"state": "TX", "region": "South", "headcount": 420},
+                    {"state": "FL", "region": "South", "headcount": 310},
+                    {"state": "CA", "region": "West", "headcount": 505},
+                ]
+            },
+        ),
+    },
 }

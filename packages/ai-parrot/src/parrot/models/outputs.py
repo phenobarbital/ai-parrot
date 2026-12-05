@@ -834,6 +834,14 @@ class MapLayer(BaseModel):
             "Derived from the user's request; None = frontend default."
         ),
     )
+    size_field: Optional[str] = Field(
+        default=None, alias="sizeField", description="Numeric column sizing each marker (radius ~ sqrt(value))."
+    )
+    color_field: Optional[str] = Field(
+        default=None,
+        alias="colorField",
+        description="Categorical column colouring each marker; the renderer adds a legend.",
+    )
 
 
 class MapViewport(BaseModel):

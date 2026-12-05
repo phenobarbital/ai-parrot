@@ -345,6 +345,45 @@ def _check_measures(comp: dict[str, Any], findings: list[_Finding]) -> None:
         )
 
 
+def _map_field_problem(key: str, value: Any, types: dict[str, Any]) -> str | None:
+    """Return why a layer's ``sizeField``/``colorField`` cannot be drawn, or ``None`` (FEAT-977 D7)."""
+    if _is_binding(value):
+        return None
+    if not isinstance(value, str) or value not in types:
+        return f"{key} {value!r} is not one of the layer's columns"
+    if key == "sizeField" and types[value] not in ("integer", "number"):
+        return f"sizeField {value!r} must be a numeric column (integer or number), not {types[value]!r}"
+    return None
+
+
+def _check_map_layers(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Drop a layer's sizeField/colorField that names no column, or a non-numeric sizeField (FEAT-977 D7)."""
+    layers = comp.get("layers")
+    if not isinstance(layers, list):
+        return
+    for index, layer in enumerate(layers):
+        if not isinstance(layer, dict):
+            continue
+        columns = layer.get("columns") if isinstance(layer.get("columns"), list) else []
+        types = {c["name"]: c.get("type") for c in columns if isinstance(c, dict) and isinstance(c.get("name"), str)}
+        for key in ("sizeField", "colorField"):
+            if key not in layer:
+                continue
+            problem = _map_field_problem(key, layer[key], types)
+            if problem is None:
+                continue
+            layer.pop(key)
+            findings.append(
+                _finding(
+                    INVALID_PROP_VALUE,
+                    f"Map (id={comp.get('id')!r}) layers[{index}].{key} dropped: {problem}.",
+                    comp,
+                    f"layers.{index}.{key}",
+                    "dropped",
+                )
+            )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -492,6 +531,9 @@ def _analyze(
         _check_text_extensions(comp, findings)
     if resolved == DEFAULT_CATALOG_ID and name in STRIP_COMPONENTS:
         _check_props(comp, name, resolved, findings)
+    if resolved == DEFAULT_CATALOG_ID and name == "Map":
+        # Map is not in STRIP_COMPONENTS (D18: its INSTRUCTIONS are not in step), so its layer fields are checked here.
+        _check_map_layers(comp, findings)
     return comp, findings
 
 
