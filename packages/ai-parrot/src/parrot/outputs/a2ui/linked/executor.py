@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Collection, Mapping
 from pydantic import BaseModel, Field
 
 from parrot.outputs.a2ui.linked.conditions import derive_conditions
-from parrot.outputs.a2ui.linked.models import DerivedDataSource, Join, LinkedDataSource, LinkedSource, Pivot, Union_
+from parrot.outputs.a2ui.linked.models import DerivedDataSource, HostDataSource, Join, LinkedDataSource, LinkedSource, Pivot, Union_
 
 if TYPE_CHECKING:  # pragma: no cover
     import pandas as pd
@@ -125,6 +125,21 @@ def dependencies_of(src: LinkedSource) -> list[str]:
             elif isinstance(op, Union_):
                 refs.extend(op.sources)
     return refs
+
+
+def static_source_keys(sources: Mapping[str, LinkedSource]) -> set[str]:
+    """Keys the server lanes never execute (FEAT-972): every host source and every source that
+    depends on one, directly or transitively, through ``dependencies_of``. Unknown references and
+    cycles are ignored here (``execution_order`` reports them)."""
+    static = {key for key, src in sources.items() if isinstance(src, HostDataSource)}
+    changed = bool(static)
+    while changed:
+        changed = False
+        for key, src in sources.items():
+            if key not in static and static.intersection(dependencies_of(src)):
+                static.add(key)
+                changed = True
+    return static
 
 
 def execution_order(sources: Mapping[str, LinkedSource]) -> tuple[list[str], dict[str, str]]:
@@ -340,6 +355,9 @@ async def execute_sources(
     raises ``DataNotFound``, the HTTP lanes see a 204) is NOT a failure: the source — and any derived view over
     it — gets an empty, column-less frame and its axes go unvalidated (the renderer treats it as zero rows).
     """
+    hosts = sorted(key for key, src in sources.items() if isinstance(src, HostDataSource))
+    if hosts:
+        raise ValueError(f"execute_sources cannot run host_endpoint sources: {hosts}")
     import pandas as pd
 
     from parrot.outputs.a2ui.linked.dsl import frame_to_records

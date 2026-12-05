@@ -94,6 +94,10 @@ DATA_SOURCES_NOT_ALLOWED_FOR_LLM = "DATA_SOURCES_NOT_ALLOWED_FOR_LLM"
 #: ``target``, ``locked`` ⊄ ``params``, a ``join.with``/``union.sources`` naming no sibling, or
 #: ``conditions`` ≠ ``derive_conditions(request)`` (FEAT-598 M3/S5).
 DATA_SOURCE_INVALID = "DATA_SOURCE_INVALID"
+#: A static (host-served, or depending on one) linked source has no snapshot at persistence time (FEAT-972).
+HOST_SOURCE_SNAPSHOT_REQUIRED = "HOST_SOURCE_SNAPSHOT_REQUIRED"
+#: A recipe-backed surface carries a host-served linked source; its refresh would bypass the static rule (FEAT-972).
+HOST_SOURCE_RECIPE_BACKED = "HOST_SOURCE_RECIPE_BACKED"
 #: A ``transform.ref`` names no entry of the signed transforms manifest (or no valid manifest is
 #: available) (FEAT-598 M9/S6).
 TRANSFORM_REF_UNKNOWN = "TRANSFORM_REF_UNKNOWN"

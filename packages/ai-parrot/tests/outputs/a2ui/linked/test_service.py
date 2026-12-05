@@ -239,3 +239,170 @@ async def test_refresh_passes_owner_pctx(owner, linked_source, monkeypatch) -> N
     assert captured["pctx"] is owner
     assert captured["guard"] is guard
     assert captured["param_overrides"]["activity"]["firstdate"] == "2026-01-01"
+
+
+# --- FEAT-972: static (host-served) sources -----------------------------------------------------------------
+def _host_payload(**changes: object) -> dict:
+    payload = {
+        "kind": "host_endpoint",
+        "name": "entity:host",
+        "endpoint": "/reports/1/host",
+        "target": "/host/rows",
+    }
+    payload.update(changes)
+    return payload
+
+
+_STAMP = "2026-09-01T00:00:00+00:00"
+
+
+def _static_envelope(linked_source, *, snapshots: bool) -> dict:
+    """Dict envelope: slug ``activity`` + host ``host`` + derived ``derived_child`` + slug ``slug_union_view``."""
+    activity = linked_source.model_dump(mode="json", by_alias=True)
+    host = _host_payload()
+    child = {
+        "kind": "derived",
+        "from": "host",
+        "transform": {"ops": [{"op": "limit", "n": 5}]},
+        "target": "/derived_child/rows",
+    }
+    joined = {
+        **linked_source.model_dump(mode="json", by_alias=True),
+        "transform": {"ops": [{"op": "union", "sources": ["derived_child"]}]},
+        "target": "/slug_union_view/rows",
+    }
+    data_model: dict[str, Any] = {"host": {}, "derived_child": {}, "slug_union_view": {}}
+    if snapshots:
+        for payload in (host, child, joined):
+            payload["snapshot_at"] = _STAMP
+        data_model = {
+            "host": {"rows": [{"day": "static"}]},
+            "derived_child": {"rows": [{"day": "static"}]},
+            "slug_union_view": {"rows": [{"day": "static"}]},
+        }
+    envelope = _dict_envelope(linked_source, data_model=data_model)
+    envelope["metadata"]["extensions"]["parrot_data_sources"] = {
+        "activity": activity,
+        "host": host,
+        "derived_child": child,
+        "slug_union_view": joined,
+    }
+    envelope["components"].append({"id": "t", "component": "Chart", "type": "bar", "x": "day", "y": ["v"],
+                                   "data": {"path": "/host/rows"}})
+    return envelope
+
+
+async def test_persistence_requires_snapshot_for_static(owner, linked_source) -> None:
+    from parrot.outputs.a2ui.catalog.base import HOST_SOURCE_SNAPSHOT_REQUIRED
+
+    service = LinkedSurfaceService(guard=_FakeGuard())
+    bare = CreateSurface.model_validate(_static_envelope(linked_source, snapshots=False))
+    with pytest.raises(CatalogValidationError) as exc_info:
+        await service.validate_for_persistence(bare, owner_pctx=owner)
+    issues = exc_info.value.issues
+    assert {i["code"] for i in issues} == {HOST_SOURCE_SNAPSHOT_REQUIRED}
+    assert {i["path"] for i in issues} == {
+        "parrot_data_sources.host",
+        "parrot_data_sources.derived_child",
+        "parrot_data_sources.slug_union_view",
+    }
+    pinned = CreateSurface.model_validate(_static_envelope(linked_source, snapshots=True))
+    await service.validate_for_persistence(pinned, owner_pctx=owner)
+
+
+async def test_persistence_never_authorizes_static(owner, linked_source) -> None:
+    guard = _FakeGuard()
+    service = LinkedSurfaceService(guard=guard)
+    pinned = CreateSurface.model_validate(_static_envelope(linked_source, snapshots=True))
+    await service.validate_for_persistence(pinned, owner_pctx=owner)
+    assert [r.source_id for _, r in guard.calls] == ["public:epson_field_activity"]
+
+
+async def test_persistence_recipe_backed_host_rejected(owner, linked_source) -> None:
+    from parrot.outputs.a2ui.catalog.base import HOST_SOURCE_RECIPE_BACKED
+
+    guard = _FakeGuard()
+    service = LinkedSurfaceService(guard=guard)
+    pinned = CreateSurface.model_validate(_static_envelope(linked_source, snapshots=True))
+    with pytest.raises(CatalogValidationError) as exc_info:
+        await service.validate_for_persistence(pinned, owner_pctx=owner, recipe_backed=True)
+    assert [i["code"] for i in exc_info.value.issues] == [HOST_SOURCE_RECIPE_BACKED]
+    assert exc_info.value.issues[0]["path"] == "parrot_data_sources.host"
+    assert guard.calls == []
+    # without a host source recipe_backed changes nothing
+    await service.validate_for_persistence(_envelope(linked_source), owner_pctx=owner, recipe_backed=True)
+
+
+async def test_ensure_snapshot_skips_static(owner, linked_source, monkeypatch) -> None:
+    envelope = _static_envelope(linked_source, snapshots=True)
+    seen: list[list[str]] = []
+
+    async def _fake(sources, **kwargs):
+        seen.append(sorted(sources))
+        return ExecutionOutcome(
+            outcomes={
+                "activity": SourceOutcome(
+                    key="activity", rows=[{"day": "fresh"}], snapshot_at=datetime.now(timezone.utc)
+                )
+            }
+        )
+
+    monkeypatch.setattr(executor_mod, "execute_sources", _fake)
+    guard = _FakeGuard()
+    patched = await LinkedSurfaceService(guard=guard).ensure_snapshot(envelope, owner_pctx=owner)
+    assert seen == [["activity"]]
+    assert [r.source_id for _, r in guard.calls] == ["public:epson_field_activity"]
+    assert patched["dataModel"]["activity"]["rows"] == [{"day": "fresh"}]
+    for key in ("host", "derived_child", "slug_union_view"):
+        assert patched["dataModel"][key] == envelope["dataModel"][key]
+        src = patched["metadata"]["extensions"]["parrot_data_sources"][key]
+        assert src["snapshot_at"] == _STAMP
+
+
+async def test_refresh_keeps_static_and_warns(owner, linked_source, monkeypatch) -> None:
+    envelope = _static_envelope(linked_source, snapshots=True)
+
+    async def _fake(sources, **kwargs):
+        assert sorted(sources) == ["activity"]
+        return ExecutionOutcome(
+            outcomes={
+                "activity": SourceOutcome(
+                    key="activity", rows=[{"day": "fresh"}], snapshot_at=datetime.now(timezone.utc)
+                )
+            }
+        )
+
+    monkeypatch.setattr(executor_mod, "execute_sources", _fake)
+    service = LinkedSurfaceService(guard=_FakeGuard())
+    outcome = await service.refresh(envelope, params={}, owner_pctx=owner)
+    assert outcome.error_status is None
+    for key in ("host", "derived_child", "slug_union_view"):
+        assert outcome.envelope["dataModel"][key] == envelope["dataModel"][key]
+        assert f"source {key}: static" in outcome.warnings
+    assert sum(1 for w in outcome.warnings if w.endswith(": static")) == 3
+
+    only_static = {k: v for k, v in envelope["metadata"]["extensions"]["parrot_data_sources"].items() if k == "host"}
+    envelope["metadata"]["extensions"]["parrot_data_sources"] = only_static
+
+    async def _never(sources, **kwargs):
+        return ExecutionOutcome(outcomes={})
+
+    monkeypatch.setattr(executor_mod, "execute_sources", _never)
+    outcome = await service.refresh(envelope, params={}, owner_pctx=owner)
+    assert outcome.error_status is None and outcome.warnings == ["source host: static"]
+
+
+@pytest.mark.parametrize("key", ["host", "derived_child", "slug_union_view"])
+async def test_fetch_source_static_is_404_without_authorization(owner, linked_source, monkeypatch, key) -> None:
+    envelope = _static_envelope(linked_source, snapshots=True)
+    calls: list[Any] = []
+
+    async def _fake(sources, **kwargs):
+        calls.append(sources)
+        return ExecutionOutcome(outcomes={})
+
+    monkeypatch.setattr(executor_mod, "execute_sources", _fake)
+    guard = _FakeGuard()
+    outcome = await LinkedSurfaceService(guard=guard).fetch_source(envelope, key, params={}, pctx=owner)
+    assert (outcome.error_status, outcome.error_code) == (404, "source_not_found")
+    assert guard.calls == [] and calls == []
