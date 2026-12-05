@@ -50,7 +50,7 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -58,8 +58,9 @@
       "parallelism_notes": "Root task: creates BaseBot.ask/ask_stream persist_turn (base.py) and the AbstractBot declarations (abstract.py ~6083/6137) plus test_persist_turn_flag.py. No other task of this feature edits base.py; TASK-6125 also edits abstract.py and is serialized after this one.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:47+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6123-persist-turn-bot-gate.md"
+      "completed_at": "2026-12-05T05:09:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6123-persist-turn-bot-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6124",
