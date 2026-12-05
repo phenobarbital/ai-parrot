@@ -13,8 +13,8 @@ and a closed vocabulary of **interactions** (cross-filter, selection, overlays, 
 from a generated guide and a version-locked artifact; a conformance validator keeps what it writes inside that
 vocabulary.
 
-**The phase gate is open for `cross-filter`.** `ENABLED_FEATURES` is `frozenset({"cross-filter", "filterbar-v2"})`
-(catalog version `1.3.0`): a fresh process offers `setFilter` and `clear`, the phase-1 events, the `interactions`
+**The phase gate is open for `cross-filter`.** `ENABLED_FEATURES` is `frozenset({"cross-filter", "filterbar-v2", "nested-grouping"})`
+(catalog version `1.5.0`; `1.3.0` when this paragraph was written): a fresh process offers `setFilter` and `clear`, the phase-1 events, the `interactions`
 property and `KPICard.aggregate`. TASK-5979 opened it after navigator-svelte FEAT-1075 (PR #2477, merge `48028ce6`)
 shipped the renderer interaction tests; the AC18 first-shot measurement was missed and waived by Juan on 5 Dec 2026
 (`sdd/state/FEAT-950/ac18-waiver.md`). Tests that pin the closed state set `ENABLED_FEATURES = frozenset()` explicitly.
@@ -39,7 +39,9 @@ in `UNKNOWN_REACTION` messages, or accepted by the validator.
 | `tabs` | `selectTab` | - |
 | `overlays` | `openOverlay`, `back` | DataTable `cellClick`, Map `featureClick`/`blankClick` |
 | `drill` | `drillInto`, `back` | - (needs the chart `drill` property, absent from `StructuredChartConfig`) |
-| `nested-grouping` | - | raises `DataTable.groupBy` from 2 to 4 levels |
+| `nested-grouping` (**open**, FEAT-977) | - | raises `DataTable.groupBy` from 2 to 4 levels |
+| `ratio-subtotals` (closed, FEAT-977) | - | the `ratio` measure aggregate; no events |
+| `grouped-interactions` (closed, FEAT-977) | - | the `indicator` format and `rowClick` on `variant: grouped` |
 
 `shipped_reactions()`, `max_group_levels()` and `offered_schema()` read `ENABLED_FEATURES` **at call time**: there
 are no snapshots, no cached guide, and the structured-output model cache is keyed by the gate. Tests rebind the
@@ -188,6 +190,106 @@ and say `not applied` for set controls with unsupported semantics rather than sh
 **Shared golden.** `EXAMPLES["filterbar_derived"]` carries navigator-svelte FEAT-1078's golden FilterBar verbatim.
 `revendor.py --target svelte` writes it to `__fixtures__/filterbar-derived.json` and refuses (exit 1, nothing
 written) when a different file is already there.
+
+## Catalog 1.5.0 (FEAT-977, Carlos fidelity)
+
+One release (`parrot-catalog@1.5.0`) adds the vocabulary Carlos's reports need. Everything is optional and ungated
+except where a gate is named: an older renderer ignores the new props and draws the plain version. Snippets are
+copied from `guide_examples.EXAMPLES`.
+
+### Nested grouping (open)
+
+`nested-grouping` is now in `ENABLED_FEATURES` after navigator-svelte FEAT-1081 (PR #2479, merge `ec82a7801`)
+renders up to four levels. `max_group_levels()` returns 4, `groupBy` accepts four columns (a fifth is truncated with
+`INVALID_PROP_VALUE`), and `EXAMPLES["nested_grouped_table_3"]` is printed in the default guide.
+
+```json
+{"variant": "grouped", "groupBy": ["region", "state"], "measures": [{"field": "revenue", "aggregate": "sum"}]}
+```
+
+### Ratio measures (`ratio-subtotals`, closed)
+
+A grouped measure may be `{field, aggregate: "ratio", numerator, denominator}`: rows show their own `field`;
+subtotals and the total are Σnumerator / Σdenominator (a margin of 100/1000 and 80/200 is 15 % for the group, not
+the 25 % mean). `_check_measures` drops a ratio measure (soft `INVALID_PROP_VALUE`, `measures.<i>`) when the gate is
+closed, the variant is not `grouped`, an operand names neither a column nor another measure's `field`, or
+`numerator`/`denominator` sit on a non-ratio measure. While closed, `offered_schema` hides `ratio`, `numerator`
+and `denominator`, so the artifact does not carry them.
+
+```json
+{"field": "margin", "aggregate": "ratio", "numerator": "ebitda", "denominator": "revenue", "label": "Margin %"}
+```
+
+### Compact numbers (`notation`, `signDisplay`, Chart `valueFormat`)
+
+`KPICard` and `Chart` take `notation` (`full` default | `compact`) and `signDisplay` (`auto` default | `always`);
+`Chart` also takes `valueFormat` (`number` | `currency` | `percent`, percent values are ratios). The compact rule is
+fixed and not configurable: |v| >= 1,000,000 prints two decimals and `M` (`$5.46M`), |v| >= 1,000 prints one decimal
+and `K` (`$193.9K`), below that whole numbers; percent is never compacted. `signDisplay: "always"` prints `+` on
+positives (`+$110.6K`). Accounting parentheses are the System A look, not catalog vocabulary. The Chart fields live on
+`StructuredChartConfig` (`value_format`, `notation`, `sign_display`) and are derived into `CHART_SCHEMA`.
+
+```json
+{"id": "variance", "component": "KPICard", "label": "Variance", "value": 110619, "format": "currency",
+ "notation": "compact", "signDisplay": "always"}
+```
+
+### Chart styling (`pointLabels`, `seriesStyles`, `colorBy`)
+
+`pointLabels` is `true` (a label on every point) or `"last"`; `seriesStyles` maps a y column to `{line: solid | dashed
+| dotted}` (`ChartSeriesStyle`, unknown keys rejected); `colorBy` is `series` (default) or `category`.
+
+```json
+{"id": "trend", "component": "Chart", "type": "line", "x": "month", "y": ["actual", "budget"],
+ "pointLabels": true, "seriesStyles": {"budget": {"line": "dashed"}}}
+```
+
+### Section banner
+
+`InfoCard` `variant: "banner"` is a full-width section title strip, any number per page (unlike `hero`, once and
+first); `asOf`/`asOfLabel` apply. An older renderer shows the default card.
+
+```json
+{"id": "banner", "component": "InfoCard", "variant": "banner", "title": "Actuals as of October 2026"}
+```
+
+### Map bubbles (`sizeField`, `colorField`)
+
+A `MapLayer` may set `sizeField` (a numeric column; radius ~ sqrt(value)) and `colorField` (a categorical column;
+one palette colour per value, legend drawn by the renderer). A name that is not one of the layer's `columns`, or a
+non-numeric `sizeField`, is dropped with `INVALID_PROP_VALUE` (`layers.<i>.sizeField`). `Map` is not in
+`STRIP_COMPONENTS`, so `_check_map_layers` is called from `_analyze` directly. The static summary appends
+`size=<field>` / `colour=<field>`.
+
+```json
+{"layer": "states", "dataShape": "rows", "labelField": "state", "sizeField": "headcount", "colorField": "region"}
+```
+
+### Indicator format and grouped `rowClick` (`grouped-interactions`, closed)
+
+`formats[column] = {kind: "indicator", up?, down?}` draws ▲ on a positive leaf value and ▼ on a negative one (tones
+`good|warn|bad|neutral`, defaults up=good, down=bad; blank on group and total rows). With the gate open a
+`variant: "grouped"` table may also declare `interactions.rowClick`; pivot and server-paged tables still emit
+nothing. Event contract: on a group row `/$event/row` holds only the group columns down to the clicked level, on a
+leaf row the whole row, so `/$event/row/region` works on both. While closed the validator behaves exactly as before:
+the indicator entry is dropped (`INVALID_PROP_VALUE`) and a grouped `rowClick` is `EVENT_NOT_EMITTED_BY_VARIANT`.
+Instruction prose uses conjunctions such as `⟦cross-filter+!grouped-interactions|…⟧` (`render_instructions` accepts
+`+`-joined terms).
+
+```json
+{"formats": {"variance": {"kind": "indicator", "up": "good", "down": "bad"}},
+ "interactions": {"rowClick": {"functionCall": {"call": "setFilter",
+   "args": {"column": "region", "values": [{"path": "/$event/row/region"}]}}}}}
+```
+
+### Fixture-only examples
+
+An `EXAMPLES` entry may carry `"guide": False`: it is still validated by every example test and written to `valid/`
+by `revendor.py` (with its `requires`), but `_examples_section` never prints it. The full guide is within 58
+characters of `GUIDE_MAX_CHARS` (10,500), so the six 1.5.0 examples (`ratio_subtotals`, `compact_notation`,
+`chart_styling`, `section_banner`, `map_bubbles`, `grouped_indicator_click`) stay out of the agent's prompt.
+`ratio-subtotals` and `grouped-interactions` are opened later by a one-line `ENABLED_FEATURES` change once
+navigator-svelte computes Σn/Σd and emits group-row clicks.
 
 ## Usage Examples
 
