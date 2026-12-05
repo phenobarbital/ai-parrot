@@ -73,3 +73,6 @@ VIZ_CORE_INSTRUCTIONS: Final[str] = (
 # forward-reference discipline as `catalog/parrot/__init__.py`'s own
 # registration imports, `catalog/parrot/__init__.py:13-24`).
 from parrot.outputs.a2ui.catalog.viz_core import graph  # noqa: E402,F401
+from parrot.outputs.a2ui.catalog import log_catalog_summary  # noqa: E402
+
+log_catalog_summary(VIZ_CORE_CATALOG_ID)

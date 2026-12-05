@@ -24,3 +24,7 @@ from parrot.outputs.a2ui.catalog.parrot import (
     timeline,  # noqa: F401
     _interactions,  # noqa: F401
 )
+from parrot.outputs.a2ui.catalog import log_catalog_summary
+from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
+
+log_catalog_summary(DEFAULT_CATALOG_ID)
