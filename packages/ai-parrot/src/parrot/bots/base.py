@@ -2506,12 +2506,12 @@ class BaseBot(AbstractBot):
 
         Args:
             tenant: Per-tenant skill scope (FEAT-707); consumed here, never
+                forwarded. Ignored by bots without SkillRegistryMixin.
             persist_turn: When False the turn is neither saved to conversation memory nor published
                 to the turn bus, and its agent-memory response event is not recorded — whatever
                 ``use_conversation_history`` says. Everything else (LLM input, guardrails, tools,
                 lifecycle events, usage) is unchanged. For internal passes such as a repair
                 prompt; never set it from a client request.
-                forwarded. Ignored by bots without SkillRegistryMixin.
         """
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
@@ -2986,7 +2986,13 @@ class BaseBot(AbstractBot):
                                 self.estimate_prompt_tokens(rendered_history, system_prompt, question),
                             )
                         await _save_stream_turn(str(stream_error) if stream_error else None, commit)
-                    if persist_turn and full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:
+                    if (
+                        persist_turn
+                        and full_response
+                        and stream_error is None
+                        and not _stream_blocked
+                        and not _budget_exhausted_stream
+                    ):
                         await self._complete_agent_memory(
                             scope=_memory_scope,
                             question=question,
