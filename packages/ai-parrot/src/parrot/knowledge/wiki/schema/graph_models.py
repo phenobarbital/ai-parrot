@@ -90,7 +90,10 @@ class FacetStatus(BaseModel):
 
 
 class ColumnFact(BaseModel):
-    """Physical catalog facts; values are never sampled implicitly."""
+    """Physical catalog facts; values are never sampled implicitly.
+
+    ``project`` and ``use`` are the caller's rights in a filtered view and ``None`` in stored facts.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -100,6 +103,8 @@ class ColumnFact(BaseModel):
     ordinal: int
     comment: str | None = None
     default: str | None = None
+    project: bool | None = None
+    use: bool | None = None
 
 
 class Evidence(BaseModel):
