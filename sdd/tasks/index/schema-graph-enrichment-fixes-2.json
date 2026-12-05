@@ -119,7 +119,7 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -129,7 +129,8 @@
       "parallel": true,
       "parallelism_notes": "follows TASK-6138/TASK-6140 (both done) on graph_enrichment.py and test_graph_enrichment.py; independent of TASK-6142",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-6141-enrichment-removed-category-limit-and-comment-marker.md"
+      "file": "sdd/tasks/active/TASK-6141-enrichment-removed-category-limit-and-comment-marker.md",
+      "started_at": "2026-12-05T17:42:10+00:00"
     },
     {
       "id": "TASK-6142",
@@ -138,7 +139,7 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -147,7 +148,8 @@
       "parallel": true,
       "parallelism_notes": "follows TASK-6139 (done) on graph_retrieval.py and test_graph_retrieval.py; independent of TASK-6141",
       "assigned_to": null,
-      "file": "sdd/tasks/active/TASK-6142-retrieval-two-pass-alternatives-and-dropped-pair-routes.md"
+      "file": "sdd/tasks/active/TASK-6142-retrieval-two-pass-alternatives-and-dropped-pair-routes.md",
+      "started_at": "2026-12-05T17:42:10+00:00"
     }
   ]
 }
