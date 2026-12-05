@@ -575,6 +575,11 @@ async def _governed(store: SchemaStore) -> tuple[TableNode, ...]:
         "(SELECT 1 FROM public.customers c WHERE c.id = o.customer_id)",
         "DROP TABLE public.orders",
         "SHOW search_path",
+        "SELECT id FROM public.orders TABLESAMPLE SYSTEM (10)",
+        "SELECT id FROM public.orders TABLESAMPLE BERNOULLI (5) REPEATABLE (1)",
+        "SELECT id FROM public.orders FOR SYSTEM_TIME AS OF '2024-01-01'",
+        "SELECT id FROM ONLY public.orders",
+        "SELECT t.id FROM (SELECT id FROM public.orders) AS t TABLESAMPLE SYSTEM (10)",
     ],
 )
 async def test_review_attacks_never_reach_the_engine(
@@ -613,6 +618,48 @@ async def test_governed_queries_still_run(store: SchemaStore, monkeypatch: pytes
 
     assert (await runtime.execute(_request(sql))).rows == ((1,),)
     assert len(sent) == 1
+
+
+async def test_cte_in_another_scope_does_not_mask_a_real_table(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CTE name visible only in a derived table does not hide an unqualified real table elsewhere."""
+    tables = await _governed(store)
+    runtime, sent = _pg_runtime(store, _access(tables, functions=frozenset({"count"})), monkeypatch)
+    sql = (
+        "SELECT (SELECT count(*) FROM vault) AS n, x.id "
+        "FROM (WITH vault AS (SELECT id FROM public.orders) SELECT id FROM vault) AS x"
+    )
+
+    report = await runtime.validate(_request(sql))
+
+    assert (report.valid, report.code) == (False, "unsupported_source")
+    with pytest.raises(GraphError):
+        await runtime.execute(_request(sql))
+    assert sent == []
+
+
+async def test_bigquery_table_modifiers_are_denied(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sampling and time travel are outside the BigQuery subset and never reach the transport."""
+    runtime, transport = await _bigquery_runtime(store, monkeypatch)
+    for sql in (
+        "SELECT a FROM ds.pub TABLESAMPLE SYSTEM (10 PERCENT)",
+        "SELECT a FROM ds.pub FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01'",
+    ):
+        report = await runtime.validate(_request(sql))
+        assert report.code == "unsupported_sql"
+    assert transport.queries == []
+
+
+async def test_bigquery_qualified_table_named_like_a_cte_is_catalog_qualified(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A schema-qualified table is physical even when a CTE has the same name."""
+    runtime, _transport = await _bigquery_runtime(store, monkeypatch)
+
+    report = await runtime.validate(_request("WITH pub AS (SELECT a FROM ds.pub) SELECT a FROM ds.pub"))
+
+    assert (report.valid, report.code) == (True, "ok")
 
 
 async def test_revoked_star_column_and_user_type_deny(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -139,7 +139,7 @@ def _normalize_sql(request: QueryRequest, dialect: str) -> tuple[exp.Select, tup
     if dialect == "postgres":
         # Resolve names the way the server will: unquoted identifiers fold to lower case.
         tree = normalize_identifiers(tree, dialect=dialect)
-    if tree.find(exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into, exp.Lock):
+    if tree.find(exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into, exp.Lock, exp.TableSample, exp.Version):
         raise GraphError("unsupported_sql", "The query contains a forbidden clause.")
     if any(alias.columns for alias in tree.find_all(exp.TableAlias)):
         raise GraphError("unsupported_sql", "Alias column lists are not executable.")
