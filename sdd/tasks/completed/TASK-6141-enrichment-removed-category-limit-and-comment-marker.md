@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-976 — Schema graph — FEAT-962 follow-ups: annotation path, category support, table-cap alternatives
 **Spec**: `sdd/specs/schema-graph-enrichment-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6138, TASK-6140 (both done)
@@ -340,4 +340,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6141
+- Feature: schema-graph-enrichment-fixes-2
+- Implementation SHA: e0bafe8d80980d9bfebb805cf0dfda855b86c35a
+- Closed at (UTC): 2026-12-05T17:49:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| ac4_limit_test | test_removed_category_returns_only_as_a_model_category_after_leaving_the_snapshot pins the accepted AC4 limit; the task states it passes before and after this change. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 310.6s · Tokens: n/a |
