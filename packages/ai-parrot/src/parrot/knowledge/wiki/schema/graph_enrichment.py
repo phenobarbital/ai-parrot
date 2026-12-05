@@ -581,6 +581,29 @@ def _tables_needing_enrichment(
     )
 
 
+def _pruned_support(evidence: tuple[Evidence, ...], current_refs: set[str]) -> tuple[Evidence, ...]:
+    """Drop support references to tables or columns that are no longer in the snapshot.
+
+    Args:
+        evidence: A category record's evidence.
+        current_refs: Node ids and encoded column ids of every table in the snapshot.
+
+    Returns:
+        The evidence with stale physical references removed and emptied items dropped; unchanged items are
+        returned as they are, so an unaffected record compares equal.
+    """
+    result: list[Evidence] = []
+    for item in evidence:
+        kept = tuple(
+            ref for ref in item.source_refs if not (ref.startswith(("table:", "column:")) and ref not in current_refs)
+        )
+        if kept == item.source_refs:
+            result.append(item)
+        elif kept:
+            result.append(item.model_copy(update={"source_refs": kept}))
+    return tuple(result)
+
+
 def _apply_llm_output(
     tables: tuple[TableNode, ...],
     targets: tuple[TableNode, ...],
@@ -591,11 +614,12 @@ def _apply_llm_output(
     *,
     model: str | None,
 ) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]:
-    """Apply each table's own validated reply with provenance and return accepted proposed categories."""
+    """Apply replies and return accepted proposals and refreshed model categories."""
     proposed: list[CategoryRecord] = []
     mappings: dict[str, dict[str, str]] = {}
     for table in targets:
-        if table.node_id not in replies:
+        # A reply that does not answer its table leaves it pending; its proposals would be unreferenced.
+        if table.node_id not in replies or not _answers(replies[table.node_id][0], table.node_id):
             continue
         output, digest = replies[table.node_id]
         mappings[table.node_id], accepted = _accept_proposals(
@@ -611,6 +635,10 @@ def _apply_llm_output(
         )
         proposed.extend(accepted)
 
+    current_refs = {ref for table in tables for ref in _table_refs(table)}
+    existing_by_id = {category.category_id: category for category in existing}
+    created = {category.category_id for category in proposed}
+    refreshed: dict[str, CategoryRecord] = {}
     target_ids = {table.node_id for table in targets}
     known_ids = {category.category_id for category in taxonomy.categories}
     known_ids.update(category.category_id for category in existing if _is_llm_category(category, taxonomy))
@@ -645,6 +673,15 @@ def _apply_llm_output(
         llm_categories.intersection_update(valid_category_ids)
         category_ids = tuple(sorted(set(human_categories) | deterministic_categories | llm_categories))
         model_evidence = (_llm_evidence(table, model, prompt_digest), *_comment_evidence(table))
+        for category_id in sorted(llm_categories):
+            record = existing_by_id.get(category_id)
+            if record is None or category_id in created or category_id in refreshed:
+                continue
+            if not _is_llm_category(record, taxonomy):
+                continue
+            pruned = _pruned_support(record.evidence, current_refs)
+            if pruned != record.evidence:
+                refreshed[category_id] = record.model_copy(update={"evidence": pruned or model_evidence})
         category_evidence = {}
         for category_id in category_ids:
             current = table.category_evidence.get(category_id, ())
@@ -666,7 +703,7 @@ def _apply_llm_output(
             updates["description"] = description
             updates["description_evidence"] = model_evidence
         result.append(table.model_copy(update=updates))
-    return tuple(result), tuple(proposed)
+    return tuple(result), (*proposed, *refreshed.values())
 
 
 def _accept_proposals(
@@ -682,7 +719,8 @@ def _accept_proposals(
     capacity: int,
 ) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]:
     """Validate, deduplicate, and cap the categories one reply proposes."""
-    records = {category.category_id: category for category in existing}
+    # Only current taxonomy and model-created categories may absorb a proposal (FEAT-976 R-E1).
+    records = {category.category_id: category for category in existing if _is_llm_category(category, taxonomy)}
     records.update({category.category_id: category for category in taxonomy.categories})
     known: dict[str, str] = {}
     for category_id in sorted(records):
@@ -692,6 +730,14 @@ def _accept_proposals(
             if normalized:
                 known.setdefault(normalized, category.category_id)
 
+    # Any other existing category was removed from the taxonomy: a proposal must never revive it.
+    blocked = {
+        normalized
+        for category in existing
+        if category.category_id not in records
+        for value in (category.category_id, category.label, *category.aliases)
+        if (normalized := _normalise(value).replace(" ", "_"))
+    }
     mapping: dict[str, str] = {}
     accepted: list[CategoryRecord] = []
     for proposal in output.new_categories:
@@ -712,6 +758,10 @@ def _accept_proposals(
         }
         if matches:
             mapping[category_id] = sorted(matches)[0]
+            continue
+        if any(
+            _normalise(value).replace(" ", "_") in blocked for value in (category_id, proposal.label, *proposal.aliases)
+        ):
             continue
         if len(accepted) >= capacity:
             continue
@@ -1035,7 +1085,7 @@ def _parse_enrichment_response(response: Any) -> _EnrichmentOutput | None:
         parsed = _EnrichmentOutput.model_validate(value)
     except ValidationError:
         return None
-    return parsed if parsed.descriptions or parsed.categories else None
+    return parsed if parsed.descriptions or parsed.categories or parsed.new_categories else None
 
 
 def _enrichment_prompt(

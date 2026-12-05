@@ -681,3 +681,75 @@ async def test_failing_tables_do_not_starve_the_others(raising: bool) -> None:
 
     enriched = {table.node_id for table in second.tables if table.enrichment_state == "enriched"}
     assert enriched == {table.node_id for table in tables[3:]}
+
+
+@pytest.mark.asyncio
+async def test_proposal_matching_a_removed_taxonomy_category_is_dropped() -> None:
+    """A proposal that names a category the new taxonomy removed is neither mapped nor created."""
+    orders = _table("orders", (("id", "integer"),))
+    legacy = CategoryRecord(
+        category_id="legacy",
+        label="Legacy",
+        aliases=(),
+        description="Retired category",
+        evidence=(Evidence(kind="catalog", source_refs=("fixture",), detail="fixture"),),
+    )
+    candidate = _snapshot((orders,)).model_copy(update={"categories": (*_taxonomy().categories, legacy)})
+    client = _ScriptedClient(
+        {
+            "categories": {orders.node_id: ["Legacy"]},
+            "new_categories": [{"label": "Legacy", "description": "Legacy records", "aliases": ()}],
+        }
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(candidate, None)
+
+    assert "legacy" not in result.tables[0].category_ids
+    assert "legacy" not in {category.category_id for category in result.categories}
+
+
+@pytest.mark.asyncio
+async def test_reasserted_model_category_drops_stale_support() -> None:
+    """After a column is removed, re-proposing a model category publishes it with existing support only."""
+    payroll = _table("payroll", (("id", "integer"), ("total", "integer")))
+    proposal = {"label": "Layoffs", "description": "Layoff planning data", "aliases": ()}
+    first = await GraphEnricher(
+        _taxonomy(),
+        _limits(),
+        _PerTableClient(
+            {payroll.node_id: {"categories": {payroll.node_id: ["Layoffs"]}, "new_categories": [proposal]}}
+        ),
+        "test-model",
+    ).enrich(_snapshot((payroll,)), None)
+    narrowed = _table("payroll", (("id", "integer"),), structural_hash="payroll-without-total")
+    client = _PerTableClient(
+        {payroll.node_id: {"categories": {payroll.node_id: ["Layoffs"]}, "new_categories": [proposal]}}
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(
+        _snapshot((narrowed,)).model_copy(update={"categories": first.categories}), first
+    )
+
+    record = next(category for category in result.categories if category.category_id == "layoffs")
+    current = {narrowed.node_id, *(encode_column_id(column.ref) for column in narrowed.columns)}
+    assert all(ref in current for evidence in record.evidence for ref in evidence.source_refs)
+    assert record.evidence
+    assert record.label == "Layoffs"
+    assert result.tables[0].category_ids == ("layoffs",)
+
+
+@pytest.mark.asyncio
+async def test_reply_with_only_new_categories_is_unanswered_without_repair() -> None:
+    """A reply that only proposes categories leaves the table pending without a repair call or a failure."""
+    orders = _table("orders", (("id", "integer"),))
+    client = _ScriptedClient(
+        {"new_categories": [{"label": "Fulfilment", "description": "Fulfilment data", "aliases": ()}]}
+    )
+
+    result = await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((orders,)), None)
+
+    assert len(client.calls) == 1
+    assert all(not call["prompt"].startswith("Repair the previous metadata-only response.") for call in client.calls)
+    assert result.tables[0].enrichment_state == "enrichment_pending"
+    assert result.failed_objects["enrichment"] == "incomplete_response"
+    assert "fulfilment" not in {category.category_id for category in result.categories}
