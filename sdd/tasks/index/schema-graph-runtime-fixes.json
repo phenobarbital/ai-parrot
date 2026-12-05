@@ -1,0 +1,135 @@
+{
+  "feature": "schema-graph-runtime-fixes",
+  "feature_id": "FEAT-978",
+  "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-05T21:27:50+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_adapters.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_runtime.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_store.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_migration.py",
+          "packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py",
+          "packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_connector_contracts.py",
+          "packages/ai-parrot/tests/bots/database/test_graph_agent.py",
+          "packages/ai-parrot-tools/tests/test_graph_database.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:ebeaefd61e4d23ebd084d70e7511b70476f5985f5734aa6073b81d65dd1f4e31"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6153",
+      "slug": "graph-sql-subset-table-modifiers-and-cte-scope",
+      "title": "Graph SQL subset — reject table modifiers, resolve CTE references by scope",
+      "feature_id": "FEAT-978",
+      "feature": "schema-graph-runtime-fixes",
+      "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: only task editing graph_runtime.py and graph_adapters.py; first of two tasks editing test_graph_runtime.py (TASK-6155 waits)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6153-graph-sql-subset-table-modifiers-and-cte-scope.md"
+    },
+    {
+      "id": "TASK-6154",
+      "slug": "filtered-columns-carry-project-and-use",
+      "title": "Filtered table views state each column's project and use rights",
+      "feature_id": "FEAT-978",
+      "feature": "schema-graph-runtime-fixes",
+      "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: first of two tasks editing graph_models.py (TASK-6155 waits); only task editing graph_retrieval.py and the toolkit",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6154-filtered-columns-carry-project-and-use.md"
+    },
+    {
+      "id": "TASK-6155",
+      "slug": "connection-declares-legacy-origin",
+      "title": "A graph connection declares the legacy origin it replaces",
+      "feature_id": "FEAT-978",
+      "feature": "schema-graph-runtime-fixes",
+      "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6153",
+        "TASK-6154"
+      ],
+      "parallel": false,
+      "parallelism_notes": "after TASK-6154 (graph_models.py) and TASK-6153 (test_graph_runtime.py); only task editing store.py, graph_service.py and graph_migration.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6155-connection-declares-legacy-origin.md"
+    },
+    {
+      "id": "TASK-6156",
+      "slug": "navigator-demo-exact-structured-verification",
+      "title": "Navigator graph demo — verify an exact, structured list of people",
+      "feature_id": "FEAT-978",
+      "feature": "schema-graph-runtime-fixes",
+      "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: only task editing the demo and test_graph_navigator.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6156-navigator-demo-exact-structured-verification.md"
+    },
+    {
+      "id": "TASK-6157",
+      "slug": "postgres-search-path-pin-contract-test",
+      "title": "Real PostgreSQL contract test for the search_path pin",
+      "feature_id": "FEAT-978",
+      "feature": "schema-graph-runtime-fixes",
+      "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: test-only, only task editing test_graph_connector_contracts.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6157-postgres-search-path-pin-contract-test.md"
+    }
+  ]
+}
