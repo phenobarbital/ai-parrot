@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6039
@@ -229,6 +229,10 @@ See the blueprint test blocks.
 
 ## Completion Note
 
-NOT DONE (sdd-worker run, 2026-12-04). Needs a host session: `.claude/commands/` is read-only in the worker sandbox. Attempt 1 (gpt-5.6-sol) delivered nothing (`.agents/` denied). Attempt 2 (glm-4.7-flash,
-commit f51e3b0d05) was rejected: it deleted the step 11 push block, the hotfix-base rule and the `## Output` heading,
-and left an unclosed code fence. Do not merge it.
+Done from a host session (2026-12-05), commit 508aca2e06. The two earlier coder attempts (see history: `.agents/` denied; f51e3b0d05 rejected) were not used.
+
+- `/sdd-brief` accepts `--inline`; step 12 runs `parrot sdd launch worker <KEY> --tmux --detach` unless it is given. No tmux falls back to the inline hand-off; any other failure keeps the brief and claim and reports `launch pending`.
+- Step 10 writes `ledger_issues` / `claim_actor` for a ledger source and passes `--max-severity` / `--kind` to `write-index`.
+- The Output line was worded so the launch command is followed by a comma: the agy twin's second replacement target ends in a comma and had to stay verbatim.
+- The Codex skill's step 10 also names the new frontmatter fields and flags (one sentence beyond the blueprint, so the condensed twin does not contradict the full procedure).
+- Validation: 69 passed across the four listed test files; `check_asset_sync.py --check` exits 0.
