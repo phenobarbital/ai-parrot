@@ -78,6 +78,7 @@ PROVIDER_TO_GEN_AI_SYSTEM: dict[str, str] = {
     "openai-codex": "openai",  # Codex CLI → OpenAI
     "codex": "openai",  # dev-loop codex backend id (dispatchers/codex.py emits client_name="codex")
     "google-compat": "gemini",  # dev-loop Gemini-via-OpenAI-compat backend → Gemini pricing
+    "agy": "gemini",  # Antigravity CLI (google_coding backend, dispatchers/google_coding.py) runs Gemini models
     # Bedrock-hosted routes. All three are AWS Bedrock endpoints whatever
     # model family they serve, so they share Bedrock's canonical value —
     # the model itself is already carried by `gen_ai.request.model`.
