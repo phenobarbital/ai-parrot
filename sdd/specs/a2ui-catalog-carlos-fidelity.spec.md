@@ -88,6 +88,8 @@ and FEAT-1082 (renderer-only), the remaining differences need vocabulary the cat
   - `rowClick` on a `grouped` DataTable: clicking a group row emits the group's keys down to its level (a first-level
     group gives `region`; a second-level one gives `region` and `type`); clicking a leaf row behaves like a flat table.
     `_conformance.py:503-506` stops rejecting it for `grouped` when the gate is open; pivot and server-paged stay rejected.
+    Event contract: `/$event/row` holds only the group columns down to the clicked level for a group row, and the
+    whole row for a leaf row, so `{"path": "/$event/row/region"}` works on both.
   - It is the last ai-parrot task, so if the renderer side slips, 1.4.0 ships without it and the gate stays closed.
 - **D9 — One release.** Everything ships as `parrot-catalog@1.4.0`: every prop is additive with today's behaviour as
   default, and each bump costs two re-vendor PRs. Gates stay closed until their renderer counterpart is merged.
@@ -139,13 +141,33 @@ counterpart is merged (FEAT-950 TASK-5994 pattern), not part of these tasks.
   - a guide example rendered into the valid fixtures.
 - M1: `T/catalog/test_interactions.py:94` and `T/catalog/test_conformance_props.py:104-109` flip to open (4 kept, 5
   truncated); closed-state tests pin the closed state through monkeypatch, as FEAT-967 does.
-- M2: Σn/Σd documented by an example with known numbers. A dangling `numerator` gives the new finding code. Ratio on a
-  non-grouped variant is dropped.
+- M2: Σn/Σd documented by an example with known numbers. A dangling `numerator`/`denominator`, a ratio while the gate
+  is closed, or a ratio on a non-grouped variant drops that measure with the existing soft `INVALID_PROP_VALUE` (the
+  `formats.threshold` pattern), not a new code.
 - M8:
   - `T/catalog/test_export_artifact.py:49` and `:170-:173` are updated to 1.4.0;
   - `check_catalog_version.py` passes;
   - `export --check` is clean.
 - Mutation-check every new assertion.
+- **Guide budget.** `build_guide()` with every feature on is 10,442 of `GUIDE_MAX_CHARS` 10,500 today, so the new
+  examples are **fixture-only**: an `EXAMPLES` entry may carry `"guide": False`; it is validated by the tests and written
+  by `revendor.py`, but `_examples_section` never prints it.
+- **Artifact freshness.** `test_committed_artifact_is_fresh` fails as soon as a schema changes, so the first task bumps
+  `PARROT_CATALOG_VERSION` to `1.4.0` and every schema-changing task re-runs `export --write`; M8 proves the re-vendor.
+
+### Validation Contract
+
+tests:
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_system_a_props.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_validation_v1.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py
+markers: none
 
 ## 5. Acceptance Criteria
 - [x] Juan confirmed D1–D9 (2026-12-05).
@@ -222,3 +244,5 @@ and real fixtures, no doubles.
   `5a93dff967` (identical catalog files on `b8268ba095`).
 - 0.2 (2026-12-05): approved. Juan's answers to §8: ratio gated, compact without threshold (M/K rule read off troc-0
   and epson_dash-0), M7 in scope as D8 behind `grouped-interactions`, one 1.4.0 (D9).
+- 0.3 (2026-12-05): task-time findings: guide budget (fixture-only examples), version bump first, ratio findings reuse
+  `INVALID_PROP_VALUE`, grouped `rowClick` event contract.
