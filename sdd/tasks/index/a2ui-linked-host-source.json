@@ -115,7 +115,7 @@
       "feature_id": "FEAT-972",
       "feature": "a2ui-linked-host-source",
       "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -125,8 +125,9 @@
       "parallelism_notes": "Consumes validate_for_persistence(recipe_backed=) and the static filters from TASK-6129; also edits test_service.py after it. Touches three caller files no other task edits.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6130-recipe-backed-host-refusal-callers.md"
+      "completed_at": "2026-12-05T05:10:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6130-recipe-backed-host-refusal-callers.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6131",
