@@ -157,7 +157,7 @@
       "feature_id": "FEAT-972",
       "feature": "a2ui-linked-host-source",
       "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -167,8 +167,9 @@
       "parallelism_notes": "Consumes fetchHostSource / isHostEndpoint (TASK-6131). Sole editor of linked/index.ts; shares index.test.ts with TASK-6133 (serialized after this task).",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6132-renderer-lane-host-sources.md"
+      "completed_at": "2026-12-05T05:13:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6132-renderer-lane-host-sources.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6133",
