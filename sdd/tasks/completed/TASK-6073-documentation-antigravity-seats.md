@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6067, TASK-6069, TASK-6070, TASK-6071
@@ -145,10 +145,10 @@ None (documentation).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (written by the orchestrator: the engine did not offer this task to a seat while the
+operator task TASK-6072 held the current chunk)
+**Date**: 2026-12-05
+**Notes**: new page `antigravity-coder-seats.md`; two roster rows and a cost paragraph on the orchestrator page.
+`parrot sdd techwiki check` ok. The page states that the live runs (TASK-6072) are not yet recorded.
 
 **Deviations from spec**: none

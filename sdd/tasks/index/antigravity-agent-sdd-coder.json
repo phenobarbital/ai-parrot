@@ -390,7 +390,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -403,8 +403,9 @@
       "parallelism_notes": "Documents the bridge state decided by TASK-6067, the example roster from TASK-6069, the live suite of TASK-6070 and the script of TASK-6071; last in the graph.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6073-documentation-antigravity-seats.md"
+      "completed_at": "2026-12-05T01:28:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6073-documentation-antigravity-seats.md",
+      "verification": "verified"
     }
   ]
 }
