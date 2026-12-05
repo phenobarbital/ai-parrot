@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -702,3 +703,370 @@ async def test_probe_a_agy_stream(tmp_path: Path) -> None:
             except Exception as exc:  # noqa: BLE001 - must not mask the probe result
                 detail["uninstall_error"] = _error_summary(exc)
         _merge_verdict(_verdict_path(tmp_path), **verdict, agy_detail=detail)
+
+
+def _run_setup(command: list[str], *, cwd: Path) -> None:
+    """Run one bounded local setup command for a disposable live-test repository."""
+    completed = subprocess.run(
+        command,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=SETUP_TIMEOUT_S,
+        check=False,
+    )
+    assert completed.returncode == 0, (
+        f"{Path(command[0]).name} exited with {completed.returncode}: "
+        f"{(completed.stderr or completed.stdout)[-2000:]}"
+    )
+
+
+def _mini_feature(root: Path, tasks: list[dict[str, str]]) -> Path:
+    """Git-init a one-feature repo under ``root`` and return its feature-worktree path."""
+    feature_id = "FEAT-9966"
+    feature = "antigravity-live"
+    feature_branch = f"feat-{feature_id}-{feature}"
+    repo = root / feature_branch
+    repo.mkdir(parents=True)
+
+    _run_setup(["git", "init", "-q", "-b", "dev"], cwd=repo)
+    _run_setup(["git", "config", "user.name", "Antigravity Live Test"], cwd=repo)
+    _run_setup(["git", "config", "user.email", "antigravity-live@example.invalid"], cwd=repo)
+    (repo / ".gitignore").write_text("artifacts/\n.sdd-coder/\n", encoding="utf-8")
+    (repo / "README.md").write_text("# Disposable Antigravity live fixture\n", encoding="utf-8")
+    _run_setup(["git", "add", ".gitignore", "README.md"], cwd=repo)
+    _run_setup(["git", "commit", "-q", "-m", "initial fixture"], cwd=repo)
+    _run_setup(["git", "checkout", "-q", "-b", feature_branch], cwd=repo)
+
+    spec_path = repo / "sdd" / "specs" / f"{feature}.spec.md"
+    spec_path.parent.mkdir(parents=True)
+    spec_path.write_text(
+        f"# Feature Specification: Antigravity live fixture\n\n**Feature ID**: {feature_id}\n",
+        encoding="utf-8",
+    )
+
+    task_entries: list[dict[str, Any]] = []
+    for task in tasks:
+        task_id = task["id"]
+        module_path = task["module"]
+        test_path = task["test"]
+        function_name = task["function"]
+        task_file = f"sdd/tasks/active/{task_id.lower()}-live-fixture.md"
+        task_entries.append(
+            {
+                "id": task_id,
+                "feature_id": feature_id,
+                "feature": feature,
+                "status": "pending",
+                "depends_on": [],
+                "file": task_file,
+            }
+        )
+        task_path = repo / task_file
+        task_path.parent.mkdir(parents=True, exist_ok=True)
+        task_path.write_text(
+            f"""# {task_id}: Add {function_name} and its pytest
+
+**Feature**: {feature_id} — Antigravity live fixture
+**Spec**: `sdd/specs/{feature}.spec.md`
+**Status**: pending
+**Depends-on**: none
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `{module_path}` | CREATE | Typed implementation of `{function_name}` |
+| `{test_path}` | CREATE | Pytest for `{function_name}` |
+
+## Complexity Contract
+
+```json
+{{
+  "schema_version": 1,
+  "targets": [
+    {{"path": "{module_path}", "action": "CREATE"}},
+    {{"path": "{test_path}", "action": "CREATE"}}
+  ],
+  "contract_symbols": []
+}}
+```
+
+## Implementation Notes
+
+Create `{module_path}` with `def {function_name}(value: int) -> int` returning `value + 1` and a Google-style
+docstring. Create `{test_path}` with a pytest that imports the function and asserts `{function_name}(2) == 3`.
+
+## Acceptance Criteria
+
+- [ ] `{function_name}(2)` returns `3`.
+- [ ] The focused pytest passes.
+
+## Validation Commands
+
+- `pytest {test_path} -q`
+""",
+            encoding="utf-8",
+        )
+
+    index = {
+        "feature": feature,
+        "feature_id": feature_id,
+        "spec": f"sdd/specs/{feature}.spec.md",
+        "type": "feature",
+        "base_branch": "dev",
+        "created_at": "2026-12-05T00:00:00+00:00",
+        "completed_at": None,
+        "tasks": task_entries,
+    }
+    index_path = repo / "sdd" / "tasks" / "index" / f"{feature}.json"
+    index_path.parent.mkdir(parents=True)
+    index_path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    _run_setup(["git", "add", "sdd/specs", "sdd/tasks"], cwd=repo)
+    _run_setup(["git", "commit", "-q", "-m", "add live fixture feature"], cwd=repo)
+    return repo
+
+
+def _seat(backend: str) -> dict[str, Any]:
+    """Return a live roster seat for ``backend``, skipping when its prerequisite is absent."""
+    if backend == "google_antigravity":
+        _require_api_key()
+        return {
+            "label": "antigravity-api",
+            "kind": "mcp",
+            "backend": backend,
+            "model": os.environ.get("PARROT_LIVE_ANTIGRAVITY_API_MODEL") or API_MODEL_DEFAULT,
+        }
+    if backend == "google_coding":
+        from parrot.flows.dev_loop.feature_launcher import LaunchError, require_official_agy, resolve_agy
+
+        try:
+            require_official_agy(resolve_agy())
+        except LaunchError as exc:
+            pytest.skip(f"prerequisite missing: official agy ({exc})")
+        return {
+            "label": "antigravity-cli",
+            "kind": "mcp",
+            "backend": backend,
+            "model": os.environ.get("PARROT_LIVE_AGY_MODEL") or AGY_MODEL_DEFAULT,
+        }
+    raise ValueError(f"unsupported live Antigravity backend: {backend}")
+
+
+async def _install_agy_hook(repo: Path) -> None:
+    """Install, verify and commit the managed AGY hook into ``repo`` for attempt worktrees."""
+    from parrot.flows.dev_loop.feature_launcher import _require_agy_hooks
+
+    parrot = [sys.executable, "-c", "import sys; from parrot.launcher import main_parrot; sys.exit(main_parrot())"]
+    await _run_process(
+        [*parrot, "sdd", "install", "--host", "google", "--portable", "--path", str(repo)],
+        cwd=repo,
+        timeout=SETUP_TIMEOUT_S,
+    )
+    _require_agy_hooks(repo)
+    await _run_process(["git", "add", "-A"], cwd=repo, timeout=SETUP_TIMEOUT_S)
+    await _run_process(
+        ["git", "commit", "-q", "--allow-empty", "-m", "install managed AGY hook"],
+        cwd=repo,
+        timeout=SETUP_TIMEOUT_S,
+    )
+
+
+async def _wait_for_job(toolkit: Any, job_id: str) -> dict[str, Any]:
+    """Wait in bounded MCP-sized intervals until ``job_id`` reaches a terminal state."""
+    result: Any = None
+    for _ in range(4):
+        result = await toolkit.coder_wait(job_id=job_id, timeout_seconds=300)
+        assert result.status == "ok", result.error
+        if result.data["state"] != "running":
+            return result.data
+    raise AssertionError(f"sdd-coder job {job_id} did not finish within 1200 seconds")
+
+
+def _assert_measurement_rows(rows: list[dict[str, Any]]) -> None:
+    """Assert every projected row exposes the six live-report measurement fields."""
+    required = {
+        "wall_clock_s",
+        "input_tokens",
+        "output_tokens",
+        "cost_usd",
+        "cost_source",
+        "cost_coverage",
+    }
+    assert rows
+    for row in rows:
+        assert required <= row.keys()
+
+
+def _append_live_rows(tmp_path: Path, rows: list[dict[str, Any]]) -> None:
+    """Append projected attempt rows beside the configured live verdict report, when requested."""
+    if not os.environ.get("PARROT_LIVE_ANTIGRAVITY_REPORT"):
+        return
+    path = _verdict_path(tmp_path).with_name("live-rows.json")
+    existing: list[Any] = []
+    if path.is_file():
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        assert isinstance(loaded, list), f"{path} must contain a JSON array"
+        existing = loaded
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([*existing, *rows], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("backend", ["google_antigravity", "google_coding"])
+@pytest.mark.asyncio
+async def test_sdd_coder_lifecycle_live(backend: str, tmp_path: Path) -> None:
+    """Run the full toolkit lifecycle for one real Antigravity seat and one real coding task."""
+    from parrot.flows.dev_loop.sdd_coder.summary import load_jobs, summarize_job_seats
+    from parrot.flows.dev_loop.sdd_coder.telemetry import build_attempt_row, measurement_projection
+    from parrot.flows.dev_loop.sdd_coder.toolkit import SddCoderToolkit
+
+    seat = _seat(backend)
+    tasks = [
+        {
+            "id": "TASK-9001",
+            "module": "live_math_one.py",
+            "test": "test_live_math_one.py",
+            "function": "increment_one",
+        }
+    ]
+    worktree_base = tmp_path / "worktrees"
+    worktree = _mini_feature(worktree_base, tasks)
+    if backend == "google_coding":
+        await _install_agy_hook(worktree)
+
+    toolkit = SddCoderToolkit(
+        roster=[seat],
+        worktree_base_path=str(worktree_base),
+        telemetry_dir=str(tmp_path / "telemetry"),
+    )
+    execution_id = str(uuid.uuid4())
+    begin = await toolkit.coder_begin_execution("antigravity-live", str(worktree), execution_id)
+    assert begin.status == "ok", begin.error
+
+    plan = await toolkit.coder_plan("antigravity-live", str(worktree), execution_id)
+    assert plan.status == "ok", plan.error
+    planned = plan.data["chunks"][0]["tasks"]
+    assert [(item["task_id"], item["backend"]) for item in planned] == [("TASK-9001", backend)]
+
+    run = await toolkit.coder_run_chunk("antigravity-live", str(worktree), ["TASK-9001"], execution_id)
+    assert run.status == "ok", run.error
+    job = await _wait_for_job(toolkit, run.data["job_id"])
+    assert job["state"] == "done", job
+    assert job["tasks"][0]["outcome"] == "merged", job["tasks"][0]
+    assert job["tasks"][0]["lint"] is not None
+
+    merged = await toolkit.coder_merge("antigravity-live", str(worktree), "TASK-9001", execution_id)
+    assert merged.status == "ok", merged.error
+    assert merged.data["outcome"] == "merged", merged.data
+    cleanup = await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
+    assert cleanup.status == "ok", cleanup.error
+    ended = await toolkit.coder_end_execution(execution_id)
+    assert ended.status == "ok", ended.error
+
+    assert (worktree / tasks[0]["module"]).is_file()
+    assert (worktree / tasks[0]["test"]).is_file()
+    jobs = load_jobs(str(worktree))
+    summaries = summarize_job_seats(jobs)
+    assert len(summaries) == 1
+    assert summaries[0].backend == backend
+    assert summaries[0].tasks_merged == 1
+    rows = [
+        measurement_projection(
+            build_attempt_row(
+                attempt,
+                feature_id=recorded_job.feature_id,
+                job_id=recorded_job.job_id,
+                task_id=task.task_id,
+                declared_files=attempt.declared_files,
+            )
+        )
+        for recorded_job in jobs
+        for task in recorded_job.tasks
+        for attempt in task.attempts
+    ]
+    _assert_measurement_rows(rows)
+    assert {row["backend"] for row in rows} == {backend}
+    _append_live_rows(tmp_path, rows)
+
+
+@pytest.mark.asyncio
+async def test_both_antigravity_seats_in_one_roster_live(tmp_path: Path) -> None:
+    """Run two real tasks through both Antigravity seats in one roster wave; both merge."""
+    from parrot.flows.dev_loop.sdd_coder.summary import load_jobs, summarize_job_seats
+    from parrot.flows.dev_loop.sdd_coder.telemetry import build_attempt_row, measurement_projection
+    from parrot.flows.dev_loop.sdd_coder.toolkit import SddCoderToolkit
+
+    seats = [_seat("google_antigravity"), _seat("google_coding")]
+    tasks = [
+        {
+            "id": "TASK-9001",
+            "module": "live_math_one.py",
+            "test": "test_live_math_one.py",
+            "function": "increment_one",
+        },
+        {
+            "id": "TASK-9002",
+            "module": "live_math_two.py",
+            "test": "test_live_math_two.py",
+            "function": "increment_two",
+        },
+    ]
+    worktree_base = tmp_path / "worktrees"
+    worktree = _mini_feature(worktree_base, tasks)
+    await _install_agy_hook(worktree)
+    toolkit = SddCoderToolkit(
+        roster=seats,
+        worktree_base_path=str(worktree_base),
+        telemetry_dir=str(tmp_path / "telemetry"),
+    )
+    execution_id = str(uuid.uuid4())
+    begin = await toolkit.coder_begin_execution("antigravity-live", str(worktree), execution_id)
+    assert begin.status == "ok", begin.error
+
+    plan = await toolkit.coder_plan("antigravity-live", str(worktree), execution_id)
+    assert plan.status == "ok", plan.error
+    planned = plan.data["chunks"][0]["tasks"]
+    assert {item["task_id"] for item in planned} == {task["id"] for task in tasks}
+    assert {item["backend"] for item in planned} == {"google_antigravity", "google_coding"}
+
+    task_ids = [task["id"] for task in tasks]
+    run = await toolkit.coder_run_chunk("antigravity-live", str(worktree), task_ids, execution_id)
+    assert run.status == "ok", run.error
+    job = await _wait_for_job(toolkit, run.data["job_id"])
+    assert job["state"] == "done", job
+    assert {task["task_id"]: task["outcome"] for task in job["tasks"]} == {
+        "TASK-9001": "merged",
+        "TASK-9002": "merged",
+    }
+    assert all(task["lint"] is not None for task in job["tasks"])
+
+    for task_id in task_ids:
+        merged = await toolkit.coder_merge("antigravity-live", str(worktree), task_id, execution_id)
+        assert merged.status == "ok", merged.error
+        assert merged.data["outcome"] == "merged", merged.data
+    cleanup = await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
+    assert cleanup.status == "ok", cleanup.error
+    ended = await toolkit.coder_end_execution(execution_id)
+    assert ended.status == "ok", ended.error
+
+    jobs = load_jobs(str(worktree))
+    summaries = summarize_job_seats(jobs)
+    assert {summary.backend for summary in summaries} == {"google_antigravity", "google_coding"}
+    assert all(summary.tasks_merged == 1 for summary in summaries)
+    rows = [
+        measurement_projection(
+            build_attempt_row(
+                attempt,
+                feature_id=recorded_job.feature_id,
+                job_id=recorded_job.job_id,
+                task_id=task.task_id,
+                declared_files=attempt.declared_files,
+            )
+        )
+        for recorded_job in jobs
+        for task in recorded_job.tasks
+        for attempt in task.attempts
+    ]
+    _assert_measurement_rows(rows)
+    assert {row["backend"] for row in rows} == {"google_antigravity", "google_coding"}
+    _append_live_rows(tmp_path, rows)
