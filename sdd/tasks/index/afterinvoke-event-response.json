@@ -102,7 +102,7 @@
       "feature_id": "FEAT-971",
       "feature": "afterinvoke-event-response",
       "spec": "sdd/specs/afterinvoke-event-response.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "Inserts three module-level symbols in bots/base.py after line 169 and creates test_invoke_event_content.py; files disjoint from TASK-6115/6116, so parallel with them. Depends on TASK-6114 because its tests build AfterInvokeEvent with the new fields. Serialized before TASK-6118/6119, which edit the same base.py and test module.",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6117-terminal-event-helpers.md"
+      "completed_at": "2026-12-05T02:36:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6117-terminal-event-helpers.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6118",
