@@ -115,3 +115,13 @@ def test_google_antigravity_in_catalog():
     assert backend is not None
     assert backend.transport == "api"
     assert backend.roles == ("development",)
+
+
+def test_google_coding_models_refreshed() -> None:
+    """Catalog includes the Neon-high model reported by the official agy CLI."""
+    from parrot.flows.dev_loop import catalog
+
+    backend = catalog.get_backend("google_coding")
+
+    assert backend is not None and backend.models[0] == "auto"
+    assert "gemini-4-neon-high" in backend.models
