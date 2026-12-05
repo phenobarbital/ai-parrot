@@ -95,6 +95,9 @@ def test_agy_codec_fixture_1_5_24() -> None:
         if line.strip():
             codec.observe(json.loads(line))
 
-    assert codec.cost_fields()[1] in {"provider", "quota/unavailable"}
+    assert codec.cost_fields() == (None, "quota/unavailable", "unknown")
+    assert (codec.resolved_model, codec.turns) == ("gemini-4-neon-medium", 1)
     usage = codec.result()
-    assert usage is None or usage.input_tokens > 0 or usage.output_tokens > 0
+    assert usage is not None
+    assert (usage.input_tokens, usage.output_tokens) == (15294, 647)
+    assert (usage.cache_read_tokens, usage.reasoning_output_tokens) == (10717, 423)

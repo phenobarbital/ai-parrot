@@ -23,7 +23,7 @@ class AgyUsageCodec:
         "prompt_tokens": ("input_tokens", "prompt_token_count"),
         "completion_tokens": ("output_tokens", "candidates_token_count"),
         "cache_read_tokens": ("cached_content_token_count",),
-        "reasoning_output_tokens": ("thoughts_token_count",),
+        "reasoning_output_tokens": ("thinking_tokens", "thoughts_token_count"),
     }
     _COST_KEYS = ("total_cost_usd", "cost_usd")
     _MODEL_KEYS = ("model", "resolved_model")
