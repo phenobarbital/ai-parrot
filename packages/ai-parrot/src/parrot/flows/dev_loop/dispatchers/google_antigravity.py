@@ -23,6 +23,7 @@ from parrot.flows.dev_loop.dispatchers.antigravity_remote import (
     RemoteEntry,
     RemoteFidelityError,
     RemoteManifest,
+    SCRATCH_ROOT,
     build_baseline,
     diff_manifests,
     validate_remote_diff,
@@ -34,6 +35,7 @@ from parrot.flows.dev_loop.sdd_coder.fidelity import parse_task_files
 from parrot.observability.context import usage_attribution
 
 _CLEANUP_TIMEOUT_S = 60
+_DIRECTORY_TYPES = frozenset({"directory", "dir", "folder"})
 
 
 class GoogleAntigravityDispatcher(LLMCodeDispatcher):
@@ -129,7 +131,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                     },
                 )
                 return result
-            except Exception as exc:
+            except BaseException as exc:  # cancellation and the wall-clock cap are failed attempts too
                 terminal = "failed"
                 error_class = type(exc).__name__
                 raise
@@ -179,6 +181,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                 prompt,
                 agent=ManagedAgent.ANTIGRAVITY,
                 environment_id=environment_id,
+                model=LLMFactory.parse_llm_string(profile.llm)[1] or None,
                 system_instruction=system_instruction,
                 timeout=profile.timeout_seconds,
             )
@@ -186,7 +189,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                 listing = await client.list_environment_files(environment_id, strict=True)
             except RuntimeError as exc:
                 raise RemoteFidelityError("incomplete_listing", str(exc)) from exc
-            remote, contents = await self._remote_manifest(client, environment_id, listing)
+            remote, contents = await self._remote_manifest(client, environment_id, listing, profile)
             diff = diff_manifests(baseline, remote)
             approved = validate_remote_diff(
                 diff,
@@ -208,17 +211,50 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                     self.logger.warning("Google Antigravity environment cleanup failed", exc_info=True)
 
     async def _remote_manifest(
-        self, client: Any, environment_id: str, listing: Sequence[Dict[str, Any]]
+        self,
+        client: Any,
+        environment_id: str,
+        listing: Sequence[Dict[str, Any]],
+        profile: GoogleAntigravityDispatchProfile,
     ) -> Tuple[RemoteManifest, Dict[str, bytes]]:
-        """Build the whole-environment manifest using downloaded bytes for the probe-selected hash source."""
+        """Build the manifest of the project and scratch files from downloaded bytes (probe-selected hash source).
+
+        The listing covers the whole environment: only files under ``PROJECT_ROOT`` (keyed relative to it) and
+        ``SCRATCH_ROOT`` (keeping that prefix) enter the manifest, so nothing else can alias a project path.
+        The listed count and sizes are checked against the profile limits before any download.
+
+        Raises:
+            RemoteFidelityError: ``limit_exceeded`` when the listing is over the file or byte limit.
+        """
+        selected: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+        ignored = 0
+        for item in listing:
+            if str(item.get("type", "file")).lower() in _DIRECTORY_TYPES:
+                continue
+            remote_path = str(item.get("path") or item.get("name") or "").lstrip("/")
+            while remote_path.startswith("./"):
+                remote_path = remote_path[2:]
+            if remote_path.startswith(f"{PROJECT_ROOT}/"):
+                selected[remote_path.removeprefix(f"{PROJECT_ROOT}/")] = (remote_path, item)
+            elif remote_path.startswith(f"{SCRATCH_ROOT}/"):
+                selected[remote_path] = (remote_path, item)
+            else:
+                ignored += 1
+        if ignored:
+            self.logger.info("Google Antigravity listing: ignored %d files outside the project and scratch", ignored)
+        if len(selected) > profile.max_remote_files:
+            raise RemoteFidelityError(
+                "limit_exceeded", f"remote file count {len(selected)} exceeds {profile.max_remote_files}"
+            )
+        listed = sum(self._listed_size(item) for _, item in selected.values())
+        if listed > profile.max_remote_bytes:
+            raise RemoteFidelityError(
+                "limit_exceeded", f"remote size {listed} bytes exceeds {profile.max_remote_bytes}"
+            )
+
         entries: Dict[str, RemoteEntry] = {}
         contents: Dict[str, bytes] = {}
-        for item in listing:
-            remote_path = str(item.get("path") or item.get("name") or "")
-            if remote_path.startswith(f"{PROJECT_ROOT}/"):
-                path = remote_path.removeprefix(f"{PROJECT_ROOT}/")
-            else:
-                path = remote_path
+        for path, (remote_path, item) in selected.items():
             kind_value = str(item.get("type", "file")).lower()
             kind = "link" if "link" in kind_value else "file" if kind_value in {"file", "regular"} else "other"
             content = await client.download_environment_file(environment_id, remote_path)
@@ -231,6 +267,14 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             )
             contents[path] = content
         return RemoteManifest(entries=entries), contents
+
+    @staticmethod
+    def _listed_size(item: Dict[str, Any]) -> int:
+        """Size a listing item declares (``0`` when absent or unreadable; downloaded bytes are checked later)."""
+        try:
+            return max(int(item.get("size_bytes") or 0), 0)
+        except (TypeError, ValueError):
+            return 0
 
     @staticmethod
     async def _write_remote_files(cwd: str, approved: Sequence[str], contents: Dict[str, bytes]) -> None:

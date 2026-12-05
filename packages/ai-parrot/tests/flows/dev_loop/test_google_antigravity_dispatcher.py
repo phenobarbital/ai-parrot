@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parrot.flows.dev_loop import DevelopmentOutput
 from parrot.flows.dev_loop.dispatchers._shared import DispatchExecutionError
 from parrot.flows.dev_loop.dispatchers.antigravity_remote import RemoteFidelityError
 from parrot.flows.dev_loop.dispatchers.google_antigravity import GoogleAntigravityDispatcher
@@ -245,3 +247,66 @@ async def test_local_tools_mode_raises_until_built(dispatcher: GoogleAntigravity
             stream_key="stream",
             cwd=str(tmp_path),
         )
+
+
+async def test_remote_manifest_never_aliases_outside_files(dispatcher: GoogleAntigravityDispatcher) -> None:
+    """Directories and files outside project/ and scratch/ are neither downloaded nor keyed as project files."""
+    fake = AsyncMock()
+    fake.download_environment_file = AsyncMock(return_value=b"x")
+    listing = [
+        {"path": "project", "type": "directory"},
+        {"path": "/project/src/target.py", "type": "file"},
+        {"path": "./scratch/notes.txt", "type": "file"},
+        {"path": "src/target.py", "type": "file"},
+    ]
+
+    manifest, _ = await dispatcher._remote_manifest(fake, "env-1", listing, GoogleAntigravityDispatchProfile())
+
+    assert sorted(manifest.entries) == ["scratch/notes.txt", "src/target.py"]
+    assert [call.args[1] for call in fake.download_environment_file.await_args_list] == [
+        "project/src/target.py",
+        "scratch/notes.txt",
+    ]
+
+
+async def test_remote_manifest_checks_listed_size_before_download(dispatcher: GoogleAntigravityDispatcher) -> None:
+    """An over-limit listing is refused without downloading anything."""
+    fake = AsyncMock()
+    profile = GoogleAntigravityDispatchProfile()
+    listing = [{"path": "project/big.bin", "type": "file", "size_bytes": str(profile.max_remote_bytes + 1)}]
+
+    with pytest.raises(RemoteFidelityError, match="limit_exceeded"):
+        await dispatcher._remote_manifest(fake, "env-1", listing, profile)
+
+    fake.download_environment_file.assert_not_awaited()
+
+
+async def test_cancelled_dispatch_reports_failed_and_sends_model(
+    dispatcher: GoogleAntigravityDispatcher, sync_inputs: tuple[Path, list[str], list[str]]
+) -> None:
+    """Cancellation lands as a failed attempt, and the seat's model reaches the managed agent."""
+    cwd, _, read_only = sync_inputs
+    fake = FakeGeminiEnvironments({})
+    fake.run_managed_agent = AsyncMock(side_effect=asyncio.CancelledError())
+    dispatcher._create_client = lambda profile, run_id=None: fake
+    dispatcher._resolve_model = lambda profile, client: "gemini-4-neon"
+    dispatcher._initial_messages = lambda *args, **kwargs: []
+    seen: list = []
+    dispatcher._emit_attempt_telemetry = seen.append
+    profile = GoogleAntigravityDispatchProfile(llm="google_antigravity:gemini-4-neon")
+    brief = SimpleNamespace(task_file=read_only[0], research=SimpleNamespace(spec_path=read_only[1]))
+
+    with pytest.raises(asyncio.CancelledError):
+        await dispatcher._dispatch_loop(
+            brief=brief,
+            profile=profile,
+            output_model=DevelopmentOutput,
+            run_id="r",
+            node_id="n",
+            stream_key="s",
+            cwd=str(cwd),
+        )
+
+    assert (seen[0].terminal, seen[0].error_class) == ("failed", "CancelledError")
+    assert fake.run_managed_agent.await_args.kwargs["model"] == "gemini-4-neon"
+    assert fake.deleted == ["env-1"]
