@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
 **Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6148
@@ -162,3 +162,10 @@ from parrot.outputs.a2ui.catalog.base import EVENT_NOT_EMITTED_BY_VARIANT, INVAL
 Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6149 a2ui-catalog-carlos-fidelity verified`.
 
 ## Completion Note
+
+Done. Gate grouped-interactions stays CLOSED (ENABLED_FEATURES unchanged; ratio-subtotals also still closed). Anchors matched (_variant_problem now at _conformance.py:589-591, formats loop ~451). Closed-gate behaviour verified byte-identical to the pre-task baseline for DataTable instructions and offered_schema (default / empty / cross-filter-only feature sets). The exported artifact/lock did not change for the gate (it renders the closed-gate offered schema); the only artifact change in this commit comes from re-wording the KPICard and Map instruction sentences (see below).
+
+Deviations / additions beyond the task's file list, all needed to keep the suite green:
+1. _interactions.py: render_instructions now accepts '+'-joined terms (e.g. '⟦cross-filter+!grouped-interactions|…⟧'); single-term segments behave as before. Needed because the cross-filter sentence must change only when BOTH cross-filter is open and grouped-interactions is open; the single-feature syntax cannot express that. Pinned by test_render_instructions_conjunction.
+2. tests/.../test_filterbar_gate.py: REVIEWED_MIGRATIONS extended (KPICard notation/signDisplay, Chart value/notation/styling props + ChartSeriesStyle def, InfoCard variant, Map MapLayer def) and now takes a tuple of instruction insertions per component. That pinned gate test was broken by TASK-6145..6148 (I only noticed running the whole a2ui catalog dir here). To keep each instruction change a pure insertion, the KPICard ('Number display: …') and Map ('Bubbles: …') sentences from TASK-6145/6148 were re-worded in kpicard.py/map.py and the artifact re-exported.
+Tests: whole tests/outputs/a2ui/catalog dir + test_catalog_parity.py: 470 passed, 3 xfailed. Mutations (grouped_ok forced False, closed-gate offered_schema narrowing off, indicator drop off) each turned test_grouped_interactions red; restored.
