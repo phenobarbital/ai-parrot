@@ -595,9 +595,7 @@ def _pruned_support(evidence: tuple[Evidence, ...], current_refs: set[str]) -> t
     result: list[Evidence] = []
     for item in evidence:
         kept = tuple(
-            ref
-            for ref in item.source_refs
-            if not (ref.startswith(("table:", "column:")) and ref not in current_refs)
+            ref for ref in item.source_refs if not (ref.startswith(("table:", "column:")) and ref not in current_refs)
         )
         if kept == item.source_refs:
             result.append(item)
