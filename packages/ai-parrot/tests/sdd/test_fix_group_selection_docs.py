@@ -251,7 +251,7 @@ def test_copied_group_selects_all_members(relative: str, rows: list[dict[str, An
     assert GROUP_ID_RE.fullmatch(target), target
 
     plan = _fresh_plan(rows)
-    assert plan["planner_version"] == "1"
+    assert plan["planner_version"] == "2"
     matches = _select(selector, plan, target)
     assert len(matches) == 1
     assert _member_ids(matches[0]) == LINKED_MEMBERS  # members hidden by the display filter are still selected
@@ -317,7 +317,7 @@ def test_group_selection_guards(relative: str) -> None:
         "never pass it through `normalize_issue_id()`",
         ISSUE_SELECTOR,
         "```python\n",
-        'Require a successful exit and `planner_version == "1"` before selecting or claiming anything.',
+        'Require a successful exit and `planner_version == "2"` before selecting or claiming anything.',
         "stop with an error before evaluating the selection expression",
         "2. **Select**",
         "check `len(matches)` before selecting anything",

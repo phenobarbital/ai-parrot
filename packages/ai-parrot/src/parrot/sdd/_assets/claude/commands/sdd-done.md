@@ -129,6 +129,16 @@ gets its own lane instead of conditionals threaded through the feature lane.
 4. Skip `parrot sdd task close`, the ledger snapshot (Step 9.1) and E2E (as `TYPE == hotfix`
    does). Briefs close in place — there is no `active/` → `completed/` move.
 5. Continue at Step 8 / 9.2 using `$BRANCH` for every push and PR head.
+6. **Fix-group issues (FEAT-965).** Read `ledger_issues` (fallback `[ledger_issue]`) and `claim_actor` (fallback
+   `agent:sdd-brief`) from the brief frontmatter. Before any push, evaluate the two keys:
+   ```bash
+   parrot sdd closeout resolve-issues --worktree "$WORKTREE_PATH" --index sdd/briefs/<slug>.index.json \
+       --base "origin/$BASE_BRANCH" --actor "<claim_actor>" --dry-run
+   ```
+   Keep the `would-close` ids for the brief ledger close in Step 9.2: after the merge the diff against the base is
+   empty, so the close uses this result and never evaluates the keys a second time. For every `skipped` id run
+   `wikitoolkit ledger unclaim <id> --reason "<detail>" --actor <claim_actor>` and report it; never fail `/sdd-done`.
+   A brief without `ledger_issue` skips this step.
 
 ### 3. Locate the Worktree
 Find the feature's worktree:
@@ -700,13 +710,14 @@ If `gh` is missing, unauthenticated, or fails, fail closed: keep the worktree an
       --title "feat(<feature-slug>): FEAT-<ID> — <title>" "${BODY[@]}"
 ```
 
-**Brief ledger close (FEAT-698):** a brief with `ledger_issue` set closes its ledger issue
-only once the fix is confirmed merged. PR-only finish: print the exact command next to the
-PR URL and do not close it yet:
+**Brief ledger close (FEAT-698, FEAT-965):** a brief with `ledger_issue` set closes its ledger issue — every
+`would-close` id of Step 2b.6 for a fix-group brief — only once the fix is confirmed merged, with the brief's
+`claim_actor` (fallback `agent:sdd-brief`). PR-only finish: print one command per id next to the PR URL and
+close nothing yet:
 ```bash
-wikitoolkit ledger close <ledger_issue> --reason "fixed by <PR url>" --resolved-by commit:<merge-sha> --actor agent:sdd-brief
+wikitoolkit ledger close <ledger_issue> --reason "fixed by <PR url>" --resolved-by commit:<merge-sha> --actor <claim_actor>
 ```
-After a confirmed `--merge` on a dev-based brief, run that command.
+(`<ledger_issue>` stands for each id.) After a confirmed `--merge` on a dev-based brief, run those commands.
 
 **Feature flow with `--merge` — direct merge (old behavior):**
 

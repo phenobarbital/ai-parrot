@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.sdd.close_resolved_issues import close_resolved_issues, collect_links
+from scripts.sdd.close_resolved_issues import _task_file, close_resolved_issues, collect_links
 
 ISSUE_A = "issue:aaaaaaaaaaaa"
 ISSUE_B = "issue:bbbbbbbbbbbb"
@@ -141,3 +141,90 @@ def test_feature_without_links_is_a_no_op(tmp_path: Path) -> None:
     ledger = FakeLedger({})
     report = close_resolved_issues(worktree=tmp_path, index_path=Path(INDEX), base="origin/dev", ledger=ledger)
     assert report.issues == []
+
+
+def test_task_file_from_brief_index_entry(tmp_path: Path) -> None:
+    task_id = "HOTFIX-demo-1"
+    fallback = tmp_path / "sdd" / "tasks" / "completed" / f"{task_id}-fallback.md"
+    brief_task = tmp_path / "sdd" / "briefs" / "demo" / "tasks" / f"{task_id}-fix.md"
+    _write(fallback, "# Fallback\n")
+    _write(brief_task, "# Brief task\n")
+
+    assert _task_file(tmp_path, task_id, "sdd/briefs/demo/tasks/HOTFIX-demo-1-fix.md") == brief_task
+
+
+def test_brief_done_task_counts_as_verified(tmp_path: Path) -> None:
+    task_id = "HOTFIX-demo-1"
+    task_file = "sdd/briefs/demo/tasks/HOTFIX-demo-1-fix.md"
+    _write(tmp_path / task_file, f"# Brief task\n\n**Discovered-from**: `{ISSUE_A}`\n")
+    index = {
+        "feature_id": "BRIEF-demo",
+        "type": "brief",
+        "tasks": [{"id": task_id, "status": "done", "file": task_file}],
+    }
+    index_path = tmp_path / "sdd" / "briefs" / "demo.index.json"
+    _write(index_path, json.dumps(index))
+    ledger = FakeLedger({ISSUE_A: _issue("open", "pkg/a.py")})
+
+    report = close_resolved_issues(
+        worktree=tmp_path,
+        index_path=index_path,
+        base="origin/dev",
+        changed_files={"pkg/a.py"},
+        ledger=ledger,
+        dry_run=True,
+    )
+    assert report.issues[0].outcome == "would-close"
+
+    index["type"] = "feature"
+    _write(index_path, json.dumps(index))
+    report = close_resolved_issues(
+        worktree=tmp_path,
+        index_path=index_path,
+        base="origin/dev",
+        changed_files={"pkg/a.py"},
+        ledger=ledger,
+        dry_run=True,
+    )
+    assert report.issues[0].outcome == "skipped"
+    assert "not verified" in report.issues[0].detail
+
+
+def test_resolve_issues_dry_run_on_brief_worktree(tmp_path: Path) -> None:
+    task_id = "HOTFIX-demo-1"
+    task_file = "sdd/briefs/demo/tasks/HOTFIX-demo-1-fix.md"
+    _write(
+        tmp_path / task_file,
+        "# Brief task\n" f"\n**Discovered-from**: `{ISSUE_A}`\n" f"**Discovered-from**: `{ISSUE_B}`\n",
+    )
+    index_path = tmp_path / "sdd" / "briefs" / "demo.index.json"
+    _write(
+        index_path,
+        json.dumps(
+            {
+                "feature_id": "BRIEF-demo",
+                "type": "brief",
+                "tasks": [{"id": task_id, "status": "done", "file": task_file}],
+            }
+        ),
+    )
+    ledger = FakeLedger(
+        {
+            ISSUE_A: _issue("open", "pkg/fixed.py"),
+            ISSUE_B: _issue("open", "pkg/untouched.py"),
+        }
+    )
+
+    report = close_resolved_issues(
+        worktree=tmp_path,
+        index_path=index_path,
+        base="origin/dev",
+        changed_files={"pkg/fixed.py"},
+        ledger=ledger,
+        dry_run=True,
+    )
+    outcomes = {issue.issue_id: issue for issue in report.issues}
+    assert outcomes[ISSUE_A].outcome == "would-close"
+    assert outcomes[ISSUE_B].outcome == "skipped"
+    assert "files" in outcomes[ISSUE_B].detail
+    assert ledger.closed == []

@@ -42,6 +42,7 @@ from parrot.knowledge.wiki.ledger.coder_reviews import (
 from parrot.knowledge.wiki.store import estimate_tokens
 from parrot.knowledge.wiki.experience.service import ExperienceService
 from parrot.flows.dev_loop.procs import git_env, run_bounded
+from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
 from parrot.flows.dev_loop.agent_builder import (
     DEFAULT_LLM_TURNS_PER_FILE,
     ENV_LLM_TURNS_PER_FILE,
@@ -215,6 +216,14 @@ async def _git(*args: str, cwd: str) -> Tuple[int, str, str]:
     returned, which every caller already treats as a failed git command.
     """
     return await run_bounded(["git", *args], cwd=cwd, timeout_s=GIT_TIMEOUT_S, env=git_env())
+
+
+def _protected_note(paths: List[str]) -> str:
+    """Diagnostic prefix naming the host-applied agent configuration a delivery touched; "" when none."""
+    touched = [p for p in paths if is_protected_agent_config(p)]
+    if not touched:
+        return ""
+    return "protected_host_path: a coder may not change " + ", ".join(touched) + "; apply it from a host session.\n"
 
 
 async def _consolidate_diff_base(feature_branch: str, branch: str, *, cwd: str) -> str:
@@ -1062,6 +1071,8 @@ class SddCoderEngine:
 
         # Mark as closed and write durable snapshot before releasing ownership
         await pool.close()
+        for branch in [b for b, known in self._branch_attempts.items() if known[1] == execution_id]:
+            self._branch_attempts.pop(branch, None)
         canonical_worktree = pool.worktree_path
 
         # Enrich snapshot with native reservations and outstanding job IDs from engine bookkeeping
@@ -1571,6 +1582,10 @@ class SddCoderEngine:
     def _forget_task_state(self, task_id: str, execution_id: Optional[str]) -> None:
         """Drop the per-attempt bookkeeping a settled task leaves behind (issue:3edabb9b953e).
 
+        An execution-scoped task keeps its `_branch_attempts` entries until `end_execution`:
+        `merge()` and `run_validation(tier='task')` resolve the attempt and its execution
+        from them after the job settled (issue:4056b4453d18).
+
         `_branch_attempts` and `_validation_reds` were only ever written and read, so both grew for
         the whole life of the engine. Called once per task from `_run_task`, after every attempt and
         the same-seat repair have consumed what they need, so this only discards what is already
@@ -1578,6 +1593,8 @@ class SddCoderEngine:
         own red first and a task may settle before any branch is registered.
         """
         self._validation_reds.pop((execution_id or "", task_id), None)
+        if execution_id:
+            return
         stale = [
             branch for branch in self._branch_attempts if branch.endswith(f"--{task_id}") or f"--{task_id}-" in branch
         ]
@@ -3079,7 +3096,7 @@ class SddCoderEngine:
         """
         _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
         dirty = self._dirty_paths(status)
-        declared = {p for p in expected if not is_protected_sdd_path(p)}
+        declared = {p for p in expected if not is_protected_sdd_path(p) and not is_protected_agent_config(p)}
         # Declared-but-ignored deliverables: a pathspec-limited `ls-files` names exactly
         # the declared paths git would otherwise hide. Missing or tracked declared paths
         # simply produce no entry (verified: rc 0, no stderr).
@@ -3137,7 +3154,8 @@ class SddCoderEngine:
                 branch=branch,
                 worktree_path=path,
                 unexpected_files=leftover,
-                diagnostics=(
+                diagnostics=_protected_note(leftover)
+                + (
                     "undeclared_files_left_uncommitted: the coder produced files the task does not "
                     "declare under '## Files to Create / Modify'; they were left uncommitted:\n" + "\n".join(leftover)
                 ),
@@ -3247,14 +3265,18 @@ class SddCoderEngine:
                     f"(declared {len(expected)} file(s): {shown}); nothing was merged"
                 ),
             )
-        report = check_fidelity(expected, changed)
+        # `--no-renames`: rename detection would hide the removed side of a moved agent definition.
+        _rc, sides, _err = await _git("diff", "--name-only", "--no-renames", f"{diff_base}..{branch}", cwd=ctx.worktree)
+        moved_away = [p for p in sides.splitlines() if is_protected_agent_config(p) and p not in changed]
+        report = check_fidelity(expected, changed + moved_away)
         if not report.ok:
             return TaskResult(
                 task_id=task.task_id,
                 outcome="fidelity_violation",
                 branch=branch,
                 worktree_path=path,
-                unexpected_files=list(dict.fromkeys(report.unexpected + report.sdd_touched)),
+                unexpected_files=list(dict.fromkeys(report.unexpected + report.sdd_touched + report.host_protected)),
+                diagnostics=_protected_note(report.host_protected),
             )
         # Engine-owned lint pass: ruff --fix + formatter on the task's own files, committed on the
         # attempt branch so the merge carries it. Runs for every entry point (MCP seats, native

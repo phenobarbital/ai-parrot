@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-970
 **Date**: 2026-12-04
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.3.0
 
 ---
@@ -550,3 +550,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
 | 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: omit `data` when absent; keep M2; typed error frames moved to their own spec |
+| 0.3 | 2026-12-04 | Jesus Lara | Approved: Q1–Q3 are all resolved, no open questions remain |

@@ -383,6 +383,31 @@ Totals: 6 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
       written, 1 otherwise."""
   ```
 
+### Module 4 security amendment — issue:b36dd84c7401
+
+Approved by the requester on 2026-12-05. Deterministic scoring requires Linux,
+Bubblewrap, and a system CPython runtime under `/usr`. This extends M4's binding
+Necessity Ladder and dependency declaration; no new public API or source file is
+needed. Modify only `score.py`, `task.py`, `__main__.py` and the existing harness tests.
+
+- Run candidate pytest exclusively in Bubblewrap with private network/PID/IPC
+  namespaces, dropped capabilities, no inherited stdin or environment, and bounded
+  execution with descendant cleanup. Missing or unusable containment raises a clear
+  infrastructure error; never retry the candidate on the host.
+- Build an allowlist filesystem containing the system interpreter, standard library
+  and system shared-library directories, selected pytest package trees, immutable
+  copied candidate/test/shim inputs, private scratch space and a result directory.
+  Do not bind the checkout, home, host temporary directories, environment files,
+  or shared virtual environment. Disable site startup and pytest plugin autoload.
+- The shim creates synthetic `parrot.clients.amazon` namespaces instead of importing
+  the real packages, then loads only the candidate as `parrot.clients.amazon.models`.
+- Preserve the scoring signature and reference/blanked behavior. Test actual canary
+  reads/writes, inherited secrets, network denial, immutable inputs, unavailable
+  containment, and timeouts. Reject symlinked result files before host parsing.
+- Model-generation arms retain their documented directory-only limits. Resource
+  quotas and resistance to forged test results are outside this amendment; filesystem,
+  environment and network containment do not prove an adversarial score is truthful.
+
 ### Module 5: Live benchmark run and committed report
 - **Path**: `benchmarks/coder_seat_compare/results/results.json`, `.../results/report.md` (generated)
 - **Responsibility**: one `--live` run from the host; commit both files unedited.
@@ -656,7 +681,9 @@ The `results/` files of Module 5 are generated output, not edit sites.
 
 ### External Dependencies
 
-None. `codex`, `agy` and `claude` are operator-installed CLIs used only by the `--live` run.
+Scoring requires Linux, Bubblewrap (`bwrap`), system CPython under `/usr`, and the
+already-installed pytest runtime dependencies. No Python dependency is added.
+`codex`, `agy` and `claude` are operator-installed CLIs used only by the `--live` run.
 
 ### Known Shortcuts
 

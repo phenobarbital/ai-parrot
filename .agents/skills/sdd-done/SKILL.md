@@ -38,7 +38,7 @@ when safe.
 - Always show a verification report before writing closeout state.
 - Never push directly to the `hotfix_base` and never merge into it (`--merge` with that base is refused before any push).
 - `$sdd-done` opens the PR itself in every flow against `base_branch`, the `hotfix_base` included; on `gh` failure keep the worktree/branch, print the manual command and exit non-zero.
-- A brief (`sdd/briefs/<slug>.index.json`, no FEAT id) uses its own lane: resolve by scanning worktrees, verify the per-brief index + Validation Commands, close in place, never check out a branch in the shared checkout; close its `ledger_issue` only after a confirmed merge.
+- A brief (`sdd/briefs/<slug>.index.json`, no FEAT id) uses its own lane: resolve by scanning worktrees, verify the per-brief index + Validation Commands, close in place, never check out a branch in the shared checkout; close its `ledger_issue` only after a confirmed merge. For a fix-group brief (FEAT-965) evaluate `parrot sdd closeout resolve-issues --dry-run` over the per-brief index before pushing, unclaim the ids that fail a key, and close each passing id of `ledger_issues` after the confirmed merge with the brief's `claim_actor` (fallback `agent:sdd-brief`).
 - Use `--sync-down` only after the hotfix PR has merged to the `hotfix_base`.
 - Use `--sync-dev` only as a deprecated alias for `--sync-down`.
 - Merge gate checks apply only to `--merge` flag, not PR flow.

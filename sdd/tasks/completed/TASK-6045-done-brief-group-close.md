@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6039, TASK-6041
@@ -197,4 +197,10 @@ See the blueprint test block.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Done from a host session (2026-12-05), commit 6e61682768.
+
+- §2b step 6: reads `ledger_issues` (fallback `[ledger_issue]`) and `claim_actor` (fallback `agent:sdd-brief`), runs `parrot sdd closeout resolve-issues … --dry-run` before any push, keeps the `would-close` ids and unclaims the `skipped` ones with the claim actor.
+- Brief ledger close: one `wikitoolkit ledger close … --actor <claim_actor>` per id, only after a confirmed merge; a PR-only finish prints the commands.
+- Codex skill bullet extended with the same rule.
+- Drift left as recorded: `.agent/workflows/sdd-done.md` has no Brief Lane and was not touched.
+- Validation: 65 passed across the three listed test files, plus the seven other test files that read `sdd-done.md`; `check_asset_sync.py --check` exits 0.

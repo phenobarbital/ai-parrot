@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -259,4 +259,17 @@ See the blueprint test blocks.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6040
+- Feature: sdd-brief-worker-coder
+- Implementation SHA: 7d8afd71b0576f53e2b6bbf575d43e11e3be5e61
+- Closed at (UTC): 2026-12-05T00:00:48+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| known_lint | test_sdd_launch.py:63 ASYNC221 predates this feature (db70ef2e0e5) |
+| merge | rescue/FEAT-965-TASK-6040 (684f414b5e) merged as 7d8afd71b0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 3 · Duration: 821s · Tokens: n/a |

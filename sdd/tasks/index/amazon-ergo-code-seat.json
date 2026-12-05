@@ -192,6 +192,26 @@
       "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6054-documentation-nova-ergo.md"
+    },
+    {
+      "id": "TASK-6102",
+      "slug": "coder-scoring-containment",
+      "title": "Contain candidate scoring with Bubblewrap",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6051"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6051 creates the CLI and writes the shared harness tests; its TASK-6049 dependency creates score.py and task.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6102-coder-scoring-containment.md"
     }
   ]
 }

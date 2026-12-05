@@ -363,6 +363,27 @@ class TestGateBookkeepingIsBounded:
         assert "test_y" in _calls(builder)[1]["brief"].validation_verdict
         assert not engine._branch_attempts and not engine._validation_reds
 
+    async def test_execution_attempt_stays_known_until_the_execution_ends(self, git_sandbox_feature):
+        """A settled execution-scoped attempt still admits task-tier validation (issue:4056b4453d18)."""
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        engine = _engine(base_path, fake_builder_factory({}), FakeSupervisor(["passed"]))
+        del engine._execution_for  # use the real lookup: this run carries an execution
+        await engine.begin_execution("demo", str(worktree), EXECUTION_ID)
+        await engine.plan("demo", str(worktree), execution_id=EXECUTION_ID)
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXECUTION_ID)
+        task = (await engine.wait(job.job_id, 10)).tasks[0]
+        assert task.outcome == "merged", task.diagnostics
+
+        ctx = await engine._resolve_feature("demo", str(worktree))
+        uid = task.attempts[0].attempt_uid
+        path, base_ref = await engine._task_tier_scope(ctx, ["TASK-0001"], EXECUTION_ID, uid, None)
+
+        assert path == task.worktree_path and base_ref
+        assert engine._execution_for(task.branch) == EXECUTION_ID
+        engine._validation_handles.clear()  # the fake supervisor tracks no process state
+        await engine.end_execution(EXECUTION_ID)
+        assert not engine._branch_attempts
+
     async def test_request_id_tracks_the_attempt_head_sha(self, git_sandbox_feature):
         """Two gate runs at different HEADs must not share a request id (no stale verdict reuse)."""
         worktree, _fb, base_path, _ix = git_sandbox_feature

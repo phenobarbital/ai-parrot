@@ -13,7 +13,7 @@ on Codex, or the [Antigravity adaptation contract](../../../docs/sdd/AGY.md#anti
 The full procedure holds the detail omitted here; the adaptation contract
 overrides Claude runtime syntax. Retain every gate below.
 
-Codex invocation: `$sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light]`.
+Codex invocation: `$sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light] [--inline]`.
 
 ## Purpose
 
@@ -38,6 +38,6 @@ brief — research first, a short Q&A, no FEAT/TASK id reservation.
 7. **Bounded Q&A**: at most five questions in one batch, only for decisions research could not settle; under `--no-interview` record them in `## Assumptions`.
 8. **Stage the draft** under `sdd/state/.brief/<slug>-<RUN_ID>/` (git-ignored).
 9. **Provision**: `parrot sdd worktree ensure --json --slug <slug> --brief-key <KEY> --base-branch <base>`; capture `<wt>`.
-10. **Write artifacts inside `<wt>`**: `sdd/briefs/<slug>.brief.md` from `sdd/templates/brief.md` (with `ledger_issue` for ledger sources), task files `sdd/briefs/<slug>/tasks/HOTFIX-<KEY>-<N>-<task-slug>.md`, the per-brief index via `parrot sdd brief write-index <brief.md> --tasks <tasks.json> --worktree-root <wt>`, then `parrot sdd task graph <wt>/sdd/briefs/<slug>.index.json`.
+10. **Write artifacts inside `<wt>`**: `sdd/briefs/<slug>.brief.md` from `sdd/templates/brief.md` (with `ledger_issue`, `ledger_issues: [<id>]` and `claim_actor: agent:sdd-brief` for ledger sources, every id in its full `issue:<12 hex>` form), task files `sdd/briefs/<slug>/tasks/HOTFIX-<KEY>-<N>-<task-slug>.md`, the per-brief index via `parrot sdd brief write-index <brief.md> --tasks <tasks.json> --worktree-root <wt>` (plus `--max-severity <severity> --kind <kind>` of the issue for a ledger source), then `parrot sdd task graph <wt>/sdd/briefs/<slug>.index.json`.
 11. **Commit and push from `<wt>`**: stage only the brief, tasks and index; commit `sdd: add brief for <KEY> — <slug>`; `git -C <wt> push -u origin <branch>`.
-12. **Hand off**: report worktree, brief path, task IDs; offer manual implementation, open `<wt>` in Codex and ask: "Use the sdd-worker agent to implement <KEY>.", or (sandboxed Claude) run `parrot sdd launch worker <KEY>`. Finish with `$sdd-done <KEY>`. Do not launch the Claude CLI from the source procedure.
+12. **Hand off**: report worktree, brief path, task IDs. Unless `--inline`, start the worker now: open `<wt>` in Codex and ask: "Use the sdd-worker agent to implement <KEY>.", or (sandboxed Claude) run `parrot sdd launch worker <KEY> --tmux --detach`; on a failed launch keep the brief and print that command. With `--inline`, offer manual implementation. Finish with `$sdd-done <KEY>`. Do not launch the Claude CLI from the source procedure.

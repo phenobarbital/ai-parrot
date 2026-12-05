@@ -83,6 +83,8 @@ X-Parrot-Stream: chunked-aimessage+suggestions
    - `sources` (array; empty when sources are excluded)
    - `tool_calls` (array; empty when tool calls are excluded)
    - `a2ui_envelope` (object, optional)
+   - `data` (any JSON value, optional — only when the turn has data)
+   - `data_omitted` (string, optional — `"not_serializable"` when the turn had data that could not be encoded)
    - `suggestions` (array, optional, only when `suggestions_trailer: false`)
 4. **Trailer 1** (optional) — `b"\n\x00"` + JSON with keys:
    - `auth_required` (object)
@@ -91,6 +93,8 @@ X-Parrot-Stream: chunked-aimessage+suggestions
 5. **Trailer 2** (optional) — `b"\n\x00"` + JSON with keys:
    - `suggestions` (array)
    - `turn_id` (string)
+
+**Where `data` comes from.** `data` is the turn's `AIMessage.data`. The agent sets it; when it does not, `BaseBot.ask_stream` fills it from the last tool call that has a result and no error, provided `return_sources` is true (the same rule as the non-streaming `ask()`). A DataFrame is sent as a list of row records and a Pydantic model as its JSON dump (`model_dump(mode="json")`); any other value is sent as is. When the turn has no data, neither key is present. When the value cannot be JSON-encoded, `data` is omitted, `data_omitted` is `"not_serializable"`, a warning with the type name (never the value) is logged, and the stream still completes with `message` and `done`. `data` is not scanned by output guardrails.
 
 #### Error frame
 

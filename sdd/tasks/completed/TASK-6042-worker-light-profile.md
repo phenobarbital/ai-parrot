@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6037, TASK-6039
@@ -222,4 +222,11 @@ See the blueprint test block.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Delivered by seat glm5 (nova `zai.glm-5`), 1 attempt, 215s, 1.50M input / 4.9k output tokens; engine lint commit
+a2f05082fb. No reviewer corrections. The seat could write the prompt twins, so no host application was needed.
+
+Orchestrator checks: validation commands 2, 25, 14, 3 and 28 passed; `check_asset_sync.py --check` exit 0.
+
+Merge-tier validation was **red** only on the environmental launcher test
+`test_legacy_mode_uses_bubblewrap_hook_and_ignores_domains` (`issue:2baf30373588`; 1 failed, 34 passed). Closed with
+`close_task.sh` (no green engine receipt for `finalize`).

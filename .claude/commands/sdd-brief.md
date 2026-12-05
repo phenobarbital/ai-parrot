@@ -7,7 +7,7 @@ Replaces `/sdd-spec --type hotfix`.
 ## Usage
 
 ```
-/sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light]
+/sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light] [--inline]
 ```
 
 ## Guardrails
@@ -29,7 +29,7 @@ Parse `<source>` and the optional flags from the usage line. Accept for
 `--base-branch` only a long-lived branch configured in `sdd/config.json`
 (`hotfix_base`, `base_branch`, and `staging_branch` when it is set; `main`
 and `dev` by default), and only `full` or `light` for `--research`. If questions cannot be asked, behave as though
-`--no-interview` was supplied.
+`--no-interview` was supplied. `--inline` keeps the pre-FEAT-965 hand-off: step 12 launches nothing.
 
 ### 2. Detect and Fetch the Source
 
@@ -141,7 +141,11 @@ upstream; do not add one until step 11.
 
 Inside `<wt>`, render `sdd/briefs/<slug>.brief.md` from
 `sdd/templates/brief.md`, including `ledger_issue` in its frontmatter for a
-ledger source. Materialize one task file for every fix chunk from
+ledger source. For a ledger source also write `ledger_issues: [<id>]` and `claim_actor: agent:sdd-brief` (the actor of the
+step 4 claim). Write every ledger id in its full `issue:<12 hex>` form, as `wikitoolkit ledger show` prints it, even
+when the source was given as a bare hex id: `/sdd-done` finds the issues to close by that form. Pass the issue's severity and kind to the index writer —
+`parrot sdd brief write-index <brief.md> --tasks <tasks.json> --worktree-root <wt> --max-severity <severity> --kind <kind>` —
+so it records the worker's review profile; omit both flags for any other source. Materialize one task file for every fix chunk from
 `sdd/templates/task.md` at:
 
 ```text
@@ -171,12 +175,19 @@ Do not push to or merge into the `hotfix_base` branch (`main` by default).
 
 ### 12. Hand Off
 
-Report the worktree path, brief path, materialized task IDs, and the next
-step. Offer either manual implementation or:
+Report the worktree path, brief path and materialized task IDs. Unless `--inline` was given, launch the
+worker yourself, detached:
 
 ```bash
-parrot sdd launch worker <KEY>            # add --tmux [--detach] to run unattended
+parrot sdd launch worker <KEY> --tmux --detach
 ```
+
+On success print the tmux session it names, `tmux attach -t <session>`, and `/sdd-done <KEY>` as the closing
+step, then stop: the worker builds the brief. If `tmux` is not installed, say so and fall back to the
+`--inline` hand-off. If the launch fails for any other reason, keep the brief and any ledger claim, print the
+exact command above for the owner to run, and report `launch pending`. Never retry the launch in a loop and
+never start a second worker for the same KEY. With `--inline`, launch nothing and offer manual
+implementation or that same command.
 
 Finish by directing the owner to run `/sdd-done <KEY>` after implementation: it verifies the
 brief's tasks, opens the PR against `base_branch`, and removes this worktree. `/sdd-brief`
@@ -189,5 +200,6 @@ Return:
 - Worktree: `<wt>`
 - Brief: `<wt>/sdd/briefs/<slug>.brief.md`
 - Tasks: `HOTFIX-<KEY>-<N>` list
-- Next step: `parrot sdd launch worker <KEY>`,
-  manual implementation, then `/sdd-done <KEY>`
+- Next step: the worker's tmux session — or, when the launch is pending,
+  `parrot sdd launch worker <KEY> --tmux --detach`, or manual implementation with `--inline` —
+  then `/sdd-done <KEY>`

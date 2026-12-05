@@ -77,6 +77,38 @@ def _clean_sandbox_mode_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PARROT_SDD_SANDBOX_DEGRADED", raising=False)
 
 
+def _isolate_prefix_state(bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep the legacy shell-prefix state inside ``tmp_path``, even when the tests run in a sandbox.
+
+    A sandboxed session cannot write ``~/.local/state``, and its ``tmp_path`` sits under Claude's real
+    scratch root, which the launcher counts as session-writable. The ``python3`` shim moves that root to
+    a private directory for the launcher process only; the writability refusal itself stays in force.
+
+    Args:
+        bin_dir: The stub directory placed first on the launcher's PATH.
+        tmp_path: The test's private directory.
+        monkeypatch: Used to point ``XDG_STATE_HOME`` into ``tmp_path``.
+
+    Returns:
+        The state home the launcher writes its shell-prefix session into.
+    """
+    state_home = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+    _write_executable(
+        bin_dir / "python3",
+        f"#!{sys.executable}\n"
+        "import runpy, sys\n"
+        "from pathlib import Path\n"
+        "sys.argv = sys.argv[1:]\n"
+        "scripts = Path(sys.argv[0]).resolve().parents[2] / 'sdd' / 'scripts'\n"
+        "sys.path.insert(0, str(scripts))\n"
+        "import worktree_environment\n"
+        f"worktree_environment.CLAUDE_SCRATCH_ROOT = Path({str(tmp_path / 'claude-scratch')!r})\n"
+        "runpy.run_path(str(scripts / 'native_claude_sandbox.py'), run_name='__main__')\n",
+    )
+    return state_home
+
+
 def _output(result: subprocess.CompletedProcess[str]) -> tuple[dict[str, str], list[str]]:
     """Split the Claude stub's environment markers from its argv."""
     lines = result.stdout.splitlines()
@@ -300,12 +332,13 @@ def test_off_mode_skips_probe(fake_claude_path: str, linked_cwd: Path, monkeypat
 
 
 def test_legacy_mode_uses_bubblewrap_hook_and_ignores_domains(
-    fake_claude_path: str, linked_cwd: Path, monkeypatch: pytest.MonkeyPatch
+    fake_claude_path: str, linked_cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Legacy mode probes Bubblewrap, then delegates filesystem isolation to the hook."""
     monkeypatch.setenv("PARROT_SDD_SANDBOX_MODE", "legacy")
     monkeypatch.setenv("PARROT_SDD_SANDBOX_DEGRADED", "1")
     bin_dir = Path(fake_claude_path.split(os.pathsep)[0])
+    state_home = _isolate_prefix_state(bin_dir, tmp_path, monkeypatch)
     marker = bin_dir / "legacy-probe-called"
     _write_executable(bin_dir / "bwrap", f"#!/bin/sh\ntouch {marker}\nexit 0\n")
 
@@ -314,6 +347,7 @@ def test_legacy_mode_uses_bubblewrap_hook_and_ignores_domains(
     assert result.returncode == 0, result.stderr
     environment, argv = _output(result)
     assert marker.is_file(), "legacy mode must verify the Bubblewrap boundary before launching"
+    assert list((state_home / "parrot-sdd" / "shell-prefix").glob("*/policy.json")), "prefix state stays in tmp_path"
     assert environment["BACKEND"] == "bubblewrap"
     assert environment["DEGRADED"] == ""
     assert "sandbox" not in json.loads(argv[argv.index("--settings") + 1])

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T12:00:37Z",
-  "completed_at": null,
+  "completed_at": "2026-12-05T00:25:08+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -61,16 +61,17 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "exclusive: regenerates the golden MCP manifests with UPDATE_GOLDEN=1 (test_mcp_manifest_golden.py rewrites every file under golden/mcp_manifests/)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6037-ledger-lint-kind.md"
+      "started_at": "2026-12-04T20:34:33+00:00",
+      "completed_at": "2026-12-04T20:44:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6037-ledger-lint-kind.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6038",
@@ -79,7 +80,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -88,9 +89,10 @@
       "parallel": true,
       "parallelism_notes": "needs the `lint` IssueKind value from TASK-6037 (knowledge/wiki/ledger/events.py) for FAST_LANE_KINDS and decide_execution",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6038-planner-execution.md"
+      "started_at": "2026-12-04T20:34:33+00:00",
+      "completed_at": "2026-12-04T21:32:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6038-planner-execution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6039",
@@ -99,16 +101,17 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "exclusive: runs check_asset_sync.py --write (regenerates the whole _assets/ tree) after editing sdd/templates/brief.md",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6039-brief-group-metadata.md"
+      "started_at": "2026-12-04T20:34:33+00:00",
+      "completed_at": "2026-12-04T20:51:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6039-brief-group-metadata.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6040",
@@ -117,7 +120,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -125,8 +128,9 @@
       "parallelism_notes": "no dependency: touches only sdd/config.py, flows/dev_loop/feature_launcher.py, sdd/launch_cli.py and their two test files",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6040-fix-worker-cap.md"
+      "completed_at": "2026-12-05T00:00:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6040-fix-worker-cap.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6041",
@@ -135,16 +139,17 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: touches only sdd/scripts/close_resolved_issues.py and tests/sdd_scripts/test_close_resolved_issues.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6041-closeout-brief-index.md"
+      "started_at": "2026-12-04T20:34:33+00:00",
+      "completed_at": "2026-12-04T21:32:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6041-closeout-brief-index.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6042",
@@ -153,7 +158,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -163,9 +168,10 @@
       "parallel": false,
       "parallelism_notes": "documents `--kind lint` from TASK-6037 (ledger/events.py IssueKind); reads the `review_profile` index header key written by TASK-6039 (scripts/brief_meta.py write_brief_index); exclusive: check_asset_sync.py --write regenerates _assets/",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6042-worker-light-profile.md"
+      "started_at": "2026-12-04T20:34:33+00:00",
+      "completed_at": "2026-12-04T20:58:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6042-worker-light-profile.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6043",
@@ -174,7 +180,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -183,9 +189,10 @@
       "parallel": false,
       "parallelism_notes": "writes the `ledger_issues`/`claim_actor` frontmatter keys and calls `write-index --max-severity/--kind` added by TASK-6039 (scripts/brief_meta.py); exclusive: check_asset_sync.py --write regenerates _assets/",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6043-brief-default-launch.md"
+      "started_at": "2026-12-05T00:10:43Z",
+      "completed_at": "2026-12-05T00:11:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6043-brief-default-launch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6044",
@@ -194,7 +201,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -205,9 +212,10 @@
       "parallel": false,
       "parallelism_notes": "reads plan v2 `execution` from TASK-6038 (ledger/fix_planner.py) and edits the same test_fix_group_selection_docs.py; mini-brief keys and write-index flags from TASK-6039 (scripts/brief_meta.py); `parrot sdd launch workers --json` from TASK-6040 (sdd/launch_cli.py); exclusive: check_asset_sync.py --write regenerates _assets/",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6044-fix-delegated-dispatch.md"
+      "started_at": "2026-12-05T00:11:34Z",
+      "completed_at": "2026-12-05T00:12:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6044-fix-delegated-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6045",
@@ -216,7 +224,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -226,9 +234,10 @@
       "parallel": false,
       "parallelism_notes": "reads the `ledger_issues`/`claim_actor` keys from TASK-6039 (scripts/brief_meta.py); runs the brief-aware `resolve-issues` from TASK-6041 (scripts/close_resolved_issues.py); exclusive: check_asset_sync.py --write regenerates _assets/",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6045-done-brief-group-close.md"
+      "started_at": "2026-12-05T00:12:39Z",
+      "completed_at": "2026-12-05T00:13:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6045-done-brief-group-close.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6046",
@@ -237,7 +246,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -249,9 +258,10 @@
       "parallel": true,
       "parallelism_notes": "documents the prompts shipped by TASK-6042 (sdd-worker.md), TASK-6043 (sdd-brief.md), TASK-6044 (sdd-fix.md) and TASK-6045 (sdd-done.md); last in the graph, so its check_asset_sync.py --write never overlaps another task",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6046-documentation-delegated-fix-lane.md"
+      "started_at": "2026-12-05T00:13:38Z",
+      "completed_at": "2026-12-05T00:15:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6046-documentation-delegated-fix-lane.md",
+      "verification": "verified"
     }
   ]
 }
