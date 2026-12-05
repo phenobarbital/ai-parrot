@@ -38,7 +38,7 @@ from parrot.knowledge.wiki.schema.graph_models import (
 from parrot.knowledge.wiki.schema.graph_runtime import GraphQueryRuntime
 from parrot.knowledge.wiki.schema.graph_service import DatabaseGraphService
 from parrot.knowledge.wiki.schema.store import SchemaStore
-
+from parrot.knowledge.wiki.store import WikiPageRecord
 
 def _limits(**overrides: int) -> GraphLimits:
     """Return small explicit host-owned budgets."""
@@ -344,6 +344,26 @@ async def test_refresh_partial_failure_and_idempotence(store: SchemaStore) -> No
     assert {table.node_id for table in current.tables} == {alpha.node_id, beta.node_id}
     assert tuple(relation.relation_id for relation in current.relations) == ("human-link",)
     assert current.failed_objects[beta.node_id] == "catalog_read_failed"
+
+
+async def test_service_passes_the_declared_legacy_origin(store: SchemaStore) -> None:
+    """A connection's declared legacy origin reaches the first publication guard."""
+    table = _table("orders", ("id",))
+    await store.initialize_graph()
+    await store.upsert_pages(
+        [
+            WikiPageRecord(
+                concept_id="table:legacy_alias/public.orders", category="table", source_id="schema:legacy_alias"
+            )
+        ]
+    )
+    connection = _connection().model_copy(update={"legacy_origin": "legacy_alias"})
+    service = DatabaseGraphService(store, (connection,), _limits(), _Enricher())  # type: ignore[arg-type]
+    service._adapters["warehouse"] = _BuildAdapter([_scan((table,))])  # type: ignore[assignment]
+
+    with pytest.raises(GraphError) as caught:
+        await service.build("warehouse", sample_policy=_sample_policy(), access=_access((table,)))
+    assert caught.value.code == "migration_required"
 
 
 async def test_sampling_is_refused_before_any_io(store: SchemaStore) -> None:

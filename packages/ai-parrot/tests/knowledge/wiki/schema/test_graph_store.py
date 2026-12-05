@@ -311,3 +311,41 @@ async def test_first_publication_never_replaces_unmigrated_legacy_metadata(store
 
     assert caught.value.code == "migration_required"
     assert await store.get_page("table:warehouse/public.legacy") is not None
+
+
+async def test_declared_legacy_origin_guards_first_publication(store: SchemaStore) -> None:
+    """A declared origin is checked on first publication; without a declaration the connection id is used."""
+    await store.initialize_graph()
+    alias = WikiPageRecord(
+        concept_id="table:legacy_alias/public.orders",
+        category="table",
+        source_id="schema:legacy_alias",
+    )
+    await store.upsert_pages([alias])
+
+    with pytest.raises(GraphError) as caught:
+        await store.publish_graph(_snapshot(1), expected_revision=0, legacy_origin="legacy_alias")
+    assert caught.value.code == "migration_required"
+
+    await store.publish_graph(_snapshot(1), expected_revision=0)
+    assert await store.get_page("table:legacy_alias/public.orders") is not None
+
+
+async def test_legacy_origin_cannot_change_or_be_shared(store: SchemaStore) -> None:
+    """A published origin is fixed, a None declaration keeps it, and two connections cannot share one."""
+    await store.initialize_graph()
+    await store.publish_graph(_snapshot(1), expected_revision=0, legacy_origin="shared")
+
+    with pytest.raises(GraphError) as changed:
+        await store.publish_graph(_snapshot(2), expected_revision=1, legacy_origin="other")
+    assert changed.value.code == "invalid_config"
+    assert (await store.read_graph("warehouse")).revision == 1
+
+    await store.publish_graph(_snapshot(2), expected_revision=1)
+    other = GraphSnapshot.model_validate(
+        _snapshot(1).model_dump(mode="python")
+        | {"connection_id": "other", "tables": (), "relations": (), "categories": (), "communities": ()}
+    )
+    with pytest.raises(GraphError) as shared:
+        await store.publish_graph(other, expected_revision=0, legacy_origin="shared")
+    assert shared.value.code == "invalid_config"
