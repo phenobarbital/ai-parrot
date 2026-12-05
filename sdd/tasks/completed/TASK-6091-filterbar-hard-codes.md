@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6090
@@ -278,10 +278,8 @@ def test_hard_codes_off(filterbar_v2_disabled):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: Eight FILTER* codes in base.py; _is_opted_in/_check_filterbar hard checks wired in validate_components (gate open + opted-in bars only); FILTER_TARGET_UNKNOWN is cross-component. 75 passed. Pre-existing ruff B007 in _conformance.py untouched.
 
 **Deviations from spec**: none

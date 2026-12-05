@@ -17,7 +17,7 @@ from parrot.outputs.a2ui.catalog.parrot.guide_examples import EXAMPLES
 
 __all__ = ["GUIDE_MAX_CHARS", "build_guide"]
 
-GUIDE_MAX_CHARS: Final[int] = 9_000
+GUIDE_MAX_CHARS: Final[int] = 10_500  # FEAT-967: was 9_000; the shared FEAT-1078 golden alone is ~1.1k chars
 
 DIAGNOSTIC_TITLE: Final[str] = "Unavailable-capability diagnostic"
 
@@ -91,6 +91,12 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
         "'split' for status proportions; 'ranked' for top-N.",
         "- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.",
     ]
+    if _ix.FILTERBAR_V2 in enabled:
+        lines.append(
+            "- FilterBar: `control` chips/select/checkboxes/toggle/dateRange/search; `optionsFrom` names a row-complete "
+            "source (never a chart's rows); one dateRange per bar; search `formats` and column `dateFormat` take "
+            "M/D/YYYY; `param` stays for re-query."
+        )
     return "\n".join(lines)
 
 

@@ -46,7 +46,7 @@ def test_artifact_validates_and_carries_the_version():
     schema = load_spec("catalog_definition")
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls(schema, registry=schema_registry()).validate(document)
-    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.1.0"
+    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.2.0"
 
 
 def test_lock_is_consistent_with_the_artifact():
@@ -83,7 +83,7 @@ def test_version_bump_tied_to_schema_hash(repo: Path):
     base = _commit(repo, "baseline pair")
     _write_pair(repo, version=PARROT_CATALOG_VERSION, mutate="!")
     assert _run(repo, base) == 1
-    _write_pair(repo, version="1.1.1", mutate="!")
+    _write_pair(repo, version="1.2.1", mutate="!")
     assert _run(repo, base) == 0
 
 
@@ -320,3 +320,54 @@ def test_revendor_rendered_fixtures_win_over_stale_repo_copies(tmp_path: Path, m
     expected = json.loads((d / "expected.json").read_text(encoding="utf-8"))
     assert expected["valid"]["cross_filter"]["requires"] == sorted(EXAMPLES["cross_filter"]["requires"])
     assert "hand_written" in expected["valid"]
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_revendor_filterbar_golden(tmp_path: Path):
+    mod = _revendor()
+    golden_path = tmp_path / mod.SVELTE_FILTERBAR_GOLDEN[1]
+    # (1) written, equal to the golden
+    mod.revendor("svelte", tmp_path)
+    assert json.loads(golden_path.read_text(encoding="utf-8")) == mod.filterbar_golden()
+    # (2) an existing equal file is accepted
+    mod.revendor("svelte", tmp_path)
+    assert json.loads(golden_path.read_text(encoding="utf-8")) == mod.filterbar_golden()
+    # (3) a different existing file is refused and nothing in the tree changes
+    golden_path.write_text(json.dumps({"id": "fb", "component": "FilterBar", "filters": []}), encoding="utf-8")
+    before = _snapshot(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        mod.revendor("svelte", tmp_path)
+    assert exc_info.value.code == 1
+    assert _snapshot(tmp_path) == before
+    # (4) report-builder vendors the example with the other fixtures and writes no svelte golden
+    rb = tmp_path / "rbroot"
+    rb.mkdir()
+    mod.revendor("report-builder", rb, "rb")
+    assert (rb / "rb" / "__fixtures__" / "agent-output" / "valid" / "filterbar_derived.json").is_file()
+    assert not list(rb.rglob("filterbar-derived.json"))
+
+
+def test_revendor_accepts_the_svelte_wrapper_and_the_bare_golden(tmp_path: Path):
+    """Svelte keeps the golden as ``{bar, dataModel}``; the bare component is also accepted. Neither is rewritten wrongly."""
+    mod = _revendor()
+    golden_path = tmp_path / mod.SVELTE_FILTERBAR_GOLDEN[1]
+    golden_path.parent.mkdir(parents=True)
+    # wrapper form: accepted, file left byte-for-byte (dataModel preserved)
+    wrapper = json.dumps({"bar": mod.filterbar_golden(), "dataModel": {"data": {"visits": []}}}, indent=2) + "\n"
+    golden_path.write_text(wrapper, encoding="utf-8")
+    mod.revendor("svelte", tmp_path)
+    assert golden_path.read_text(encoding="utf-8") == wrapper
+    # bare form: accepted
+    golden_path.write_text(json.dumps(mod.filterbar_golden()), encoding="utf-8")
+    mod.revendor("svelte", tmp_path)
+    assert json.loads(golden_path.read_text(encoding="utf-8")) == mod.filterbar_golden()
+    # a wrapper whose bar differs is refused and nothing changes
+    golden_path.write_text(json.dumps({"bar": {"component": "FilterBar", "filters": []}, "dataModel": {}}), encoding="utf-8")
+    before = _snapshot(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        mod.revendor("svelte", tmp_path)
+    assert exc_info.value.code == 1
+    assert _snapshot(tmp_path) == before

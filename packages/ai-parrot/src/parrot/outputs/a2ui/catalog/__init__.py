@@ -42,6 +42,9 @@ from parrot.outputs.a2ui.catalog.base import (
     DATA_SOURCES_NOT_ALLOWED_FOR_LLM,
     DEFAULT_CATALOG_ID,
     DUPLICATE_ID,
+    FILTER_COLUMN_ABSENT,
+    FILTER_DATE_RANGE_SOURCE,
+    FILTER_SOURCE_AMBIGUOUS,
     INLINE_DATA_NOT_ALLOWED_FOR_LLM,
     MISSING_ROOT,
     TOOL_ONLY_NOT_ALLOWED_FOR_LLM,
@@ -566,6 +569,9 @@ def _validate_filter_params(
         sources: The parsed ``LinkedSources(...).root`` mapping (key -> LinkedDataSource).
         issues: Accumulator that receives issue dicts (``code``, ``path``, ``message``).
     """
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix  # local: gate read at call time
+
+    gate_open = _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES
     for comp in envelope.components:
         if comp.component != "FilterBar":
             continue
@@ -575,6 +581,9 @@ def _validate_filter_params(
         for index, flt in enumerate(filters):
             param = flt.get("param") if isinstance(flt, dict) else None
             if not isinstance(param, dict):
+                continue
+            if gate_open and flt.get("control") == "dateRange":
+                _validate_date_range_param(comp.id, index, param, sources, issues)
                 continue
             source_key, name = param.get("source"), param.get("name")
             if not isinstance(source_key, str) or not isinstance(name, str):
@@ -612,6 +621,203 @@ def _validate_filter_params(
                         "code": FILTER_PARAM_UNDECLARED,
                         "path": path,
                         "message": f"FilterBar param {name!r} is undeclared on source {source_key!r}.",
+                    }
+                )
+
+
+def _validate_date_range_param(
+    comp_id: str, index: int, param: dict[str, Any], sources: dict[str, Any], issues: list[dict[str, Any]]
+) -> None:
+    """Validate a ``dateRange`` filter's ``param: {source, from, to}`` (FEAT-967); at most one issue per filter.
+
+    Malformed shapes (non-string source/endpoints) are skipped: ``FILTER_SHAPE_INVALID`` owns them.
+    """
+    source_key, endpoints = param.get("source"), (("from", param.get("from")), ("to", param.get("to")))
+    if not isinstance(source_key, str) or not all(isinstance(value, str) for _, value in endpoints):
+        return
+    path = f"{comp_id}.filters[{index}].param"
+    if source_key not in sources:
+        issues.append(
+            {
+                "code": FILTER_PARAM_UNKNOWN_SOURCE,
+                "path": path,
+                "message": f"FilterBar param source {source_key!r} is not a key of {_DATA_SOURCES_KEY}.",
+            }
+        )
+        return
+    source = sources[source_key]
+    if getattr(source, "kind", "query_slug") == "derived":
+        issues.append(
+            {
+                "code": FILTER_PARAM_UNDECLARED,
+                "path": path,
+                "message": f"FilterBar dateRange param targets derived source {source_key!r}, which takes no params.",
+            }
+        )
+        return
+    for label, endpoint in endpoints:
+        if endpoint in source.locked:
+            problem = "is locked"
+        elif endpoint not in source.params:
+            problem = "is undeclared"
+        else:
+            continue
+        issues.append(
+            {
+                "code": FILTER_PARAM_UNDECLARED,
+                "path": path,
+                "message": f"FilterBar dateRange param '{label}' {endpoint!r} {problem} on source {source_key!r}.",
+            }
+        )
+        return
+
+
+def _normalise_filter_source(written: Any) -> str | None:
+    """Normalise a FilterBar ``source`` to a bare key (FEAT-1078 parity; spec §2 table).
+
+    ``/data/<id>`` → ``<id>``; ``/<key>/rows`` → ``<key>``; a bare ``<key>`` → itself; anything else → ``None``.
+    """
+    if not isinstance(written, str) or not written:
+        return None
+    if not written.startswith("/"):
+        return written
+    parts = [p.replace("~1", "/").replace("~0", "~") for p in written[1:].split("/")]
+    if len(parts) == 2 and parts[0] == "data" and parts[1]:
+        return parts[1]
+    if len(parts) == 2 and parts[1] == "rows" and parts[0]:
+        return parts[0]
+    return None
+
+
+def _resolve_filter_source(key: str, lanes: Mapping[str, Any], data_model: Mapping[str, Any]) -> tuple[str, Any] | None:
+    """Resolve a bare key in svelte's order: lane, ``dataModel.data.<k>``, ``dataModel.<k>.rows``."""
+    if key in lanes:
+        return "lane", lanes[key]
+    baked = data_model.get("data")
+    if isinstance(baked, dict) and isinstance(baked.get(key), list):
+        return "baked", baked[key]
+    inline = data_model.get(key)
+    if isinstance(inline, dict) and isinstance(inline.get("rows"), list):
+        return "inline", inline["rows"]
+    return None
+
+
+def _filter_row_candidates(envelope: CreateSurface, data_model: Mapping[str, Any]) -> dict[str, list[Any]]:
+    """Inspectable non-empty inline row lists usable for source inference, keyed by pointer.
+
+    Excludes pointers bound only by ``Chart.data.path`` (chart row sets never count) and counts an aliased
+    list once.
+    """
+    chart_ptrs: set[str] = set()
+    other_ptrs: set[str] = set()
+    for comp in envelope.components:
+        for value in (comp.model_extra or {}).values():
+            (chart_ptrs if comp.component == "Chart" else other_ptrs).update(_binding_paths(value))
+    chart_only = chart_ptrs - other_ptrs
+    found: dict[str, list[Any]] = {}
+    baked = data_model.get("data")
+    if isinstance(baked, dict):
+        for ident, rows in baked.items():
+            if isinstance(rows, list):
+                found[f"/data/{ident}"] = rows
+    for key, value in data_model.items():
+        if key == "data":
+            continue
+        if isinstance(value, list):
+            found[f"/{key}"] = value
+        elif isinstance(value, dict) and isinstance(value.get("rows"), list):
+            found[f"/{key}/rows"] = value["rows"]
+    seen: set[int] = set()
+    out: dict[str, list[Any]] = {}
+    for pointer, rows in found.items():
+        if not rows or pointer in chart_only or id(rows) in seen:
+            continue
+        seen.add(id(rows))
+        out[pointer] = rows
+    return out
+
+
+def _validate_filter_sources(envelope: CreateSurface, issues: list[dict[str, Any]]) -> None:
+    """Append FILTER_SOURCE_AMBIGUOUS / FILTER_COLUMN_ABSENT / FILTER_DATE_RANGE_SOURCE for opted-in FilterBars.
+
+    Raises only what the envelope proves (spec §2): an unresolvable source is not an error; unknown lane
+    columns and incomplete inventories never produce a hard finding. Never raises.
+    """
+    from pydantic import ValidationError
+
+    from parrot.outputs.a2ui.catalog._conformance import _is_opted_in
+    from parrot.outputs.a2ui.linked.models import DerivedDataSource, LinkedSources
+
+    meta = envelope.metadata
+    raw = meta.extensions.root.get(_DATA_SOURCES_KEY) if meta is not None and meta.extensions is not None else None
+    try:
+        lanes = LinkedSources.model_validate(raw).root if raw else {}
+    except ValidationError:
+        return  # DATA_SOURCE_INVALID is already reported; lane precedence cannot be proven
+    data_model = envelope.data_model if isinstance(envelope.data_model, dict) else {}
+    candidates: dict[str, list[Any]] | None = None
+    for comp in envelope.components:
+        if comp.component != "FilterBar":
+            continue
+        props = comp.model_extra or {}
+        if not _is_opted_in(props):
+            continue
+        filters = props.get("filters") if isinstance(props.get("filters"), list) else []
+        for index, flt in enumerate(filters):
+            if not isinstance(flt, dict):
+                continue
+            is_range = flt.get("control") == "dateRange"
+            ref = flt.get("boundsFrom") if is_range else flt.get("optionsFrom")
+            if not isinstance(ref, dict):
+                ref = flt.get("optionsFrom") or flt.get("boundsFrom")
+            if not isinstance(ref, dict):
+                continue
+            column = ref.get("column") if isinstance(ref.get("column"), str) else flt.get("column")
+            if not isinstance(column, str) or not column:
+                continue
+            path = f"{comp.id}.filters[{index}]"
+            written = ref.get("source")
+            if written is None:
+                if candidates is None:
+                    candidates = _filter_row_candidates(envelope, data_model)
+                proven = [
+                    pointer
+                    for pointer, rows in candidates.items()
+                    if any(isinstance(row, dict) and column in row for row in rows)
+                ]
+                if len(proven) >= 2:
+                    issues.append(
+                        {
+                            "code": FILTER_SOURCE_AMBIGUOUS,
+                            "path": path,
+                            "message": (
+                                f"FilterBar column {column!r} is carried by several row sets ({', '.join(sorted(proven))}); "
+                                "name one with `source`."
+                            ),
+                        }
+                    )
+                continue
+            key = _normalise_filter_source(written)
+            resolved = _resolve_filter_source(key, lanes, data_model) if key is not None else None
+            if resolved is None:
+                continue  # unresolvable is not an error here: baked rows may come later, the renderer degrades
+            kind, target = resolved
+            if kind == "lane":
+                if is_range and (isinstance(target, DerivedDataSource) or getattr(target.transform, "python", None) is not None):
+                    issues.append(
+                        {
+                            "code": FILTER_DATE_RANGE_SOURCE,
+                            "path": path,
+                            "message": f"FilterBar dateRange source {key!r} is not offered for date ranges (derived or python-transformed).",
+                        }
+                    )
+                continue
+            if isinstance(target, list) and target and not any(isinstance(r, dict) and column in r for r in target):
+                issues.append(
+                    {
+                        "code": FILTER_COLUMN_ABSENT,
+                        "path": path,
+                        "message": f"FilterBar source {key!r} has rows but none carries column {column!r}.",
                     }
                 )
 
@@ -1065,6 +1271,11 @@ def validate_envelope(
 
     if isinstance(envelope, CreateSurface):
         _validate_linked_sources(envelope, origin=origin, issues=issues)
+
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
+
+    if isinstance(envelope, CreateSurface) and _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES:
+        _validate_filter_sources(envelope, issues)
 
     _validate_mermaid_sources(envelope, issues)
 

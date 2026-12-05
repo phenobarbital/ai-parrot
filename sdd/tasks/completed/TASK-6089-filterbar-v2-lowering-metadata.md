@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6088
@@ -238,10 +238,8 @@ def test_lowering_legacy_unchanged_and_control_extension():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: Lowering preserves v2 descriptor/control/bar props; legacy golden unchanged; 56 tests pass.
 
 **Deviations from spec**: none

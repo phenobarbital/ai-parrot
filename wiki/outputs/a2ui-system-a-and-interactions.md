@@ -126,6 +126,68 @@ also writes `interactions-agent-authored.json`, byte-identical to `valid/cross_f
 git in the target; the target repository commits the result in its own PR. A candidate vendored into a development
 checkout is renderer evidence, **not** production enablement.
 
+### FilterBar v2 (`filterbar-v2`)
+
+FEAT-967 puts the full FilterBar v2 descriptor and the column date recipe behind a second lazy gate,
+`FILTERBAR_V2 = "filterbar-v2"` in `_interactions.py`. It is **closed** (`ENABLED_FEATURES` does not contain it)
+until the explicit gate task, which also needs navigator-svelte FEAT-1078 merged and the source-resolution parity
+cases P1–P12 passing against that renderer. While it is closed, everything offered — schemas, instructions, guide,
+exported artifact and lock — is byte-identical to the catalog before this feature
+(`tests/outputs/a2ui/fixtures/filterbar_gate_legacy.json` is the immutable baseline; it is never rewritten).
+
+**Gate and narrowing.** `FILTERBAR_SCHEMA` carries the full contract; `offered_schema("FilterBar", …)` drops
+`FILTERBAR_V2_BAR_PROPS` (`cascade`, `collapsible`, `targets`, `summary`) and swaps the item schema back to
+`FILTERBAR_LEGACY_ITEM_SCHEMA` while the gate is closed, and `offered_schema("DataTable", …)` drops
+`$defs.TableColumn.properties.dateFormat`. The gate is read at call time. Prose uses numbered gate names:
+`⟦filterbar-v2|…⟧` and `⟦!filterbar-v2|…⟧` segments are resolved by `render_instructions`.
+
+**Descriptor.** One flat `filters[]` item (`additionalProperties: false`, `required: ["label"]`) with an
+`allOf` of per-`control` rules. `control` is one of `FILTER_CONTROLS`: `chips`, `select`, `checkboxes`, `toggle`,
+`dateRange`, `search`. A set control takes `column` and exactly one of `options` or `optionsFrom`; a toggle takes
+`column` and `value`; a `dateRange` takes `column` and optionally `boundsFrom`/`param {source, from, to}`; a
+search takes `id` and `columns` plus optional `targets`, `placeholder` and `formats`. `optionsFrom`/`boundsFrom`
+are `{source?, column?}` (`{}` means "infer"). A `FormatRecipe` is `{date}` (`DATE_RECIPE_PATTERN`: tokens `YYYY`,
+`YY`, `M`, `MM`, `D`, `DD`, `MMM`) or `{display}`; the same pattern constrains `DataTable.columns[].dateFormat`.
+
+**Opted-in bars.** A bar is opted in when any filter has `control`, `optionsFrom`, `boundsFrom` or `default`, or the
+bar sets `cascade`/`collapsible`/`targets`. `summary` alone is not a trigger. Every hard code below applies only with
+the gate open **and** to an opted-in bar; wholly legacy bars keep their legacy behaviour.
+
+**Conformance.** FilterBar joined `STRIP_COMPONENTS`: unknown top-level props and unknown `filters[i]` keys are
+dropped with `UNKNOWN_PROP` (every v2 key is unknown while the gate is closed), and `columns[i].dateFormat` is
+dropped while closed or, once open, when it does not match the recipe (`INVALID_PROP_VALUE`). Soft keys are removed
+before any hard shape check. The hard codes live in `catalog/base.py`:
+
+| Code | Raised in | When |
+|---|---|---|
+| `FILTER_CONTROL_UNKNOWN` | `_check_filterbar` | `control` is a string outside the enum |
+| `FILTER_SHAPE_INVALID` | `_check_filterbar` | an item fails its control's schema |
+| `FILTER_KEY_DUPLICATE` | `_check_filterbar` | two filters share a `column` (searches: an `id`) |
+| `FILTERBAR_DATE_RANGE_DUPLICATE` | `_check_filterbar` | more than one `dateRange` in a bar |
+| `FILTER_TARGET_UNKNOWN` | `_check_filterbar` (cross-component) | a `targets` id is absent (complete state only) or not a Chart/DataTable/KPICard/Map |
+| `FILTER_SOURCE_AMBIGUOUS` | `_validate_filter_sources` | inference proves two or more eligible row sets carry the column |
+| `FILTER_COLUMN_ABSENT` | `_validate_filter_sources` | the named inline source has rows, none with the column |
+| `FILTER_DATE_RANGE_SOURCE` | `_validate_filter_sources` | a `dateRange` source is a derived or `transform.python` lane |
+
+**Sources.** A written `source` is normalised to a bare key the way navigator-svelte does (`/data/<id>` → `<id>`,
+`/<key>/rows` → `<key>`, a bare key stays, any other path is unresolvable), then resolved in the order lane →
+`dataModel.data.<k>` → `dataModel.<k>.rows`. An unresolvable source, empty rows, unknown lane columns and chart-only
+row sets never produce a hard finding. With the gate open `_validate_filter_params` also validates a
+`dateRange`'s `param {source, from, to}` against the declared, unlocked parameters (existing `FILTER_PARAM_*`
+codes, at most one issue per filter, `from` before `to`). See `sdd/state/FEAT-967/source-parity.md`.
+
+**Lowering and renderers.** `FilterBarComponent.lower` keeps the legacy `ChoicePicker` shape and adds internal
+metadata: `parrot_filter_control` and `parrot_filter_descriptor` on a v2 child and `parrot_filterbar_props` on the
+`filter-bar` Row of an opted-in bar. Presence of `optionsFrom` in the descriptor — not an empty `options` list —
+means derived options. `interactive_html.py` implements simple literal set controls and toggles and degrades the
+rest (one record per degraded filter); a bar with `targets`, `cascade`, `collapsible` or `summary: false` is
+degraded whole, so a scoped bar never filters document-wide. `ssr_html.py` (and PDF) keep one static summary line
+and say `not applied` for set controls with unsupported semantics rather than showing a configured default.
+
+**Shared golden.** `EXAMPLES["filterbar_derived"]` carries navigator-svelte FEAT-1078's golden FilterBar verbatim.
+`revendor.py --target svelte` writes it to `__fixtures__/filterbar-derived.json` and refuses (exit 1, nothing
+written) when a different file is already there.
+
 ## Usage Examples
 
 ```python
@@ -161,3 +223,4 @@ scripts/a2ui/measure_first_shot.py --features cross-filter`; `--dry-run` exercis
 - [A2UI v1](a2ui-v1.md) — the wire protocol and the catalog this feature extends.
 - [A2UI linked surfaces](a2ui-linked-surfaces.md) — the linked-canvas data model the aggregate exception refers to.
 - [Inline A2UI component routing](inline-a2ui-component-routing.md) — the inline authoring lane that hides interactions.
+- Spec `sdd/specs/a2ui-filterbar-catalog-gate.spec.md` (FEAT-967) and `sdd/state/FEAT-967/source-parity.md` — the FilterBar v2 contract and source-resolution parity cases.

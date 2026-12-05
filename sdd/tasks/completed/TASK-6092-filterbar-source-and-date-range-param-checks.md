@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6091
@@ -341,10 +341,8 @@ def test_date_range_params(linked_source, filterbar_v2): ...  # FILL IN: valid f
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: Source normalisation/resolution, _validate_filter_sources (provable facts only), dateRange param validation; P1-P12 parity tests. Recorded divergences: P11 — source-parity.md says soft finding (parrot) but spec §2 defines no soft code and says an unresolvable source is not an error, so no FILTER_* issue is raised. P12 — ai-parrot has no widget-owned kind; derived and transform.python lanes are the 'not offered for date ranges' sources. Python parity tests are provisional for R2 (TASK-6098). 85 passed.
 
 **Deviations from spec**: none

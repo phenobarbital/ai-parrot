@@ -37,6 +37,32 @@ def phase1(monkeypatch):
 
 
 @pytest.fixture
+def filterbar_v2(monkeypatch):
+    """Open the filterbar-v2 gate for one test, on top of whatever is enabled (F1); clears the model cache."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", _interactions.ENABLED_FEATURES | {"filterbar-v2"})
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+@pytest.fixture
+def filterbar_v2_disabled(monkeypatch):
+    """Remove only filterbar-v2 for one test; restore flags and clear the model cache on teardown."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", _interactions.ENABLED_FEATURES - {"filterbar-v2"})
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+@pytest.fixture
 def enable_all_features(monkeypatch):
     """Enable every feature plus a test-only Chart ``drill`` property."""
     from parrot.outputs.a2ui.catalog._model import clear_model_cache
@@ -47,7 +73,7 @@ def enable_all_features(monkeypatch):
     monkeypatch.setattr(
         _interactions,
         "ENABLED_FEATURES",
-        frozenset(_interactions.FEATURE_REACTIONS) | {"nested-grouping"},
+        frozenset(_interactions.FEATURE_REACTIONS) | {"nested-grouping", "filterbar-v2"},
     )
     monkeypatch.setitem(
         CHART_SCHEMA["properties"],

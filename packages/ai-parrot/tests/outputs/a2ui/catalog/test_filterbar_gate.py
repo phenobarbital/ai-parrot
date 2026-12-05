@@ -1,0 +1,269 @@
+"""FEAT-967 — the filterbar-v2 gate: closed-state baseline, open-state contract, prose gates."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import jsonschema
+import pytest
+
+import parrot.outputs.a2ui.catalog.parrot  # noqa: F401
+from parrot.outputs.a2ui.catalog import base as catalog_base
+from parrot.outputs.a2ui.catalog import export, get_component, instructions_text, list_components
+from parrot.outputs.a2ui.catalog._model import component_model
+from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
+from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+from parrot.outputs.a2ui.catalog.parrot.filterbar import (
+    FILTERBAR_LEGACY_ITEM_SCHEMA,
+    FILTERBAR_SCHEMA,
+    FILTERBAR_V2_BAR_PROPS,
+)
+from parrot.outputs.a2ui.catalog.parrot.guide import build_guide
+
+BASELINE = json.loads(
+    (Path(__file__).resolve().parent.parent / "fixtures" / "filterbar_gate_legacy.json").read_text(encoding="utf-8")
+)
+_SPEC_DIR = Path(export.__file__).resolve().parent / "parrot" / "spec"
+
+
+def _offered(name: str) -> dict:
+    return ix.offered_schema(name, get_component(name).definition.schema_)
+
+
+def _defs() -> dict:
+    return {d.name: d for d in list_components(DEFAULT_CATALOG_ID)}
+
+
+def _item_validator() -> jsonschema.Draft202012Validator:
+    items = _offered("FilterBar")["properties"]["filters"]["items"]
+    return jsonschema.Draft202012Validator(items)
+
+
+def test_filterbar_release_default():
+    """Production default: the gate is open since TASK-6098."""
+    assert "filterbar-v2" in ix.ENABLED_FEATURES
+
+
+def test_closed_contract(filterbar_v2_disabled):
+    offered = _offered("FilterBar")
+    assert offered["properties"]["filters"]["items"] == FILTERBAR_LEGACY_ITEM_SCHEMA
+    assert not set(FILTERBAR_V2_BAR_PROPS) & set(offered["properties"])
+    columns = _offered("DataTable")["$defs"]["TableColumn"]["properties"]
+    assert "dateFormat" not in columns
+
+
+def test_offered_off_is_byte_identical(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset(BASELINE["enabled_features"]))
+    monkeypatch.setattr(export, "PARROT_CATALOG_VERSION", BASELINE["catalog_version"])
+    monkeypatch.setattr(catalog_base, "PARROT_CATALOG_VERSION", BASELINE["catalog_version"])
+    defs = _defs()
+    for name in ("FilterBar", "DataTable"):
+        offered = _offered(name)
+        assert offered == BASELINE["offered_schema"][name]
+        assert instructions_text(defs[name]) == BASELINE["instructions"][name]
+    # the fixture is stored with sorted keys, so pin the live key order of the narrowed FilterBar separately
+    assert list(_offered("FilterBar")["properties"]) == ["title", "filters"]
+    assert list(_offered("FilterBar")["properties"]["filters"]["items"]["properties"]) == list(
+        FILTERBAR_LEGACY_ITEM_SCHEMA["properties"]
+    )
+    assert build_guide() == BASELINE["guide"]
+    artifact, lock = export.render_artifact()
+    assert artifact == BASELINE["artifact"]
+    assert lock == BASELINE["lock"]
+
+
+def test_release_artifact_matches_enabled_features():
+    artifact, lock = export.render_artifact()
+    assert artifact == (_SPEC_DIR / "parrot_catalog.json").read_text(encoding="utf-8")
+    assert lock == (_SPEC_DIR / "version.lock").read_text(encoding="utf-8")
+
+
+def test_offered_on_contract(filterbar_v2):
+    before = copy.deepcopy(FILTERBAR_SCHEMA)
+    offered = _offered("FilterBar")
+    props = offered["properties"]
+    assert set(FILTERBAR_V2_BAR_PROPS) <= set(props)
+    items = props["filters"]["items"]
+    assert items["additionalProperties"] is False
+    assert items["required"] == ["label"]
+    assert items["properties"]["control"]["enum"] == ["chips", "select", "checkboxes", "toggle", "dateRange", "search"]
+    assert len(items["allOf"]) == 5
+    assert "oneOf" in items["properties"]["formats"]["additionalProperties"]
+    assert FILTERBAR_SCHEMA == before
+    column = _offered("DataTable")["$defs"]["TableColumn"]["properties"]
+    assert column["dateFormat"]["pattern"] == ix.DATE_RECIPE_PATTERN
+
+
+def test_filterbar_schema_is_never_mutated_by_narrowing(filterbar_v2_disabled):
+    before = copy.deepcopy(FILTERBAR_SCHEMA)
+    _offered("FilterBar")
+    assert FILTERBAR_SCHEMA == before
+
+
+_OPTS = [{"label": "A", "value": "a"}]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"column": "c", "label": "L", "options": _OPTS},
+        {"column": "c", "label": "L", "options": _OPTS, "multiple": True, "param": {"source": "s", "name": "n"}},
+        {"control": "chips", "column": "c", "label": "L", "options": _OPTS},
+        {"control": "select", "column": "c", "label": "L", "optionsFrom": {}, "sort": "alpha", "default": ["x"]},
+        {"control": "checkboxes", "column": "c", "label": "L", "optionsFrom": {"source": "s", "column": "k"}, "counts": True},
+        {"control": "toggle", "column": "c", "label": "L", "value": "yes", "default": True},
+        {"control": "dateRange", "column": "d", "label": "L", "boundsFrom": {}, "default": {"from": "2026-01-01"}},
+        {"control": "dateRange", "column": "d", "label": "L", "param": {"source": "s", "from": "a", "to": "b"}},
+        {"control": "search", "id": "q", "label": "L", "columns": ["a"], "targets": ["t"], "placeholder": "p",
+         "formats": {"a": {"date": "M/D/YYYY"}, "b": {"display": {"type": "number", "ratioInUnitRange": True}}}},
+    ],
+)
+def test_item_shapes_valid(filterbar_v2, item):
+    _item_validator().validate(item)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"label": "L", "column": "c"},  # legacy without options
+        {"column": "c", "label": "L", "options": _OPTS, "sort": "alpha"},  # legacy + v2 key
+        {"column": "c", "label": "L", "options": _OPTS, "param": {"source": "s", "name": "n", "from": "a"}},
+        {"control": "chips", "column": "c", "label": "L"},  # neither options nor optionsFrom
+        {"control": "chips", "column": "c", "label": "L", "options": _OPTS, "optionsFrom": {}},  # both
+        {"control": "chips", "column": "c", "label": "L", "options": _OPTS, "value": "v"},
+        {"control": "chips", "column": "c", "label": "L", "options": _OPTS, "default": "x"},
+        {"control": "chips", "column": "c", "label": "L", "options": _OPTS, "param": {"source": "s"}},
+        {"control": "toggle", "column": "c", "label": "L"},  # no value
+        {"control": "toggle", "column": "c", "label": "L", "value": "v", "options": _OPTS},
+        {"control": "toggle", "column": "c", "label": "L", "value": "v", "default": "yes"},
+        {"control": "dateRange", "column": "d", "label": "L", "options": _OPTS},
+        {"control": "dateRange", "column": "d", "label": "L", "param": {"source": "s", "name": "n", "from": "a", "to": "b"}},
+        {"control": "dateRange", "column": "d", "label": "L", "param": {"source": "s", "name": "n"}},
+        {"control": "dateRange", "column": "d", "label": "L", "default": {"from": "01/02/2026"}},
+        {"control": "search", "label": "L", "columns": ["a"]},  # no id
+        {"control": "search", "id": "q", "label": "L", "columns": []},
+        {"control": "search", "id": "q", "label": "L", "columns": ["a"], "column": "c"},
+        {"control": "search", "id": "q", "label": "L", "columns": ["a"], "formats": {"a": {"date": "bad"}}},
+        {"control": "search", "id": "q", "label": "L", "columns": ["a"], "formats": {"a": {"date": "M/D", "display": {}}}},
+        {"control": "bogus", "column": "c", "label": "L"},
+        {"control": "chips", "column": "c", "label": "L", "options": _OPTS, "nope": 1},  # additionalProperties
+    ],
+)
+def test_item_shapes_invalid(filterbar_v2, item):
+    assert list(_item_validator().iter_errors(item)), item
+
+
+def test_format_recipe_union():
+    validator = jsonschema.Draft202012Validator(ix.FORMAT_RECIPE_SCHEMA)
+    for good in (
+        {"date": "M/D/YYYY"},
+        {"date": "DD-MMM-YY"},
+        {"date": "YYYY"},
+        {"display": {}},
+        {"display": {"type": "number", "format": "0.0", "ratioInUnitRange": True}},
+    ):
+        validator.validate(good)
+    for bad in (
+        {},
+        {"date": "yyyy"},
+        {"date": "M////D"},
+        {"date": "YYYYMM"},
+        {"date": "M/D", "display": {}},
+        {"display": {"unknown": 1}},
+        {"display": {"ratioInUnitRange": "yes"}},
+        {"other": 1},
+    ):
+        assert list(validator.iter_errors(bad)), bad
+
+
+def test_instructions_follow_gate(monkeypatch):
+    defs = _defs()
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"filterbar-v2"})
+    for name in ("FilterBar", "DataTable"):
+        text = instructions_text(defs[name])
+        assert text == BASELINE["instructions"][name]
+        assert "⟦" not in text and "⟧" not in text
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"filterbar-v2"})
+    fb = instructions_text(defs["FilterBar"])
+    assert fb.startswith(BASELINE["instructions"]["FilterBar"])
+    assert "control" in fb and "optionsFrom" in fb and "boundsFrom" in fb
+    assert "dateFormat" in instructions_text(defs["DataTable"])
+    assert "⟦" not in fb
+
+
+def test_numbered_prose_gates(monkeypatch):
+    text = "x⟦filterbar-v2|A⟧⟦!filterbar-v2|B⟧y"
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())
+    assert ix.render_instructions(text) == "xBy"
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"filterbar-v2"}))
+    assert ix.render_instructions(text) == "xAy"
+    assert ix.render_instructions("⟦*|any⟧⟦!*|none⟧") == "any"
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())
+    assert ix.render_instructions("⟦*|any⟧⟦!*|none⟧") == "none"
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"cross-filter"}))
+    assert ix.render_instructions("⟦cross-filter|c⟧⟦!cross-filter|n⟧") == "c"
+
+
+def test_component_model_builds_under_flag(filterbar_v2, monkeypatch):
+    assert component_model("FilterBar") is not None
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"filterbar-v2"})
+    assert component_model("FilterBar") is not None
+
+
+# --- TASK-6089: lowering metadata ---------------------------------------------------------------------------
+from parrot.outputs.a2ui.models import Component  # noqa: E402
+
+
+def _lower(**props):
+    comp = Component.model_validate({"id": "fb", "component": "FilterBar", **props})
+    return get_component("FilterBar").component_cls().lower(comp, {})
+
+
+def _ext(node) -> dict:
+    return node.metadata.extensions.root
+
+
+def test_lowering_legacy_unchanged_and_control_extension():
+    one = [{"label": "A", "value": "a"}]
+    # (1) legacy bar: no new keys, single option pre-selected
+    tree = _lower(filters=[{"column": "c", "label": "L", "options": one}])
+    assert _ext(tree) == {"parrot_variant": "filter-bar"}
+    child = tree.children[0]
+    assert child.value == ["a"]
+    assert set(_ext(child)) == {"parrot_role", "parrot_filter_column"}
+    # (2) explicit select with literal options starts unconstrained even with one option
+    child = _lower(filters=[{"control": "select", "column": "c", "label": "L", "options": one}]).children[0]
+    assert _ext(child)["parrot_filter_control"] == "select"
+    assert child.value == []
+    assert _ext(child)["parrot_filter_descriptor"]["options"] == one
+    # (3) optionsFrom {} survives and is distinguishable from options []
+    derived = _lower(filters=[{"control": "chips", "column": "c", "label": "L", "optionsFrom": {}}]).children[0]
+    literal = _lower(filters=[{"control": "chips", "column": "c", "label": "L", "options": []}]).children[0]
+    assert derived.options == [] and literal.options == []
+    assert _ext(derived)["parrot_filter_descriptor"]["optionsFrom"] == {}
+    assert "optionsFrom" not in _ext(literal)["parrot_filter_descriptor"]
+    # legacy filter opted in via optionsFrom keeps the legacy pre-select rule and the descriptor
+    keyless = _lower(filters=[{"column": "c", "label": "L", "options": one, "optionsFrom": {}}]).children[0]
+    assert keyless.value == ["a"] and "parrot_filter_control" not in _ext(keyless)
+    assert _ext(keyless)["parrot_filter_descriptor"]["optionsFrom"] == {}
+    # (4) toggle: one option, unselected unless default is True
+    off = _lower(filters=[{"control": "toggle", "column": "c", "label": "T", "value": "y"}]).children[0]
+    assert off.options == [{"label": "T", "value": "y"}] and off.value == []
+    on = _lower(filters=[{"control": "toggle", "column": "c", "label": "T", "value": "y", "default": True}]).children[0]
+    assert on.value == ["y"]
+    # (5) bar props only for opted-in bars; summary alone never opts in
+    assert _ext(_lower(filters=[], targets=[]))["parrot_filterbar_props"] == {"targets": []}
+    assert "parrot_filterbar_props" not in _ext(_lower(filters=[{"column": "c", "label": "L", "options": one}], summary=False))
+    full = _lower(filters=[{"control": "chips", "column": "c", "label": "L", "options": one}], summary=False, cascade=True)
+    assert _ext(full)["parrot_filterbar_props"] == {"cascade": True, "summary": False}
+    # (6) deep copy: mutating the input afterwards does not change the lowered metadata
+    src = {"control": "chips", "column": "c", "label": "L", "options": [{"label": "A", "value": "a"}], "default": ["a"]}
+    node = _lower(filters=[src], targets=["t"])
+    src["default"].append("b")
+    comp = Component.model_validate({"id": "fb", "component": "FilterBar", "filters": [src], "targets": ["t"]})
+    lowered = get_component("FilterBar").component_cls().lower(comp, {})
+    comp.model_extra["filters"][0]["default"].append("z")
+    assert _ext(lowered.children[0])["parrot_filter_descriptor"]["default"] == ["a", "b"]
+    assert _ext(node.children[0])["parrot_filter_descriptor"]["default"] == ["a"]

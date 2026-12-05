@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6089, TASK-6093
@@ -244,10 +244,8 @@ class TestFilterBarV2:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-04
+**Notes**: Bar precedence + per-control implement/degrade in interactive_html via real lowering; legacy output unchanged. 108 passed in the visualizations FilterBar/interactive suites; 3 TestMapDispatch failures are environmental (folium not installed) and unrelated; ruff B023 findings pre-existing.
 
 **Deviations from spec**: none

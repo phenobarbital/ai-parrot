@@ -22,10 +22,16 @@ R3-4 / R7 / Module 8: merging Modules 1–7 must never offer the agent a capabil
 
 **Ladder**: R6 · reuses `ENABLED_FEATURES` (TASK-5962), `revendor.py` (TASK-5975) · est. ~10 LOC
 
+> **Amendment (FEAT-967 TASK-6098, 5 Dec 2026).** FEAT-967 opened `filterbar-v2` first: on its merge `ENABLED_FEATURES`
+> is `frozenset({"filterbar-v2"})` and `PARROT_CATALOG_VERSION` is `1.2.0`. This task therefore ADDS `cross-filter` to
+> the set (never replaces it: replacing it would silently close the FilterBar gate) and bumps to the next minor above
+> `dev` at launch (`1.3.0` if nothing else moved). Every `{"cross-filter"}` / `1.2.0` / `frozenset()` below reads with
+> this amendment; the release-default assertions FEAT-967 set to `{"filterbar-v2"}` become `{"cross-filter", "filterbar-v2"}`.
+
 - Confirm the preconditions and record them in the Completion Note: svelte FEAT-1075 M1–M8 and M10 merged (dev SHA), **and** passing renderer interaction tests at that commit with the enabled flags, covering chart/table/KPI events, click-again clear vs toggle, blank-click clear, `excludeSelf`, explicit/default targets, linked KPI recomputation, FilterBar filter preservation and unsupported-event degradation (a zero-degrade initial render is not enough). If any is missing, stop and mark the task blocked.
-- Set `ENABLED_FEATURES = frozenset({"cross-filter"})` in `_interactions.py`.
+- Set `ENABLED_FEATURES = frozenset({"cross-filter", "filterbar-v2"})` in `_interactions.py` (union with whatever `dev` already enables; see the amendment).
 - Flip `test_gate_starts_closed` (TASK-5962) to assert the open state in the same commit; run the phase-1 tests without the `phase1` fixture.
-- Bump `PARROT_CATALOG_VERSION` to `1.2.0` (opening the gate changes the schema hash, D25), regenerate `parrot_catalog.json` and `version.lock` (`export --write`), re-render the fixtures (`revendor.py --render-fixtures`), and run `check_catalog_version.py --base-commit "$(git rev-parse origin/dev)"`.
+- Bump `PARROT_CATALOG_VERSION` to the next minor above `dev` (`1.3.0` after FEAT-967) (opening the gate changes the schema hash, D25), regenerate `parrot_catalog.json` and `version.lock` (`export --write`), re-render the fixtures (`revendor.py --render-fixtures`), and run `check_catalog_version.py --base-commit "$(git rev-parse origin/dev)"`.
 - AC18 evidence — **pending-human**: `measure_first_shot.py` needs a real LLM client, which an unattended worker may not have. Run it against a real client with the candidate flags **before** flipping the gate and record the full report (command, model, date, counts); if no client is available mark the task `blocked: pending-human` and stop; missing evidence or attempt-1 validity of interaction surfaces < 70 % blocks the flip and the re-vendor: revise the guide (separate change) and measure again.
 - Run `revendor.py --target svelte` and `--target report-builder --subdir reportbuilder/schemas/a2ui_catalog/` into scratch checkouts to prove they work (committing in those repos is their own PR).
 
@@ -126,7 +132,7 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
 ## Acceptance Criteria
 
 - [ ] Svelte FEAT-1075 M1–M8 (and M10) merged: SHA recorded.
-- [ ] `ENABLED_FEATURES == {'cross-filter'}`; the artifact exports exactly `setFilter` and `clear` and `interactions`/`aggregate`; drift tests green.
+- [ ] `ENABLED_FEATURES == {'cross-filter', 'filterbar-v2'}` (union; see the amendment); the artifact exports exactly `setFilter` and `clear` and `interactions`/`aggregate`; drift tests green.
 - [ ] Renderer commit, flags and passing interaction tests linked; first-shot report recorded with attempt-1 validity ≥ 70 % (AC18).
 - [ ] Version is greater than the baseline's and `check_catalog_version.py` passes.
 - [ ] `revendor.py --target svelte|report-builder` succeed on scratch trees; E1 is byte-identical as `interactions-agent-authored.json`.
@@ -141,7 +147,7 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as ix  # packages/a
 
 ```python
 def test_phase1_gate_open():
-    assert ix.ENABLED_FEATURES == frozenset({"cross-filter"}) and ix.shipped_reactions() == {"setFilter", "clear"}
+    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2"}) and ix.shipped_reactions() == {"setFilter", "clear"}
 ```
 
 ---

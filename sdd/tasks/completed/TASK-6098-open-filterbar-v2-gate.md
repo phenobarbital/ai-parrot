@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-967 — A2UI FilterBar catalog gate (`filterbar-v2`)
 **Spec**: `sdd/specs/a2ui-filterbar-catalog-gate.spec.md`
-**Status**: pending — **blocked until** navigator-svelte FEAT-1078 is merged to its `dev`, including the source normalisation (parity P1–P5, P10, P11)
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6088, TASK-6089, TASK-6090, TASK-6091, TASK-6092, TASK-6093, TASK-6094, TASK-6095, TASK-6096
@@ -198,10 +198,26 @@ No new tests. `test_filterbar_release_default` flips; `test_release_artifact_mat
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (operator-launched)
+**Date**: 2026-12-05
+**Commits**: `f10b41b533` (gate, version, artifact, tests), `6d6a78e587` (revendor.py guard fix + test)
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Launch evidence (Agent Instruction 1)**
+- navigator-svelte FEAT-1078 merged: PR #2475, merge commit `f6a26548488ae0cc3238aa7ef2caa16dfd279b44` (2026-12-05); a2ui code identical to branch head `2aaf2ccb0`.
+- Svelte parity P1-P5, P10, P11: `src/lib/components/agents/canvas/a2ui/parrot/filter-sources.test.ts` 15/15; vitest a2ui + reportbuilder + routes 268 files / 3863 tests; Playwright FilterBar specs 61 passed.
+- ai-parrot P1-P12 (TASK-6092, `test_source_resolution_parity`): passes; P11/P12 divergences are the two recorded in TASK-6092.
+- ai-parrot dev merged into the branch by the operator (`bcbf3af8e7`); the 38 a2ui-suite failures are pre-existing on dev `f74aa44732`, none in FEAT-967 areas.
 
-**Deviations from spec**: the four release-default assertions listed under *Spec gap* (if updated).
+**Result**
+- `ENABLED_FEATURES = frozenset({"filterbar-v2"})` (cross-filter stays closed); `PARROT_CATALOG_VERSION` 1.1.0 -> **1.2.0** (dev `1cb42cc` still at 1.1.0).
+- Artifact + `version.lock` regenerated with `export --write`; D25 guard passes against merge-base `6ccb279e5e` ("schema changed, version bumped 1.1.0 -> 1.2.0").
+- Validation Commands: 109 passed, and 116 passed / 3 xfailed. Immutable baseline and closed/open fixture tests unchanged and green.
+- **Wildcard prose**: with only `filterbar-v2` open, Map's `⟦*|Map takes no `interactions` in this version.⟧` switches on in `instructions` / `catalog_instructions`. Everything else in the prompt diff is FilterBar-only. **Accepted by Juan (5 Dec 2026).**
+- Re-vendor (svelte only, run by the operator from the host with revendor.py at `6d6a78e587`): modified `__fixtures__/agent-output/expected.json`, `schema/SOURCE.md`, `schema/parrot_catalog.json`, `schema/version.lock`; added `__fixtures__/agent-output/valid/filterbar_derived.json` and 14 `lowered/*.json`. Svelte a2ui vitest on those files: 1370 tests, all green except one known load flake (Chart keyboard picker), which passes 3/3 alone. The operator commits it on svelte branch `chore/revendor-catalog-filterbar-v2`. Report-builder is not a target here (FEAT-035 TASK-160 re-vendors after this merges).
+- FEAT-950's own gate (TASK-5979) remains pending; its `cross-filter` flag is untouched.
+
+**Deviations from spec**
+1. The four spec-gap release-default assertions (`test_interactions.py:24`, `:107`, `test_system_a_props.py:170`, `test_agent_output_golden.py:101`) updated to `frozenset({"filterbar-v2"})`.
+2. Widened test file list (operator-approved, assertion/setup lines only): `test_export_artifact.py` (version literal `1.1.0` -> `1.2.0`; bump fixture `1.1.1` -> `1.2.1` at line 86), `test_guide.py` and `test_system_a_props.py` closed-gate tests now `monkeypatch` `ENABLED_FEATURES` to `frozenset()` so they still prove the closed gate offers nothing (they do not tolerate the Map sentence).
+3. `scripts/a2ui/revendor.py` (TASK-6096's script, operator-approved) fixed: the shared-golden guard compares the wrapper's `bar` for svelte's `{bar, dataModel}` file and still accepts the bare form, and a verified wrapper is no longer overwritten (dataModel preserved). Test `test_revendor_accepts_the_svelte_wrapper_and_the_bare_golden` added in `test_export_artifact.py`.
+4. Re-vendor performed by the operator on the host because the sandbox mounts the svelte checkout read-only.

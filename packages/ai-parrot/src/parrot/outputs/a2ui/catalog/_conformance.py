@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import re
 from typing import Any, Final, Literal, Mapping, Sequence
 
 import jsonschema
@@ -25,6 +26,11 @@ from parrot.outputs.a2ui.catalog.base import (
     AGGREGATE_SOURCE_DANGLING,
     DEFAULT_CATALOG_ID,
     EVENT_NOT_EMITTED_BY_VARIANT,
+    FILTER_CONTROL_UNKNOWN,
+    FILTER_KEY_DUPLICATE,
+    FILTER_SHAPE_INVALID,
+    FILTER_TARGET_UNKNOWN,
+    FILTERBAR_DATE_RANGE_DUPLICATE,
     INTERACTION_EVENT_RESERVED,
     INTERACTION_NOT_ALLOWED_INLINE,
     INTERACTION_NOT_ALLOWED_ON_COMPONENT,
@@ -87,7 +93,7 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 )
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
-STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "DataTable", "Chart"})
+STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar"})
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
 _TEXT_ALLOWED_EXTENSIONS: Final[frozenset[str]] = frozenset({"parrot_tone", "parrot_optional"})
@@ -233,6 +239,69 @@ def _check_caps(name: str, comp: dict[str, Any], findings: list[_Finding]) -> No
             )
 
 
+def _check_filter_items(comp: dict[str, Any], schema: Mapping[str, Any], findings: list[_Finding]) -> None:
+    """Drop ``filters[i]`` keys that the offered item schema does not declare (soft ``UNKNOWN_PROP``).
+
+    Bindings and non-dict items are left alone; only the analysed copy is mutated.
+    """
+    filters = comp.get("filters")
+    if not isinstance(filters, list):
+        return
+    filters_schema = (schema.get("properties") or {}).get("filters") or {}
+    allowed = ((filters_schema.get("items") or {}).get("properties") or {}) if isinstance(filters_schema, dict) else {}
+    for index, item in enumerate(filters):
+        if not isinstance(item, dict):
+            continue
+        for key in [k for k in item if k not in allowed]:
+            item.pop(key)
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"FilterBar (id={comp.get('id')!r}) filters[{index}] has unknown key {key!r}. "
+                    f"Allowed keys: {_allowed_listing(allowed)}",
+                    comp,
+                    f"filters.{index}.{key}",
+                    "dropped",
+                )
+            )
+
+
+def _check_column_date_format(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Gate closed: drop ``columns[i].dateFormat``. Gate open: drop a value that is not a recipe pattern."""
+    columns = comp.get("columns")
+    if not isinstance(columns, list):
+        return
+    gate_open = _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES
+    for index, column in enumerate(columns):
+        if not isinstance(column, dict) or "dateFormat" not in column:
+            continue
+        value = column["dateFormat"]
+        prop = f"columns.{index}.dateFormat"
+        if not gate_open:
+            column.pop("dateFormat")
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"DataTable (id={comp.get('id')!r}) columns[{index}] has unknown key 'dateFormat'.",
+                    comp,
+                    prop,
+                    "dropped",
+                )
+            )
+        elif not isinstance(value, str) or value.endswith("\n") or not re.match(_ix.DATE_RECIPE_PATTERN, value):
+            column.pop("dateFormat")
+            findings.append(
+                _finding(
+                    INVALID_PROP_VALUE,
+                    f"DataTable columns[{index}].dateFormat has value {value!r}; it must be a date recipe "
+                    "built from YYYY, YY, M, MM, D, DD, MMM, e.g. M/D/YYYY.",
+                    comp,
+                    prop,
+                    "dropped",
+                )
+            )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -312,6 +381,10 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
                                 "dropped",
                             )
                         )
+    if name == "FilterBar":
+        _check_filter_items(comp, schema, findings)
+    elif name == "DataTable":
+        _check_column_date_format(comp, findings)
     _check_caps(name, comp, findings)
 
 
@@ -396,8 +469,9 @@ _AGGREGATE_SOURCES: Final[frozenset[str]] = frozenset({"DataTable", "Chart"})
 
 #: Findings about relations between components: re-checked for unchanged components on a partial update.
 _CROSS_COMPONENT_CODES: Final[frozenset[str]] = frozenset(
-    {INTERACTION_TARGET_DANGLING, INTERACTION_TARGET_TYPE, AGGREGATE_SOURCE_DANGLING}
+    {INTERACTION_TARGET_DANGLING, INTERACTION_TARGET_TYPE, AGGREGATE_SOURCE_DANGLING, FILTER_TARGET_UNKNOWN}
 )
+_FILTER_TARGET_TYPES: Final[frozenset[str]] = frozenset({"Chart", "DataTable", "KPICard", "Map"})
 
 
 def _hard(code: str, message: str, path: str | None) -> dict[str, Any]:
@@ -645,6 +719,112 @@ def _pointer_get(data: Any, pointer: str) -> tuple[bool, Any]:
     return True, node
 
 
+def _is_opted_in(bar: Mapping[str, Any]) -> bool:
+    """FEAT-1078 §2 opted-in rule: a filter with ``control``/``optionsFrom``/``boundsFrom``/``default``, or the bar
+    sets ``cascade``/``collapsible``/``targets``. ``summary`` alone is not a trigger."""
+    filters = bar.get("filters")
+    if isinstance(filters, list):
+        for item in filters:
+            if isinstance(item, dict) and any(k in item for k in ("control", "optionsFrom", "boundsFrom", "default")):
+                return True
+    return any(k in bar for k in ("cascade", "collapsible", "targets"))
+
+
+def _target_issues(
+    targets: Any, by_id: Mapping[str, dict[str, Any]], *, complete: bool, path: str
+) -> list[dict[str, Any]]:
+    """``FILTER_TARGET_UNKNOWN`` findings for a ``targets`` id list (dangling only when the state is complete)."""
+    issues: list[dict[str, Any]] = []
+    if not isinstance(targets, list):
+        return issues
+    for target in targets:
+        if not isinstance(target, str):
+            continue
+        other = by_id.get(target)
+        if other is None:
+            if complete:
+                issues.append(
+                    _hard(FILTER_TARGET_UNKNOWN, f"FilterBar targets {target!r}, which is not a component of this surface.", path)
+                )
+        elif other.get("component") not in _FILTER_TARGET_TYPES:
+            issues.append(
+                _hard(
+                    FILTER_TARGET_UNKNOWN,
+                    f"FilterBar targets {target!r}, a {other.get('component')}; targets must be Chart, DataTable, "
+                    "KPICard or Map components.",
+                    path,
+                )
+            )
+    return issues
+
+
+def _check_filterbar(
+    comp: dict[str, Any], by_id: Mapping[str, dict[str, Any]], *, complete: bool
+) -> list[dict[str, Any]]:
+    """Hard findings for one opted-in FilterBar with ``filterbar-v2`` enabled.
+
+    Trust boundary: agent output — every value is type-checked before use; never raises.
+    """
+    from parrot.outputs.a2ui.catalog.parrot.filterbar import FILTER_CONTROLS  # local: avoids an import cycle
+
+    owner = str(comp.get("id"))
+    entry = _CATALOG.get((DEFAULT_CATALOG_ID, "FilterBar"))
+    if entry is None:
+        return []
+    schema = offered_schema("FilterBar", entry.definition.schema_)
+    item_schema = ((schema.get("properties") or {}).get("filters") or {}).get("items") or {}
+    allowed = item_schema.get("properties") or {}
+    validator = jsonschema.Draft202012Validator(item_schema)
+    issues: list[dict[str, Any]] = []
+    filters = comp.get("filters") if isinstance(comp.get("filters"), list) else []
+    seen: dict[str, int] = {}
+    date_ranges = 0
+    for index, item in enumerate(filters):
+        if not isinstance(item, dict):
+            continue
+        path = f"{owner}/filters.{index}"
+        control = item.get("control")
+        if isinstance(control, str) and control not in FILTER_CONTROLS:
+            issues.append(
+                _hard(
+                    FILTER_CONTROL_UNKNOWN,
+                    f"filters[{index}].control {control!r} is not one of: {', '.join(FILTER_CONTROLS)}.",
+                    path,
+                )
+            )
+            continue
+        cleaned = {k: v for k, v in item.items() if k in allowed}  # soft before hard: unknown keys are never shape errors
+        errors = sorted(validator.iter_errors(cleaned), key=lambda e: [str(p) for p in e.path])
+        if errors:
+            where = ".".join(str(p) for p in errors[0].path)
+            prefix = f"filters[{index}]" + (f".{where}" if where else "")
+            issues.append(_hard(FILTER_SHAPE_INVALID, f"{prefix}: {errors[0].message[:120]}", path))
+        key = item.get("id") if control == "search" else item.get("column")
+        if isinstance(key, str) and key:
+            slot = f"{'id' if control == 'search' else 'column'}:{key}"
+            if slot in seen:
+                what = "id" if control == "search" else "column"
+                issues.append(
+                    _hard(
+                        FILTER_KEY_DUPLICATE,
+                        f"filters[{index}] repeats {what} {key!r} already used by filters[{seen[slot]}].",
+                        path,
+                    )
+                )
+            else:
+                seen[slot] = index
+        if control == "dateRange":
+            date_ranges += 1
+        if control == "search":
+            issues.extend(_target_issues(item.get("targets"), by_id, complete=complete, path=path))
+    if date_ranges > 1:
+        issues.append(
+            _hard(FILTERBAR_DATE_RANGE_DUPLICATE, f"FilterBar has {date_ranges} dateRange filters; at most one.", owner)
+        )
+    issues.extend(_target_issues(comp.get("targets"), by_id, complete=complete, path=owner))
+    return issues
+
+
 def _check_aggregate(
     comp: dict[str, Any],
     by_id: Mapping[str, dict[str, Any]],
@@ -890,6 +1070,12 @@ def validate_components(
         )
         if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
             found = found + _check_aggregate(data, dicts, data_model, complete=complete)
+        if (
+            data.get("component") == "FilterBar"
+            and _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES
+            and _is_opted_in(data)
+        ):
+            found = found + _check_filterbar(data, dicts, complete=complete)
         if not is_incoming:  # unchanged components: only cross-component facts a patch can break
             found = [i for i in found if i["code"] in _CROSS_COMPONENT_CODES]
         issues.extend(found)

@@ -33,8 +33,8 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
     "drill": frozenset({"drillInto", "back"}),
 }
 
-# The gate starts CLOSED (R3-4); Module 8 (TASK-5979) opens it with {"cross-filter"}.
-ENABLED_FEATURES: frozenset[str] = frozenset()
+# Phase gate (R3-4). FEAT-967 TASK-6098 opened "filterbar-v2"; FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set).
+ENABLED_FEATURES: frozenset[str] = frozenset({"filterbar-v2"})
 
 MAX_OVERLAY_DEPTH: Final[int] = 4
 MAX_ACTIONS_PER_EVENT: Final[int] = 3
@@ -51,6 +51,46 @@ def shipped_reactions() -> frozenset[str]:
 def max_group_levels() -> int:
     """Return 4 when ``nested-grouping`` is enabled, else 2."""
     return 4 if "nested-grouping" in ENABLED_FEATURES else 2
+
+
+#: FEAT-967: the FilterBar v2 descriptor and the column date recipe (closed until the gate task opens it).
+FILTERBAR_V2: Final[str] = "filterbar-v2"
+
+#: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
+DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
+
+DATE_RECIPE_SCHEMA: Final[dict[str, Any]] = {
+    "type": "string",
+    "pattern": DATE_RECIPE_PATTERN,
+    "description": "Date display/search recipe built from YYYY, YY, M, MM, D, DD, MMM, e.g. M/D/YYYY.",
+}
+
+FORMAT_RECIPE_SCHEMA: Final[dict[str, Any]] = {
+    "oneOf": [
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["date"],
+            "properties": {"date": DATE_RECIPE_SCHEMA},
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["display"],
+            "properties": {
+                "display": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "type": {"type": "string"},
+                        "format": {"type": "string"},
+                        "ratioInUnitRange": {"type": "boolean"},
+                    },
+                }
+            },
+        },
+    ]
+}
 
 
 TONE_THRESHOLDS_SCHEMA: Final[dict[str, Any]] = {
@@ -326,10 +366,25 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
             props["interactions"] = narrowed
     if component == "DataTable" and isinstance(props.get("groupBy"), dict):
         props["groupBy"]["maxItems"] = max_group_levels()
+    if component == "FilterBar" and FILTERBAR_V2 not in ENABLED_FEATURES:
+        from parrot.outputs.a2ui.catalog.parrot.filterbar import (  # local: gate read at call time, no import cycle
+            FILTERBAR_LEGACY_ITEM_SCHEMA,
+            FILTERBAR_V2_BAR_PROPS,
+        )
+
+        for name in FILTERBAR_V2_BAR_PROPS:
+            props.pop(name, None)
+        filters = props.get("filters")
+        if isinstance(filters, dict):
+            filters["items"] = copy.deepcopy(FILTERBAR_LEGACY_ITEM_SCHEMA)
+    if component == "DataTable" and FILTERBAR_V2 not in ENABLED_FEATURES:
+        column = out.get("$defs", {}).get("TableColumn", {})
+        if isinstance(column.get("properties"), dict):
+            column["properties"].pop("dateFormat", None)
     return out
 
 
-_GATED_PROSE = re.compile(r"\u27e6(!?)([a-z*-]+)\|(.*?)\u27e7", re.DOTALL)
+_GATED_PROSE = re.compile(r"\u27e6(!?)([a-z0-9*-]+)\|(.*?)\u27e7", re.DOTALL)
 
 
 def render_instructions(text: str) -> str:

@@ -86,6 +86,78 @@ _TERRITORY_ROWS = [
     {"region": "West", "state": "CA", "revenue": 1500, "attainment": 0.88},
 ]
 
+_VISITS = [
+    {
+        "region": "North",
+        "fiscal_month": "2026-01",
+        "gtw": "Yes",
+        "status": "Active",
+        "termination_date": "2026-02-14",
+        "employee": "A. Rivera",
+        "market": "Austin",
+        "reason": "Relocation",
+    },
+    {
+        "region": "South",
+        "fiscal_month": "2026-02",
+        "gtw": "No",
+        "status": "Terminated",
+        "termination_date": "2026-03-03",
+        "employee": "B. Chen",
+        "market": "Miami",
+        "reason": "Role change",
+    },
+    {
+        "region": "West",
+        "fiscal_month": "2026-03",
+        "gtw": "Yes",
+        "status": "Active",
+        "termination_date": "2026-04-21",
+        "employee": "C. Okafor",
+        "market": "Fresno",
+        "reason": "Retirement",
+    },
+]
+# navigator-svelte FEAT-1078 section 2 golden FilterBar, verbatim; revendor vendors it to svelte (never edit alone).
+_FILTERBAR_GOLDEN: Final[dict[str, Any]] = {
+    "id": "fb",
+    "component": "FilterBar",
+    "cascade": True,
+    "filters": [
+        {"control": "select", "column": "region", "label": "Region", "optionsFrom": {"source": "visits"}},
+        {
+            "control": "select",
+            "column": "fiscal_month",
+            "label": "Fiscal month",
+            "optionsFrom": {"source": "visits"},
+            "sort": "chronological",
+            "default": ["last"],
+            "multiple": False,
+        },
+        {
+            "control": "checkboxes",
+            "column": "gtw",
+            "label": "GTW",
+            "options": [{"label": "Yes", "value": "Yes"}, {"label": "No", "value": "No"}],
+        },
+        {"control": "toggle", "column": "status", "label": "Active only", "value": "Active"},
+        {
+            "control": "dateRange",
+            "column": "termination_date",
+            "label": "Termination date",
+            "boundsFrom": {"source": "visits"},
+        },
+        {
+            "control": "search",
+            "id": "terms",
+            "columns": ["employee", "market", "reason", "termination_date"],
+            "label": "Search",
+            "targets": ["terms_table"],
+            "formats": {"termination_date": {"date": "M/D/YYYY"}},
+        },
+    ],
+}
+
 EXAMPLES: Final[dict[str, dict[str, Any]]] = {
     # E1 - cross-filter chart -> table. This exact document is the shared golden (revendor writes it twice).
     "cross_filter": {
@@ -259,6 +331,28 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
         "surface": _territory(
             ["region", "state", "city"],
             [{**row, "city": city} for row, city in zip(_TERRITORY_ROWS, ("Austin", "Miami", "Fresno"))],
+        ),
+    },
+    # E5 - FilterBar v2 (FEAT-967): the FilterBar is navigator-svelte FEAT-1078's golden (revendor writes it).
+    "filterbar_derived": {
+        "requires": frozenset({"filterbar-v2"}),
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["fb", "terms_table"]},
+                _FILTERBAR_GOLDEN,
+                {
+                    "id": "terms_table",
+                    "component": "DataTable",
+                    "columns": [
+                        {"name": "employee"},
+                        {"name": "market"},
+                        {"name": "reason"},
+                        {"name": "termination_date", "type": "date", "dateFormat": "M/D/YYYY"},
+                    ],
+                    "data": {"path": "/data/visits"},
+                },
+            ],
+            {"data": {"visits": _VISITS}},
         ),
     },
 }

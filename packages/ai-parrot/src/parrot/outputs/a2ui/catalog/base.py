@@ -53,7 +53,7 @@ __all__ = [
 DEFAULT_CATALOG_ID = "https://parrot.dev/catalogs/v1"
 
 #: Version of the Parrot catalog schema; rides in the exported document's ``title`` (FEAT-950 D12).
-PARROT_CATALOG_VERSION: Final[str] = "1.1.0"
+PARROT_CATALOG_VERSION: Final[str] = "1.2.0"
 
 # ---------------------------------------------------------------------------
 # Validation error codes (spec §2/§7 — v1.0 catalog validation, Module 2)
@@ -138,6 +138,23 @@ INTERACTION_NOT_ALLOWED_INLINE = "INTERACTION_NOT_ALLOWED_INLINE"
 AGGREGATE_SOURCE_DANGLING = "AGGREGATE_SOURCE_DANGLING"
 #: [hard] ``KPICard.aggregate`` is malformed.
 AGGREGATE_INVALID = "AGGREGATE_INVALID"
+# FEAT-967 — FilterBar v2 codes; raised only with `filterbar-v2` enabled, on opted-in bars.
+#: [hard] ``filters[i].control`` is a string outside the control enum.
+FILTER_CONTROL_UNKNOWN = "FILTER_CONTROL_UNKNOWN"
+#: [hard] A filter fails its control's item schema (ai-parrot only; the renderer degrades it).
+FILTER_SHAPE_INVALID = "FILTER_SHAPE_INVALID"
+#: [hard] Two filters of one bar share a key (``column``; ``id`` for searches).
+FILTER_KEY_DUPLICATE = "FILTER_KEY_DUPLICATE"
+#: [hard] More than one ``dateRange`` in a bar.
+FILTERBAR_DATE_RANGE_DUPLICATE = "FILTERBAR_DATE_RANGE_DUPLICATE"
+#: [hard, cross-component] A bar/search ``targets`` id is absent or not a Chart/DataTable/KPICard/Map.
+FILTER_TARGET_UNKNOWN = "FILTER_TARGET_UNKNOWN"
+#: [hard] Source inference proves two or more eligible row sets carry the column.
+FILTER_SOURCE_AMBIGUOUS = "FILTER_SOURCE_AMBIGUOUS"
+#: [hard] The resolved non-empty inline row list carries no such column.
+FILTER_COLUMN_ABSENT = "FILTER_COLUMN_ABSENT"
+#: [hard] A ``dateRange`` source is a derived or ``transform.python`` linked source.
+FILTER_DATE_RANGE_SOURCE = "FILTER_DATE_RANGE_SOURCE"
 #: [diagnostic] A partial update was validated without the surface's existing component state.
 VALIDATION_CONTEXT_INCOMPLETE = "VALIDATION_CONTEXT_INCOMPLETE"
 
