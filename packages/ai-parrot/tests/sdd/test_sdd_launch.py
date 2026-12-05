@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -60,7 +61,8 @@ def _primary(tmp_path: Path) -> Path:
 @pytest.mark.asyncio
 async def test_experience_namespace_install(tmp_path: Path) -> None:
     """Dry-run is write-free and repeated installs preserve one absolute namespace."""
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    git_init = await asyncio.create_subprocess_exec("git", "init", "-q", cwd=tmp_path)
+    assert await git_init.wait() == 0
     config_path = tmp_path / ".parrot" / "wiki.json"
     install_options = {
         "hosts": ("codex",),
