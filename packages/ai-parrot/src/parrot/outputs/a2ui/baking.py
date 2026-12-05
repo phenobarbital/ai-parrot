@@ -80,7 +80,7 @@ def _load_jsonpointer():
 
 def _is_path_expr(value: Any) -> bool:
     """Whether ``value`` is a v1.0 ``DataBinding``-shaped dict: ``{"path": ...}``."""
-    return isinstance(value, dict) and set(value) == {"path"}
+    return isinstance(value, dict) and set(value) == {"path"} and isinstance(value["path"], str)
 
 
 def _is_call_expr(value: Any) -> bool:

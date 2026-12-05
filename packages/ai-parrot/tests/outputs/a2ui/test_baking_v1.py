@@ -156,3 +156,14 @@ class TestBakePostconditionNoLiveBinding:
         assert len(baked) == 5  # root, a, list, row-0, row-1 (row excluded standalone)
         for comp in baked:
             assert _has_live_binding(comp) is False
+
+
+class TestNonStringPathIsLiteral:
+    def test_bake_non_string_path_is_literal(self):
+        """FEAT-972: ``{"path": <non-string>}`` is not a binding — it stays a literal and never raises."""
+        surface = _surface(
+            Component(id="root", component="KPICard", label="L", value=1, trend={"path": 1}),
+            data_model={},
+        )
+        baked = bake_envelope(surface)
+        assert baked[0]["trend"] == {"path": 1}
