@@ -25,7 +25,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
 import pandas as pd
 from pandas.api import types as pdt
@@ -47,19 +47,18 @@ from parrot.models.infographic_templates import (
     infographic_registry,
 )
 from parrot.outputs.formats import get_infographic_html_renderer
-from parrot.models.outputs import OutputMode
 from parrot.storage.artifacts import ArtifactStore
 from parrot.storage.artifact_signing import build_public_html_url
 from parrot.storage.models import Artifact, ArtifactType, ArtifactCreator
-from parrot.outputs.a2ui.recipes.store import AbstractRecipeStore, RecipeNotFoundError
-from parrot.outputs.a2ui.recipes.transformers import transformer_registry
-from parrot.tools.infographic_recipes.freeze import (
-    FreezeProvenanceError,
-    FreezeValidationError,
-    freeze_session_envelope,
-)
-from parrot.tools.infographic_recipes.runner import RecipeRunException, RecipeRunner
 from parrot.tools.infographic_sections import SectionDescriptor
+
+if TYPE_CHECKING:
+    # The recipe subsystem (store, freeze, runner) is imported lazily at its
+    # call sites: ``infographic_recipes.freeze`` pulls ``a2ui.builders``, whose
+    # import registers the whole A2UI catalog (and networkx). Importing this
+    # module (the toolkit resolver, BotManager's handlers) must not pay that.
+    from parrot.outputs.a2ui.recipes.store import AbstractRecipeStore
+    from parrot.tools.infographic_recipes.runner import RecipeRunner
 
 #: Recipe tool method names (Module 6, FEAT-324) — excluded from tool
 #: generation when no recipe store is configured on this toolkit instance.
@@ -326,6 +325,8 @@ class InfographicToolkit(AbstractToolkit):
         if recipe_runner is not None:
             self._recipe_runner = recipe_runner
         elif recipe_store is not None and dataset_manager is not None:
+            from parrot.tools.infographic_recipes.runner import RecipeRunner  # noqa: PLC0415 — lazy (A2UI catalog)
+
             self._recipe_runner = RecipeRunner(recipe_store, dataset_manager, artifact_store=artifact_store)
         else:
             self._recipe_runner = None
@@ -1416,6 +1417,11 @@ class InfographicToolkit(AbstractToolkit):
             }
 
         from parrot.outputs.a2ui.builders import build_surface  # noqa: PLC0415
+        from parrot.tools.infographic_recipes.freeze import (  # noqa: PLC0415 — lazy (A2UI catalog)
+            FreezeProvenanceError,
+            FreezeValidationError,
+            freeze_session_envelope,
+        )
 
         try:
             envelope = build_surface(layout_component, layout_properties, surface_id=f"freeze-{name}")
@@ -1497,6 +1503,8 @@ class InfographicToolkit(AbstractToolkit):
                 "status": "error",
                 "detail": "Recipe runner not configured on this toolkit.",
             }
+        from parrot.tools.infographic_recipes.runner import RecipeRunException  # noqa: PLC0415 — lazy (A2UI catalog)
+
         bot = getattr(self, "_bot", None)
         user_id, _agent_id, _session_id = self._resolve_scope(bot)
         pctx = self._current_recipe_pctx(user_id)
@@ -1531,6 +1539,9 @@ class InfographicToolkit(AbstractToolkit):
         """
         if self._recipe_store is None:
             return {"status": "error", "detail": "Recipe store not configured on this toolkit."}
+        from parrot.outputs.a2ui.recipes.store import RecipeNotFoundError  # noqa: PLC0415 — lazy (recipe subsystem)
+        from parrot.outputs.a2ui.recipes.transformers import transformer_registry  # noqa: PLC0415
+
         bot = getattr(self, "_bot", None)
         user_id, _agent_id, _session_id = self._resolve_scope(bot)
         try:

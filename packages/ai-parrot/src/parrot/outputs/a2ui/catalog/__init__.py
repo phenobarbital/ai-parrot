@@ -87,6 +87,7 @@ __all__ = [
     "get_function",
     "list_components",
     "list_functions",
+    "log_catalog_summary",
     "register_component",
     "register_function",
     "resolve_catalog",
@@ -187,9 +188,9 @@ def register_component(
             tool_only=tool_only,
         )
         _CATALOG[key] = RegisteredComponent(definition=definition, component_cls=cls)
-        # Attach for convenient access from instances / renderers.
+        # Attach for convenient access from instances / renderers. No per-component log line: a
+        # catalog package reports once via log_catalog_summary() after its import-time registration.
         cls.definition = definition  # type: ignore[attr-defined]
-        logger.debug("Registered A2UI catalog component %r under catalog %r (%s)", name, catalog_id, cls.__name__)
         return cls
 
     return decorator
@@ -273,7 +274,20 @@ def register_function(definition: FunctionDefinition) -> None:
         definition: The function's :class:`FunctionDefinition`.
     """
     _FUNCTIONS[definition.name] = definition
-    logger.debug("Registered A2UI catalog function %r", definition.name)
+
+
+def log_catalog_summary(catalog_id: str) -> None:
+    """Log ONE debug line with what ``catalog_id`` has registered so far.
+
+    Called once by each catalog package (``basic``, ``parrot``, ``viz_core``) at the end of its
+    import-time registration, instead of one line per component and per function.
+
+    Args:
+        catalog_id: The catalog to summarise.
+    """
+    components = sum(1 for cid, _ in _CATALOG if cid == catalog_id)
+    functions = sum(1 for d in _FUNCTIONS.values() if d.catalog_id == catalog_id)
+    logger.debug("Registered A2UI catalog %r: %d components, %d functions", catalog_id, components, functions)
 
 
 def get_function(name: str) -> FunctionDefinition:
