@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-975
 **Date**: 2026-12-04
 **Author**: Juan (Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: 2.3.0
 
 ---
