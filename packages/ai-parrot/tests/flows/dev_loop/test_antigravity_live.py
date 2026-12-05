@@ -135,6 +135,12 @@ def _is_local_tool_rejection(exc: BaseException) -> bool:
     return mentions_tools and any(marker in message for marker in _REJECTION_MARKERS)
 
 
+def _is_thinking_level_rejection(exc: BaseException) -> bool:
+    """Whether the API refused the request because of the forwarded ``thinking_level`` field."""
+    message = str(exc).lower()
+    return _error_summary(exc)["code"] == 400 and any(key in message for key in _THINKING_KEYS)
+
+
 def _is_environment_required(exc: BaseException) -> bool:
     """Whether the API refused a request because the managed agent cannot run without an environment."""
     message = str(exc).lower()
@@ -402,19 +408,33 @@ async def test_probe_c2_remote_sandbox_roundtrip(tmp_path: Path) -> None:
         for remote_path, content in uploads.items():
             await client.upload_environment_file(environment_id, remote_path, content, mime_type="text/plain")
 
-        message = await client.run_managed_agent(
-            "In the directory project/, implement add() in stub.py so that test_stub.py passes, and run the test. "
-            f"Also create the file {created_by_agent} containing the word done. Do not modify project/CONTRACT.md.",
-            agent=ManagedAgent.ANTIGRAVITY,
-            model=model,
-            environment_id=environment_id,
-            timeout=AGENT_TIMEOUT_S,
-        )
+        async def _run_agent() -> Any:
+            return await client.run_managed_agent(
+                "In the directory project/, implement add() in stub.py so that test_stub.py passes, and run the test. "
+                f"Also create the file {created_by_agent} containing the word done. Do not modify project/CONTRACT.md.",
+                agent=ManagedAgent.ANTIGRAVITY,
+                model=model,
+                environment_id=environment_id,
+                timeout=AGENT_TIMEOUT_S,
+            )
+
+        rejected = False
+        try:
+            message = await _run_agent()
+        except Exception as exc:
+            if not _is_thinking_level_rejection(exc):
+                raise
+            # The API refused the forwarded level (TASK-6122): record it, then check the roundtrip without a level.
+            rejected = True
+            detail["thinking_level_rejected"] = _error_summary(exc)
+            client.thinking_level = None
+            message = await _run_agent()
         verdict["enabled_tools"] = _observed_tools(message)
         carried = any(_has_thinking_level(payload) for payload in sent)
         echoed = _echoes_thinking_level(message.raw_response, THINKING_LEVEL)
-        # False: the level never left the client. None: sent, but the provider gave no evidence either way.
-        verdict["thinking_level_honoured"] = False if not carried else (True if echoed else None)
+        # False: the level never left the client, or the API rejected it (c2_detail.thinking_level_rejected).
+        # None: sent and accepted, but the provider gave no evidence either way. True: the response echoes it.
+        verdict["thinking_level_honoured"] = False if rejected or not carried else (True if echoed else None)
         detail["thinking_level_sent"] = carried
 
         listing = await client.list_environment_files(environment_id, strict=True)

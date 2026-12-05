@@ -237,6 +237,24 @@ def test_probe_c1_local_tool_rejection_precision() -> None:
     assert module._error_summary(_BoolCode("x")) == {"class": "_BoolCode", "code": None}
 
 
+def test_probe_c2_recognises_thinking_level_rejection() -> None:
+    """Only a 400 naming the forwarded thinking level counts as its rejection (TASK-6122)."""
+    module = _load_live_module("agy_live_probe_c2_thinking")
+
+    class _BadRequest(Exception):
+        status_code = 400
+
+    class _ServerError(Exception):
+        status_code = 500
+
+    rejection = "Error code: 400 - {'error': {'message': \"Unknown parameter 'thinking_level' at 'agent_config'.\"}}"
+    assert module._is_thinking_level_rejection(_BadRequest(rejection))
+    assert module._is_thinking_level_rejection(_BadRequest("Unknown name thinkingLevel in agentConfig"))
+    assert not module._is_thinking_level_rejection(_BadRequest("Unknown parameter 'max_total_tokens'"))
+    assert not module._is_thinking_level_rejection(_ServerError(rejection))
+    assert not module._is_thinking_level_rejection(RuntimeError(rejection))
+
+
 def test_probe_merge_verdict_atomic_and_corrupt_safe(tmp_path: Path) -> None:
     """``_merge_verdict`` recovers from truncated JSON and writes atomically."""
     module = _load_live_module("agy_live_probe_verdict")
