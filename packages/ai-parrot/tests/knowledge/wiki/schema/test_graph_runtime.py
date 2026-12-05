@@ -40,7 +40,6 @@ from parrot.knowledge.wiki.schema.graph_service import DatabaseGraphService
 from parrot.knowledge.wiki.schema.store import SchemaStore
 from parrot.knowledge.wiki.store import WikiPageRecord
 
-
 def _limits(**overrides: int) -> GraphLimits:
     """Return small explicit host-owned budgets."""
     values = {
@@ -352,7 +351,11 @@ async def test_service_passes_the_declared_legacy_origin(store: SchemaStore) -> 
     table = _table("orders", ("id",))
     await store.initialize_graph()
     await store.upsert_pages(
-        [WikiPageRecord(concept_id="table:legacy_alias/public.orders", category="table", source_id="schema:legacy_alias")]
+        [
+            WikiPageRecord(
+                concept_id="table:legacy_alias/public.orders", category="table", source_id="schema:legacy_alias"
+            )
+        ]
     )
     connection = _connection().model_copy(update={"legacy_origin": "legacy_alias"})
     service = DatabaseGraphService(store, (connection,), _limits(), _Enricher())  # type: ignore[arg-type]

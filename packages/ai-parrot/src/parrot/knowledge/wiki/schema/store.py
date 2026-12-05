@@ -243,9 +243,7 @@ class SchemaStore(SQLiteWikiStore):
                 )
                 if await cursor.fetchone() is not None:
                     raise GraphError("invalid_config", "Another graph connection already owns this legacy origin.")
-                cursor = await conn.execute(
-                    "SELECT 1 FROM pages WHERE source_id = ? LIMIT 1", (f"schema:{origin}",)
-                )
+                cursor = await conn.execute("SELECT 1 FROM pages WHERE source_id = ? LIMIT 1", (f"schema:{origin}",))
                 if await cursor.fetchone() is not None:
                     raise GraphError(
                         "migration_required",
