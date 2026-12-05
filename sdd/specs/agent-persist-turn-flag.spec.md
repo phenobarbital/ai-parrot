@@ -2,17 +2,17 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot, ai-parrot-server]
-tags: [memory, conversation-history, turn-bus, bots]
+tags: [memory, conversation-history, turn-bus, bots, auth, pbac]
 e2e:
   policy: none
-  reason: One keyword on two bot entry points plus one body key dropped by two HTTP handlers; covered by deterministic unit tests that drive the real ask and ask_stream with a real InMemoryConversation, a recording TurnPublisher and a stub AbstractClient at the network boundary. No deployment or external service is involved.
+  reason: Part A is one keyword on two bot entry points plus one body key dropped by two HTTP handlers; Part B is one keyword-only argument of AbstractBot.session and one overridable AgentTalk method. Both are covered by deterministic tests that drive the real ask/ask_stream (real InMemoryConversation, recording TurnPublisher, stub AbstractClient at the network boundary) and the real AbstractBot.session against a real navigator-auth PDP/PolicyEvaluator loaded by setup_pbac from a temporary policy directory. No deployment or external service is involved.
 docs:
   policy: required
-  pages: [wiki/memory/durable-conversation-memory.md]
-  api_modules: [parrot.bots.base, parrot.bots.abstract]
+  pages: [wiki/memory/durable-conversation-memory.md, wiki/security/pbac-guardrails.md]
+  api_modules: [parrot.bots.base, parrot.bots.abstract, parrot.auth.permission]
 ---
 
-# Feature Specification: `persist_turn=False` — run a bot turn without saving or publishing it
+# Feature Specification: `persist_turn` flag and host-authorized session identity
 
 **Feature ID**: FEAT-975
 **Date**: 2026-12-04
@@ -24,7 +24,18 @@ docs:
 
 ## 1. Motivation & Business Requirements
 
-### Problem Statement
+This feature has two independent parts, both requested by navigator-report-builder (RB) FEAT-36
+(`parrot-agent-migration.spec.md`):
+
+- **Part A — `persist_turn`** (M1–M4): run a bot turn without saving or publishing it (RB §8 Q5).
+- **Part B — host-authorized session identity** (M5–M7, added in rev 0.4): let a host that has
+  already authorized the caller hand `AbstractBot.session()` the identity its PDP check must
+  evaluate (RB §8 Q6, blocker for RB AC33 and `test_session_pdp_uses_rb_identity`).
+
+They share no code and no edit site; they can be implemented and reviewed independently
+(Worktree Strategy).
+
+### Problem Statement — Part A (`persist_turn`)
 
 navigator-report-builder FEAT-36 runs a **repair pass** inside one user turn: its agent subclass
 calls `super().ask_stream(repair_prompt, use_conversation_history=False, turn_id=<same turn id>)`
@@ -33,15 +44,15 @@ something the user typed. Today ai-parrot stores and publishes it anyway:
 
 - `use_conversation_history` only controls what is **read** for the LLM. Durable publication does
   not depend on it — `AbstractBot._publishes_turns` says so in its docstring
-  (`abstract.py:3104`–`:3110`), and `_save_or_snapshot_turn` publishes on its non-history branch
-  (`abstract.py:3161`–`:3165`, lock + `_snapshot_turn` + `_publish_turn_completed`).
-- `ask_stream` persists through `_save_stream_turn` (`base.py:2713`–`:2750`), whose guard is
+  (`abstract.py:3109`), and `_save_or_snapshot_turn` publishes on its non-history branch
+  (`abstract.py:3166`–`:3170`, lock + `_snapshot_turn` + `_publish_turn_completed`).
+- `ask_stream` persists through `_save_stream_turn` (`base.py:2834`), whose guard is
   `use_conversation_history and memory or self._publishes_turns(user_id, session_id)`
-  (`base.py:2716`–`:2718`). With a `turn_publisher` attached and ids present, the repair turn is
+  (`base.py:2837`–`:2839`). With a `turn_publisher` attached and ids present, the repair turn is
   published as a `TurnCompletedEvent`, lands in the durable store and shows up in the user's
   chat thread as if the user had typed the repair prompt.
 - Passing no ids does not avoid it: `ask_stream` defaults `session_id` to a random UUID and
-  `user_id` to `"anonymous"` (`base.py:2457`–`:2458`) before the guard runs, so the turn is still
+  `user_id` to `"anonymous"` (`base.py:2577`–`:2578`) before the guard runs, so the turn is still
   published — to an orphan thread.
 - Reusing the outer turn id makes it worse: a second turn with the same `turn_id` reaches the
   outbox, and the agent-memory response event id is a pure function of
@@ -49,6 +60,21 @@ something the user typed. Today ai-parrot stores and publishes it anyway:
   repair pass claims the event id the real turn should own.
 
 There is no way to suppress persistence for one call today.
+
+### Problem Statement — Part B (session identity)
+
+RB authorizes each assistant request itself: its `Principal` takes the caller's groups from RB's
+own database (`auth.*`, default `RB_TENANT_SOURCE=db`, RB `reportbuilder/auth/principal.py:72`–`:89`)
+and evaluates the PDP on `EvalContext(request, principal.user, {**principal.userinfo, "groups":
+…}, principal.session)` (RB `reportbuilder/auth/gate.py:45`–`:48`). It then calls the ai-parrot
+agent, and `AbstractBot.session()` (`abstract.py:5665`) evaluates `agent:chat` a **second** time
+on a context it rebuilds **only from the navigator HTTP session**
+(`getattr(request, "session")` / `navigator_session.get_session(request)`,
+`abstract.py:5725`–`:5745`; userinfo read at `:5737`). None of its arguments (`ctx`, `request`,
+`user_id`, `session_id`, `**ctx_kwargs`) reaches that `EvalContext`. When the session's groups are
+missing or stale against `auth.*`, an editor RB has authorized gets **401** from `bot.session()`
+(and the reverse: a user RB would deny passes the session check). There is no way for a host to
+say "evaluate this identity, which I have authorized".
 
 ### Goals
 
@@ -58,7 +84,8 @@ There is no way to suppress persistence for one call today.
   not apply its compaction commit**, on every
   path the turn can end through: normal success; `ask_stream`'s absorbed client-error partial;
   caller cancel / `aclose()` partial; `BudgetExhausted` partial (both methods); the compaction
-  commit; and — once FEAT-973 is merged — `ask_stream`'s public-error partial. This holds
+  commit; `ask_stream`'s public-error partial (FEAT-973, merged); and an OUTPUT_STREAM guardrail
+  block after a prefix was already emitted. This holds
   regardless of `use_conversation_history`, of an attached `turn_publisher`, and of the ids.
   The guarantee is about the **current turn's write**, not "no memory I/O at all": the read side
   it keeps can still write working memory exactly as today (§2 "Preserved read-side writes").
@@ -75,12 +102,32 @@ There is no way to suppress persistence for one call today.
 - **G5** — The flag is programmatic only. AgentTalk and ChatHandler forward the raw request body
   to the bot as `**data`, so both drop a client-supplied `persist_turn` before calling the bot;
   a client cannot hide its own turns from history or the durable store.
+- **G6** — `AbstractBot.session()` accepts a keyword-only `authorized_identity:
+  Optional[PermissionContext] = None` (the existing `parrot.auth.permission.PermissionContext`,
+  §2 Part B). When given and a PDP evaluator is installed, the `agent:chat` check evaluates **that
+  identity** (user id, groups, roles, programs) instead of the HTTP session's userinfo; the real
+  request is still passed to the `EvalContext` when there is one (bearer assurance and tenant
+  headers keep applying).
+- **G7** — The PDP stays authoritative: an explicit identity with unauthorized groups is denied
+  (`web.HTTPUnauthorized`, as today); "no PDP configured" stays fail-open as today; an evaluator
+  error while evaluating an **explicit** identity fails **closed** (Q8). `authorized_identity=None`
+  (the default) is byte-for-byte today's behaviour, including today's fail-open on evaluator
+  errors.
+- **G8** — The identity is programmatic only. A value that is not a `PermissionContext` raises
+  `TypeError` on entry, so nothing decoded from JSON, a query string or a header can satisfy it;
+  no handler forwards client data into `session()` keyword arguments (§2 Part B, security
+  evidence).
+- **G9** — AgentTalk hosts pass the identity through **one overridable method**,
+  `AgentTalk._session_identity()` (default `None`), which `_post_with_agent` passes to its single
+  request-scoped `agent.session(...)` call. RB's `DesignTalk` overrides it; RB's assistant handler
+  calls `bot.session(..., authorized_identity=…)` directly.
 
 ### Non-Goals (explicitly out of scope)
 
-- `conversation()` and `invoke()` — `conversation()` is deprecated (`base.py:406`–`:411`) and its
-  emission/persistence block is being rewritten by FEAT-971; `invoke()` has no caller that needs
-  it. Passing `persist_turn` to either lands in `**kwargs` and is ignored (Q2).
+- `conversation()` and `invoke()` — `conversation()` is deprecated (`base.py:481`–`:482`, warning
+  at `:627`–`:629`) and its emission/persistence block was just rewritten by FEAT-971; `invoke()`
+  has no caller that needs it. Passing `persist_turn` to either lands in `**kwargs` and is
+  ignored (Q2).
 - Subclasses that override `ask`/`ask_stream`:
   - `PandasAgent`/`DataBot` has its own persistence (`bots/data.py:1987`, `_persist_finalized_turn`
     from `_finalize_answered_turn`); `VoiceBot` saves directly (`bots/voice.py:709`, `:749`). Both
@@ -95,14 +142,15 @@ There is no way to suppress persistence for one call today.
     `_GRAPH_ASK_OPTIONS`, not "one gate" (Q2).
   - `followup()` (`bots/agent.py:1519`) delegates to `self.ask(..., **kwargs)` and honours the
     flag without changes.
-- The `_fire_memory_hook` / `_fire_post_ask` fire-and-forget hooks in `ask`
-  (`base.py:2203`–`:2238`). They are extension hooks, not turn persistence; in this repository
-  `_post_response_memory_hook` has no definition and `_on_post_ask` is the base no-op
-  (`base.py:1277`). `ask_stream` never calls them (Q3).
-- The HITL ingress receipt (`hitl_message_scope`, `base.py:1509`, `:2414`). It is the HITL audit
-  record and is only written when no outer HITL scope is active, i.e. never for a pass nested
-  inside an outer turn.
-- The task-memory journal of tool invocations (`_enter_task_turn`, `abstract.py:2955`) and any
+- The fire-and-forget memory/post-ask hooks in `ask` (`_post_response_memory_hook` probe and
+  `_on_post_ask` call, `base.py:2303`–`:2336`). They are extension hooks, not turn persistence; in
+  this repository `_post_response_memory_hook` has no definition and `_on_post_ask` is the base
+  no-op (`base.py:1370`). `ask_stream` never calls them (Q3).
+- The HITL ingress receipt (`hitl_message_scope`, `base.py:1602`; `_stream_in_hitl_scope`,
+  `:2528`). It is the HITL audit record and is only written when no outer HITL scope is active
+  (`current_hitl_message() is None`, `:1601`, `:2501`), i.e. never for a pass nested inside an
+  outer turn.
+- The task-memory journal of tool invocations (`_enter_task_turn`, `abstract.py:2960`) and any
   write a tool performs. Tools run as today (G2).
 - A field on `AfterInvokeEvent` marking a non-persisted invocation (Q4).
 - A `ContextVar`-based suppression. Rejected: it would propagate into nested agent calls that a
@@ -110,25 +158,34 @@ There is no way to suppress persistence for one call today.
   flag is a per-call parameter.
 - Changing `_publishes_turns`, the persistence funnel in `abstract.py`, or what a persisted turn
   contains.
+- **Part B**: a new identity model (the existing `PermissionContext` is reused, Q7); changing
+  `to_eval_context`'s output, the navigator-auth PDP, the policy files, or which evaluator
+  `session()` uses (`pdp._evaluator`, the shared one — unchanged); passing the identity to
+  AgentTalk's **view-level** PBAC helpers (`_check_pbac_agent_access`, tool/dataset/MCP filtering
+  via `_build_eval_context`, `handlers/agent.py:416`, `:690`) — those already have an overridable
+  seam (`_build_eval_context`) and are RB's to override if it wants the same identity there
+  (§7); the HITL resume `session()` calls (`handlers/agent.py:2162`, `:2181`), which pass neither
+  `request` nor `app` and therefore never evaluate a PDP today (unchanged); storing the identity
+  on `RequestContext`.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:d1fb241d310316006e2d8dfb7835462c674ba97ed8ff9eeafa4664748e39fdd3 evaluation_digest=sha256:38784f397ad7e2654308901b24bd4dadfe8904f9240ce9490e594945d3bae908 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5612ce83a191c0a5ef450cbb2909ba9867896d87f5690cbc342b2f929d02a8e1 evaluation_digest=sha256:449113c21d70b0a6ea3befeff44e9b7eabefc2644ae959e7ec374cc8996270cc rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
 ## 2. Architectural Design
 
-### Overview
+### Part A — Overview
 
 All bot-side persistence of `ask`/`ask_stream` funnels through one chain in `AbstractBot`:
-`_persist_finalized_turn` (`abstract.py:3167`) / `_persist_turn_unit` (`:3221`) →
-`_save_or_snapshot_turn` (`:3136`) → either `save_conversation_turn` (`:3257`: session save lock,
+`_persist_finalized_turn` (`abstract.py:3172`) / `_persist_turn_unit` (`:3226`) →
+`_save_or_snapshot_turn` (`:3141`) → either `save_conversation_turn` (`:3262`: session save lock,
 sequence stamp, outbox append via `_publish_turn_completed`, `add_turn` with the compaction
 commit, `MessageAddedEvent`, `Stage2CompactionNeededEvent`) or, with history off, the lock +
-`_snapshot_turn` + `_publish_turn_completed` (`:3161`–`:3165`). The gate sits **above** the funnel,
+`_snapshot_turn` + `_publish_turn_completed` (`:3166`–`:3170`). The gate sits **above** the funnel,
 at the two entry points, so none of those steps run for the current turn: no lock, no sequence
 allocation, no outbox append, no `add_turn` of the current turn, no compaction commit, no
 `MessageAddedEvent`/`Stage2…` event.
@@ -139,10 +196,10 @@ The read path that feeds the LLM is kept identical (G2), and it has its own work
 side effects, exactly as with `persist_turn=True`:
 
 - `_load_or_hydrate_history` may **create an empty history** for a new session
-  (`abstract.py:3441`–`:3443`, `get_history(...) or create_history(...)`);
+  (`abstract.py:3446`, `get_history(...) or create_history(...)`);
 - hydration may **install historical turns** from the hydration source into working memory
-  (`abstract.py:3492`, `memory.install_history(...)`);
-- budgeted rendering may **write omissions** to the omission store (`abstract.py:2592`–`:2594`,
+  (`abstract.py:3497`, `memory.install_history(...)`);
+- budgeted rendering may **write omissions** to the omission store (`abstract.py:2598`,
   `memory.omission_store.put_many(...)`).
 
 These materialize existing state; none of them adds the current turn. They only run when
@@ -152,61 +209,182 @@ The gate is a parameter, not a change to the funnel, because the funnel is share
 `invoke`, `conversation` and `PandasAgent`, and because a per-call parameter cannot leak into
 nested agent calls (Non-Goals).
 
-#### Persistence path inventory (origin/dev `6ccb279e5e`)
+#### Persistence path inventory (origin/dev `1cb42cceda`, contains FEAT-971 `47d38514e8` and FEAT-973 `63c2fee0af`)
 
 | # | Method | Path | Where it persists today | How `persist_turn=False` gates it |
 |---|---|---|---|---|
-| A1 | `ask` | normal success | `await self._persist_finalized_turn(` `base.py:2170` | wrapped in `if persist_turn:` |
-| A2 | `ask` | `BudgetExhausted` partial (root scope) | `response = self._budget_partial_message(…)` `base.py:1938`–`:1946`, then the same A1 call | A1 gate |
-| A3 | `ask` | compaction commit | `_commit = self.build_compaction_commit(…)` `base.py:2163`–`:2167` (pure, `abstract.py:2628`), consumed only by A1 | A1 gate (commit built, never written) |
-| A4 | `ask` | agent-memory response event | `await self._complete_agent_memory(` `base.py:2183` | same `if persist_turn:` block (G3) |
-| A5 | `ask` | direct `/skills` reply | returns at `base.py:1594`–`:1601`, before any save | none needed |
-| A6 | `ask` | INPUT-guardrail block | returns at `base.py:1637`–`:1645`, before any save | none needed |
-| A7 | `ask` | `_fire_memory_hook`, `_fire_post_ask` | `base.py:2203`–`:2238` | unchanged (Q3) |
-| S1 | `ask_stream` | normal success | `await _save_stream_turn(str(stream_error) if stream_error else None, commit)` `base.py:2842` | guard inside `_save_stream_turn` (`base.py:2716`) |
-| S2 | `ask_stream` | absorbed client error → fallback, partial saved with `error` | `except Exception as exc:` `base.py:2821`–`:2830`, then S1 call | same guard |
-| S3 | `ask_stream` | caller cancel / `aclose()` partial | `await asyncio.shield(_save_stream_turn("stream cancelled by the caller"))` `base.py:2819` | same guard |
-| S4 | `ask_stream` | `BudgetExhausted` partial | `base.py:2794`–`:2807` sets `full_response`, then S1 call | same guard |
-| S5 | `ask_stream` | compaction commit | built `base.py:2836`–`:2841`, passed to `_save_stream_turn` | same guard |
-| S6 | `ask_stream` | FEAT-973 public-error partial | FEAT-973 adds `await _save_stream_turn(str(exc))` in the inner `except Exception` | same guard — covered with no extra edit |
-| S7 | `ask_stream` | agent-memory response event | `if full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:` `base.py:2843` | `persist_turn and` prefixed to that condition (G3) |
-| S8 | `ask_stream` | direct `/skills` reply / INPUT block | yield + return at `base.py:2461`–`:2470` / `:2524`–`:2528`, before any save | none needed |
+| A1 | `ask` | normal success | `await self._persist_finalized_turn(` `base.py:2269` | wrapped in `if persist_turn:` |
+| A2 | `ask` | `BudgetExhausted` partial (root scope) | `except BudgetExhausted` `base.py:2033`, `response = self._budget_partial_message(…)` `:2036`, then the same A1 call | A1 gate |
+| A3 | `ask` | compaction commit | `_commit = self.build_compaction_commit(…)` `base.py:2264`–`:2267` (pure, `abstract.py:2633`), consumed only by A1 | A1 gate (commit built, never written) |
+| A4 | `ask` | agent-memory response event | `await self._complete_agent_memory(` `base.py:2282` | same `if persist_turn:` block (G3) |
+| A5 | `ask` | direct `/skills` reply | returns at `base.py:1689`, before any save | none needed |
+| A6 | `ask` | INPUT-guardrail block | returns at `base.py:1732`, before any save | none needed |
+| A7 | `ask` | `_post_response_memory_hook` / `_on_post_ask` | `base.py:2303`–`:2336` | unchanged (Q3) |
+| S1 | `ask_stream` | normal success | `await _save_stream_turn(str(stream_error) if stream_error else None, commit)` `base.py:2971` | guard inside `_save_stream_turn` (`base.py:2837`) |
+| S2 | `ask_stream` | absorbed client error → fallback, partial saved with `error` | `except Exception as exc:` `base.py:2942`, non-public branch `:2951`–`:2958`, then S1 call | same guard |
+| S3 | `ask_stream` | caller cancel / `aclose()` partial | `await asyncio.shield(_save_stream_turn("stream cancelled by the caller"))` `base.py:2940` | same guard |
+| S4 | `ask_stream` | `BudgetExhausted` partial | `except BudgetExhausted` `base.py:2915`–`:2928` sets `full_response`, then S1 call | same guard |
+| S5 | `ask_stream` | compaction commit | built `base.py:2965`–`:2970`, passed to `_save_stream_turn` | same guard |
+| S6 | `ask_stream` | FEAT-973 public-error partial | `await _save_stream_turn(str(exc))` `base.py:2949` (inside `if find_public_error(exc) is not None:`, `:2943`), then re-raise | same guard — covered with no extra edit |
+| S7 | `ask_stream` | agent-memory response event | `if full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:` `base.py:2972` | `persist_turn and` prefixed to that condition (G3) |
+| S8 | `ask_stream` | direct `/skills` reply / INPUT block | yield + return at `base.py:2581` / `:2629`, before any save | none needed |
+| S9 | `ask_stream` | OUTPUT_STREAM block **after an emitted prefix** | `_feed_streaming_guardrails(chunk)` `base.py:2905`–`:2906` sets `_stream_blocked`; `break` at `:2910`–`:2911`; the already-yielded prefix is in `full_response` and reaches the common save `base.py:2962`–`:2971` (S1 call); agent-memory is already excluded by `not _stream_blocked` (`:2972`) | same guard — covered with no extra edit |
 
 Gating **inside** `_save_stream_turn` (its first condition) rather than at each call site is
-deliberate: S1–S6 all call that one closure, so the guard covers the three existing calls and
-the one FEAT-973 adds, with a single one-line edit that neither open PR touches.
+deliberate: S1–S6 and S9 all call that one closure (three call sites: `:2940`, `:2949`, `:2971`),
+so a single one-line edit covers them. Note that the S6 and S1 call sites each repeat the outer
+persistence predicate before calling the closure (`:2946`–`:2948`, `:2962`–`:2964`); they are left
+unchanged — the closure's guard is what makes `persist_turn=False` hold.
+
+History: rev 0.1–0.2 were verified against `6ccb279e5e`, before FEAT-971/973 merged; their line
+numbers (e.g. A1 `:2170`, guard `:2716`, S7 `:2843`) are superseded by the table above.
 
 #### Interactions
 
 | With | Behaviour under `persist_turn=False` |
 |---|---|
-| `use_conversation_history` | Independent. Reading is unchanged: `_guard_session` (`base.py:1704`, `:2550`) and `_load_or_hydrate_history` + `render_context_history` (`base.py:1706`–`:1713`, `:2551`–`:2559`) run exactly as with `True`, so the LLM input is identical. Both combinations are valid: `(history=True, persist=False)` = "see the thread, add nothing"; `(history=False, persist=False)` = the repair pass. |
+| `use_conversation_history` | Independent. Reading is unchanged: `_guard_session` (`base.py:1799`, `:2671`) and `_load_or_hydrate_history` + `render_context_history` (from `base.py:1801`, `:2673`) run exactly as with `True`, so the LLM input is identical. Both combinations are valid: `(history=True, persist=False)` = "see the thread, add nothing"; `(history=False, persist=False)` = the repair pass. |
 | `turn_id` | Unchanged: the caller's `turn_id=` (or a fresh UUID) is still the turn's id for events, the client and the final envelope. Nothing is written under it, so a repair pass that reuses the outer turn's id leaves the stored turn untouched. |
-| Session save lock (`_TURN_SAVE_LOCKS`, FEAT-895) | Taken only inside the funnel (`abstract.py:3161`, `:3317`); not taken. A nested pass cannot contend with the outer turn's save. |
+| Session save lock (`_TURN_SAVE_LOCKS`, FEAT-895) | Taken only inside the funnel (`abstract.py:3166`, `:3322`); not taken. A nested pass cannot contend with the outer turn's save. |
 | Memory compaction | Rendering for the LLM still happens; the commit is built and discarded, so `metadata["compaction"]` (boundary, calibration EWMA, `stage2_needed`) is not updated and no `Stage2CompactionNeededEvent` fires. The next persisted turn computes its own. |
 | `TurnCompletedEvent` / turn bus / outbox | Nothing published. `MessageAddedEvent` does not fire (nothing was added). |
-| Lifecycle invoke events | `BeforeInvokeEvent`, `AfterInvokeEvent`, `InvokeFailedEvent` fire exactly as today. After FEAT-971, `AfterInvokeEvent.response` is the text that **would** have been persisted (`_stored_text` in `ask`, `full_response` in `ask_stream`) — both are computed outside the gate (Q4). |
+| Lifecycle invoke events | `BeforeInvokeEvent`, `AfterInvokeEvent`, `InvokeFailedEvent` fire exactly as today. With FEAT-971 merged, `AfterInvokeEvent` carries `question`, `response` and `turn_id` (`_invoke_content`, `base.py:191`): `response` is the text that **would** have been persisted (`_stored_text` in `ask`, `base.py:2268` → event `:2351`–`:2363`; `full_response` in `ask_stream`, event `:3077`–`:3087`) — both are computed outside the gate, so the event content is equal to the `persist_turn=True` run's (Q4; tested by `test_invoke_event_content_unchanged`). |
 | Observability / autonomous ledger | Subscribes to lifecycle events; unchanged. |
 | Usage / cost | Token usage on `AfterInvokeEvent` and the client-call events is unchanged. The usage block inside the turn's `TurnPresentation` is not published (no turn) — see §7 Risks. |
-| Agent long-term memory | Read side (`_prepare_agent_memory`) unchanged; completion skipped (G3). Buffered tool attempts are then never flushed and the unfinished exposure is discarded by the existing `reset_tool_event_capture` in each method's `finally` (`memory/agent_memory/attribution.py:58`–`:69`). |
-| HITL re-entry | `ask` and `ask_stream` re-call `BaseBot.ask` / `BaseBot.ask_stream` with explicit keywords when a journal is bound (`base.py:1516`–`:1540`, `:2390`–`:2412`); both forward `persist_turn=persist_turn`. |
+| Agent long-term memory | Read side (`_prepare_agent_memory`) unchanged; completion skipped (G3). Buffered tool attempts are then never flushed and the unfinished exposure is discarded by the existing `reset_tool_event_capture` in each method's `finally` (`memory/agent_memory/attribution.py:59`). |
+| HITL re-entry | `ask` and `ask_stream` re-call `BaseBot.ask` / `BaseBot.ask_stream` with explicit keywords when a journal is bound (`base.py:1601`–`:1633`, `:2501`–`:2526`); both forward `persist_turn=persist_turn`. |
 
 #### HTTP exposure (G5)
 
 Recommendation: **not exposed**; the two handlers that forward the raw body drop it.
 
-- AgentTalk `_post_with_agent` forwards `**data` to `bot.ask` (`handlers/agent.py:2695`) and to
-  `_handle_stream_response` (`:2660`), which forwards `**kwargs` to `bot.ask_stream` (`:3599`).
-- ChatHandler forwards `**data` to `bot.ask_stream` (`handlers/chat.py:550`) and `bot.ask`
-  (`:582`), and to any bot method via `{**method_params, **data}` (`:505`).
+- AgentTalk `_post_with_agent` forwards `**data` to `bot.ask` (`handlers/agent.py:2741`) and to
+  `_handle_stream_response` (`:2701`), which forwards `**kwargs` (`:3599`) to `bot.ask_stream`
+  (`:3655`–`:3668`).
+- ChatHandler forwards `**data` to `bot.ask_stream` (`handlers/chat.py:539`) and `bot.ask`
+  (`:571`), and to any bot method via `{**method_params, **data}` (`:505`).
 
 Once `persist_turn` is a real parameter, a body `{"query": "…", "persist_turn": false}` would make
 an off-the-record turn: no history, nothing in the durable store. Both handlers already drop a
-client-supplied `tenant` for the same reason (`agent.py:2434`, `chat.py:456`); `persist_turn` is
+client-supplied `tenant` for the same reason (`agent.py:2493`, `chat.py:456`); `persist_turn` is
 dropped right next to it, with the same warning text but triggered by **key presence**
 (`"persist_turn" in data`), so `null` also warns. Other server entry points build their
 kwargs server-side and are unaffected: the A2A server (`a2a/server.py:1623` `_build_ask_kwargs`),
-`services/agent_service.py:395`–`:407` (task metadata `max_iterations` only).
+`services/agent_service.py:394`–`:396` (task metadata `max_iterations` only).
+
+### Part B — Host-authorized session identity
+
+#### What `session()` does today (`abstract.py:5665`–`:5790`)
+
+1. Builds `RequestContext(request, app, llm, user_id, session_id, **ctx_kwargs)` unless `ctx` is
+   given (`:5707`–`:5715`).
+2. If navigator-auth is importable (`_PBAC_AVAILABLE`, `:163`, checked at `:5718`) and
+   `(app or request.app).get("abac")._evaluator` exists (`:5719`–`:5721`), it reads the session
+   (`getattr(request, "session")`, else `navigator_session.get_session(request)`, `:5725`–`:5735`),
+   takes `userinfo = session.get(AUTH_SESSION_OBJECT, {})` (`:5737`), builds
+   `_EvalContext(request=request, user=user, userinfo=userinfo, session=session)` (`:5741`) and calls
+   `evaluator.check_access(eval_ctx, ResourceType.AGENT, self.name, "agent:chat")`. A deny raises
+   `web.HTTPUnauthorized` (`:5763`); **any other exception fails open** with a warning (`:5767`–`:5775`).
+3. No evaluator (no `app`, no `"abac"`, no `_evaluator`) → no check (fail-open, unchanged).
+
+What navigator-auth 0.29.3 reads (verified in the installed package): `EvalContext.__init__`
+dereferences `request.remote/.method/.headers/.path_qs/.rel_url` (`abac/context.py:187`–`:194`, so
+`request=None` raises `AttributeError` — which `session()` today swallows as fail-open), applies
+`effective_userinfo(request, userinfo)` (bearer-token assurance, `:125`, `:183`–`:186`) and resolves
+the tenant pair (`:228`–`:230`). `PolicyEvaluator.check_access` (`abac/policies/evaluator.py:462`)
+and `_build_user_context` (`:350`–`:362`) read only `ctx.userinfo` (`username`/`user_id`,
+`groups`, `roles`, `scopes`, `client_id`, `:494`–`:510`) and `ctx.user`. So the identity the PDP
+evaluates is the **userinfo mapping** — exactly what RB's gate overrides.
+
+#### Identity type — reuse `PermissionContext` (no new model)
+
+Searched first: navigator-auth ships only datamodel DB models (`navigator_auth/models.py`:
+`User`, `UserIdentity`, `UserGroup`, …) and `identities.py` (`AuthBackend`, `Group`,
+`Organization`), none of them an evaluable identity. ai-parrot already has the canonical
+host-side identity for PBAC: `parrot.auth.permission.PermissionContext` wrapping a frozen
+`UserSession(user_id, tenant_id, roles: frozenset, metadata)` (`auth/permission.py:20`–`:49`,
+`:80`–`:129`), exported lazily by `parrot.auth` (`auth/__init__.py:33`–`:34`), built by hosts with
+`build_principal_context` (`:169`), and **already bridged to an `EvalContext`** by
+`to_eval_context` (`:212`), which the tool-layer PBAC (`auth/resolver.py:319`, `:367`;
+`auth/dataset_guard.py:174`, `:246`, `:322`) uses. Its userinfo is `{username: user_id, user_id,
+tenant_id, groups: metadata["groups"], roles, programs: metadata["programs"]}` (`:233`–`:240`).
+Reusing it means one identity type and one userinfo shape across both PBAC layers (Rule:
+library-first). Other candidates rejected: `parrot.auth.principal.Principal` (connection
+ownership, no groups), `parrot.auth.context.UserContext` (channel/lease identity, no groups),
+`parrot.semantic.context.SemanticRequestIdentity` (wraps a `PermissionContext`, semantic-only
+package). It is a dataclass, not Pydantic; groups live in `metadata` — Q7 records the trade-off.
+
+#### Behaviour with `authorized_identity`
+
+```text
+session(..., authorized_identity=None)          → today's code path, unchanged (byte for byte)
+session(..., authorized_identity=<not PermissionContext>) → TypeError on entry (before any PDP lookup)
+session(..., authorized_identity=pc), no evaluator        → no check (fail-open, as today)
+session(..., authorized_identity=pc), evaluator present:
+    eval_ctx = identity_eval_context(pc, request)      # new helper, parrot/auth/permission.py
+        request is not None → EvalContext(request=request, user=ui, userinfo=ui, session=None),
+                              ui = permission_userinfo(pc)  (groups/roles/programs type-checked)
+        request is None     → to_eval_context(pc)      # existing request-less bridge
+    check_access(eval_ctx, AGENT, self.name, "agent:chat")
+        allowed → enter;  denied → web.HTTPUnauthorized (same reason text as today)
+        any other exception → web.HTTPUnauthorized (fail CLOSED for an explicit identity, Q8)
+```
+
+The HTTP session is **not read** on the explicit-identity branch (no `get_session` call, no
+merge): the host has already resolved who the caller is. The real request still goes into the
+`EvalContext`, so `effective_userinfo` strips session-carried assurance keys on bearer requests and
+adds the token's own (`context.py:125`–`:155`; it also refuses the token's assurance when the token
+user differs from `userinfo["user_id"]`), and trusted tenant headers still resolve the tenant.
+The `RequestContext` bound for the block is unchanged (the identity is a named parameter, so it
+never lands in `ctx.kwargs`).
+
+#### AgentTalk seam (G9)
+
+AgentTalk has **no existing** method whose value reaches `agent.session(...)`: its single
+request-scoped call passes named arguments only (`handlers/agent.py:2682`,
+`agent.session(request=self.request, app=app, user_id=user_id, session_id=user_session)`). The
+existing overridable methods do not fit: `_get_user_session` (`:1261`) returns `(user_id,
+session_id)` only; `_lease_scoped_agent` (`:2456`) returns the scoped-bot lease, which `session()`
+never sees; `_build_eval_context` (`:690`) is the right concept but feeds only the **view-level**
+helpers (`:451`, `:527`, `:664`) and returns a mutable `EvalContext`, not an identity — passing it
+by default would also change today's behaviour (its default reads the HTTP session and returns
+`None` when there is none). So Part B adds one overridable coroutine, the smallest seam that
+matches the existing override style (`DesignTalk` already overrides `_get_user_session`,
+`_get_agent_name`, `_check_pbac_agent_access`, `_lease_scoped_agent`):
+
+```python
+async def _session_identity(self) -> Optional[PermissionContext]:
+    """Host-authorized identity for agent.session()'s PDP check (FEAT-975); None = the HTTP session."""
+    return None
+```
+
+and the one call becomes `agent.session(request=self.request, app=app, user_id=user_id,
+session_id=user_session, authorized_identity=await self._session_identity())`. Both the sync and
+the stream path run inside that block (`_handle_stream_response` `:2701`, `bot.ask` `:2741`). A
+deny propagates out of `_post_with_agent` as `web.HTTPUnauthorized` (its generic `except Exception`
+at `:2888`–`:2892` re-raises when `_public_error_response` returns `None`), exactly as today.
+
+#### Security evidence — no client data reaches `session()` keyword arguments
+
+Every `.session(` call on a bot in `packages/*/src` (grep `-F ".session("`, excluding DB/HTTP
+client sessions), with the provenance of each argument:
+
+| Call site | Arguments | Provenance |
+|---|---|---|
+| AgentTalk `_post_with_agent`, `handlers/agent.py:2682` | `request`, `app`, `user_id`, `session_id` | named only; ids from `_get_user_session` |
+| AgentTalk HITL resume, `agent.py:2162`, `:2181` | `session_id`, `user_id` | suspended-state store; no `request`/`app` → no PDP |
+| ChatHandler, `handlers/chat.py:463` | `request`, `app`, `llm`, `**await studio_scope_kwargs(...)` | the spread is `{}` or `{"studio_scope": build_tool_scope(<server-resolved scope>)}` (`studio/access.py:73`–`:84`) |
+| StreamHandler `_bot_session`, `handlers/stream.py:355` | `request`, `app`, `user_id`, `session_id` | named only |
+| PromptHandler, `handlers/prompt.py:538`; TestingHandler, `handlers/testing_handler.py:197` | `request`, `app` | named only |
+| Studio meta-agent, `studio/meta_agent.py:252` | `request`, `app`, `user_id`, `**ctx` | `ctx = _session_context()` (`:230`–`:232`): `{}` or a server-built `studio_scope` |
+| Studio testing ask, `studio/testing/_ask.py:37` | `request`, `app`, `**ctx` | `ctx` from `_ask_context` (`studio/testing/_db.py:34`–`:40`, server-built `studio_scope`) or none (`_legacy.py:44`) |
+| A2A, MCP, `agent_service` (`parrot/a2a`, `parrot/mcp`, `parrot/services` in `ai-parrot` and `ai-parrot-server`) | — | **0** `.session(` / `RequestContext(` calls |
+
+No path spreads the request body, query or headers into `session()`. Defence in depth: the
+argument is a `PermissionContext` instance or `None`; anything else (a JSON object, string, list)
+raises `TypeError` before the PDP lookup, so even a future `**data` forward could not forge an
+identity — it would fail closed. A body key `"authorized_identity"` is therefore **not stripped**
+(nothing forwards it to `session()`; Q9); the server tests prove it never reaches `session()`.
 
 ### Component Diagram
 
@@ -221,6 +399,15 @@ caller ──ask/ask_stream(persist_turn=False)──▶ BaseBot
                           (lock · sequence · outbox/TurnCompletedEvent · add_turn · compaction ·
                            MessageAddedEvent · Stage2CompactionNeededEvent)
 HTTP body {"persist_turn": …} ──▶ AgentTalk / ChatHandler: popped + warning, never reaches the bot
+
+Part B:
+host (RB DesignTalk ⊂ AgentTalk)  ── overrides _session_identity() ─▶ PermissionContext (RB groups)
+AgentTalk._post_with_agent ── agent.session(request, app, user_id, session_id,
+                                            authorized_identity=await self._session_identity())
+AbstractBot.session ── None ─▶ HTTP session userinfo ─┐
+                    └─ pc ───▶ identity_eval_context(pc, request) ─┴▶ pdp._evaluator.check_access(agent:chat)
+                                   allow → block · deny → 401 · error → 401 (pc) / fail-open (None)
+RB assistant handler ── bot.session(..., authorized_identity=pc) (direct call, no AgentTalk)
 ```
 
 ### Integration Points
@@ -232,11 +419,14 @@ HTTP body {"persist_turn": …} ──▶ AgentTalk / ChatHandler: popped + warn
 | `AbstractBot.ask` / `ask_stream` declarations | modified | same keyword-only parameter and docstring (contract only) |
 | `AgentTalk._post_with_agent` | modified | pops `persist_turn` from the body |
 | `ChatHandler.post` | modified | pops `persist_turn` from the body |
-| persistence funnel (`abstract.py:3136`–`:3400`) | unchanged | |
+| persistence funnel (`abstract.py:3141`–`:3405`) | unchanged | |
+| `AbstractBot.session` | modified | keyword-only `authorized_identity`; type check on entry; identity branch in the PBAC block; fail-closed on evaluator error for that branch only |
+| `parrot.auth.permission` | extended | `permission_userinfo` extracted from `to_eval_context` (output byte-identical); new `identity_eval_context` |
+| `AgentTalk` | extended | new overridable `_session_identity()`; its value passed at the one request-scoped `agent.session(...)` call |
 
 ### Data Models
 
-None.
+None new. Part B reuses `parrot.auth.permission.PermissionContext` / `UserSession` unchanged.
 
 ### New Public Interfaces
 
@@ -249,7 +439,24 @@ async def ask_stream(self, question: str, ..., tenant: Optional[str] = None, *,
 ```
 
 Keyword-only (after a bare `*`), so no existing positional call changes meaning, and never left
-in `**kwargs` (which `ask_stream` forwards to `create_system_prompt`, `base.py:2625`–`:2632`).
+in `**kwargs` (which `ask_stream` forwards to `create_system_prompt`, `base.py:2746`; `ask` at
+`:1924`).
+
+```python
+# parrot.bots.abstract.AbstractBot (Part B)
+@asynccontextmanager
+async def session(self, ctx: Optional[RequestContext] = None, *, request=None, app=None, llm=None,
+                  user_id=None, session_id=None,
+                  authorized_identity: Optional[PermissionContext] = None,
+                  **ctx_kwargs) -> AsyncIterator["AbstractBot"]: ...
+
+# parrot.auth.permission (Part B)
+def permission_userinfo(context: PermissionContext) -> dict[str, Any]: ...      # extracted, unchanged dict
+def identity_eval_context(context: PermissionContext, request: Optional[web.Request]) -> EvalContext: ...
+
+# parrot.handlers.agent.AgentTalk (Part B)
+async def _session_identity(self) -> Optional[PermissionContext]: ...           # default None
+```
 
 ---
 
@@ -259,12 +466,15 @@ in `**kwargs` (which `ask_stream` forwards to `create_system_prompt`, `base.py:2
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Bot gate | R6 | the single persistence call of `ask` — verified `base.py:2170`; the single stream save closure — verified `_save_stream_turn` `base.py:2713`, guard `:2716`; agent-memory completions `base.py:2183`, `:2843`; HITL re-entries `base.py:1516`, `:2390` | G1–G4, AC1–AC9, AC12 | 2 keyword-only parameters + docstrings, one `if persist_turn:` block (re-indents 2 calls), one guard term, one condition term, 2 forwarded keywords | ~15 |
-| M2: Abstract declarations | R6 | `AbstractBot.ask` `abstract.py:6060`, `ask_stream` `abstract.py:6115` | AC1 | 2 keyword-only parameters + docstring lines | ~8 |
-| M3: Handler body strip | R6 | the existing tenant drop — verified `handlers/agent.py:2434`, `handlers/chat.py:456` | G5, AC10–AC11 | 2 `pop` + warning blocks | ~8 |
-| M4: Documentation | R6 | `wiki/memory/durable-conversation-memory.md` exists (211 lines) | §10 | one section | ~0 |
+| M1: Bot gate | R6 | the single persistence call of `ask` — verified `base.py:2269`; the single stream save closure — verified `_save_stream_turn` `base.py:2834`, guard `:2837`; agent-memory completions `base.py:2282`, `:2972`; HITL re-entries `base.py:1631`, `:2524` | G1–G4, AC1–AC9, AC12 | 2 keyword-only parameters + docstrings, one `if persist_turn:` block (re-indents 2 calls), one guard term, one condition term, 2 forwarded keywords | ~15 |
+| M2: Abstract declarations | R6 | `AbstractBot.ask` `abstract.py:6065`, `ask_stream` `abstract.py:6120` | AC1 | 2 keyword-only parameters + docstring lines | ~8 |
+| M3: Handler body strip | R6 | the existing tenant drop — verified `handlers/agent.py:2493`, `handlers/chat.py:456` | G5, AC10–AC11 | 2 `pop` + warning blocks | ~8 |
+| M4: Documentation (Part A) | R6 | `wiki/memory/durable-conversation-memory.md` exists | §10 | one section | ~0 |
+| M5: Session identity | R6 | `PermissionContext`/`UserSession` — verified `auth/permission.py:20`, `:80`; `to_eval_context` — verified `:212` (userinfo dict `:233`–`:240`); `AbstractBot.session` PBAC block — verified `abstract.py:5718`–`:5776` | G6–G8, AC15–AC19 | one keyword-only parameter + docstring, one `isinstance` check, one branch in the PBAC block, one fail-closed branch in its `except Exception`; `permission_userinfo` extracted (pure move) + `identity_eval_context` (~25 lines) | ~45 |
+| M6: AgentTalk seam | R6 | the one request-scoped call — verified `handlers/agent.py:2682`; override precedent `_get_user_session` `:1261`, `_lease_scoped_agent` `:2456` | G9, AC20–AC21 | one 3-line overridable coroutine + one keyword at the call | ~8 |
+| M7: Documentation (Part B) | R6 | `wiki/security/pbac-guardrails.md` exists (172 lines) | §10 | one section | ~0 |
 
-Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 0 · deferred 0 · est. new LOC ~31
+Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 7 · new 0 · deferred 0 · est. new LOC ~84 (Part A ~31, Part B ~53)
 
 - This table is binding downstream. A task that needs a public symbol, a file or a dependency
   that is not here goes back to the spec.
@@ -277,6 +487,9 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M2 | yes | same signature and docstring text as M1 | — |
 | M3 | yes | pop + warning text fixed in M3 skeleton | — |
 | M4 | yes | section content fixed in §10 | — |
+| M5 | yes | signature, type check, branch, fail-closed rule and helper bodies fixed in the M5 skeleton | — |
+| M6 | yes | method name, default and call keyword fixed in the M6 skeleton | — |
+| M7 | yes | section content fixed in §10 | — |
 
 ### Module 1: Bot gate
 - **Path**: `packages/ai-parrot/src/parrot/bots/base.py`
@@ -284,7 +497,7 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Depends on**: —
 - **Interface Skeleton**:
   ```python
-  # modifies packages/ai-parrot/src/parrot/bots/base.py:1449 (ask) and :2354 (ask_stream)
+  # modifies packages/ai-parrot/src/parrot/bots/base.py:1542 (ask) and :2468 (ask_stream)
   async def ask(self, question: str, ..., tenant: Optional[str] = None, *, persist_turn: bool = True,
                 **kwargs) -> AIMessage:
       """...
@@ -294,16 +507,16 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           events, usage) is unchanged. For internal passes such as a repair prompt; never set it from
           a client request.
       """
-  # ask, after `_stored_text = await self._stored_turn_text(response, _plain_answer)` (base.py:2169):
+  # ask, after `_stored_text = await self._stored_turn_text(response, _plain_answer)` (base.py:2268):
   #     if persist_turn:
   #         await self._persist_finalized_turn(...)      # unchanged arguments
   #         await self._complete_agent_memory(...)       # unchanged arguments
-  # ask_stream, _save_stream_turn first condition (base.py:2716):
+  # ask_stream, _save_stream_turn first condition (base.py:2837):
   #     if _stream_saved or not persist_turn or not (...unchanged...):
   #         return
-  # ask_stream agent-memory condition (base.py:2843):
+  # ask_stream agent-memory condition (base.py:2972):
   #     if persist_turn and full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:
-  # HITL re-entries (base.py:1538, :2410): add `persist_turn=persist_turn,` after `tenant=tenant,`
+  # HITL re-entries (base.py:1631, :2524): add `persist_turn=persist_turn,` after `tenant=tenant,`
   ```
   `_stored_text` stays computed outside the gate (FEAT-971 reads it for `AfterInvokeEvent`).
 
@@ -313,14 +526,16 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Depends on**: —
 - **Interface Skeleton**:
   ```python
-  # modifies packages/ai-parrot/src/parrot/bots/abstract.py:6078 and :6132
+  # modifies packages/ai-parrot/src/parrot/bots/abstract.py:6083 and :6137
   trace_context: Optional[TraceContext] = None,
   *,
   persist_turn: bool = True,
   **kwargs,
-  # ask docstring: `persist_turn:` line before `**kwargs: Additional arguments for LLM` (:6107)
-  # ask_stream docstring: one sentence after `model information, etc.).` (:6140)
+  # ask docstring: `persist_turn:` line before `**kwargs: Additional arguments for LLM` (:6112)
+  # ask_stream docstring: one sentence after `model information, etc.).` (:6145)
   ```
+  (Lines before M5; M5 inserts ~20 lines into `session()` above them, so after M5 they move —
+  edit by anchor.)
 
 ### Module 3: Handler body strip
 - **Path**: `packages/ai-parrot-server/src/parrot/handlers/agent.py`, `packages/ai-parrot-server/src/parrot/handlers/chat.py`
@@ -328,7 +543,7 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Depends on**: —
 - **Interface Skeleton**:
   ```python
-  # agent.py, after the tenant drop (:2434-:2435)
+  # agent.py, after the tenant drop (:2493-:2494)
   if "persist_turn" in data:
       data.pop("persist_turn")
       self.logger.warning("Ignoring client-supplied 'persist_turn' for agent %s (FEAT-975)", agent_name)
@@ -347,6 +562,90 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Path**: `wiki/memory/durable-conversation-memory.md`
 - **Responsibility**: document the flag (§10).
 
+### Module 5: Session identity
+- **Path**: `packages/ai-parrot/src/parrot/bots/abstract.py`, `packages/ai-parrot/src/parrot/auth/permission.py`
+- **Responsibility**: `session()` evaluates a host-authorized identity when one is given.
+- **Depends on**: —
+- **Interface Skeleton**:
+  ```python
+  # parrot/auth/permission.py
+  def permission_userinfo(context: "PermissionContext") -> dict[str, Any]:
+      """The userinfo mapping the PDP evaluates for ``context`` (extracted verbatim from to_eval_context)."""
+      # body = the existing dict literal of to_eval_context (:233-:240), unchanged
+  def to_eval_context(context):           # unchanged behaviour: userinfo = permission_userinfo(context)
+  def identity_eval_context(context: "PermissionContext", request: "Optional[web.Request]") -> "EvalContext":
+      """EvalContext for a host-authorized identity (FEAT-975).
+
+      Raises TypeError when metadata["groups"] / ["programs"] is not a list/tuple/set/frozenset of str
+      (a bare str would otherwise become a list of characters).
+      """
+      # validate groups/programs element types; then
+      # request is None → return to_eval_context(context)
+      # else            → ui = permission_userinfo(context)
+      #                   return EvalContext(request=request, user=ui, userinfo=ui, session=None)
+      # (EvalContext imported lazily from navigator_auth.abac.context, as to_eval_context does;
+      #  web / EvalContext annotations under TYPE_CHECKING — permission.py imports no aiohttp today)
+
+  # parrot/bots/abstract.py — module level, next to the other ..auth imports
+  from ..auth.permission import PermissionContext, identity_eval_context   # permission.py imports nothing from parrot
+  # AbstractBot.session
+      session_id: Optional[str] = None,
+      authorized_identity: Optional[PermissionContext] = None,
+      **ctx_kwargs,
+  # docstring Args, after `session_id:`:
+  #   authorized_identity: Identity the host has already authorized (FEAT-975). When given, the PDP
+  #       check evaluates it instead of the HTTP session's userinfo, an evaluator error denies
+  #       (fail closed) instead of failing open, and the HTTP session is not read. Programmatic only:
+  #       never build it from request body, query or headers. None keeps the session-based check.
+  # first statement of the body, before `if ctx is None:`:
+      if authorized_identity is not None and not isinstance(authorized_identity, PermissionContext):
+          raise TypeError("authorized_identity must be a PermissionContext (FEAT-975)")
+  # inside `if evaluator is not None: try:` — replace the first statement block by a branch:
+          if authorized_identity is not None:
+              eval_ctx = identity_eval_context(authorized_identity, request)
+              userinfo = eval_ctx.userinfo
+          else:
+              # Build EvalContext from session  — the existing lines :5725-:5746, unchanged
+              ...
+          result = evaluator.check_access(...)           # unchanged from here
+  # in `except Exception as exc:` (the fail-open handler, :5769), before the warning:
+          if authorized_identity is not None:
+              self.logger.warning("PBAC: evaluator error for agent=%s with an authorized identity, denying: %s",
+                                  self.name, exc)
+              raise web.HTTPUnauthorized(reason=f"Access denied to agent '{self.name}'") from exc
+  ```
+  `ctx` precedence is unchanged: `authorized_identity` is evaluated even when a pre-built `ctx`
+  is passed (the PBAC block never read `ctx`). Complexity: `session()` gains two branches; the
+  identity logic lives in `identity_eval_context` so the method grows by ~12 lines.
+
+### Module 6: AgentTalk seam
+- **Path**: `packages/ai-parrot-server/src/parrot/handlers/agent.py`
+- **Responsibility**: let an AgentTalk subclass hand `session()` its authorized identity.
+- **Depends on**: M5
+- **Interface Skeleton**:
+  ```python
+  # new method, inserted before `    async def _build_eval_context(self) -> Any:` (:690)
+  async def _session_identity(self) -> Optional["PermissionContext"]:
+      """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-975).
+
+      Default ``None`` (the HTTP session decides, as before). A host subclass that has already
+      authorized the caller (e.g. ReportBuilder's DesignTalk) overrides it. Never derive it from
+      the request body, query string or headers.
+      """
+      return None
+  # the call at :2682 becomes
+  async with agent.session(
+      request=self.request, app=app, user_id=user_id, session_id=user_session,
+      authorized_identity=await self._session_identity(),
+  ) as bot:
+  ```
+  `PermissionContext` imported from `parrot.auth.permission` (under `TYPE_CHECKING` is enough
+  for the annotation).
+
+### Module 7: Documentation (Part B)
+- **Path**: `wiki/security/pbac-guardrails.md`
+- **Responsibility**: document the agent-session check and the host identity (§10).
+
 ---
 
 ## 4. Test Specification
@@ -359,10 +658,24 @@ built on the real `BaseBot`, a real `InMemoryConversation` and the `RecordingPub
 `test_finalize_persist_turn.py:25` does). Every behaviour-preservation row compares a
 `persist_turn=False` run against an **equivalent `persist_turn=True` run** (same bot setup, same
 client, fresh memory/publisher) rather than against absolute values, so "unchanged" means
-"equal to today", including fields that are `None` today. "Nothing persisted" always means all three:
-`bot.turn_publisher.events == []`; `await bot.conversation_memory.get_history("u", "s",
-chatbot_id=bot.memory_key_id)` is `None` or has no turns (or, when a history was seeded, its
-`turns` and `metadata` are unchanged); and no `MessageAddedEvent` was emitted.
+"equal to today", including fields that are `None` today.
+
+**"Nothing persisted"** means **no increment attributable to the checked invocation**, measured
+with a snapshot taken **after all setup** (including any seeded `persist_turn=True` round) and
+compared after the checked invocation finishes:
+
+- **turns / metadata** — `before = deepcopy(h.turns), deepcopy(h.metadata)` for
+  `h = await bot.conversation_memory.get_history(uid, sid, chatbot_id=bot.memory_key_id)` (or
+  `None` when no history exists yet); after the call the history is still `None` / has no turns,
+  or its `turns` and `metadata` compare equal to the independent copies (never compare the live
+  objects with themselves);
+- **publisher** — only when a publisher is attached: `len(publisher.events)` is unchanged
+  (`RecordingPublisher.publish` accumulates, `test_turn_publish_after_save.py:67`–`:72`, so a
+  seeded round's event stays); with `turn_publisher=None` this item does not apply;
+- **events** — no `MessageAddedEvent` / `Stage2CompactionNeededEvent` recorded after the snapshot.
+
+The same three checks, with the opposite expectation (exactly one increment), are the positive
+control in the equivalent `persist_turn=True` runs.
 
 | Test | Module | Description |
 |---|---|---|
@@ -372,11 +685,13 @@ chatbot_id=bot.memory_key_id)` is `None` or has no turns (or, when a history was
 | `test_ask_stream_caller_cancel_not_persisted[cancel/aclose]` | M1 | `Client(mode="hang")`: (a) consuming task cancelled after the first chunk → `CancelledError` propagates; (b) `aclose()` after the first chunk; nothing persisted in either — S3 (mirror of `test_stream_caller_cancel_saves_partial_turn`, `:171`) |
 | `test_budget_partial_not_persisted[ask/ask_stream]` | M1 | a client whose `ask`/`ask_stream` raises `BudgetExhausted("x", report={"partial_text": "half"})` (after one chunk for the stream): the partial message is returned/yielded (`metadata["budget_exhausted"] is True`) and nothing persisted — A2, S4 |
 | `test_compaction_not_committed[ask/ask_stream]` | M1 | bot with `context_budget=ContextBudget(window=50_000)` (as `test_ask_stream_compaction_commit.py:58`–`:66`) and one seeded persisted turn: a `persist_turn=False` round leaves `history.metadata` and `history.turns` unchanged and emits no `Stage2CompactionNeededEvent` — A3, S5 |
-| `test_public_error_partial_not_persisted` | M1 | **only if FEAT-973 is in the base** (else omitted, see Worktree Strategy): a client that yields one chunk then raises `PublicAgentError("x", code="bad_input")`: the error propagates, nothing persisted — S6 |
-| `test_agent_memory_not_completed[ask/ask_stream]` | M1 | bot instance with a recording async `complete_memory` attribute (the seam `_complete_agent_memory_unit` reads, `base.py:278`–`:305`): `persist_turn=False` → never called; default → called once with `kind == "response"` — A4, S7, G3 |
+| `test_public_error_partial_not_persisted` | M1 | a client that yields one chunk then raises `PublicAgentError("x", code="bad_input")` (`parrot.exceptions`, `exceptions.py:68`; FEAT-973 merged): the error propagates exactly as in the `True` run, nothing persisted (the `True` run stores the partial once) — S6 |
+| `test_output_stream_block_after_prefix_not_persisted` | M1 | a chunk-level OUTPUT_STREAM guardrail that passes the first chunk and **blocks** the second (so `_stream_blocked` is set at `base.py:2905`–`:2906` and the loop breaks at `:2910`–`:2911` after a prefix was yielded): the streamed chunks, the final envelope (`output`, `metadata`, guardrail flags) and the lifecycle terminal event equal the `True` run's; nothing persisted (the `True` run saves the prefix through the common save, `:2962`–`:2971`); `complete_memory` is called in neither run (`not _stream_blocked`, `:2972`) — S9 |
+| `test_invoke_event_content_unchanged[ask/ask_stream × plain/transformed/blocked]` | M1 | record lifecycle events with `_record`/`_terminals` from `test_invoke_event_content.py` (`:137`, `:149`); run once with `persist_turn=True` and once with `False` on fresh bots with the same fixed `turn_id`, `user_id`, `session_id`: exactly **one** terminal event in each run, of the same type; `AfterInvokeEvent.question`, `.response`, `.turn_id` (and `method`, `agent_name`, `user_id`, `session_id`, token fields) are equal between runs — timing fields (`duration_ms`, timestamps, event ids) excluded. Bots come from the `make_bot` fixture (`tests/unit/bots/conftest.py:318`, `bot._llm.reply = …`) as that suite does. `transformed` = `_StubOutputGuardrail("transform")` (`test_invoke_event_content.py:195`) on `_guardrail_pipelines[GuardrailStage.OUTPUT]` for `ask` and a chunk transform for `ask_stream`; `blocked` = `_StubOutputGuardrail("block")` for `ask` and the S9 stream block — G2, Q4 |
+| `test_agent_memory_not_completed[ask/ask_stream]` | M1 | bot instance with a recording async `complete_memory` attribute (the seam `_complete_agent_memory_unit` reads, `base.py:352`–`:378`): `persist_turn=False` → never called; default → called once with `kind == "response"` — A4, S7, G3 |
 | `test_llm_input_identical[ask/ask_stream]` | M1 | a client subclass recording `ask`/`ask_stream` kwargs; with a seeded history and `use_conversation_history=True`, the `prompt`, `history` and `system_prompt` received for `persist_turn=False` equal those for `True`; `"persist_turn"` is in no client kwargs — G2, AC6 |
 | `test_flag_never_reaches_create_system_prompt[ask/ask_stream]` | M1 | wrap the bot's `create_system_prompt` (instance attribute delegating to the real bound method and recording its kwargs): for `persist_turn=False` and `True`, `"persist_turn"` is not among the recorded kwargs, and the two recorded kwarg sets are equal — AC6 |
-| `test_lifecycle_events_still_fire[ask/ask_stream]` | M1 | subscriber on `LifecycleEvent`, run once with `persist_turn=True` and once with `False` (fresh bot each): the sequence of event **types** for `Before/AfterInvokeEvent` is the same, and `AfterInvokeEvent.input_tokens`/`output_tokens` are **equal between the two runs** — today that is `3`/`5` for `ask` and `None`/`None` for `ask_stream` (its `AfterInvokeEvent` carries no token fields, `base.py:2927`; this feature does not add them). `MessageAddedEvent` appears in the `True` run only — G2, AC7 |
+| `test_lifecycle_events_still_fire[ask/ask_stream]` | M1 | subscriber on `LifecycleEvent`, run once with `persist_turn=True` and once with `False` (fresh bot each): the sequence of event **types** for `Before/AfterInvokeEvent` is the same, and `AfterInvokeEvent.input_tokens`/`output_tokens` are **equal between the two runs** — today that is `3`/`5` for `ask` and `None`/`None` for `ask_stream` (its `AfterInvokeEvent` carries no token fields, `base.py:3077`–`:3087`; this feature does not add them). `MessageAddedEvent` appears in the `True` run only — G2, AC7 |
 | `test_guardrails_still_run[ask/ask_stream]` | M1 | active guardrails on all three stages: INPUT (a transforming guardrail on `_guardrail_pipelines[GuardrailStage.INPUT]` whose rewrite is observable in the client's `prompt`), OUTPUT (`SecretsGuardrail`, as `test_finalize_persist_turn.py:28`–`:33`), OUTPUT_STREAM (a chunk-transforming guardrail, pattern `tests/unit/test_guardrails_pipeline.py`): with `persist_turn=False` the client prompt, the returned/streamed text and the guardrail metadata equal the `True` run; nothing persisted — G2 |
 | `test_tool_still_runs` | M1 | a tool registered on the bot's `ToolManager` (`tools/manager.py:956` `register_tool(name=…, function=…)`) whose function appends to a list; a stub client whose `ask` calls it through `self._execute_tool(name, params)` (`clients/base.py:1719`) before answering: with `persist_turn=False` the list grows exactly as in the `True` run; nothing persisted — G2. (`/sdd-task` verifies the client shares the bot's ToolManager after `configure()`; if not, register on `bot._llm.tool_manager`.) |
 | `test_failure_still_emits_invoke_failed[ask/ask_stream]` | M1 | a failure that propagates to the caller (`ask`: client `ask` raises `RuntimeError`; `ask_stream`: a step after the client loop raises, e.g. `_run_output_pipeline` patched to raise, since client-loop errors are absorbed): with `persist_turn=False` the same exception propagates and exactly one `InvokeFailedEvent` is emitted, as in the `True` run; nothing persisted — G2 |
@@ -395,24 +710,91 @@ reusing the existing harnesses by import:
 |---|---|---|
 | `test_chat_handler_drops_client_persist_turn[sync/stream/custom × false/null]` | M3 | `_chat_handler` (`test_request_tenant_binding.py:87`, a `make_mocked_request` request) with body `{"query": "hello", "persist_turn": <False|None>}`: `"persist_turn"` is absent from `bot.ask_calls[-1]` / `bot.stream_calls[-1]` / `bot.custom_calls[-1]`; the warning is logged for **both** values (key presence) |
 | `test_agenttalk_drops_client_persist_turn[false/null]` | M3 | `_post_talk` + `_pandas_agent` (`test_dataset_context_profiles.py:179`, `:209`), `talk._post_with_agent(agent, data={"query": "q", "persist_turn": <False|None>}, …)` as `test_post_explicit_context_wins` (`:402`) does: `"persist_turn"` not in `agent.ask.await_args.kwargs`; warning logged for both values |
-| `test_agenttalk_stream_drops_client_persist_turn` | M3 | streaming variant: body `{"query": "q", "stream": True, "persist_turn": False}`; the kwargs the bot's `ask_stream` receives (captured by a recording bot) lack `"persist_turn"`. **Gating**: if FEAT-973 is merged in the base, reuse its stream harness (`tests/handlers/test_agenttalk_stream_failures.py`, recording bots `_Bot`/`_CountingBot`, `:332`); otherwise build the same shape from `test_agenttalk_tenant_metadata.py:35`–`:80` (`_StreamResponse` + a `_Bot` recording `ask_stream(**kwargs)`), driving `_post_with_agent` so the body passes through the strip before `_handle_stream_response` |
+| `test_agenttalk_stream_drops_client_persist_turn[false/null]` | M3 | streaming variant through the real post/request/stream chain: `_post_handler(monkeypatch, {"query": "q", "stream": True, "persist_turn": <False|None>}, accept="text/event-stream")` from `test_agenttalk_sse_stream.py:185` (the harness FEAT-973's `test_agenttalk_stream_failures.py` imports, `:17`–`:26`); `bot.calls[-1]` (the kwargs `_Bot.ask_stream` recorded, `:110`–`:112`) lacks `"persist_turn"`; warning logged for both values (assert on `handler.logger.warning` — a `MagicMock` in that harness, `:200`) |
+
+#### Part B — session identity tests
+
+Core rows live in **one new file**, `packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py`.
+Harness (no PDP double): a real navigator-auth PDP + `PolicyEvaluator` installed on a real
+`web.Application` by `setup_pbac(app, policy_dir=str(tmp_path))` (`parrot/auth/pbac.py:69`) from a
+YAML in `tmp_path` that allows `agent:chat` on `agent:<bot.name>` to group `rb_editors` only;
+`monkeypatch.setattr(pdp_module, "AuditLog", MagicMock)` exactly as
+`tests/integration/test_stream_ws_subprotocol_abac.py:102` (server package) does to avoid audit
+I/O; the bot is a real `BaseBot` from `_bot(...)` (`test_turn_publish_after_save.py:75`); the
+request is `make_mocked_request("POST", "/api/v1/agents/chat/<name>", app=app)` with the HTTP
+session installed **the way `navigator_session.get_session` reads it** —
+`request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: {"username": …, "user_id": …, "groups": [...]}}`
+(`navigator_session/__init__.py:78`); identities are built with the real
+`PermissionContext(session=UserSession(user_id=…, tenant_id=…, roles=frozenset(),
+metadata={"groups": [...]}))`. A smoke run of this exact harness on `1cb42cceda` (scratch
+script, not committed) gave: session groups `rb_editors` → enters, `viewers` →
+`HTTPUnauthorized` — so the baseline rows below are meaningful before any change.
+
+| Test | Module | Description |
+|---|---|---|
+| `test_baseline_http_session_decides[allowed/denied]` | M5 | `authorized_identity` omitted: session groups `rb_editors` → the block runs; `viewers` → `web.HTTPUnauthorized`. Positive control that the HTTP session is really read (regression guard for G7's "None = today") |
+| `test_identity_allows_when_session_would_deny` | M5 | session groups `viewers`, identity groups `rb_editors` → the block runs (the RB case) |
+| `test_identity_denies_when_session_would_allow` | M5 | session groups `rb_editors`, identity groups `viewers` → `web.HTTPUnauthorized` (the reverse; the PDP stays authoritative) |
+| `test_identity_without_request_is_evaluated[allowed/denied]` | M5 | `request=None`, `app=app`: identity `rb_editors` → runs; `viewers` → `HTTPUnauthorized` (today that combination never evaluates: `EvalContext(None)` raises and fails open) |
+| `test_identity_session_not_read` | M5 | identity given; `navigator_session.get_session` patched (`monkeypatch.setattr(navigator_session, "get_session", …)` — `session()` imports it inside the function at call time, `abstract.py:5731`) to record calls and delegate: never called; with the identity omitted it is called once |
+| `test_no_pdp_stays_fail_open_with_identity` | M5 | `app` without `"abac"` (plain `web.Application()`): identity `viewers` → the block runs (G7, unchanged) |
+| `test_evaluator_error_fails_closed_only_with_identity` | M5 | `monkeypatch.setattr(app["abac"]._evaluator, "check_access", <raises RuntimeError>)`: identity given → `web.HTTPUnauthorized`; identity omitted → the block runs (today's fail-open, unchanged) |
+| `test_identity_type_checked[dict/str/UserSession/SimpleNamespace]` | M5 | `authorized_identity=<non-PermissionContext>` → `TypeError` on entry, also with no PDP installed and before any `get_session` call — nothing JSON-decoded can be an identity (G8) |
+| `test_malformed_groups_fail_closed[str/list-of-int]` | M5 | `metadata={"groups": "rb_editors"}` (a bare str would become `['r','b',…]`) or `[1, 2]` → `web.HTTPUnauthorized` (the `TypeError` from `identity_eval_context` is caught by the fail-closed branch) |
+| `test_identity_not_in_request_context` | M5 | inside the block `current_context().kwargs` has no `"authorized_identity"` key and `current_context().user_id` equals the `user_id=` argument (the identity is not swallowed by `**ctx_kwargs`) |
+| `test_identity_is_keyword_only` | M5 | `inspect.signature(AbstractBot.session).parameters["authorized_identity"]` is `KEYWORD_ONLY` with default `None` |
+| `test_to_eval_context_output_unchanged` | M5 | for a `PermissionContext` with groups/roles/programs, `to_eval_context(pc).userinfo == permission_userinfo(pc)` and equals the literal dict of today's `to_eval_context` (`username == user_id`, `tenant_id`, `groups`, `roles`, `programs`) — the extraction is a pure move |
+
+Server rows live in **one new file**, `packages/ai-parrot-server/tests/handlers/test_agenttalk_session_identity.py`,
+built on `_post_handler` (`test_agenttalk_sse_stream.py:185`, real post/request/stream chain),
+with `bot.session` replaced by a recording `asynccontextmanager` that stores its kwargs:
+
+| Test | Module | Description |
+|---|---|---|
+| `test_default_hook_passes_none[sync/stream]` | M6 | plain `AgentTalk`: the recorded `session` kwargs contain `authorized_identity` and it is `None` |
+| `test_subclass_hook_identity_reaches_session[sync/stream]` | M6 | a subclass overriding `_session_identity` to return a `PermissionContext` `pc`: the recorded kwarg `is pc` |
+| `test_body_identity_ignored[sync/stream]` | M6 | plain `AgentTalk`, body `{"query": "q", "authorized_identity": {"session": {"user_id": "1", "metadata": {"groups": ["rb_editors"]}}}}` (and the stream variant): recorded `authorized_identity is None` |
+| `test_agenttalk_identity_reaches_real_pdp[hook/no-hook]` | M5, M6 | the join, end to end: the `_post_handler` shape but with `make_mocked_request(..., app=pdp_app)` (the core harness's `setup_pbac` app), HTTP session groups `viewers`, and the bot's **real** `AbstractBot.session` (`bot.session = AbstractBot.session.__get__(bot, type(bot))`, with `name`, `logger`, `_semaphore` set — the attributes `session()` reads); with a subclass whose `_session_identity` returns an `rb_editors` identity the request reaches `bot.ask`/`ask_stream`; with plain `AgentTalk` `_post_with_agent` raises `web.HTTPUnauthorized` (re-raised by `:2888`–`:2892`) and the bot is never asked |
 
 #### Mutation table
 
-Each mutation below MUST be detected (go RED) by **every test assigned to it**. Rows not assigned
-to any mutation (the behaviour-preservation rows, `test_default_is_true`) are regression guards:
-they must pass on the unmutated code and are not required to fail under these mutations.
+Each mutation below is **applied alone** to one declaration or one method, and MUST be detected
+(go RED) by **every test in its "Required RED" column**. The "Extra regressions" column lists
+tests that are also expected to fail under that mutation but are **not** part of the obligation
+(they may be skipped when proving the mutation). Tests not named in any "Required RED" cell (the
+behaviour-preservation rows, `test_invoke_event_content_unchanged`, the baselines) are regression
+guards: they must pass on the unmutated code and are not required to fail.
 
-| # | Mutation (applied alone) | Assigned tests that must go RED |
-|---|---|---|
-| X1 | remove `not persist_turn or` from `_save_stream_turn`'s first condition | `test_ask_stream_persist_false_persists_nothing[*]`, `test_ask_stream_absorbed_error_partial_not_persisted`, `test_ask_stream_caller_cancel_not_persisted[*]`, `test_budget_partial_not_persisted[ask_stream]`, `test_compaction_not_committed[ask_stream]`, `test_repair_pass_same_turn_id_leaves_turn_intact`, `test_no_ids_still_publishes_nothing`, `test_no_publisher_still_suppresses_local_write[ask_stream]`, `test_public_error_partial_not_persisted` (when present) |
-| X2 | remove the `if persist_turn:` in `ask` (dedent both calls) | `test_ask_persist_false_persists_nothing[*]`, `test_budget_partial_not_persisted[ask]`, `test_compaction_not_committed[ask]`, `test_agent_memory_not_completed[ask]`, `test_no_publisher_still_suppresses_local_write[ask]` |
-| X3 | remove `persist_turn and` from the S7 condition | `test_agent_memory_not_completed[ask_stream]` |
-| X4 | drop `persist_turn=persist_turn,` from the `ask` HITL re-entry / from the `ask_stream` one | `test_hitl_reentry_forwards_flag[ask]` / `[ask_stream]` |
-| X5 | make the parameter positional-or-keyword (remove the bare `*`) or default it to `False`, on any of the four declarations | `test_flag_is_keyword_only` (default `False` also turns `test_default_is_true[*]` RED) |
-| X6 | leave the flag in `**kwargs` instead of a named parameter (read it with `kwargs.get("persist_turn", True)` without popping) | `test_flag_never_reaches_create_system_prompt[ask_stream]`, `test_flag_is_keyword_only` |
-| X7 | remove the ChatHandler strip / the AgentTalk strip | `test_chat_handler_drops_client_persist_turn[*]` / `test_agenttalk_drops_client_persist_turn[*]` and `test_agenttalk_stream_drops_client_persist_turn` |
-| X8 | revert the strip to `if data.pop(..., None) is not None:` | the `null` cases of the two `drops_client_persist_turn` rows (warning not logged) |
+| # | Mutation (applied alone) | Required RED | Extra regressions |
+|---|---|---|---|
+| X1 | remove `not persist_turn or` from `_save_stream_turn`'s first condition | `test_ask_stream_persist_false_persists_nothing[*]`, `test_ask_stream_absorbed_error_partial_not_persisted`, `test_ask_stream_caller_cancel_not_persisted[*]`, `test_budget_partial_not_persisted[ask_stream]`, `test_compaction_not_committed[ask_stream]`, `test_public_error_partial_not_persisted`, `test_output_stream_block_after_prefix_not_persisted`, `test_repair_pass_same_turn_id_leaves_turn_intact`, `test_no_ids_still_publishes_nothing`, `test_no_publisher_still_suppresses_local_write[ask_stream]` | `test_hitl_reentry_forwards_flag[ask_stream]` |
+| X2 | remove the `if persist_turn:` in `ask` (dedent both calls) | `test_ask_persist_false_persists_nothing[*]`, `test_budget_partial_not_persisted[ask]`, `test_compaction_not_committed[ask]`, `test_agent_memory_not_completed[ask]`, `test_no_publisher_still_suppresses_local_write[ask]` | `test_hitl_reentry_forwards_flag[ask]`, `test_nested_agent_call_keeps_its_persistence` |
+| X3 | remove `persist_turn and` from the S7 condition | `test_agent_memory_not_completed[ask_stream]` | — |
+| X4a | drop `persist_turn=persist_turn,` from the `ask` HITL re-entry | `test_hitl_reentry_forwards_flag[ask]` | — |
+| X4b | drop it from the `ask_stream` HITL re-entry | `test_hitl_reentry_forwards_flag[ask_stream]` | — |
+| X5a | remove the bare `*` before `persist_turn` in **`AbstractBot.ask`** (declaration only) | `test_flag_is_keyword_only` | — |
+| X5b | same in **`AbstractBot.ask_stream`** | `test_flag_is_keyword_only` | — |
+| X5c | default `persist_turn` to `False` in **`AbstractBot.ask`** / **`AbstractBot.ask_stream`** (declaration only — `BaseBot` keeps its own default, so behaviour does not change) | `test_flag_is_keyword_only` | — |
+| X5d | remove the bare `*` in **`BaseBot.ask`** | `test_flag_is_keyword_only` | — |
+| X5e | remove the bare `*` in **`BaseBot.ask_stream`** | `test_flag_is_keyword_only` | — |
+| X5f | default `persist_turn` to `False` in **`BaseBot.ask`** | `test_default_is_true[ask]`, `test_flag_is_keyword_only` | `test_nested_agent_call_keeps_its_persistence` (the inner `B.ask` omits the flag) |
+| X5g | default `persist_turn` to `False` in **`BaseBot.ask_stream`** | `test_default_is_true[ask_stream]`, `test_flag_is_keyword_only` | `test_repair_pass_same_turn_id_leaves_turn_intact` |
+| X6a | in **`BaseBot.ask`**: remove the named parameter and read `kwargs.get("persist_turn", True)` without popping | `test_flag_never_reaches_create_system_prompt[ask]`, `test_flag_is_keyword_only` | `test_llm_input_identical[ask]` |
+| X6b | the same in **`BaseBot.ask_stream`** | `test_flag_never_reaches_create_system_prompt[ask_stream]`, `test_flag_is_keyword_only` | `test_llm_input_identical[ask_stream]` |
+| X7a | remove the ChatHandler strip | `test_chat_handler_drops_client_persist_turn[*]` | — |
+| X7b | remove the AgentTalk strip | `test_agenttalk_drops_client_persist_turn[*]`, `test_agenttalk_stream_drops_client_persist_turn[*]` | — |
+| X8a | revert the ChatHandler strip to `if data.pop(..., None) is not None:` | `test_chat_handler_drops_client_persist_turn[*-null]` | — |
+| X8b | the same in AgentTalk | `test_agenttalk_drops_client_persist_turn[null]`, `test_agenttalk_stream_drops_client_persist_turn[null]` | — |
+| Y1 | in `session()`, ignore `authorized_identity` (always take the HTTP-session branch) | `test_identity_allows_when_session_would_deny`, `test_identity_denies_when_session_would_allow`, `test_identity_session_not_read`, `test_agenttalk_identity_reaches_real_pdp[hook]` | `test_identity_without_request_is_evaluated[denied]`, `test_evaluator_error_fails_closed_only_with_identity` |
+| Y2 | merge instead of replace: build the identity userinfo as `{**session_userinfo, **identity_userinfo}` with groups **unioned** | `test_identity_denies_when_session_would_allow`, `test_identity_session_not_read` | — |
+| Y3 | remove the `isinstance` check | `test_identity_type_checked[*]` | — |
+| Y4 | remove the fail-closed branch (identity errors fail open as today) | `test_evaluator_error_fails_closed_only_with_identity`, `test_malformed_groups_fail_closed[*]` | — |
+| Y5 | make the fail-closed branch unconditional (also for `None`) | `test_evaluator_error_fails_closed_only_with_identity` | — |
+| Y6 | in `identity_eval_context`, `request is None` → build `EvalContext(None, …)` instead of `to_eval_context` | `test_identity_without_request_is_evaluated[allowed]` | — |
+| Y7 | drop the element-type check of groups in `identity_eval_context` | `test_malformed_groups_fail_closed[str]` | — |
+| Y8 | AgentTalk: do not pass `authorized_identity=` at the call | `test_default_hook_passes_none[*]`, `test_subclass_hook_identity_reaches_session[*]`, `test_agenttalk_identity_reaches_real_pdp[hook]` | — |
+| Y9 | AgentTalk: pass `data.get("authorized_identity")` instead of the hook | `test_body_identity_ignored[*]` (the recording harness records the body dict, not `None`) | `test_subclass_hook_identity_reaches_session[*]` |
+| Y10 | let the identity fall into `**ctx_kwargs` (drop the named parameter, read `ctx_kwargs.get(...)`) | `test_identity_not_in_request_context`, `test_identity_is_keyword_only` | — |
 
 Restore by re-applying the edit, never with `git checkout` of a file holding uncommitted work.
 
@@ -424,25 +806,45 @@ None.
 
 tests:
 - packages/ai-parrot/tests/unit/bots/test_persist_turn_flag.py
+- packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py
 - packages/ai-parrot/tests/unit/bots/test_turn_publish_after_save.py
 - packages/ai-parrot/tests/unit/bots/test_finalize_persist_turn.py
 - packages/ai-parrot/tests/unit/bots/test_ask_stream_compaction_commit.py
+- packages/ai-parrot/tests/unit/bots/test_invoke_event_content.py
 - packages/ai-parrot/tests/human/test_hitl_audit_ingress.py
+- packages/ai-parrot/tests/auth/test_pbac_resolver.py
+- packages/ai-parrot/tests/auth/test_dataset_guard.py
 - packages/ai-parrot-server/tests/handlers/test_persist_turn_body_stripped.py
+- packages/ai-parrot-server/tests/handlers/test_agenttalk_session_identity.py
 - packages/ai-parrot-server/tests/handlers/test_request_tenant_binding.py
 - packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py
+- packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py
+- packages/ai-parrot-server/tests/handlers/test_agenttalk_stream_failures.py
 markers: none
+
+The pre-existing files in this list are regression suites: `test_invoke_event_content.py`
+(FEAT-971 event content, incl. `:167`, `:229`, `:246`) and `test_agenttalk_stream_failures.py`
+(FEAT-973 integrated stream behaviour) protect the merged features the gate sits next to;
+`test_pbac_resolver.py` / `test_dataset_guard.py` exercise `to_eval_context`, whose output M5 must
+keep byte-identical.
 
 ### Test Data / Fixtures
 
 - Bot rows: `_bot(lambda mem: RecordingPublisher(mem, "uuid-1"), mode=…)` from
   `test_turn_publish_after_save.py:75`; `Client` modes `ok` / `explode` / `hang` (`:21`–`:52`).
-  Budget, public-error and kwargs-recording clients are small `Client` subclasses defined in the
-  new file. Seeded history: one `persist_turn=True` round before the round under test.
+  Budget, public-error, stream-blocking and kwargs-recording clients/guardrails are small
+  subclasses defined in the new file. Seeded history: one `persist_turn=True` round before the
+  snapshot ("Nothing persisted" above).
 - No `MagicMock`/`SimpleNamespace` stands in for the bot, the memory or the publisher: the
   publisher is a real object implementing `publish(event)`, the memory is the real
   `InMemoryConversation`, and the only double is the LLM client at the network boundary.
-- Server rows import the existing harnesses; they assert on the kwargs the handler hands the bot.
+- Part B: the PDP, the `PolicyEvaluator`, the policy YAML loader, `EvalContext`, the
+  `PermissionContext` and the request (`make_mocked_request`, session in `request[SESSION_OBJECT]`)
+  are all real; only the PDP's `AuditLog` is replaced (external audit I/O), as the existing
+  server ABAC test does. The navigator-auth Rust engine (`navigator_auth.rs_pep`) is part of the
+  installed package (verified: the smoke run used it).
+- Server rows import the existing harnesses; they assert on the kwargs the handler hands the bot
+  (and, in the join test, on the real PDP decision).
 
 ---
 
@@ -456,7 +858,10 @@ markers: none
       `turn_publisher`. Read-side writes of history hydration/rendering (§2 "Preserved read-side
       writes") are unchanged and not covered by this criterion.
 - [ ] **AC3** — The same holds for `ask_stream` on normal completion, absorbed client error, caller
-      cancel, `aclose()`, and `BudgetExhausted`; and for `ask`'s `BudgetExhausted` partial.
+      cancel, `aclose()`, `BudgetExhausted`, and an OUTPUT_STREAM block after an emitted prefix
+      (the caller still receives the same chunks, envelope and terminal lifecycle event); and for
+      `ask`'s `BudgetExhausted` partial. "Nothing persisted" is measured as no increment after the
+      post-setup snapshot (§4).
 - [ ] **AC4** — No compaction state is committed and no `MessageAddedEvent` /
       `Stage2CompactionNeededEvent` is emitted for a `persist_turn=False` round.
 - [ ] **AC5** — The agent-memory response event is not recorded for a `persist_turn=False` round.
@@ -468,7 +873,9 @@ markers: none
       fields (today `3/5` for `ask`, `None/None` for `ask_stream` — no token change for streaming);
       INPUT/OUTPUT/OUTPUT_STREAM guardrails apply the same transforms; a tool runs with the same
       effect; a propagated failure raises the same exception and emits one `InvokeFailedEvent`; the
-      caller receives the same chunks and final message.
+      caller receives the same chunks and final message. Exactly one terminal event per run, and
+      `AfterInvokeEvent.question`/`.response`/`.turn_id` equal the `True` run's (fixed identity,
+      timing fields excluded), also with an OUTPUT transform/block and the stream block.
 - [ ] **AC8** — A `persist_turn=False` pass that reuses a persisted turn's `turn_id` leaves that turn
       and the publisher's event list unchanged; with no ids it publishes nothing; a nested agent
       call made by a tool during the pass keeps its own persistence.
@@ -478,23 +885,47 @@ markers: none
       present in the body — including `"persist_turn": null`.
 - [ ] **AC11** — Omitting the flag behaves exactly as today: the Validation Contract's pre-existing
       files pass unchanged.
-- [ ] **AC12** — If FEAT-973 is in the base: an `ask_stream` public-error partial with
-      `persist_turn=False` persists nothing.
-- [ ] **AC13** — Each mutation X1–X8 of the §4 Mutation table, applied alone, is detected (RED) by
-      every test assigned to it, and all tests pass once it is reverted; `ruff check` is clean on
-      the touched files; `wiki/memory/durable-conversation-memory.md` documents the flag
+- [ ] **AC12** — An `ask_stream` public-error partial (FEAT-973, merged) with `persist_turn=False`
+      persists nothing and the `PublicAgentError` still propagates.
+- [ ] **AC13** — Each mutation of the §4 Mutation table (X1–X8b, Y1–Y10), applied **alone** to the
+      single declaration or method it names, turns RED every test in its "Required RED" cell, and
+      all tests pass once it is reverted (tests in "Extra regressions" are not part of this
+      obligation); `ruff check` is clean on the touched files; both wiki pages document their part
       (`parrot sdd techwiki check`).
 - [ ] **AC14** — No public symbol, file or dependency beyond §3 and §6 Edit Sites.
+- [ ] **AC15** — `AbstractBot.session` declares a keyword-only `authorized_identity:
+      Optional[PermissionContext] = None`, documented in its docstring; it never reaches
+      `RequestContext.kwargs`.
+- [ ] **AC16** — With a real PDP and a group-keyed `agent:chat` policy: an identity with an
+      authorized group enters the block while the HTTP session's groups would deny; an identity
+      with an unauthorized group is denied with `web.HTTPUnauthorized` while the HTTP session would
+      allow; the HTTP session is not read when an identity is given; with `request=None` the
+      identity is still evaluated.
+- [ ] **AC17** — `authorized_identity=None` behaves exactly as today (same allow/deny from the HTTP
+      session, same fail-open on evaluator errors and on a missing PDP); `to_eval_context`'s
+      output is unchanged.
+- [ ] **AC18** — With an identity: no PDP → the block runs (fail-open, unchanged); an evaluator
+      error or malformed groups → `web.HTTPUnauthorized` (fail closed).
+- [ ] **AC19** — A non-`PermissionContext` `authorized_identity` raises `TypeError` before any PDP
+      lookup or session read.
+- [ ] **AC20** — `AgentTalk._session_identity()` exists, returns `None` by default, and its value is
+      the `authorized_identity` of the request-scoped `agent.session(...)` call on both the sync
+      and the stream path; a subclass override reaches the real PDP end to end.
+- [ ] **AC21** — A client-supplied `authorized_identity` (body) never reaches `session()`; no
+      handler passes request body, query or header data into `session()` keyword arguments
+      (§2 Part B security table, re-verified by `/sdd-task` with the same grep).
 
 ---
 
 ## 6. Codebase Contract
 
 > **CRITICAL — Anti-Hallucination Anchor**
-> Verified against `origin/dev` `6ccb279e5e` (2026-12-04; the main checkout is on the same commit).
-> `bots/base.py` is a hot file with two open PRs on it (FEAT-971, FEAT-973 — see §7 and Worktree
-> Strategy). Line numbers WILL shift; anchors are verbatim strings. `/sdd-task` MUST re-run every
-> `grep -cF` against the base it branches from.
+> Verified against `origin/dev` `1cb42cceda` (2026-12-04, after `git pull --ff-only origin dev`;
+> contains the FEAT-971 merge `47d38514e8` and the FEAT-973 merge `63c2fee0af`). Rev 0.1–0.2 were
+> verified against `6ccb279e5e`; those line numbers are history only. Installed dependency
+> verified for Part B: navigator-auth 0.29.3 (`/home/juanfran1512/.parrot/venv`). Line numbers
+> WILL shift; anchors are verbatim strings. `/sdd-task` MUST re-run every `grep -cF` against the
+> base it branches from.
 
 ### Verified Imports
 
@@ -517,8 +948,18 @@ from .test_turn_publish_after_save import Client, RecordingPublisher, _bot   # p
 from .test_request_tenant_binding import _chat_handler, _unwrap   # defined: test_request_tenant_binding.py:80, :87
 from .test_dataset_context_profiles import _pandas_agent, _post_talk   # defined: test_dataset_context_profiles.py:179, :209
 from parrot.handlers.chat import ChatHandler                       # verified: test_request_tenant_binding.py:14
-# only if FEAT-973 is in the base:
-from parrot.exceptions import PublicAgentError                    # added by FEAT-973 (src/parrot/exceptions.py)
+from parrot.exceptions import PublicAgentError                    # verified: src/parrot/exceptions.py:68; tests/handlers/test_agenttalk_stream_failures.py:12
+from .test_invoke_event_content import _record, _terminals, _StubOutputGuardrail   # defined: test_invoke_event_content.py:137, :149, :195
+from .test_agenttalk_sse_stream import _Bot, _post_handler, agent_module            # precedent: test_agenttalk_stream_failures.py:17-26
+# Part B
+from parrot.auth.permission import PermissionContext, UserSession, to_eval_context  # verified: tests/conftest.py:959, :983; src/parrot/auth/resolver.py:19 (relative)
+from parrot.auth.pbac import setup_pbac                           # verified: server tests/integration/test_stream_ws_subprotocol_abac.py:23
+from navigator_auth.abac import pdp as pdp_module                 # verified: same file :20
+from navigator_auth.conf import AUTH_SESSION_OBJECT               # verified: same file :22; src/parrot/bots/abstract.py:25
+from navigator_session.conf import SESSION_OBJECT                 # verified: same file :21; server tests/handlers/test_agenttalk_sse_stream.py:20
+from aiohttp.test_utils import make_mocked_request                # verified: test_agenttalk_sse_stream.py:19
+from parrot.bots.abstract import AbstractBot                      # the class owning session()
+from parrot.utils.helpers import current_context                  # defined: src/parrot/utils/helpers.py:62
 ```
 
 ### Existing Class Signatures
@@ -531,81 +972,144 @@ class BaseBot(AbstractBot):
                   use_conversation_history=True, return_sources=True, memory=None, ensemble_config=None,
                   ctx=None, permission_context=None, a2ui_surface_state=None, structured_output=None,
                   system_prompt=None, output_mode=OutputMode.DEFAULT, format_kwargs=None, use_tools=True,
-                  trace_context=None, tenant: Optional[str] = None, **kwargs) -> AIMessage   # line 1449; tenant 1471
+                  trace_context=None, tenant: Optional[str] = None, **kwargs) -> AIMessage   # line 1542; tenant 1564
     async def ask_stream(self, question: str, ..., use_tools: bool = True, trace_context=None,
-                         tenant: Optional[str] = None, **kwargs) -> AsyncIterator[Union[str, AIMessage]]  # line 2354; tenant 2374
-    async def _complete_agent_memory(self, *, scope, question: str, response_text: Optional[str]) -> None  # line 246
-    async def _on_post_ask(self, question, response, user_id=None, session_id=None, **kwargs) -> None       # line 1277 (no-op)
+                         tenant: Optional[str] = None, **kwargs) -> AsyncIterator[Union[str, AIMessage]]  # line 2468; tenant 2488
+    async def _complete_agent_memory(self, *, scope, question: str, response_text: Optional[str]) -> None  # line 320
+    async def _on_post_ask(self, question, response, user_id=None, session_id=None, **kwargs) -> None       # line 1370 (no-op)
     # inside ask_stream:
-    async def _save_stream_turn(error_text: Optional[str], commit: Any = None) -> None   # closure, line 2713
+    async def _save_stream_turn(error_text: Optional[str], commit: Any = None) -> None   # closure, line 2834
 
 # packages/ai-parrot/src/parrot/bots/abstract.py
 class AbstractBot(...):
-    def _publishes_turns(self, user_id, session_id) -> bool                         # line 3104
+    def _publishes_turns(self, user_id, session_id) -> bool                         # line 3109
     async def _save_or_snapshot_turn(self, user_id, session_id, turn, *, use_history: bool,
-                                     compaction=None, presentation=None, publish: bool = True)  # line 3136
+                                     compaction=None, presentation=None, publish: bool = True)  # line 3141
     async def _persist_finalized_turn(self, response, *, question, user_id, session_id, turn_id,
                                       use_history: bool, context_used=None, compaction=None,
-                                      output_mode=None, started=None, assistant_text=None)   # line 3167
+                                      output_mode=None, started=None, assistant_text=None)   # line 3172
     async def _persist_turn_unit(self, user_id, session_id, turn, *, use_history: bool,
-                                 compaction=None, presentation=None)                # line 3221
+                                 compaction=None, presentation=None)                # line 3226
     async def save_conversation_turn(self, user_id, session_id, turn, *, compaction=None,
-                                     presentation=None, publish: bool = True)       # line 3257
-    async def _publish_turn_completed(self, user_id, session_id, snapshot, presentation) -> None  # line 3609
-    def build_compaction_commit(self, result, prompt_estimate) -> Optional[CompactionCommit]   # line 2628 (pure)
-    async def ask(..., trace_context: Optional[TraceContext] = None, **kwargs) -> AIMessage        # line 6060 (abstract)
-    async def ask_stream(..., trace_context: Optional[TraceContext] = None, **kwargs)             # line 6115 (abstract)
+                                     presentation=None, publish: bool = True)       # line 3262
+    async def _publish_turn_completed(self, user_id, session_id, snapshot, presentation) -> None  # line 3614
+    def build_compaction_commit(self, result, prompt_estimate) -> Optional[CompactionCommit]   # line 2633 (pure)
+    @asynccontextmanager                                                            # line 5664
+    async def session(self, ctx: Optional[RequestContext] = None, *, request: "web.Request" = None,
+                      app: Optional[Any] = None, llm: Optional[Any] = None,
+                      user_id: Union[str, int, None] = None, session_id: Optional[str] = None,
+                      **ctx_kwargs) -> AsyncIterator["AbstractBot"]                  # line 5665
+    async def ask(..., trace_context: Optional[TraceContext] = None, **kwargs) -> AIMessage        # line 6065 (abstract)
+    async def ask_stream(..., trace_context: Optional[TraceContext] = None, **kwargs)             # line 6120 (abstract)
+
+# packages/ai-parrot/src/parrot/auth/permission.py
+@dataclass(frozen=True)
+class UserSession:            # line 20-21: user_id: str; tenant_id: str; roles: frozenset[str]; metadata: dict = {}
+@dataclass
+class PermissionContext:      # line 80-81: session: UserSession; request_id=None; channel=None;
+                              #   trace_context=None; extra: dict = {}; channel_user_id=None
+def build_principal_context(principal: str, *, channel: str, tenant_id=None, roles=None) -> PermissionContext  # line 169
+def to_eval_context(context: PermissionContext) -> EvalContext                    # line 212 (request-less; store hack)
+
+# packages/ai-parrot/src/parrot/utils/helpers.py
+class RequestContext:         # line 7; __init__(request=None, app=None, llm=None, user_id=None, session_id=None, **kwargs) → self.kwargs = kwargs
+
+# packages/ai-parrot-server/src/parrot/handlers/agent.py
+class AgentTalk(...):
+    async def _build_eval_context(self) -> Any                                     # line 690 (view-level; unchanged)
+    async def _get_user_session(self, data: dict) -> tuple[Union[str, None], Union[str, None]]  # line 1261
+    async def _lease_scoped_agent(self, agent, *, user_id, user_session, is_user_bot)          # line 2456
+    async def _post_with_agent(self, agent, *, data, attachments, qs, method_name, user_id,
+                               user_session, request_session, is_user_bot) -> web.Response    # line 2475; session call 2682
+
+# navigator-auth 0.29.3 (installed)
+class EvalContext:            # abac/context.py:168 __init__(request, user, userinfo, session, *args, org_id=None, client_id=None, **kwargs)
+class PolicyEvaluator:        # abac/policies/evaluator.py:254 __init__(cache_size=1024, cache_ttl_seconds=300); load_policies :276; check_access :462
+def setup_pbac(app, policy_dir="policies", cache_ttl=30, default_effect=None) -> (PDP, PolicyEvaluator, Guardian)  # parrot/auth/pbac.py:69; sets app["abac"] (PDP with ._evaluator)
 ```
 
 ### Integration Points
 
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
-| `persist_turn` gate (ask) | `_persist_finalized_turn`, `_complete_agent_memory` | skipped call | `base.py:2170`, `:2183` |
-| `persist_turn` gate (ask_stream) | `_save_stream_turn` | early return | `base.py:2716` |
-| `persist_turn` gate (ask_stream) | `_complete_agent_memory` | condition | `base.py:2843` |
-| HITL re-entry | `BaseBot.ask` / `BaseBot.ask_stream` | keyword forward | `base.py:1538`, `:2410` |
-| Handler strip | request body `data` | `dict.pop` | `agent.py:2434`, `chat.py:456` |
+| `persist_turn` gate (ask) | `_persist_finalized_turn`, `_complete_agent_memory` | skipped call | `base.py:2269`, `:2282` |
+| `persist_turn` gate (ask_stream) | `_save_stream_turn` | early return | `base.py:2837` |
+| `persist_turn` gate (ask_stream) | `_complete_agent_memory` | condition | `base.py:2972` |
+| HITL re-entry | `BaseBot.ask` / `BaseBot.ask_stream` | keyword forward | `base.py:1631`, `:2524` |
+| Handler strip | request body `data` | `dict.pop` | `agent.py:2493`, `chat.py:456` |
+| `authorized_identity` branch | `identity_eval_context` → `pdp._evaluator.check_access` | call | `abstract.py:5719`–`:5752` |
+| `identity_eval_context` | `permission_userinfo`, `to_eval_context`, navigator-auth `EvalContext` | call | `permission.py:212`–`:240`; `abac/context.py:168` |
+| `AgentTalk._session_identity` | `agent.session(...)` | keyword at the call | `agent.py:2682` |
 
 ### Does NOT Exist (Anti-Hallucination)
 
 - ~~A `persist_turn` **parameter or keyword argument** anywhere in `packages/*/src`~~ — verified by
   AST, not by text search: walking every `FunctionDef`/`AsyncFunctionDef` (positional,
   positional-only and keyword-only args) and every call `keyword` named `persist_turn` over
-  `packages/*/src/**/*.py` on `c605620595` returns **0** hits. A plain
+  `packages/*/src/**/*.py` returns **0** hits (on `c605620595`, and re-confirmed on `1cb42cceda`
+  by the second review). A plain
   `git grep "persist_turn"` is NOT valid evidence: it matches the existing private helper
-  `AbstractBot._persist_turn_unit` (`abstract.py:3212`, `:3221`, `:3620`; called at
-  `base.py:2742`), which is unrelated and unchanged by this feature.
+  `AbstractBot._persist_turn_unit` (`abstract.py:3217`, `:3226`, `:3625`; called at
+  `base.py:2863`), which is unrelated and unchanged by this feature.
 - ~~A suppression `ContextVar` for turn persistence~~ — none; and none is to be added (Non-Goals).
-- ~~`BaseBot._post_response_memory_hook`~~ — only probed with `hasattr` (`base.py:2204`); no
+- ~~`BaseBot._post_response_memory_hook`~~ — only probed with `hasattr` (`base.py:2303`); no
   definition in `packages/*/src`.
-- ~~An override of `_on_post_ask` in `packages/*/src`~~ — only the base no-op (`base.py:1277`);
+- ~~An override of `_on_post_ask` in `packages/*/src`~~ — only the base no-op (`base.py:1370`);
   `AgentMemoryMixin` defines `prepare_memory`/`complete_memory`, not `_on_post_ask`.
 - ~~`persist_turn` on `conversation()` / `invoke()`~~ — out of scope (Q2).
-- ~~`PublicAgentError` on `origin/dev`~~ — added by FEAT-973 (open PR), not yet in the base.
+- (History: rev 0.2 listed `PublicAgentError` here; FEAT-973 merged it — it now exists at
+  `exceptions.py:68` and is a Verified Import.)
+- ~~`authorized_identity` / `_session_identity` / `permission_userinfo` / `identity_eval_context`
+  anywhere in `packages/*/src`~~ — `grep -rn` over `packages/*/src --include=*.py` on `1cb42cceda`:
+  **0** hits for each name.
+- ~~An argument or hook that feeds `session()`'s `EvalContext`~~ — `session()` builds it only from
+  the HTTP session (`abstract.py:5725`–`:5746`); `ctx`/`ctx_kwargs` go to `RequestContext` only.
+- ~~An AgentTalk method whose return value reaches `agent.session(...)`~~ — the call at
+  `agent.py:2682` takes named arguments only (count of that exact line: 1).
+- ~~A Pydantic identity model with groups in navigator-auth or ai-parrot core~~ — navigator-auth
+  has datamodel DB models only (`models.py`, `identities.py`); ai-parrot core has
+  `PermissionContext`/`UserSession` (dataclasses, reused), `Principal` (no groups) and
+  `UserContext` (no groups).
+- ~~`EvalContext.from_userinfo()`~~ — not in navigator-auth 0.29.3 (`to_eval_context` carries a
+  `TODO` asking for it, `permission.py:242`–`:246`; `grep -rn from_userinfo` over the installed
+  package: 0 hits); not to be added here.
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `6ccb279e5e`. Counts are `grep -cF` of the anchor text (substring matches
-included).
+Verified against: `1cb42cceda`. Counts are `grep -cF` of the anchor text (substring matches
+included). Part A and Part B anchors in `abstract.py` are far apart (`session()` 5665–5790 vs
+the declarations 6065–6145); whichever lands second edits by anchor, not by line.
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `        tenant: Optional[str] = None,` — add `        *,` and `        persist_turn: bool = True,` | `base.py:1471` (ask), `:2374` (ask_stream) | 2 — edit both |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `            tenant: Per-tenant skill scope (FEAT-707); consumed here, never forwarded.` + next line `                Ignored by bots without SkillRegistryMixin.` — `persist_turn:` docstring entry (ask) | `base.py:1491`–`:1492` | 1 |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `                forwarded. Ignored by bots without SkillRegistryMixin.` — `persist_turn:` docstring entry (ask_stream) | `base.py:2384` | 1 |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `                    tenant=tenant,` — add `                    persist_turn=persist_turn,` (HITL re-entries) | `base.py:1538` (ask), `:2410` (ask_stream) | 2 — edit both |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (wrap) | `                await self._persist_finalized_turn(` … through the closing `)` of `                await self._complete_agent_memory(` — indent both under `                if persist_turn:` | `base.py:2170`–`:2187` | `await self._persist_finalized_turn(` 3 (`:845` conversation, `:1127` invoke, `:2170` ask — the third); `await self._complete_agent_memory(` 3 (`:1140`, `:2183`, `:2844` — the second) |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                        if _stream_saved or not (` → `                        if _stream_saved or not persist_turn or not (` | `base.py:2716` | 1 |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                    if full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:` → prefix `persist_turn and ` | `base.py:2843` | 1 |
-| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `        trace_context: Optional[TraceContext] = None,` — add `        *,` and `        persist_turn: bool = True,` | `abstract.py:6078` (ask), `:6132` (ask_stream) | 3 (`:5373` conversation — not edited) — edit the 2nd and 3rd |
-| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert before) | `            **kwargs: Additional arguments for LLM` — `persist_turn:` docstring entry (ask) | `abstract.py:6107` | 3 (`:5391`, `:5818` — not edited) — the third |
-| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `        model information, etc.).` — one `persist_turn` sentence (ask_stream) | `abstract.py:6140` | 1 |
-| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY (insert after) | `        if data.pop("tenant", None) is not None:` + next line (the FEAT-707 warning) | `agent.py:2434`–`:2435` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `        tenant: Optional[str] = None,` — add `        *,` and `        persist_turn: bool = True,` | `base.py:1564` (ask), `:2488` (ask_stream) | 2 — edit both |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `            tenant: Per-tenant skill scope (FEAT-707); consumed here, never forwarded.` + next line `                Ignored by bots without SkillRegistryMixin.` — `persist_turn:` docstring entry (ask) | `base.py:1584`–`:1585` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `                forwarded. Ignored by bots without SkillRegistryMixin.` — `persist_turn:` docstring entry (ask_stream) | `base.py:2498` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `                    tenant=tenant,` — add `                    persist_turn=persist_turn,` (HITL re-entries) | `base.py:1631` (ask), `:2524` (ask_stream) | 2 — edit both |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (wrap) | `                await self._persist_finalized_turn(` … through the closing `)` of `                await self._complete_agent_memory(` — indent both under `                if persist_turn:` | `base.py:2269`–`:2286` | `await self._persist_finalized_turn(` 3 (`:910` conversation, `:1220` invoke, `:2269` ask — the third); `await self._complete_agent_memory(` 3 (`:1233`, `:2282`, `:2973` — the second) |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                        if _stream_saved or not (` → `                        if _stream_saved or not persist_turn or not (` | `base.py:2837` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                    if full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:` → prefix `persist_turn and ` | `base.py:2972` | 1 |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `        trace_context: Optional[TraceContext] = None,` — add `        *,` and `        persist_turn: bool = True,` | `abstract.py:6083` (ask), `:6137` (ask_stream) | 3 (`:5378` conversation — not edited) — edit the 2nd and 3rd |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert before) | `            **kwargs: Additional arguments for LLM` — `persist_turn:` docstring entry (ask) | `abstract.py:6112` | 3 (`:5396`, `:5823` — not edited) — the third |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `        model information, etc.).` — one `persist_turn` sentence (ask_stream) | `abstract.py:6145` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY (insert after) | `        if data.pop("tenant", None) is not None:` + next line (the FEAT-707 warning) | `agent.py:2493`–`:2494` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/chat.py` | MODIFY (insert after) | `        if data.pop('tenant', None) is not None:` + its 3-line warning | `chat.py:456`–`:459` | 1 |
-| `packages/ai-parrot/tests/unit/bots/test_persist_turn_flag.py` | CREATE | — (absent) | — | — |
-| `packages/ai-parrot-server/tests/handlers/test_persist_turn_body_stripped.py` | CREATE | — (absent) | — | — |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `from ..models.status import AgentStatus` — add `from ..auth.permission import PermissionContext, identity_eval_context` | `abstract.py:106` | 1 |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert before) | `    ) -> AsyncIterator["AbstractBot"]:` (the line after `        **ctx_kwargs,` of `session`) — add `        authorized_identity: Optional[PermissionContext] = None,` before `        **ctx_kwargs,` | `abstract.py:5673`–`:5675` | 1 (`        **ctx_kwargs,` alone is 2: `:5674` signature, `:5714` RequestContext call — edit the signature only) |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `            session_id: Session identifier stored on the RequestContext.` — `authorized_identity:` docstring entry | `abstract.py:5697` | 1 |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert before) | `        if ctx is None:` — the `isinstance` check (the **second** occurrence, inside `session`) | `abstract.py:5707` | 2 (`:3942` unrelated) — the second |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (wrap) | `                    # Build EvalContext from session` … through the closing `)` of `                    eval_ctx = _EvalContext(` — becomes the `else:` arm of `if authorized_identity is not None:` | `abstract.py:5725`–`:5746` | `# Build EvalContext from session` 1; `eval_ctx = _EvalContext(` 1 |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `                    # Fail-open on unexpected evaluator errors` is preceded by `                except Exception as exc:  # pylint: disable=broad-except` — insert the fail-closed `if authorized_identity is not None:` block right after the `except` line, before that comment | `abstract.py:5769`–`:5770` | comment 1 |
+| `packages/ai-parrot/src/parrot/auth/permission.py` | MODIFY (extract) | `    session = context.session` … `    }` (the userinfo dict, `:230`–`:240`) → `permission_userinfo(context)`; `to_eval_context` then calls it; `from navigator_auth.abac.context import EvalContext as _EvalContext` (`:228`) stays in `to_eval_context` | `permission.py:228`–`:240` | `    session = context.session` 1; `    metadata = session.metadata or {}` 1 |
+| `packages/ai-parrot/src/parrot/auth/permission.py` | MODIFY (append) | end of file, after `to_eval_context` — new `identity_eval_context` | `permission.py:212`–`:end` | `def to_eval_context(context: "PermissionContext") -> "EvalContext":` 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY (insert before) | `    async def _build_eval_context(self) -> Any:` — new `_session_identity` | `agent.py:690` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `            async with agent.session(request=self.request, app=app, user_id=user_id, session_id=user_session) as bot:` → the multi-line call with `authorized_identity=await self._session_identity(),` | `agent.py:2682` | 1 |
+| `packages/ai-parrot/tests/unit/bots/test_persist_turn_flag.py` | CREATE | — (absent, verified `ls`) | — | — |
+| `packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py` | CREATE | — (absent, verified `ls`) | — | — |
+| `packages/ai-parrot-server/tests/handlers/test_persist_turn_body_stripped.py` | CREATE | — (absent, verified `ls`) | — | — |
+| `packages/ai-parrot-server/tests/handlers/test_agenttalk_session_identity.py` | CREATE | — (absent, verified `ls`) | — | — |
 | `wiki/memory/durable-conversation-memory.md` | MODIFY (insert before) | `## Typed storage errors` — new section `## Suppressing a turn (persist_turn=False)` | `durable-conversation-memory.md:84` | 1 |
+| `wiki/security/pbac-guardrails.md` | MODIFY (insert before) | `## Sample policies` — new section `## Agent-session check and host-authorized identity (FEAT-975)` | `pbac-guardrails.md:103` | 1 |
 
 ---
 
@@ -617,15 +1121,19 @@ included).
 - Gate at the entry point, above the shared persistence funnel; do not touch the funnel.
 - Client-supplied control keys are dropped in the handler next to the existing `tenant` drop,
   warning on key presence (not on a non-`None` value).
+- Part B: reuse `PermissionContext` and the existing userinfo shape; keep the HTTP-session branch
+  of `session()` textually unchanged (it becomes the `else:` arm); fail closed only where the new
+  input is involved; one overridable coroutine on AgentTalk, in the style of the existing
+  `_get_user_session` / `_lease_scoped_agent` overrides.
 
 ### Known Risks / Gotchas
 
 - **Subclasses that override `ask`/`ask_stream`** (§1 Non-Goals): `PandasAgent` and `VoiceBot`
   receive `persist_turn` in `**kwargs` and keep persisting. `DatabaseAgent` differs per route:
-  its SQL route persists no turn at all (flag moot); its graph route drops unknown options with a
-  warning (`_GRAPH_ASK_OPTIONS`, `database/agent.py:76`, `:917`–`:920`) before `super().ask`
-  (`:937`), so the flag is dropped and the parent persists with the default. The docstring says
-  the flag is honoured by `BaseBot.ask`/`ask_stream`; Q2 records the follow-up.
+  its SQL route persists no turn at all (flag moot); its graph route (`_ask_graph`, `:878`) drops
+  unknown options with a warning (`_GRAPH_ASK_OPTIONS`, `database/agent.py:76`, `:917`–`:920`)
+  before `super().ask` (`:937`), so the flag is dropped and the parent persists with the default.
+  The docstring says the flag is honoured by `BaseBot.ask`/`ask_stream`; Q2 records the follow-up.
 - **`conversation()` / `invoke()` silently ignore it** (it lands in `**kwargs` →
   `create_system_prompt(**kwargs)`). Acceptable while no caller needs it (Q2).
 - **Cost accounting from the turn bus.** Usage that downstream reports read from
@@ -640,12 +1148,31 @@ included).
   reorder or block the outer turn's save.
 - **Read-side writes are kept.** With `use_conversation_history=True`, hydration may create an
   empty history or install historical turns, and budgeted rendering may write omissions
-  (`abstract.py:3441`, `:3492`, `:2593`). These are unchanged and outside the gate; the guarantee
+  (`abstract.py:3446`, `:3497`, `:2598`). These are unchanged and outside the gate; the guarantee
   is only that the current turn is not appended/published and its compaction commit is not
   applied.
-- **Indentation edit in `ask`.** Wrapping A1+A4 re-indents ~18 lines. It touches no line FEAT-971
-  or FEAT-973 edits (§ Worktree Strategy), but `/sdd-task` must re-check the hunk boundaries on
-  the base it branches from.
+- **Indentation edit in `ask`.** Wrapping A1+A4 re-indents ~18 lines (`base.py:2269`–`:2286`).
+  FEAT-971/973 are merged, so there is no open-PR conflict left; `/sdd-task` re-checks the hunk
+  boundaries on the base it branches from.
+- **Part B — what the identity replaces.** The HTTP session is not read on the identity branch,
+  so session-carried assurance (`mfa`, `amr`, `auth_method`) is **not** carried over for cookie
+  requests; on bearer requests `effective_userinfo` adds the token's own assurance (only when the
+  token user equals the identity's `user_id`). A policy conditioned on MFA therefore evaluates an
+  explicit identity as "no MFA" on cookie requests — fail-closed, by design (Q7). `username` in the
+  evaluated userinfo equals `user_id` (the shape `to_eval_context` already uses); user-keyed
+  policies must name the user id.
+- **Part B — trust boundary.** `authorized_identity` asserts "the host has authorized this
+  caller". Any in-process caller can pass one; that is the point (RB). The protections are: it is
+  never built from client data by ai-parrot (security table), it cannot be a JSON value
+  (`TypeError`), and the PDP still decides. Hosts must build it from their own authorization
+  result, never from the request.
+- **Part B — RB's view-level checks.** AgentTalk's tool/dataset/MCP filtering
+  (`_build_eval_context`, `agent.py:690`, used at `:451`, `:527`, `:664`) keeps using the HTTP
+  session. `DesignTalk` bypasses `_check_pbac_agent_access` already; if RB wants the same identity
+  for tool filtering it overrides `_build_eval_context` (existing seam) and can return
+  `identity_eval_context(identity, self.request)`. Not required by AC33.
+- **Part B — `session()` length.** The method is already long; the identity logic lives in
+  `identity_eval_context` so `session()` grows by ~12 lines and two branches.
 
 ### External Dependencies
 
@@ -668,21 +1195,32 @@ entries:
     supersedes: []
     rationale: A client that could set it would make off-the-record turns invisible to history and to the durable store.
     rejected_alternatives: ["expose persist_turn on AgentTalk", "a ContextVar that suppresses persistence for the task", "gate inside the shared persistence funnel"]
+  - id: session-identity-is-host-authorized-and-programmatic
+    statement: AbstractBot.session accepts a keyword-only authorized_identity (an existing parrot.auth.permission.PermissionContext); when given, its agent:chat PDP check evaluates that identity instead of the HTTP session, fails closed on evaluator errors, and the value can never come from request body, query or headers; AgentTalk passes it through the overridable _session_identity() hook (default None).
+    relation: requires
+    about: [auth, bots, server]
+    targets: ["file:packages/ai-parrot/src/parrot/bots/abstract.py", "file:packages/ai-parrot/src/parrot/auth/permission.py", "file:packages/ai-parrot-server/src/parrot/handlers/agent.py"]
+    contradicts: []
+    supersedes: []
+    rationale: A host that authorizes callers from its own database (ReportBuilder) must have the session-level PDP check evaluate the same identity; the PDP stays authoritative and the default path is unchanged.
+    rejected_alternatives: ["a new Pydantic identity model", "reading the identity from request headers or the request dict", "passing an EvalContext into session()", "reusing AgentTalk._build_eval_context for session()", "merging the identity into the HTTP session userinfo", "failing open on evaluator errors for an explicit identity"]
 ```
 
 ## Worktree Strategy
 
-- **Isolation**: one feature worktree; **two tasks**, sequential:
+- **Isolation**: one feature worktree; **four tasks**:
   - T1 — M1 + M2 + `test_persist_turn_flag.py`.
-  - T2 — M3 + `test_persist_turn_body_stripped.py` + M4 (docs).
-- **Cross-feature dependencies / merge-order assumption**: FEAT-971
-  (`origin/feat-FEAT-971-afterinvoke-event-response`) and FEAT-973
-  (`origin/feat-FEAT-973-agenttalk-stream-failure-contract`) are open PRs that edit `bots/base.py`
-  (and FEAT-973 also `handlers/agent.py`). **Assumption: both merge to `dev` before FEAT-975 is
-  branched**; branch from the `origin/dev` that contains them, re-run every §6 anchor, and keep
-  the S6 test row. If FEAT-973 is not yet merged at `/sdd-task` time, drop the S6 row and AC12
-  (the gate inside `_save_stream_turn` still covers its call once it lands).
-- **Textual conflict analysis** (diffs read against `6ccb279e5e`):
+  - T2 — M3 + `test_persist_turn_body_stripped.py` + M4 (docs). Depends on T1.
+  - T3 — M5 + `test_session_authorized_identity.py`. Independent of T1/T2 (different hunks of
+    `abstract.py`: `session()` vs the `ask`/`ask_stream` declarations; edit by anchor).
+  - T4 — M6 + `test_agenttalk_session_identity.py` + M7 (docs). Depends on T3. Touches
+    `handlers/agent.py` at `:690` and `:2682`, far from T2's `:2493`.
+- **Cross-feature dependencies**: FEAT-971 and FEAT-973 are **merged** on `dev`
+  (`47d38514e8`, `63c2fee0af`; base verified `1cb42cceda`). S6, its test and AC12 are therefore
+  unconditional. Downstream: RB FEAT-36 consumes Part A (Q5) and Part B (Q6 / AC33); it pins an
+  ai-parrot version that contains this feature.
+- **Historical textual conflict analysis** (rev 0.2, diffs read against `6ccb279e5e` while both
+  PRs were open; kept for the record — the risk it assessed no longer exists):
   - FEAT-971 `base.py` hunks start at origin lines 169, 593, 752, 817, 842, 853 (conversation),
     1561, 1970, 2241, 2287 (ask), 2439, 2493, 2528, 2847, 2884, 2921, 2946 (ask_stream). None
     overlaps FEAT-975's sites (1471, 1491, 1538, 2169–2187, 2374, 2384, 2410, 2716, 2843). The
@@ -695,15 +1233,16 @@ entries:
     the new call is gated by FEAT-975's closure guard. `abstract.py` hunks (24, 291, 1649) are far
     from 6060–6140. `handlers/agent.py` hunks (74, 179–278, 1062–1130, 2142, 2826, 3577–3710) do not
     reach 2434. `chat.py` is not touched by either PR.
-  - Conflict risk: **low** in either merge order; semantic coupling only via S6 (covered) and
-    `_stored_text` (kept outside the gate).
+  - Conflict risk then: **low** in either merge order; semantic coupling only via S6 (covered)
+    and `_stored_text` (kept outside the gate). Both merged without touching FEAT-975's anchors
+    (all re-verified on `1cb42cceda`, §6).
 - **Exclusive resources**: none.
 
 ---
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:d1fb241d310316006e2d8dfb7835462c674ba97ed8ff9eeafa4664748e39fdd3 evaluation_digest=sha256:38784f397ad7e2654308901b24bd4dadfe8904f9240ce9490e594945d3bae908 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5612ce83a191c0a5ef450cbb2909ba9867896d87f5690cbc342b2f929d02a8e1 evaluation_digest=sha256:449113c21d70b0a6ea3befeff44e9b7eabefc2644ae959e7ec374cc8996270cc rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -715,8 +1254,8 @@ Diagnostics:
 
 Coverage:
 - Subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
-- Unmapped tags: conversation-history, turn-bus
-- Targets resolved: 3/3
+- Unmapped tags: conversation-history, pbac, turn-bus
+- Targets resolved: 5/5
 - Impact complete: true
 - Inventory complete: true
 - Omitted ids: not recorded
@@ -742,24 +1281,25 @@ Coverage:
       "skills",
       "tools"
     ],
-    "targets_resolved": 3,
-    "targets_total": 3,
+    "targets_resolved": 5,
+    "targets_total": 5,
     "unmapped_tags": [
       "conversation-history",
+      "pbac",
       "turn-bus"
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:38784f397ad7e2654308901b24bd4dadfe8904f9240ce9490e594945d3bae908",
+  "evaluation_digest": "sha256:449113c21d70b0a6ea3befeff44e9b7eabefc2644ae959e7ec374cc8996270cc",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:d1fb241d310316006e2d8dfb7835462c674ba97ed8ff9eeafa4664748e39fdd3",
+  "input_digest": "sha256:5612ce83a191c0a5ef450cbb2909ba9867896d87f5690cbc342b2f929d02a8e1",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
     "inventory": {},
     "rules_version": 1,
-    "structural_revision": "sha256:33f73f520395483fdd17039094a11b31bcea71e4beed6b778f0e73d3b5f1087c",
+    "structural_revision": "sha256:418be3ccf62f8b2a1e602357671017eeea8dca3ad04df274a61631f3cc4d88bb",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
   },
   "status": "pass"
@@ -768,7 +1308,32 @@ Coverage:
 
 ## 8. Open Questions
 
-All five resolved by the product owner on 2026-12-04; each recommendation was accepted.
+Q1–Q5 (Part A) were resolved by the product owner on 2026-12-04; each recommendation was
+accepted. Q7–Q9 (Part B, rev 0.4) are open, each with a recommendation the spec is written
+against.
+
+- [ ] **Q7** — Identity type: reuse `parrot.auth.permission.PermissionContext` (dataclass; groups
+  and programs in `UserSession.metadata`; `username` evaluated as `user_id`; no session assurance
+  merged), or add a dedicated Pydantic model (`user_id`, `username`, `groups`, `roles`,
+  `programs`, typed)? Recommended: **reuse `PermissionContext`**. It is the existing canonical
+  PBAC identity, already bridged by `to_eval_context` to the same userinfo shape the tool layer
+  evaluates, and hosts already build it (`build_principal_context`); a second identity type would
+  duplicate it (library-first). The weak typing of `metadata["groups"]` is covered by the
+  element-type check in `identity_eval_context` (fail closed). RB builds it as
+  `PermissionContext(session=UserSession(user_id=principal.user_id, tenant_id=scope.tenant,
+  roles=frozenset(), metadata={"groups": principal.groups}))`. — *Owner: Juan / Jesus Lara*
+- [ ] **Q8** — On an evaluator **error** while evaluating an explicit identity: fail closed (401)
+  or fail open like today's session path? Recommended: **fail closed**, only for the explicit
+  identity. The host asserted an identity, so an error is a defect to surface, and RB's own gate
+  already fails closed (RB `reportbuilder/auth/gate.py:53`–`:55`); the `None` path keeps today's fail-open so no
+  existing deployment changes. "No PDP configured" stays fail-open in both (PO requirement).
+  — *Owner: Juan / Jesus Lara*
+- [ ] **Q9** — Strip a client-supplied `"authorized_identity"` body key in AgentTalk/ChatHandler
+  like `persist_turn`? Recommended: **no**. No handler forwards body data into `session()`
+  (§2 Part B security table) and a JSON value cannot pass the `isinstance` check, so a strip would
+  guard a path that does not exist; the body key only reaches `ask(**data)` kwargs, where it is an
+  unknown option like any other. The server tests pin that it never reaches `session()`.
+  — *Owner: Juan / Jesus Lara*
 
 - [x] **Q1** — Should `persist_turn=False` also skip the agent long-term-memory response event
   (`_complete_agent_memory`, `base.py:2183`, `:2844`)? The requirement names conversation memory
@@ -822,6 +1387,26 @@ All five resolved by the product owner on 2026-12-04; each recommendation was ac
 
 Summary: **8** confirmed · **0** rejected · **0** escalated.
 
+#### Round 2
+
+> Model: second independent static review of rev 0.2, 2026-12-04 (`HEAD = origin/dev =
+> 1cb42cceda`, both FEAT-971/973 branches also read) · Status: done (verdict "NO APROBABLE":
+> design OK, 5 validation findings — 2 major, 3 minor; all edit anchors and multiplicities
+> confirmed; AST check re-confirmed 0 `persist_turn` parameters) · Transcript:
+> `/tmp/claude-1000/s/080054849622/scratchpad/specreview2-feat975.txt` (session scratch)
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+| 1 | Mutation matrix/AC13 demand results a single isolated mutation cannot produce: an abstract-declaration default change does not alter `BaseBot` behaviour; X6 did not say which method is mutated (testing, major) | CONFIRM | Each mutation must name one declaration/method and only tests that can see it | §4 Mutation table split X4a–b, X5a–g, X6a–b, X7a–b, X8a–b; "Required RED" vs "Extra regressions" columns; AC13 rewritten |
+| 2 | FEAT-971 event content (`question`/`response`/`turn_id`, terminal uniqueness) not compared between equivalent runs; `test_invoke_event_content.py` and `test_agenttalk_stream_failures.py` missing from the contract (testing, major) | CONFIRM | G2 promises the event is unchanged; nothing checked it | §4 `test_invoke_event_content_unchanged[ask/ask_stream × plain/transformed/blocked]`; Validation Contract (+ `test_agenttalk_sse_stream.py`); AC7; §2 Interactions row |
+| 3 | Base stale: FEAT-971/973 merged (`47d38514e8`, `63c2fee0af`), `PublicAgentError` exists at `exceptions.py:68` (currency, minor) | CONFIRM | Verified after `git pull --ff-only` (already at `1cb42cceda`) | §2 inventory header and all line refs; S6 + `test_public_error_partial_not_persisted` + AC12 unconditional; §6 header, imports, Does NOT Exist (history note), Edit Sites; Worktree Strategy (old analysis kept as history) |
+| 4 | Universal "nothing persisted" contradicts fixtures (no publisher; seeded events accumulate in `RecordingPublisher`) (testing, minor) | CONFIRM | The guarantee is per invocation | §4 "Nothing persisted" = no increment after a post-setup snapshot (independent copies of turns/metadata; publisher delta only when attached); AC3 |
+| 5 | OUTPUT_STREAM block after an emitted prefix not in the inventory/tests (`base.py:2905`, `:2910`–`:2911` → common save `:2962`–`:2971`; agent-memory excluded `:2972`) (coverage, minor) | CONFIRM | Covered by the existing gate, but unproven | §2 inventory S9; §4 `test_output_stream_block_after_prefix_not_persisted`; X1 required list; G1; AC3 |
+
+Summary round 2: **5** confirmed · **0** rejected · **0** escalated.
+
+Part B (rev 0.4) has not been independently reviewed yet.
+
 ---
 
 ## 10. Documentation
@@ -837,9 +1422,20 @@ Summary: **8** confirmed · **0** rejected · **0** escalated.
     `invoke`, or subclasses with their own persistence); never settable from AgentTalk/ChatHandler
     bodies; a short repair-pass example calling `super().ask_stream(..., use_conversation_history=False,
     turn_id=turn_id, persist_turn=False)`.
+  - `wiki/security/pbac-guardrails.md` — update: new section "Agent-session check and
+    host-authorized identity (FEAT-975)" before `## Sample policies`: `AbstractBot.session()`
+    evaluates `agent:chat` on the shared evaluator; default identity = the HTTP session's userinfo;
+    `authorized_identity=PermissionContext(...)` replaces it (groups/roles/programs from the
+    `UserSession`, `username == user_id`, session assurance not merged, bearer assurance still
+    applied); fail modes table (no PDP → open; deny → 401; evaluator error → open without identity,
+    closed with identity; non-`PermissionContext` → `TypeError`); the AgentTalk hook
+    `_session_identity()` with a short `DesignTalk`-style override example; the rule "never build
+    it from request body, query or headers"; note that view-level filters still use
+    `_build_eval_context`.
 - **API modules**:
   - `parrot.bots.base`
   - `parrot.bots.abstract`
+  - `parrot.auth.permission`
 
 ---
 
@@ -849,3 +1445,5 @@ Summary: **8** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Juan (Claude) | Initial draft from the product-owner request (navigator-report-builder FEAT-36 repair pass) |
 | 0.2 | 2026-12-04 | Juan (Claude) | Q1–Q5 resolved by the product owner (recommendations accepted); independent review applied (8/8 CONFIRM): guarantee narrowed to the current turn's append/publish/compaction commit with preserved read-side writes documented; lifecycle test compares against an equivalent `True` run (no stream token change); new tests for guardrails, tools, propagated failure, `create_system_prompt` kwargs, nested agent, no publisher, AgentTalk streaming, `null` body value; mutation table X1–X8 and AC13 rewritten; AST-based Does-NOT-Exist evidence; DatabaseAgent routes described separately; handler strip warns on key presence |
+| 0.3 | 2026-12-04 | Juan (Claude) | Second independent review applied (5/5 CONFIRM, §9 round 2): baseline refreshed to `origin/dev` `1cb42cceda` (FEAT-971/973 merged; old refs kept as history); S6, its test and AC12 unconditional, `PublicAgentError` a verified import; mutation matrix split per declaration/method with "Required RED" vs "Extra regressions", AC13 rewritten; AfterInvokeEvent `question`/`response`/`turn_id` + single-terminal comparison between equivalent runs (plain/transformed/blocked); `test_invoke_event_content.py`, `test_agenttalk_stream_failures.py`, `test_agenttalk_sse_stream.py` in the Validation Contract; "nothing persisted" = no increment after a post-setup snapshot; inventory S9 (OUTPUT_STREAM block after an emitted prefix) with its test; AgentTalk stream strip test on the merged SSE harness |
+| 0.4 | 2026-12-05 | Juan (Claude) | Product owner adds Part B (RB FEAT-36 §8 Q6): `AbstractBot.session(..., authorized_identity: Optional[PermissionContext] = None)` — explicit, host-authorized identity evaluated by the PDP instead of the HTTP session (real request kept; fail closed on evaluator error for that branch; `TypeError` for non-`PermissionContext`; `None` unchanged); `permission_userinfo` extracted + `identity_eval_context` in `parrot.auth.permission`; new overridable `AgentTalk._session_identity()` passed at the single request-scoped `agent.session(...)` call (no existing seam reaches `session()`); security evidence table over every `session()` call site; real-PDP tests (`setup_pbac`), join test through AgentTalk, mutations Y1–Y10, AC15–AC21, docs in `wiki/security/pbac-guardrails.md`; Q7–Q9 opened with recommendations; title/goals/LOC (~84) updated |
