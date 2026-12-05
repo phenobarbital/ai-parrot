@@ -48,6 +48,7 @@ from typing import Any, Dict, Optional, Union
 
 from ...clients.base import AbstractClient
 from ...core.exceptions import BudgetError
+from ...exceptions import find_public_error
 from ...clients.models import ResiliencePolicy
 from ...models.basic import CompletionUsage
 
@@ -197,6 +198,10 @@ class ModelSwitchingMixin:
                 )
                 raise _res
 
+        # FEAT-973 M7: a public error is the agent's answer to the client — never replaced by the other branch.
+        for _res in (primary_res, secondary_res):
+            if isinstance(_res, BaseException) and find_public_error(_res) is not None:
+                raise _res
         primary_failed = isinstance(primary_res, BaseException)
         secondary_failed = isinstance(secondary_res, BaseException)
 

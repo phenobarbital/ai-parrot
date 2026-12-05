@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-973 — AgentTalk stream failure contract — typed errors and turns that outlive the client
 **Spec**: `sdd/specs/agenttalk-stream-failure-contract.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -307,8 +307,8 @@ See the blueprint test block — the five tests listed in spec §4 for M1.
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: Implemented PublicAgentError, typed_reply_errors, find_public_error + stub + tests; non-Mapping details raises TypeError. 28 tests pass, ruff clean.
 
 **Deviations from spec**: none

@@ -9,6 +9,7 @@ from parrot.bots.basic import BasicBot
 from parrot.clients.base import AbstractClient
 from parrot.clients.models import LLMConfig, LLMRetryPolicy, ResiliencePolicy
 from parrot.core.exceptions import BudgetExhausted
+from parrot.exceptions import PublicAgentError
 from parrot.memory import InMemoryConversation
 from parrot.models import AIMessage
 from parrot.models.basic import CompletionUsage
@@ -247,3 +248,23 @@ async def test_secondary_response_gets_cost_wiring():
     secondary.cost, secondary.script, primary.script = None, ["ok"], [RuntimeError("down")]
     response = await bot.execute_llm_call(primary, "ask", prompt="q")
     assert response.usage.estimated_cost is None  # 9.0 from the primary must not be backfilled
+
+
+async def test_should_switch_on_public_error():
+    primary = FakeClient(["x"])
+    bot = await _bot(primary, resilience=ResiliencePolicy(secondary_llm=FakeClient(["y"])))
+    pub = PublicAgentError("Quota", code="quota")
+    assert bot.should_switch_on(pub) is False
+    wrapped = RuntimeError("wrap")
+    wrapped.__cause__ = pub
+    assert bot.should_switch_on(wrapped) is False
+    assert bot.should_switch_on(RuntimeError("x")) is True
+
+
+async def test_fallback_does_not_absorb_public_error():
+    primary = FakeClient([PublicAgentError("Quota", code="quota")])
+    secondary = FakeClient(["nope"])
+    bot = await _bot(primary, resilience=ResiliencePolicy(secondary_llm=secondary))
+    with pytest.raises(PublicAgentError):
+        await bot.execute_llm_call(primary, "ask", prompt="q")
+    assert secondary.asks == []

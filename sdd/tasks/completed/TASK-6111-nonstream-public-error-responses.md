@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-973 — AgentTalk stream failure contract — typed errors and turns that outlive the client
 **Spec**: `sdd/specs/agenttalk-stream-failure-contract.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6110
@@ -329,8 +329,8 @@ See the appended block (spec §4 M3 rows).
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: _public_error_response + 3 guarded branches; 23 tests in stream_failures file; sse_stream and resume_unit suites pass unmodified.
 
 **Deviations from spec**: none

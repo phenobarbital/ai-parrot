@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-05T02:32:01+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T02:40:06+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -42,16 +42,17 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Foundation: creates PublicAgentError/find_public_error in packages/ai-parrot/src/parrot/exceptions.py (+ .pyi, tests/test_exceptions.py); no dependency.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6107-public-agent-error.md"
+      "started_at": "2026-12-05T02:34:37+00:00",
+      "completed_at": "2026-12-05T02:35:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6107-public-agent-error.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6108",
@@ -60,7 +61,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -69,9 +70,10 @@
       "parallel": true,
       "parallelism_notes": "Imports find_public_error from TASK-6107 (parrot/exceptions.py) into bots/base.py; touches no file shared with 6109/6110, so it runs in parallel with them.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6108-ask-stream-public-error.md"
+      "started_at": "2026-12-05T02:34:37+00:00",
+      "completed_at": "2026-12-05T02:35:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6108-ask-stream-public-error.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6109",
@@ -80,7 +82,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -89,9 +91,10 @@
       "parallel": true,
       "parallelism_notes": "Imports find_public_error from TASK-6107 into bots/abstract.py and bots/mixins/model_switching.py; files disjoint from 6108/6110.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6109-public-error-bypasses-fallback.md"
+      "started_at": "2026-12-05T02:34:37+00:00",
+      "completed_at": "2026-12-05T02:36:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6109-public-error-bypasses-fallback.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6110",
@@ -100,7 +103,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -109,9 +112,10 @@
       "parallel": true,
       "parallelism_notes": "Imports find_public_error from TASK-6107 into handlers/agent.py; creates tests/handlers/test_agenttalk_stream_failures.py; files disjoint from 6108/6109.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6110-stream-public-error-frame.md"
+      "started_at": "2026-12-05T02:34:37+00:00",
+      "completed_at": "2026-12-05T02:37:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6110-stream-public-error-frame.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6111",
@@ -120,7 +124,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -129,9 +133,10 @@
       "parallel": true,
       "parallelism_notes": "Calls _public_error created by TASK-6110 and modifies the same handlers/agent.py and test_agenttalk_stream_failures.py after it.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6111-nonstream-public-error-responses.md"
+      "started_at": "2026-12-05T02:34:37+00:00",
+      "completed_at": "2026-12-05T02:38:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6111-nonstream-public-error-responses.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6112",
@@ -140,7 +145,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -150,9 +155,10 @@
       "parallel": true,
       "parallelism_notes": "Modifies handlers/agent.py and test_agenttalk_stream_failures.py after TASK-6111, and bots/abstract.py after TASK-6109 (same files, lower id first).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6112-finish-turn-on-disconnect.md"
+      "started_at": "2026-12-05T02:34:37+00:00",
+      "completed_at": "2026-12-05T02:39:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6112-finish-turn-on-disconnect.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6113",
@@ -161,7 +167,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -174,9 +180,10 @@
       "parallel": true,
       "parallelism_notes": "Documents the behaviour shipped by TASK-6108..6112 (spec §10); edits only wiki/server/agenttalk-streaming.md.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6113-docs-agenttalk-streaming.md"
+      "started_at": "2026-12-05T02:34:37+00:00",
+      "completed_at": "2026-12-05T02:40:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6113-docs-agenttalk-streaming.md",
+      "verification": "verified"
     }
   ]
 }

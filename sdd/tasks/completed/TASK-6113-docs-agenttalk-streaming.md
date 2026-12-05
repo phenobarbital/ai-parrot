@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-973 — AgentTalk stream failure contract — typed errors and turns that outlive the client
 **Spec**: `sdd/specs/agenttalk-stream-failure-contract.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6108, TASK-6109, TASK-6110, TASK-6111, TASK-6112
@@ -146,8 +146,8 @@ Docs task — no new tests. The pytest command above re-checks the streaming wir
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: Page updated; techwiki check ok. The SSE error frame keeps the key `error` (message) as implemented, not `message` as the task's table row said; page documents the shipped keys.
 
 **Deviations from spec**: none

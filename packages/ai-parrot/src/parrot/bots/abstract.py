@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from navconfig.logging import logging
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from parrot.interfaces.database import DBInterface
-from ..exceptions import ConfigError
+from ..exceptions import ConfigError, find_public_error
 from ..core.exceptions import BudgetError, BudgetExhausted
 from ..conf import EMBEDDING_DEFAULT_MODEL, KB_DEFAULT_MODEL, REDIS_HISTORY_EXPLICIT
 from ..embeddings import get_model_recommendations
@@ -291,6 +291,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     enable_tools = ContextBoundAttribute("_shared_enable_tools")
     scoped_instances: bool = True
     """False keeps this agent a single shared instance on AgentTalk (requests are serialized)."""
+    finish_turn_on_disconnect: bool = False
+    """True keeps reading the agent's stream after the AgentTalk client disconnects, writing nothing more (FEAT-973)."""
     # Define system prompt template
     system_prompt_template = BASIC_SYSTEM_PROMPT
     # PBAC policy rules — class-level declaration (optional).
@@ -1649,8 +1651,11 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         return clients
 
     def should_switch_on(self, error: Exception) -> bool:
-        """True for any exception except ``asyncio.CancelledError`` and ``BudgetError``; ``TimeoutError`` switches."""
-        return not isinstance(error, (asyncio.CancelledError, BudgetError))
+        """True for any exception except ``asyncio.CancelledError`` and ``BudgetError``; ``TimeoutError`` switches.
+
+        A ``PublicAgentError`` (direct or wrapped) never switches (FEAT-973).
+        """
+        return not isinstance(error, (asyncio.CancelledError, BudgetError)) and find_public_error(error) is None
 
     def _secondary_enabled(self) -> bool:
         """Whether ``post_configure`` should build the secondary client; mixins override to opt out."""

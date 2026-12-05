@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from parrot.bots.mixins import ModelSwitchingMixin, ModelSwitchMode
+from parrot.exceptions import PublicAgentError
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
 
@@ -521,3 +522,16 @@ class TestContrastiveModelKwarg:
 
         assert primary.ask_calls[0]["model"] == "primary-only-model"
         assert "model" not in secondary.ask_calls[0]
+
+
+class TestContrastivePublicError:
+    @pytest.mark.asyncio
+    async def test_contrastive_reraises_public_error(self):
+        err = PublicAgentError("Quota", code="quota")
+        primary = FakeClient("google", "gemini-x", error=err)
+        secondary = FakeClient("anthropic", "claude-y", answer=SECONDARY_OK())
+        bot = make_bot(ModelSwitchMode.CONTRASTIVE, primary, secondary)
+
+        with pytest.raises(PublicAgentError) as info:
+            await bot.execute_llm_call(primary, "ask", prompt="hi")
+        assert info.value is err
