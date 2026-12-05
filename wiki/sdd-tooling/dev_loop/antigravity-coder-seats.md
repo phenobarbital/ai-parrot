@@ -16,8 +16,8 @@ Two `parrot-sdd-coder` roster backends run Google Antigravity as a task coder (F
 
 Both are development-only: Antigravity is barred from reviewer roles (`JudgeBackend`, `CLAUDE.md`).
 
-The live end-to-end runs of both seats are an operator step. Until they are recorded, treat the seats as verified
-offline and by the Phase 0 probe only.
+The live end-to-end runs are an operator step. On 2026-12-05 the Tier 1 live suite passed for both seats and for a
+two-seat roster. The Tier 2 script run is not recorded yet.
 
 ## Public API
 
@@ -107,11 +107,11 @@ Exit 0 means every requested backend merged and its test passed, 1 a failure, 2 
 ## Gotchas
 
 - The API seat does not send `thinking_level` on managed-agent calls (`issue:53717a3f4761`).
-- The shape of a real remote listing has not been captured yet, so `remote_sync` is verified against fakes only.
+- A real remote listing carries directory entries, sizes as strings and `__pycache__` files. `remote_sync` passed the
+  capability probe, but no live lifecycle run uses it (the default is `local_tools`).
 - `--native-agy` of the Tier 2 script is not implemented and exits 2 (`issue:eccdc19fee8e`).
 - A cancelled sdd-coder attempt leaves no attempt record (`issue:41f79fb1ad56`).
-- The Phase 0 probe saw no hook denial in the `agy` stream for a write outside the checkout; the file was not
-  created, but which guard stopped it is not established.
+- In the `agy` probe, a command writing outside the checkout was blocked by the sandbox; no hook denial was seen.
 
 ## Related
 

@@ -145,11 +145,35 @@ No new tests.
 
 ## Completion Note
 
-*(Operator fills this in when done)*
+**Partial: Tier 1 recorded; Tier 2 not yet recorded, so the task stays pending.**
 
-**Completed by**: <operator>
-**Date**: YYYY-MM-DD
-**Tier 1**: google_antigravity … · google_coding … · two-seat roster …
-**Tier 2**: exit code … · reports …
+**Completed by**: operator (Tier 1); evidence transcribed by the sdd-worker from the operator's pytest output and
+`sdd/state/FEAT-966/`
+**Date**: 2026-12-05
+**Tier 1**: full live file, 6 passed in 333.14s: probes C1, C2 and A · lifecycle `google_antigravity` ·
+lifecycle `google_coding` · two-seat roster. The run used the operator's then-uncommitted test changes.
 
-**Deviations from spec**: none
+Rows from `sdd/state/FEAT-966/live-rows.json` (rows 1-2 single-seat lifecycles, rows 3-4 two-seat roster):
+
+| backend | outcome | wall_clock_s | input / output tokens | cost_usd | cost_source | cost_coverage |
+|---|---|---|---|---|---|---|
+| google_antigravity | completed | 73.987 | 146283 / 1457 | 0.141988 | pricing_table_estimate | model_tokens_only |
+| google_coding | completed | 58.739 | 38026 / 2731 | null | quota/unavailable | unknown |
+| google_antigravity | completed | 65.362 | 153831 / 1206 | 0.135685 | pricing_table_estimate | model_tokens_only |
+| google_coding | completed | 50.449 | 37441 / 2386 | null | quota/unavailable | unknown |
+
+**Known defect in these rows**: both `google_coding` rows have a JSON-schema fragment as `resolved_model`. The
+`AgyUsageCodec` fix and its unit test are on the branch; the file was last modified while the run was in progress, and
+no live row produced with the fix has been recorded.
+
+**Probe verdict** (`probe-verdict.json`): `local_tools` supported with a remote environment · `remote_sync` supported,
+listing complete, environment deleted · `agy` 1.5.24: the out-of-checkout command was blocked by the sandbox, not by a
+hook denial · `thinking_level` not sent. The captured listing replayed offline through
+`GoogleAntigravityDispatcher._remote_manifest` (fake downloads) selects the expected files and skips 4 cache files.
+
+**Tier 2**: not recorded (no report found under the worktree's `artifacts/logs/`).
+
+**Not confirmed**: that no remote environment remains after the lifecycle runs (only probe C2 records its deletion).
+
+**Deviations from spec**: Tier 1 ran the whole live file (probes included) and wrote its evidence to
+`sdd/state/FEAT-966/` instead of `artifacts/logs/feat966-live/`.
