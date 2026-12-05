@@ -133,7 +133,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -143,8 +143,9 @@
       "parallelism_notes": "Depends on TASK-6146: both modify guide_examples.py and regenerate parrot_catalog.json/version.lock; no code dependency.",
       "assigned_to": null,
       "started_at": "2026-12-05T20:22:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6147-infocard-banner-variant.md"
+      "completed_at": "2026-12-05T20:31:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6147-infocard-banner-variant.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6148",
