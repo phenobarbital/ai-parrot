@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6127
@@ -234,10 +234,8 @@ Spec §4 Unit Tests rows tagged M2, except `test_envelope_with_host_source_valid
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: Conditions check guarded by isinstance(LinkedDataSource); editable rule via _host_param_not_editable in both FilterBar checks; mutation proof done for the helper. Tests green (13/8/10).
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

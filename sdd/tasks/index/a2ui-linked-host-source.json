@@ -73,7 +73,7 @@
       "feature_id": "FEAT-972",
       "feature": "a2ui-linked-host-source",
       "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -83,8 +83,9 @@
       "parallelism_notes": "Consumes HostDataSource (TASK-6127). Sole editor of catalog/__init__.py. Shares test_validate_linked.py with TASK-6133 (serialized after it). Can run alongside TASK-6129/TASK-6131 (disjoint files).",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6128-host-source-envelope-validation.md"
+      "completed_at": "2026-12-05T05:05:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6128-host-source-envelope-validation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6129",
