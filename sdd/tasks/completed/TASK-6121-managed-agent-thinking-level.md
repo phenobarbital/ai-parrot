@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-6068
@@ -105,15 +105,15 @@ the live suites; re-running the probe (operator step).
 
 ## Acceptance Criteria
 
-- [ ] `GeminiClient(model="gemini-4-neon", thinking_level="high").run_managed_agent(...)` sends `agent_config["thinking_level"] == "high"` for an Antigravity agent
-- [ ] An `Enum` or upper-case level is sent lowercase; a dict `agent_config["thinking_level"]` wins over the client's level
-- [ ] A level the resolved model does not accept (e.g. `"xhigh"` on `gemini-4-carbon`) raises `ValueError` naming level and model, and no interaction is created
-- [ ] An Antigravity run without `model=` sends the client's model in `agent_config["model"]`; an explicit `model=` still wins
-- [ ] Deep-research and dynamic `agent_config` payloads are unchanged (no `model`, no `thinking_level` added)
-- [ ] No `thinking_level` key is sent when the client has none
-- [ ] A provider error raised by `run_managed_agent` reaches the dispatcher's failed attempt with its message intact (no retry without the level)
-- [ ] Every Antigravity payload still validates with `AntigravityAgentConfig.model_validate`
-- [ ] `ruff check` clean on the changed files
+- [x] `GeminiClient(model="gemini-4-neon", thinking_level="high").run_managed_agent(...)` sends `agent_config["thinking_level"] == "high"` for an Antigravity agent
+- [x] An `Enum` or upper-case level is sent lowercase; a dict `agent_config["thinking_level"]` wins over the client's level
+- [x] A level the resolved model does not accept (e.g. `"xhigh"` on `gemini-4-carbon`) raises `ValueError` naming level and model, and no interaction is created
+- [x] An Antigravity run without `model=` sends the client's model in `agent_config["model"]`; an explicit `model=` still wins
+- [x] Deep-research and dynamic `agent_config` payloads are unchanged (no `model`, no `thinking_level` added)
+- [x] No `thinking_level` key is sent when the client has none
+- [x] A provider error raised by `run_managed_agent` reaches the dispatcher's failed attempt with its message intact (no retry without the level)
+- [x] Every Antigravity payload still validates with `AntigravityAgentConfig.model_validate`
+- [x] `ruff check` clean on the changed files
 
 ---
 
@@ -161,10 +161,31 @@ In `test_google_antigravity_dispatcher.py`: `test_managed_agent_rejection_is_a_f
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
+**Completed by**: agent:sdd-fix:3a96f6fb (`/sdd-fix issue:53717a3f4761`)
+**Date**: 2026-12-05
 **Notes**:
+
+Implemented in a baseline tree at the feature HEAD (`2d96507a4f`), then fast-forwarded into the feature worktree,
+the same way as TASK-6106. Implementation commit `c84314d901`.
+
+- `gemini4_agents.py`: new `_apply_antigravity_client_settings()`, called from `_build_managed_agent_config()` for
+  `type == "antigravity"` only. It fills `model` from the resolved client model when absent, and sends the
+  client's (or a dict `agent_config`'s) `thinking_level` normalized through `gemini4_io.build_generation_config`, so
+  an unsupported level raises `ValueError("Thinking level 'xhigh' is not supported by gemini-4-carbon")` before
+  any interaction is created.
+- Dispatcher code unchanged: the new test shows a rejection already fails the attempt once with
+  `error_class="InvokeError"` and its message intact.
+- `test_gemini4_client.py::test_gemini_client_managed_agent_variants`: the Antigravity case now also expects
+  `model == client.model`; the deep-research and dynamic cases are unchanged.
+
+Validation (every `packages/*/src` of the tree on `PYTHONPATH`): Validation Commands 53 + 28 passed; `ruff check`
+and `black --check -l 120` clean. Mutation check: with the old `gemini4_agents.py`, 8 of the 11 new client tests
+fail (the 3 that pass assert unchanged behaviour). Wider run (`tests/unit` of ai-parrot-client-google plus
+`tests/flows/dev_loop -k "antigravity or gemini4 or google"`): 698 passed, 6 skipped, 1 failed. The failure,
+`test_client_lifecycle_contract.py::test_every_async_method_ensures_its_client_first` (flags
+`client.py::_run_invoke_tool_loop`), is pre-existing: it fails identically with the old `gemini4_agents.py`.
+
+Open: the operator re-run of the Phase 0 probe (Agent Instructions step 3). Until then whether the API
+honours, ignores or rejects `agent_config.thinking_level` is unknown.
 
 **Deviations from spec**: none
