@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parrot.flows.dev_loop.dispatchers._shared import DispatchExecutionError
+from parrot.flows.dev_loop.dispatchers.antigravity_remote import RemoteFidelityError
+from parrot.flows.dev_loop.dispatchers.google_antigravity import GoogleAntigravityDispatcher
 from parrot.flows.dev_loop.models.google_antigravity import GoogleAntigravityDispatchProfile
 
 
@@ -59,3 +66,182 @@ async def test_list_environment_files_strict_rejects_incomplete(pages: list, rea
 
     with pytest.raises(RuntimeError, match=reason):
         await client.list_environment_files("env", strict=True)
+
+
+class FakeGeminiEnvironments:
+    """Managed-agent environment stand-in that exposes a mutable remote file tree."""
+
+    def __init__(self, files: dict[str, bytes]) -> None:
+        self.files = dict(files)
+        self.deleted: list[str] = []
+        self.downloaded: list[str] = []
+        self.fail_listing = False
+        self.fail_agent = False
+        self.fail_cleanup = False
+        self.remote_updates: dict[str, bytes] = {}
+        self.message = SimpleNamespace(content='{"files_changed": ["src/target.py"], "commit_shas": ["abc"], "summary": "done"}')
+
+    async def create_environment(self, config: object) -> dict[str, str]:
+        return {"id": "env-1"}
+
+    async def upload_environment_file(self, environment_id: str, remote_path: str, file: Path) -> None:
+        self.files[remote_path] = file.read_bytes()
+
+    async def run_managed_agent(self, *args: object, **kwargs: object) -> object:
+        if self.fail_agent:
+            raise RuntimeError("agent failed")
+        self.files.update(self.remote_updates)
+        return self.message
+
+    async def list_environment_files(self, environment_id: str, *, strict: bool) -> list[dict[str, object]]:
+        if self.fail_listing:
+            raise RuntimeError("listing incomplete")
+        return [{"path": path, "type": "file"} for path in self.files]
+
+    async def download_environment_file(self, environment_id: str, remote_path: str) -> bytes:
+        self.downloaded.append(remote_path)
+        return self.files[remote_path]
+
+    async def delete_environment(self, environment_id: str) -> None:
+        self.deleted.append(environment_id)
+        if self.fail_cleanup:
+            raise RuntimeError("cleanup failed")
+
+
+@pytest.fixture
+def dispatcher() -> GoogleAntigravityDispatcher:
+    return GoogleAntigravityDispatcher(max_concurrent=1, redis_url="redis://localhost:6379/0", stream_ttl_seconds=60)
+
+
+@pytest.fixture
+def sync_inputs(tmp_path: Path) -> tuple[Path, list[str], list[str]]:
+    target = tmp_path / "src" / "target.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("before\n", encoding="utf-8")
+    task = tmp_path / "sdd" / "tasks" / "active" / "TASK-1.md"
+    task.parent.mkdir(parents=True)
+    task.write_text("contract\n", encoding="utf-8")
+    spec = tmp_path / "sdd" / "specs" / "x.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("spec\n", encoding="utf-8")
+    return tmp_path, ["src/target.py"], ["sdd/tasks/active/TASK-1.md", "sdd/specs/x.md"]
+
+
+@pytest.mark.asyncio
+async def test_remote_sync_incomplete_listing_blocks(
+    dispatcher: GoogleAntigravityDispatcher, sync_inputs: tuple[Path, list[str], list[str]]
+) -> None:
+    cwd, writable, read_only = sync_inputs
+    client = FakeGeminiEnvironments({})
+    client.fail_listing = True
+
+    with pytest.raises(RemoteFidelityError, match="incomplete_listing"):
+        await dispatcher._run_remote_sync(
+            client,
+            prompt="work",
+            system_instruction="system",
+            profile=GoogleAntigravityDispatchProfile(),
+            cwd=str(cwd),
+            writable=writable,
+            read_only=read_only,
+        )
+
+    assert client.downloaded == []
+    assert (cwd / "src" / "target.py").read_text(encoding="utf-8") == "before\n"
+    assert client.deleted == ["env-1"]
+
+
+@pytest.mark.asyncio
+async def test_remote_sync_cleanup_on_failure(
+    dispatcher: GoogleAntigravityDispatcher, sync_inputs: tuple[Path, list[str], list[str]]
+) -> None:
+    cwd, writable, read_only = sync_inputs
+    client = FakeGeminiEnvironments({})
+    client.fail_agent = True
+    client.fail_cleanup = True
+
+    with pytest.raises(RuntimeError, match="agent failed"):
+        await dispatcher._run_remote_sync(
+            client,
+            prompt="work",
+            system_instruction="system",
+            profile=GoogleAntigravityDispatchProfile(),
+            cwd=str(cwd),
+            writable=writable,
+            read_only=read_only,
+        )
+
+    assert client.deleted == ["env-1"]
+
+
+@pytest.mark.asyncio
+async def test_remote_sync_applies_only_declared(
+    dispatcher: GoogleAntigravityDispatcher, sync_inputs: tuple[Path, list[str], list[str]]
+) -> None:
+    cwd, writable, read_only = sync_inputs
+    client = FakeGeminiEnvironments({})
+    client.remote_updates["project/sdd/tasks/active/TASK-1.md"] = b"changed\n"
+
+    with pytest.raises(RemoteFidelityError, match="protected_path"):
+        await dispatcher._run_remote_sync(
+            client,
+            prompt="work",
+            system_instruction="system",
+            profile=GoogleAntigravityDispatchProfile(),
+            cwd=str(cwd),
+            writable=writable,
+            read_only=read_only,
+        )
+
+    assert (cwd / "sdd" / "tasks" / "active" / "TASK-1.md").read_text(encoding="utf-8") == "contract\n"
+
+
+def test_no_duplicate_usage_event(dispatcher: GoogleAntigravityDispatcher) -> None:
+    """The dispatcher delegates usage emission to GeminiClient's lifecycle."""
+    assert "_safe_emit_after_call" not in GoogleAntigravityDispatcher._dispatch_loop.__code__.co_names
+
+
+def test_antigravity_cost_fields() -> None:
+    estimated = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=5, completion_tokens=7, estimated_cost=0.25))
+    absent = SimpleNamespace(usage=None)
+    partial = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=5, completion_tokens=None, estimated_cost=0.25))
+
+    assert GoogleAntigravityDispatcher._cost_fields(estimated) == (0.25, "pricing_table_estimate", "model_tokens_only")
+    assert GoogleAntigravityDispatcher._cost_fields(absent) == (None, "unavailable", "unknown")
+    assert GoogleAntigravityDispatcher._cost_fields(partial) == (0.25, "pricing_table_estimate", "partial")
+
+
+def test_provider_import_is_lazy() -> None:
+    code = (
+        "import sys; import parrot.flows.dev_loop.dispatchers; "
+        "assert 'parrot.clients.google' not in sys.modules; assert 'google.genai' not in sys.modules"
+    )
+    completed = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_invalid_thinking_level_fails_dispatch(dispatcher: GoogleAntigravityDispatcher) -> None:
+    dispatcher._client_factory = MagicMock(side_effect=ValueError("bad thinking level"))
+
+    with pytest.raises(DispatchExecutionError, match="Invalid Google Antigravity"):
+        dispatcher._create_gemini_client("google_antigravity:gemini-4-carbon", thinking_level="invalid")
+
+
+@pytest.mark.asyncio
+async def test_local_tools_mode_raises_until_built(
+    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
+) -> None:
+    task_file = tmp_path / "task.md"
+    task_file.write_text("## Files to Create / Modify\n| File | Action |\n| --- | --- |\n| `src/a.py` | CREATE | x |\n")
+    brief = SimpleNamespace(task_file="task.md", research=SimpleNamespace(spec_path="spec.md"))
+    profile = GoogleAntigravityDispatchProfile(bridge_mode="local_tools")
+    with pytest.raises(DispatchExecutionError, match="local_tools bridge is not available"):
+        await dispatcher._dispatch_loop(
+            brief=brief,
+            profile=profile,
+            output_model=MagicMock(),
+            run_id="run-1",
+            node_id="development",
+            stream_key="stream",
+            cwd=str(tmp_path),
+        )

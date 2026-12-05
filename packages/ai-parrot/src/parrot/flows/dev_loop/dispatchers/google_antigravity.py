@@ -1,0 +1,265 @@
+"""Google Antigravity managed-agent dispatcher (FEAT-966 M6).
+
+Provider imports remain inside the methods that need them (FEAT-523).  The
+operator probe established that a strict listing covers the whole environment
+and does not carry hashes, so this module builds manifest hashes from downloaded
+remote bytes before it permits any local application.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from pathlib import Path
+from typing import Any, Dict, Optional, Sequence, Tuple, Type
+
+from pydantic import BaseModel
+
+from parrot.clients.factory import LLMFactory
+from parrot.flows.dev_loop.dispatchers._shared import DispatchExecutionError
+from parrot.flows.dev_loop.dispatchers.antigravity_remote import (
+    PROJECT_ROOT,
+    RemoteEntry,
+    RemoteFidelityError,
+    RemoteManifest,
+    build_baseline,
+    diff_manifests,
+    validate_remote_diff,
+)
+from parrot.flows.dev_loop.dispatchers.llm import LLMCodeDispatcher
+from parrot.flows.dev_loop.models.google_antigravity import GoogleAntigravityDispatchProfile
+from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
+from parrot.flows.dev_loop.sdd_coder.fidelity import parse_task_files
+from parrot.observability.context import usage_attribution
+
+_CLEANUP_TIMEOUT_S = 60
+
+
+class GoogleAntigravityDispatcher(LLMCodeDispatcher):
+    """sdd-coder seat over GeminiClient.run_managed_agent."""
+
+    def __init__(self, *, max_concurrent: int, redis_url: str, stream_ttl_seconds: int) -> None:
+        super().__init__(
+            max_concurrent=max_concurrent,
+            redis_url=redis_url,
+            stream_ttl_seconds=stream_ttl_seconds,
+            client_factory=self._create_gemini_client,
+        )
+        self.logger = logging.getLogger(__name__)
+
+    def _create_gemini_client(
+        self, llm: str, *, model_args: Optional[Dict[str, Any]] = None, **kwargs: Any
+    ) -> Any:
+        """Build a Gemini client lazily, validating model and thinking level before dispatch."""
+        from parrot.clients.google import GeminiClient  # noqa: PLC0415 - provider import stays lazy (AC-8)
+        from parrot.clients.google.models import Gemini4Model  # noqa: PLC0415 - provider import stays lazy (AC-8)
+
+        _provider, model = LLMFactory.parse_llm_string(llm)
+        try:
+            return GeminiClient(model=model or None, thinking_level=kwargs.get("thinking_level"))
+        except ValueError as exc:
+            models = ", ".join(candidate.value for candidate in Gemini4Model)
+            level = kwargs.get("thinking_level")
+            raise DispatchExecutionError(
+                f"Invalid Google Antigravity model={model!r}, thinking_level={level!r}; valid Gemini 4 models: {models}"
+            ) from exc
+
+    def _create_client(self, profile: GoogleAntigravityDispatchProfile, *, run_id: Optional[str] = None) -> Any:
+        """Construct the client and inject the run's event registry when available."""
+        client = self._client_factory(profile.llm, thinking_level=profile.thinking_level)
+        if run_id is not None and self._event_registry_resolver is not None:
+            registry = self._event_registry_resolver(run_id)
+            if registry is not None and hasattr(client, "_events_registry"):
+                client._events_registry = registry
+        return client
+
+    async def _dispatch_loop(
+        self,
+        *,
+        brief: BaseModel,
+        profile: GoogleAntigravityDispatchProfile,
+        output_model: Type[BaseModel],
+        run_id: str,
+        node_id: str,
+        stream_key: str,
+        cwd: str,
+    ) -> BaseModel:
+        """Run remote sync, validate its structured output, and emit terminal telemetry."""
+        message: Any = None
+        resolved_model = ""
+        terminal = "completed"
+        error_class = ""
+        with usage_attribution(run_id, node_id):
+            try:
+                if profile.bridge_mode == "local_tools":
+                    raise DispatchExecutionError("local_tools bridge is not available for Google Antigravity yet")
+                if not getattr(brief, "task_file", ""):
+                    raise DispatchExecutionError("Google Antigravity requires a task-scoped brief with task_file")
+                client = self._create_client(profile, run_id=run_id)
+                resolved_model = self._resolve_model(profile, client)
+                task_file = Path(cwd, brief.task_file)
+                writable = parse_task_files(task_file.read_text(encoding="utf-8"))
+                read_only = [brief.task_file, brief.research.spec_path]
+                messages = self._initial_messages(profile, brief, output_model, cwd=cwd)
+                system_instruction = "\n".join(
+                    str(item["content"]) for item in messages if item.get("role") == "system"
+                )
+                prompt = "\n".join(str(item["content"]) for item in messages if item.get("role") == "user")
+                prompt += (
+                    "\n\nThe project is under project/, scratch work is under scratch/, and you must finish with "
+                    "the JSON object for the requested output model."
+                )
+                message = await self._run_remote_sync(
+                    client,
+                    prompt=prompt,
+                    system_instruction=system_instruction,
+                    profile=profile,
+                    cwd=cwd,
+                    writable=writable,
+                    read_only=read_only,
+                )
+                result = self._validate_text_output(str(getattr(message, "content", message)), output_model)
+                await self._publish_event(
+                    stream_key,
+                    kind="dispatch.completed",
+                    run_id=run_id,
+                    node_id=node_id,
+                    payload={
+                        "output_model": output_model.__name__,
+                        "incomplete_tasks": list(getattr(result, "incomplete_tasks", []) or []),
+                    },
+                )
+                return result
+            except Exception as exc:
+                terminal = "failed"
+                error_class = type(exc).__name__
+                raise
+            finally:
+                cost, source, coverage = self._cost_fields(message)
+                usage = getattr(message, "usage", None)
+                self._emit_attempt_telemetry(
+                    AttemptTelemetry(
+                        resolved_model=resolved_model,
+                        turns=1 if message is not None else 0,
+                        terminal=terminal,
+                        error_class=error_class,
+                        provider_input_tokens=getattr(usage, "prompt_tokens", None),
+                        provider_output_tokens=getattr(usage, "completion_tokens", None),
+                        turns_with_unknown_usage=0 if usage is not None else 1,
+                        total_cost_usd=cost,
+                        cost_source=source,
+                        cost_coverage=coverage,
+                    )
+                )
+
+    async def _run_remote_sync(
+        self,
+        client: Any,
+        *,
+        prompt: str,
+        system_instruction: str,
+        profile: GoogleAntigravityDispatchProfile,
+        cwd: str,
+        writable: Sequence[str],
+        read_only: Sequence[str],
+    ) -> Any:
+        """Upload a baseline, validate the complete remote diff, then apply approved files locally."""
+        from parrot.clients.google.gemini4_io import EnvironmentConfig  # noqa: PLC0415 - provider import is lazy
+        from parrot.clients.google.models import ManagedAgent  # noqa: PLC0415 - provider import is lazy
+
+        baseline = build_baseline(cwd, writable=writable, read_only=read_only)
+        environment_id: Optional[str] = None
+        try:
+            environment = await client.create_environment(EnvironmentConfig())
+            environment_id = str(environment.get("id") or environment.get("environment_id") or "")
+            if not environment_id:
+                raise DispatchExecutionError("Google Antigravity environment creation returned no environment id")
+            for path in baseline.entries:
+                await client.upload_environment_file(environment_id, f"{PROJECT_ROOT}/{path}", Path(cwd, path))
+            message = await client.run_managed_agent(
+                prompt,
+                agent=ManagedAgent.ANTIGRAVITY,
+                environment_id=environment_id,
+                system_instruction=system_instruction,
+                timeout=profile.timeout_seconds,
+            )
+            try:
+                listing = await client.list_environment_files(environment_id, strict=True)
+            except RuntimeError as exc:
+                raise RemoteFidelityError("incomplete_listing", str(exc)) from exc
+            remote, contents = await self._remote_manifest(client, environment_id, listing)
+            diff = diff_manifests(baseline, remote)
+            approved = validate_remote_diff(
+                diff,
+                baseline,
+                remote,
+                writable=writable,
+                max_files=profile.max_remote_files,
+                max_bytes=profile.max_remote_bytes,
+            )
+            await self._write_remote_files(cwd, approved, contents)
+            return message
+        finally:
+            if environment_id is not None:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(client.delete_environment(environment_id)), timeout=_CLEANUP_TIMEOUT_S
+                    )
+                except Exception:  # noqa: BLE001 - cleanup must never mask the dispatch result
+                    self.logger.warning("Google Antigravity environment cleanup failed", exc_info=True)
+
+    async def _remote_manifest(
+        self, client: Any, environment_id: str, listing: Sequence[Dict[str, Any]]
+    ) -> Tuple[RemoteManifest, Dict[str, bytes]]:
+        """Build the whole-environment manifest using downloaded bytes for the probe-selected hash source."""
+        entries: Dict[str, RemoteEntry] = {}
+        contents: Dict[str, bytes] = {}
+        for item in listing:
+            remote_path = str(item.get("path") or item.get("name") or "")
+            if remote_path.startswith(f"{PROJECT_ROOT}/"):
+                path = remote_path.removeprefix(f"{PROJECT_ROOT}/")
+            else:
+                path = remote_path
+            kind_value = str(item.get("type", "file")).lower()
+            kind = "link" if "link" in kind_value else "file" if kind_value in {"file", "regular"} else "other"
+            content = await client.download_environment_file(environment_id, remote_path)
+            entries[path] = RemoteEntry(
+                path=path,
+                sha256=hashlib.sha256(content).hexdigest(),
+                size=len(content),
+                writable=False,
+                kind=kind,
+            )
+            contents[path] = content
+        return RemoteManifest(entries=entries), contents
+
+    @staticmethod
+    async def _write_remote_files(cwd: str, approved: Sequence[str], contents: Dict[str, bytes]) -> None:
+        """Apply pre-validated remote bytes only to non-symlinked paths beneath the checkout."""
+        root = Path(cwd).resolve()
+        for path in approved:
+            destination = root / path
+            current = root
+            for part in path.split("/"):
+                current = current / part
+                if current.is_symlink():
+                    raise RemoteFidelityError("unsafe_path", f"local destination resolves through a link: {path}")
+            if not destination.resolve().is_relative_to(root):
+                raise RemoteFidelityError("unsafe_path", f"local destination escapes checkout: {path}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(destination.write_bytes, contents[path])
+
+    @staticmethod
+    def _cost_fields(message: Any) -> Tuple[Optional[float], str, str]:
+        """Return the Google token-price estimate and its explicitly partial coverage metadata."""
+        usage = getattr(message, "usage", None)
+        if usage is None:
+            return None, "unavailable", "unknown"
+        input_tokens = getattr(usage, "prompt_tokens", None)
+        output_tokens = getattr(usage, "completion_tokens", None)
+        coverage = "partial" if (input_tokens is None) != (output_tokens is None) else "model_tokens_only"
+        cost = getattr(usage, "estimated_cost", None)
+        if cost is None:
+            return None, "unavailable", coverage if coverage == "partial" else "unknown"
+        return float(cost), "pricing_table_estimate", coverage
