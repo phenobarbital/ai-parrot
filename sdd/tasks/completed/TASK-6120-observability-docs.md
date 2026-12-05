@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-971 — AfterInvokeEvent carries the turn's question and response
 **Spec**: `sdd/specs/afterinvoke-event-response.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6115, TASK-6116, TASK-6119
@@ -178,8 +178,8 @@ Also run (acceptance, not a registered test runner):
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: Section 10.5 added; techwiki check ok.
 
 **Deviations from spec**: none
