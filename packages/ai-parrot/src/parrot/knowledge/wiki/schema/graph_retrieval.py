@@ -170,42 +170,63 @@ class GraphRetriever:
         accepted: list[str] = []
         selected: set[str] = set()
         join_paths: list[_Path] = []
-        groups: list[tuple[tuple[str, ...], ...]] = []
         node_ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
+        # Pass 1: the candidates and their unambiguous joins; alternative paths never count here (FEAT-976 R-R2).
         for candidate in candidates:
             linking = [paths[previous, candidate] for previous in accepted if (previous, candidate) in paths]
-            found = [ambiguous[previous, candidate] for previous in accepted if (previous, candidate) in ambiguous]
-            base = {candidate}.union(*(path.node_ids for path in linking))
-            # Alternatives are narrowed whole — all, two per pair, none — before the table cap decides (FEAT-976 R-R2).
-            rungs = [found, [group[:2] for group in found], []] if found else [found]
-            fitted: list[tuple[tuple[str, ...], ...]] | None = None
-            nodes: set[str] = base
-            for alternatives in rungs:
-                nodes = base | {
-                    node_ids_by_ref[table_ref]
-                    for group in alternatives
-                    for path in group
-                    for relation_id in path
-                    for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
-                }
-                if len(selected | nodes) <= cap:
-                    fitted = alternatives
-                    break
-            if fitted is None:
+            found = [previous for previous in accepted if (previous, candidate) in ambiguous]
+            nodes = {candidate}.union(*(path.node_ids for path in linking))
+            if len(selected | nodes) > cap:
                 # A join is returned whole or not at all.
                 if explicit or ((linking or found) and len(accepted) < 2):
                     return _empty_context(snapshot=view.snapshot, truncated=True)
                 truncated = True
                 break
-            truncated = truncated or fitted != found
             accepted.append(candidate)
             selected |= nodes
             join_paths.extend(linking)
-            groups.extend(fitted)
 
-        # Both ends of an ambiguous pair stay in the context even when no alternative fits.
-        pair_ends = {node_id for pair in ambiguous if set(pair) <= set(accepted) for node_id in pair}
+        pairs = _accepted_pairs(ambiguous, accepted)
+        groups = [ambiguous[pair] for pair in pairs]
+        # The none rung always fits: `selected` already fits the cap.
+        first = next(
+            offered
+            for offered in _alternative_budgets(groups)
+            if len(selected | _path_tables(view, node_ids_by_ref, [path for group in offered for path in group])) <= cap
+        )
+        # A route of a pair the chosen rung does not offer must never read as resolved joins (FEAT-976 R-R3).
+        offered_paths = {path for group in first for path in group}
+        while True:
+            join_relations = {relation_id for path in join_paths for relation_id in path.relation_ids}
+            shown = [
+                (pair, path)
+                for pair, group in zip(pairs, groups)
+                for path in group
+                if path not in offered_paths and set(path) <= join_relations
+            ]
+            if not shown:
+                break
+            truncated = True
+            interior = {
+                node for pair, path in shown for node in _path_tables(view, node_ids_by_ref, [path]) - set(pair)
+            }
+            removed = set() if explicit else {node for node in accepted if node in interior}
+            if removed:
+                accepted = [node for node in accepted if node not in removed]
+                join_paths = [path for path in join_paths if not set(path.node_ids) & removed]
+            else:
+                used = {relation_id for _pair, path in shown for relation_id in path}
+                join_paths = [path for path in join_paths if not set(path.relation_ids) & used]
+            selected = set(accepted).union(*(path.node_ids for path in join_paths))
+            pairs = _accepted_pairs(ambiguous, accepted)
+            groups = [ambiguous[pair] for pair in pairs]
+
+        # Pass 2: the alternatives of every accepted pair take the tables that are left (FEAT-976 R-R2).
+        pair_ends = {node_id for pair in pairs for node_id in pair}
         for offered in _alternative_budgets(groups):
+            offered_tables = _path_tables(view, node_ids_by_ref, [path for group in offered for path in group])
+            if len(selected | offered_tables) > cap:
+                continue
             context = self._pack_context(
                 view,
                 accepted,
@@ -319,6 +340,44 @@ class GraphRetriever:
             if explicit or len(tables) == 1 or not removable:
                 return None
             del tables[removable[-1]]
+
+
+def _path_tables(view: _View, node_ids_by_ref: dict[TableRef, str], paths: list[tuple[str, ...]]) -> set[str]:
+    """Return the node ids of every table the given relation paths touch.
+
+    Args:
+        view: The caller's filtered view.
+        node_ids_by_ref: Node id of each visible table, by table reference.
+        paths: Relation-id paths of the view.
+
+    Returns:
+        The node ids of both ends of every relation on the paths.
+    """
+    return {
+        node_ids_by_ref[table_ref]
+        for path in paths
+        for relation_id in path
+        for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
+    }
+
+
+def _accepted_pairs(
+    ambiguous: dict[tuple[str, str], tuple[tuple[str, ...], ...]], accepted: list[str]
+) -> list[tuple[str, str]]:
+    """Return the ambiguous pairs whose two ends were accepted, best-ranked first.
+
+    Args:
+        ambiguous: Alternative paths of each ambiguous candidate pair.
+        accepted: Accepted candidates, in acceptance order.
+
+    Returns:
+        The pairs ordered by the acceptance index of their later end, then of their earlier end.
+    """
+    chosen = set(accepted)
+    return sorted(
+        (pair for pair in ambiguous if set(pair) <= chosen),
+        key=lambda pair: (accepted.index(pair[1]), accepted.index(pair[0])),
+    )
 
 
 def _alternative_budgets(
