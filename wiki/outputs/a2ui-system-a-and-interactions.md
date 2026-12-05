@@ -13,10 +13,11 @@ and a closed vocabulary of **interactions** (cross-filter, selection, overlays, 
 from a generated guide and a version-locked artifact; a conformance validator keeps what it writes inside that
 vocabulary.
 
-**The phase gate starts closed.** `ENABLED_FEATURES` is `frozenset()` on import: a fresh process offers no
-reaction function, no event, no `interactions` property and no `KPICard.aggregate`. TASK-5979 opens it with
-`{"cross-filter"}` only after navigator-svelte FEAT-1075 M1-M8 and M10 have merged and a human has supplied
-first-shot evidence; it is deliberately not part of this delivery.
+**The phase gate is open for `cross-filter`.** `ENABLED_FEATURES` is `frozenset({"cross-filter", "filterbar-v2"})`
+(catalog version `1.3.0`): a fresh process offers `setFilter` and `clear`, the phase-1 events, the `interactions`
+property and `KPICard.aggregate`. TASK-5979 opened it after navigator-svelte FEAT-1075 (PR #2477, merge `48028ce6`)
+shipped the renderer interaction tests; the AC18 first-shot measurement was missed and waived by Juan on 5 Dec 2026
+(`sdd/state/FEAT-950/ac18-waiver.md`). Tests that pin the closed state set `ENABLED_FEATURES = frozenset()` explicitly.
 
 ## Public API
 

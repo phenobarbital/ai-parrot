@@ -20,8 +20,8 @@ def test_all_seven_registered():
         assert d.return_type == "void"
 
 
-def test_gate_starts_closed():
-    assert ix.ENABLED_FEATURES == frozenset({"filterbar-v2"}) and ix.shipped_reactions() == frozenset()
+def test_phase1_gate_open():
+    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2"}) and ix.shipped_reactions() == {"setFilter", "clear"}
 
 
 def test_phase_functions_flip(phase1, monkeypatch):
@@ -63,7 +63,8 @@ def test_tone_thresholds_single_definition():
     assert ix.TONE_THRESHOLDS_SCHEMA["properties"]["direction"]["enum"] == ["higher", "lower"]
 
 
-def test_closed_gate_offers_no_interactions():
+def test_closed_gate_offers_no_interactions(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state
     for comp in ("Chart", "DataTable", "KPICard", "Map"):
         assert ix.interactions_schema(comp) is None
         assert "interactions" not in ix.offered_schema(comp, {"properties": {"interactions": {}}})["properties"]
@@ -104,7 +105,7 @@ def test_fixture_restores_state(enable_all_features):
 def test_state_restored_after_fixtures():
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
-    assert ix.ENABLED_FEATURES == frozenset({"filterbar-v2"})
+    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2"})
     assert "drill" not in CHART_SCHEMA["properties"]
 
 
@@ -133,6 +134,7 @@ def _exported_reactions(doc):
 
 def test_all_seven_registered_only_enabled_exported(monkeypatch):
     basic = set(load_spec("catalog")["functions"])
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state
     default = export_catalog_definition()
     assert _exported_reactions(default) == set()
     assert basic <= set(default["functions"])
