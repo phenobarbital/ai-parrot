@@ -64,7 +64,7 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -72,8 +72,9 @@
       "parallelism_notes": "no dependency: first of two tasks editing graph_models.py (TASK-6155 waits); only task editing graph_retrieval.py and the toolkit",
       "assigned_to": null,
       "started_at": "2026-12-05T21:30:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6154-filtered-columns-carry-project-and-use.md"
+      "completed_at": "2026-12-05T21:41:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6154-filtered-columns-carry-project-and-use.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6155",
