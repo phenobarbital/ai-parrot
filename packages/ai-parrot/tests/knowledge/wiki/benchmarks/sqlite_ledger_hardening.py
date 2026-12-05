@@ -572,6 +572,12 @@ async def _worker_async(payload: dict[str, Any], barrier: Any) -> dict[str, Any]
     capture_logger.addHandler(handler)
     capture_logger.setLevel(logging.DEBUG)
     capture_logger.propagate = False
+    # Timing records are opt-in on their own child logger (parrot.knowledge.wiki.timing), so a DEBUG parent is not
+    # enough. Named by string, not imported: an older arm's source tree has no such module and emits through the
+    # parent loggers captured above instead.
+    timing_logger = logging.getLogger("parrot.knowledge.wiki.timing")
+    previous_timing_level = timing_logger.level
+    timing_logger.setLevel(logging.DEBUG)
     capture = _ConnectionCapture(aiosqlite)
     capture.install()
     try:
@@ -716,6 +722,7 @@ async def _worker_async(payload: dict[str, Any], barrier: Any) -> dict[str, Any]
         capture_logger.removeHandler(handler)
         capture_logger.setLevel(previous_level)
         capture_logger.propagate = previous_propagate
+        timing_logger.setLevel(previous_timing_level)
 
 
 def _worker_entry(payload: dict[str, Any], barrier: Any, result_connection: Any) -> None:

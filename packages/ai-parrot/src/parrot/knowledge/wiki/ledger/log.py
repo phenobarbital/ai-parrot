@@ -5,34 +5,9 @@ import os
 import time
 from typing import Iterator, Literal
 from parrot.knowledge.wiki.ledger.events import LedgerEvent
+from parrot.knowledge.wiki.timing import emit_timing, timing_outcome
 
 logger = logging.getLogger(__name__)
-
-
-def _timing_outcome(exc: BaseException) -> str:
-    """Classify an append exception for timing telemetry."""
-    return "cancelled" if isinstance(exc, asyncio.CancelledError) else "error"
-
-
-def _emit_timing(operation: str, phase: str, started: float, outcome: str) -> None:
-    """Emit one guarded ledger-log timing record."""
-    if not logger.isEnabledFor(logging.DEBUG):
-        return
-    try:
-        logger.debug(
-            "wiki.sqlite.timing",
-            extra={
-                "event": "wiki.sqlite.timing",
-                "operation": operation,
-                "phase": phase,
-                "duration_ms": (time.perf_counter() - started) * 1000,
-                "outcome": outcome,
-                "pid": os.getpid(),
-                "db_name": "ledger.db",
-            },
-        )
-    except BaseException:
-        pass
 
 
 class LedgerLog:
@@ -45,6 +20,10 @@ class LedgerLog:
             path: Path to the events.jsonl file.
         """
         self.path = path
+
+    def _emit_timing(self, operation: str, phase: str, started: float, outcome: str) -> None:
+        """Emit an opt-in timing record for this log file (see :mod:`parrot.knowledge.wiki.timing`)."""
+        emit_timing(operation, phase, started, outcome, db_name=os.path.basename(self.path))
 
     def append(self, event: LedgerEvent) -> tuple[str, int]:
         """Append a single event to the log atomically and durably.
@@ -107,17 +86,17 @@ class LedgerLog:
             try:
                 os.fsync(fd)
             except BaseException as exc:
-                _emit_timing("ledger.append", "log_fsync", fsync_started, _timing_outcome(exc))
+                self._emit_timing("ledger.append", "log_fsync", fsync_started, timing_outcome(exc))
                 raise
-            _emit_timing("ledger.append", "log_fsync", fsync_started, "success")
+            self._emit_timing("ledger.append", "log_fsync", fsync_started, "success")
         except BaseException as exc:
-            _emit_timing("ledger.append", "log_append", append_started, _timing_outcome(exc))
+            self._emit_timing("ledger.append", "log_append", append_started, timing_outcome(exc))
             raise
         finally:
             if "fd" in locals():
                 os.close(fd)
 
-        _emit_timing("ledger.append", "log_append", append_started, "success")
+        self._emit_timing("ledger.append", "log_append", append_started, "success")
 
         return event.event_id, start_offset
 
@@ -148,17 +127,17 @@ class LedgerLog:
             try:
                 os.fsync(fd)
             except BaseException as exc:
-                _emit_timing("ledger.append_line", "log_fsync", fsync_started, _timing_outcome(exc))
+                self._emit_timing("ledger.append_line", "log_fsync", fsync_started, timing_outcome(exc))
                 raise
-            _emit_timing("ledger.append_line", "log_fsync", fsync_started, "success")
+            self._emit_timing("ledger.append_line", "log_fsync", fsync_started, "success")
         except BaseException as exc:
-            _emit_timing("ledger.append_line", "log_append", append_started, _timing_outcome(exc))
+            self._emit_timing("ledger.append_line", "log_append", append_started, timing_outcome(exc))
             raise
         finally:
             if "fd" in locals():
                 os.close(fd)
 
-        _emit_timing("ledger.append_line", "log_append", append_started, "success")
+        self._emit_timing("ledger.append_line", "log_append", append_started, "success")
 
         return start_offset
 
