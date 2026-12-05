@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-972
 **Date**: 2026-12-04
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.3.0
 
 ---
@@ -92,7 +92,7 @@ host source refreshes a KPI's rows, its arrow and its "vs …" label stay frozen
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:835da4eecdf9b09c904a20508251fae39b109a0ef9f84639ce5de7ab03e20bb9 evaluation_digest=sha256:77c18aaa28593738b70921f5824ec99c15b8d0d1a2fa9d3ae4a58f38708de958 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f7f07cd1762a34016aa09b95e65f4cd06775c9defed2392a7551386cc3535fce evaluation_digest=sha256:bd0425c7c6d26b92c355bd21bbde491cff63e63af23dbead2dc35337a82186ef rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
@@ -119,9 +119,15 @@ No eligible decisions govern subsystems: auth, bots, clients, config, flows, kno
 }
 ```
 
-**`endpoint` is a path, never an address.** It must start with a single `/` and may not contain a
-scheme, a host, `//`, a `..` segment, `?`, `#`, a backslash or whitespace. The renderer resolves it
-against a base URL from its own configuration.
+**`endpoint` is a path, never an address — defined by an allow-list, not a deny-list.** It must
+match `^(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}){1,32}$`, identically in Python and TS: one to 32 segments, each starting with a letter, digit,
+`_`, `~` or `-`, then letters, digits and `. _ ~ -`. This excludes, by construction: a scheme or host
+(`:` `@`), `//`, `.` / `..` segments (no segment may start with `.`), `?`, `#`, backslashes,
+whitespace, non-ASCII, and **every `%`** — so no percent-encoded separator or traversal (`%2e`, `%2f`,
+`%5c`, `%00`) and no double encoding (`%252e`) can exist. Codex round 3 showed why a deny-list is not
+enough: `/.%2e%2fadmin` has no literal `..` segment, survives URL parsing as
+`/api/.%2e%2fadmin` (same origin, under `/api`), and a decoding proxy can normalise it to `/admin`.
+The renderer resolves the endpoint against a base URL from its own configuration.
 
 **The renderer enforces the path rule itself.** Python validation is not a precondition the renderer
 may rely on: `getDataSources` casts whatever JSON the surface carries (`linked/types.ts:68`), and an
@@ -133,8 +139,9 @@ yields `https://trusted.example.attacker.example/collect`, and a `Request` built
 1. `endpoint` passes the TS twin of the Python rule (`isSafeHostEndpoint`, same cases, same tests);
 2. the URL is built with the URL parser — `base = new URL(baseUrl)`,
    `url = new URL(base.pathname.replace(/\/$/, '') + endpoint, base.origin)` — never by string
-   concatenation; `url.origin` must equal `base.origin` and `url.pathname` must start with
-   `base.pathname`;
+   concatenation; `url.origin` must equal `base.origin`, and `url.pathname` must equal
+   **exactly** `base.pathname.replace(/\/$/, '') + endpoint` (the parser normalised or re-encoded
+   nothing — a defence in depth on top of the allow-list, never a substitute for it);
 3. the request is sent with `redirect: 'error'`; and the response is read only when `res.url` (when the
    platform reports one) has that same origin.
 
@@ -344,12 +351,12 @@ export type HostConfig = { baseUrl: string; headers: () => HeadersInit }        
 | M2: Envelope validation | R6 | `_validate_linked_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:624` (derived skip at `:727`, manifest check at `:738`); `_validate_filter_params` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:538` (locked check at `:587`) | G1, AC5, AC6, AC28, AC29 | the derived `continue` narrowed to the conditions check only (manifest check kept for hosts); one `editable` rule for host params in the FilterBar checks | ~15 |
 | M3: Python lanes keep static | R7 | `validate_for_persistence` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:127`; `ensure_snapshot` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:154`; `refresh` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:187`; `fetch_source` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:250` (kind check at `:266`); `dependencies_of` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:116`; `execute_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:318`; issue codes — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:96`; pin call — verified: `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:590`; recipe refresh replaces the envelope — verified: `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:663`, `:702`; other persistence callers — verified: `packages/ai-parrot/src/parrot/bots/mixins/infographic_authoring.py:544` (stores `recipe_name` at `:557`), `packages/ai-parrot-tools/src/parrot_tools/ui_surfaces.py:247` (`:260`). No helper splits sources by executability: Does NOT Exist `static_source_keys` (query: `grep -rn "static_source_keys" packages/*/src`) | G4, AC7, AC8, AC21, AC22, AC26, AC27 | two constants, one helper, one guard, four filtered call sites, one keyword + three caller arguments (handler, mixin, tool) | ~80 |
 | M4: Renderer lane | R7 | `fetchSourceData` pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/fetch.ts:90`; `execute` branch — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/index.ts:262`; scheduling — verified: `index.ts:364`; `setParam` — verified: `index.ts:376`, `:381`; dependent refresh — verified: `index.ts:343`; `dependenciesOf` twin — verified: `index.ts:84`; type guards — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts:50`. Nothing fetches from a host: Does NOT Exist `fetchHostSource` (query: `grep -rn "fetchHostSource\|isHostEndpoint\|staticSourceKeys" packages/ai-parrot-server/ui/src`) | G2, G3, G5, G6, AC9–AC14, AC23–AC25, AC30 | 1 fetch function with origin checks, 2 guards, 1 helper, 1 option, snapshot-only set, 5 lane edits (incl. `derivedDependents`) | ~133 |
-| M5: Contract fixture | R6 | envelope fixtures — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes`; TS fixture loading pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/dsl.test.ts:7` | AC15 | one fixture file | ~0 |
+| M5: Contract fixtures | R6 | envelope fixtures — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes`; TS fixture loading pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/dsl.test.ts:7` | AC2, AC15 | one envelope fixture, one shared endpoint case list | ~0 |
 | M6: Documentation | R6 | both pages exist (`wiki/outputs/a2ui-linked-surfaces.md:45`, `wiki/server/frontend/a2ui-dashboard-widget-renderer-guide.md:494`) | §10 | three sections, one table row | ~0 |
-| M7: Surface wiring | R6 | `A2UISurface.svelte` props — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UISurface.svelte:39`; lane options — verified: `A2UISurface.svelte:147`; server-refresh merge — verified: `A2UISurface.svelte:211` | G2, G4, AC31, AC32 | one optional prop forwarded; one merge filter | ~15 |
-| M8: KPICard bindable `trend` / `comparisonPeriod` | R6 | `KPICARD_SCHEMA` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py:27`, `:30`; `lower()` fallback — verified: `kpicard.py:281`, `:301`; `anyOf` → `Any` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_model.py:87`; enum check reads `anyOf` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:149`; renderer resolves every prop — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/a2ui-binding.ts:67`, KPICard branch `A2UINode.svelte:220`, `:222`; artifact writer — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py:380`, lock from the constant at `:376`; version constant — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:56`; binding shapes consumers accept — verified: `a2ui-binding.ts:13`, `baking.py:81` | G7, AC33–AC35 | one private binding schema, two schema entries widened, two guards in `lower()`, two narrowings in the renderer, version constant bumped, regenerated artifact | ~24 |
+| M7: Surface wiring | R6 | `A2UISurface.svelte` props — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UISurface.svelte:39`; lane options — verified: `A2UISurface.svelte:147`; server-refresh merge — verified: `A2UISurface.svelte:211` | G2, G4, AC31, AC32 | one optional prop forwarded; one merge filter; one static-source notice | ~20 |
+| M8: KPICard bindable `trend` / `comparisonPeriod` | R6 | `KPICARD_SCHEMA` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py:27`, `:30`; `lower()` fallback — verified: `kpicard.py:281`, `:301`; `anyOf` → `Any` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_model.py:87`; enum check reads `anyOf` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:149`; renderer resolves every prop — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/a2ui-binding.ts:67`, KPICard branch `A2UINode.svelte:220`, `:222`; artifact writer — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py:380`, lock from the constant at `:376`; version constant — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:56`; binding shapes consumers accept — verified: `a2ui-binding.ts:13`, `baking.py:81` | G7, AC33–AC35 | one private binding schema, two schema entries widened, two guards in `lower()`, two narrowings in the renderer, version constant bumped, regenerated artifact, `_is_path_expr` string guard, `isPathOnlyBinding` + original-shape guard in `A2UINode` | ~32 |
 
-Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 5 · new 3 · deferred 3 · est. new LOC ~324
+Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 5 · new 3 · deferred 3 · est. new LOC ~337
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -401,8 +408,8 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       refresh: RefreshPolicy = Field(default_factory=RefreshPolicy)
 
       # validators (each raises ValueError):
-      #   endpoint  — starts with exactly one "/", no "//", no ".." segment, none of "?#\\", no
-      #               whitespace, no ":" before the first "/" (i.e. never a scheme or host)
+      #   endpoint  — re.fullmatch(r"^(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}){1,32}$", value) (the §2 allow-list; no "%" at all, no
+      #               segment starting with ".", no ":" "@" "?" "#" "\\" whitespace or non-ASCII)
       #   target    — non-empty absolute JSON pointer (same check as LinkedDataSource)
       #   locked    — every name is declared in params (same check as LinkedDataSource)
       #   transform — transform.python is not allowed
@@ -541,8 +548,12 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   - No other lane is ever tried for a host source (no QuerySource, no `/sources/{key}/data`).
 
 ### Module 5: Contract fixture
-- **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json`
-- **Responsibility**: one envelope with a slug source, a host source and a view derived from the host source.
+- **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json`,
+  `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/host_endpoints.json`
+- **Responsibility**: one envelope with a slug source, a host source and a view derived from the host
+  source; and the shared `{"accept": [...], "reject": [...]}` endpoint case list that both
+  `test_host_endpoint_rejects_addresses` and the `isSafeHostEndpoint` vitest load, so the Python and TS
+  allow-lists cannot drift.
 - **Depends on**: M1, M2.
 
 ### Module 6: Documentation
@@ -561,12 +572,18 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   hosts?: Record<string, HostConfig>;   // from the embedding application only; never from envelope or config
   // createLinkedLane options (line 147) gain:  hosts,
   // serverRefresh merge (line 211): copy only keys NOT in staticSourceKeys(sources)
+  // snapshot notice (line 239): for a key in staticSourceKeys(sources) the text is
+  //   "{key}: saved data — as of {snapshotAt ?? 'never'} (live data is not available in this view)";
+  //   every other `snapshot` key keeps today's "(save the surface to refresh live)" — saving never
+  //   enables a host source, and a python-transformed source still is enabled by saving.
   ```
   `ChatBubble.svelte:1171` and `InfographicCanvas.svelte:358` are not modified: without `hosts` their
   host sources stay on the snapshot.
 
 ### Module 8: KPICard bindable `trend` and `comparisonPeriod`
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py`,
+  `packages/ai-parrot/src/parrot/outputs/a2ui/baking.py` (`_is_path_expr`, line 83 only),
+  `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/a2ui-binding.ts` (`isPathOnlyBinding`),
   `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` (`PARROT_CATALOG_VERSION`, line 56 only),
   `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` (regenerated),
   `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` (regenerated),
@@ -595,14 +612,29 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   #   (it is what producers and vendored validators read), but no runtime validator applies the anyOf —
   #   component_model maps it to Any (_model.py:87) and validate_envelope does no JSON-Schema type check
   #   (verified: comparisonPeriod=5 validates today). Effective behaviour is a safe degrade, pinned by
-  #   tests: bake passes such a dict through untouched (not a path expr), lower() drops it (not a str),
-  #   the browser's resolveBinding passes it through and A2UINode's narrowing drops it. No new
-  #   validator (§8 Q9).
+  #   tests, and it needs two consumer guards (Codex round 3 — without them the claim was false):
+  #   (a) baking.py:83 `_is_path_expr` additionally requires isinstance(value["path"], str) — today
+  #       {"path": 123} IS treated as a binding and _resolve_scoped_pointer (functions.py:414) raises
+  #       AttributeError before the try block. With the guard the dict is a literal (the same rule the
+  #       browser's isBinding already applies, a2ui-binding.ts:13), the bake passes it through, and
+  #       lower() drops it (not a str). Generic, not KPICard-only: parity between the two binding
+  #       recognisers. {"path": "/x", "extra": 1} is already a literal for the bake (set != {"path"}).
+  #   (b) A2UINode (below) guards the ORIGINAL prop before resolution, because the browser's isBinding
+  #       accepts extra keys and would resolve {"path": "/x", "extra": 1} to a valid "up".
+  #   No new schema validator (§8 Q9).
+  ```
+  ```ts
+  // a2ui-binding.ts — new, next to isBinding (line 13)
+  /** Exactly {"path": string} — the shape the bake pass treats as a binding (baking.py _is_path_expr). */
+  export function isPathOnlyBinding(v: unknown): v is Binding
   ```
   ```svelte
-  <!-- A2UINode.svelte KPICard branch (lines 220, 222): narrow instead of cast -->
-  trend={['up','down','flat'].includes(resolved.trend as string) ? (resolved.trend as 'up'|'down'|'flat') : undefined}
-  comparison_period={typeof resolved.comparisonPeriod === 'string' ? resolved.comparisonPeriod : undefined}
+  <!-- A2UINode.svelte KPICard branch (lines 220, 222): check the ORIGINAL prop shape, then narrow -->
+  <!-- kpiProp(raw, resolvedValue): raw must be a literal string or isPathOnlyBinding(raw), else undefined -->
+  trend={(() => { const v = kpiProp(properties.trend, resolved.trend); return v === 'up' || v === 'down' || v === 'flat' ? v : undefined; })()}
+  comparison_period={kpiProp(properties.comparisonPeriod, resolved.comparisonPeriod)}
+  <!-- kpiProp is a local function in A2UINode's <script>: returns resolvedValue when it is a string and
+       raw is a string or a path-only binding; undefined otherwise. -->
   ```
   **Version bump, in this order.** The version is not read from `version.lock`: it is the constant
   `PARROT_CATALOG_VERSION` (`catalog/base.py:56`), which the exporter writes into both the artifact
@@ -626,7 +658,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | Test | Module | Description |
 |---|---|---|
 | `test_host_source_parses` | M1 | the §2 example validates and round-trips by alias |
-| `test_host_endpoint_rejects_addresses` | M1 | parametrized: `https://x/y`, `//x/y`, `x/y`, `/a/../b`, `/a?b=1`, `/a#b`, `/a b`, `/a\\b`, `javascript:alert(1)` are all rejected |
+| `test_host_endpoint_rejects_addresses` | M1 | parametrized: `https://x/y`, `//x/y`, `x/y`, `/a/../b`, `/a/./b`, `/.hidden`, `/a?b=1`, `/a#b`, `/a b`, `/a\\b`, `javascript:alert(1)`, `/a:b`, `/@evil/x`, `/ä`, `/a/`, `/` and every percent form — `/.%2e%2fadmin`, `/%2e%2e/x`, `/%2E%2E/x`, `/a%2fb`, `/a%2Fb`, `/a%5cb`, `/a%00`, `/%252e%252e/x`, `/a%` — are all rejected; `/reports/42/sources/sales/data`, `/v1/x_y-z~1.json` are accepted |
 | `test_host_source_rejects_python_transform` | M1 | `transform.python` raises |
 | `test_host_source_locked_must_be_declared` | M1 | a locked name missing from `params` raises |
 | `test_schema_has_host_endpoint_kind` | M1 | the exported schema lists three kinds and matches the committed `schema.json` |
@@ -649,7 +681,8 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_refresh_keeps_static_and_warns` | M3 | static rows untouched, one `static` warning each; a surface with only static sources returns no error status |
 | `test_fetch_source_static_is_404_without_authorization` | M3 | parametrized: the host key, a derived child, a slug that `join`s the host directly, a slug that `union`s a view over it (transitive) → 404 `source_not_found`, zero `authorize_source` calls, zero QuerySource calls |
 | `test_execute_sources_refuses_host_source` | M3 | `ValueError` naming the key |
-| `isSafeHostEndpoint mirrors Python` (vitest, `types.test.ts`) | M4 | the same accept/reject table as `test_host_endpoint_rejects_addresses`, plus `.attacker.example/collect`, `@evil.example/x`, `/%2e%2e/x`, a non-string |
+| `isSafeHostEndpoint mirrors Python` (vitest, `types.test.ts`) | M4 | the same accept/reject table as `test_host_endpoint_rejects_addresses` (loaded from one shared parametrisation list in the M5 fixture directory, `contract/fixtures/host_endpoints.json`, so the two sides cannot drift), plus `.attacker.example/collect`, `@evil.example/x`, a non-string |
+| `encoded traversal never reaches fetch` (vitest, `fetch.test.ts`) | M4 | base `https://trusted.example/api`, raw-JSON descriptors with `/.%2e%2fadmin`, `/%2e%2e/admin`, `/a%2f..%2fadmin`, `/%252e%252e/admin`: `fetch` not called, `headers()` not called, status `error`; and a stubbed URL parser that normalises the path makes the exact-pathname check fail (defence in depth) |
 | `host endpoint rejected in the browser` (vitest, `fetch.test.ts`) | M4 | descriptors given as raw JSON (never through Python): for every rejected endpoint, `fetch` is not called **and** `headers()` is not called; the source reports `error` and keeps its rows |
 | `host final URL origin checked` (vitest) | M4 | a base URL with a path keeps the request under it; a response whose `res.url` has another origin is not read (error); the request carries `redirect: 'error'` |
 | `fetchHostSource posts params only` (vitest) | M4 | body is `{params}`; `refresh: true` only when asked; URL is base + endpoint via the URL parser |
@@ -665,17 +698,19 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `refreshSource reaches host dependents` (vitest) | M4 | a configured host source that `join`s slug `a`: `refreshSource('a')` re-fetches the host source after `a` |
 | `shared fixture drives the lane` (vitest, `index.test.ts`) | M5 | loads `contract/fixtures/envelopes/linked_host_endpoint.json` from disk (pattern of `dsl.test.ts:7`), runs `getDataSources` + `createLinkedLane` with a stubbed fetch, and the host + derived keys reach `ready` |
 | `HostDataSource type contract` (vitest typecheck, `linked/host-types.test-d.ts`) | M1, M5 | a literal copy of the fixture's host descriptor `satisfies HostDataSource` and `LinkedSources` with no cast; `expectTypeOf<HostDataSource['kind']>().toEqualTypeOf<'host_endpoint'>()`; a descriptor without `endpoint` is a `@ts-expect-error` |
-| `hosts prop reaches the lane` (vitest, `A2UISurface.linked.test.ts`) | M7 | `<A2UISurface hosts={…}>` with the fixture envelope makes one POST to the configured base URL with that host's headers; without `hosts`, no request and a `snapshot` notice |
+| `hosts prop reaches the lane` (vitest, `A2UISurface.linked.test.ts`) | M7 | `<A2UISurface hosts={…}>` with the fixture envelope makes one POST to the configured base URL with that host's headers; without `hosts`, no request and the static-source notice ("live data is not available in this view", never "save the surface to refresh live"); a python-transformed slug source in the same surface without a `persistedSurfaceId` keeps the "save the surface" text |
 | `server refresh keeps live host rows` (vitest, `A2UISurface.linked.test.ts`) | M7 | after the lane loaded live rows for host `b` and derived `c`, a `/refresh` response carrying older rows for `b`, `c` and fresh rows for slug `a` updates `a` only; `b`/`c` rows and their status timestamps are unchanged |
 | `test_kpicard_trend_and_comparison_period_accept_binding` | M8 | `component_model("KPICard")` validates `trend: {"path": …}` and `comparisonPeriod: {"path": …}` (today: `literal_error` / `string_type`); literals still validate |
 | `test_kpicard_binding_schema_is_path_string_only` | M8 | with `jsonschema` against `KPICARD_SCHEMA["properties"][prop]`: `{"path": "/k/t"}` valid; `{"path": 123}`, `{"path": "/k/t", "extra": 1}`, `{"call": "x"}`, `{}` invalid — for both props |
-| `test_kpicard_malformed_binding_degrades` | M8 | `bake_envelope` + `lower()` with `trend: {"path": 123}` / `comparisonPeriod: {"path": "/x", "extra": 1}`: no exception, no Text containing the dict, no `parrot_trend` / `parrot_comparison_period` emitted |
+| `test_kpicard_malformed_binding_degrades` | M8 | `bake_envelope` + `lower()` with `trend: {"path": 123}` and with `{"path": "/k/t", "extra": 1}` where `/k/t` resolves to `"up"` (and the same for `comparisonPeriod` → `"vs Q2"`): no exception, no Text containing the dict, no `parrot_trend` / `parrot_comparison_period` emitted |
+| `test_bake_non_string_path_is_literal` (`test_baking_v1.py`) | M8 | `bake_envelope` on a component prop `{"path": 123}` no longer raises `AttributeError` and leaves the dict as is; `_has_live_binding` is false for it; a `{"path": "/x"}` binding still resolves (mutation: revert the `isinstance` guard → RED) |
 | `test_kpicard_trend_literal_still_enum_checked` | M8 | `validate_envelope` still reports `INVALID_PROP_VALUE` for `trend: "sideways"`; no finding for a bound `trend` |
 | `test_kpicard_lower_never_stringifies_binding` | M8 | `lower()` with unbaked bound `trend` / `comparisonPeriod`: no Text whose text contains `'path'`, no `parrot_trend` / `parrot_comparison_period` dict; with literals the golden is unchanged |
 | `test_kpicard_bound_props_bake_then_lower` | M8 | `bake_envelope` + `lower()` with `trend` / `comparisonPeriod` bound to `/k/…` yield the same tree as the literal values |
 | `test_committed_artifact_is_fresh`, `test_lock_is_consistent_with_the_artifact`, `test_version_bump_tied_to_schema_hash` (existing) | M8 | the regenerated pair matches the schema and `PARROT_CATALOG_VERSION` |
 | `test_artifact_validates_and_carries_the_version` (existing, line 49 edited) | M8 | title equals `f"parrot-catalog@{PARROT_CATALOG_VERSION}"`; the hard-coded `"parrot-catalog@1.1.0"` comparison is removed (the guard owns the baseline comparison) |
-| `KPICard bound trend and comparisonPeriod` (vitest, `A2UINode.test.ts`) | M8 | bindings resolve to the arrow and the "vs …" label; changing `dataModel` changes both; a resolved `trend` of `"sideways"` or a non-string `comparisonPeriod` renders neither; a malformed binding `{"path": 123}` renders neither |
+| `KPICard bound trend and comparisonPeriod` (vitest, `A2UINode.test.ts`) | M8 | bindings resolve to the arrow and the "vs …" label; changing `dataModel` changes both; a resolved `trend` of `"sideways"` or a non-string `comparisonPeriod` renders neither; malformed bindings `{"path": 123}` and `{"path": "/k/t", "extra": 1}` **with `/k/t` = `"up"` / `"vs Q2"`** render neither (the extra-keys case is the one that proves the original-shape guard) |
+| `isPathOnlyBinding` (vitest, `a2ui-binding.test.ts`) | M8 | true for `{path: "/x"}`; false for `{path: 1}`, `{path: "/x", extra: 1}`, `{call: "f"}`, arrays, `null` |
 
 ### Integration Tests
 
@@ -726,9 +761,10 @@ markers: none
 ## 5. Acceptance Criteria
 
 - [ ] **AC1** — `LinkedSources` accepts a source with `kind: "host_endpoint"` and the fields of §2.
-- [ ] **AC2** — An `endpoint` that is not a plain absolute path is rejected by the model (every case
-      of `test_host_endpoint_rejects_addresses`) **and** by the renderer's `isSafeHostEndpoint` (same
-      table), independently of each other.
+- [ ] **AC2** — An `endpoint` that does not match the §2 allow-list is rejected by the model (every
+      case of `test_host_endpoint_rejects_addresses`, including every percent-encoded and
+      double-encoded separator or traversal) **and** by the renderer's `isSafeHostEndpoint`, from one
+      shared case list, independently of each other.
 - [ ] **AC3** — `transform.python` on a host source is rejected.
 - [ ] **AC4** — `contract/schema.json`, `ui/schemas/LinkedSources.json` and the generated TS types are
       regenerated and committed; the schema drift test passes.
@@ -767,7 +803,7 @@ markers: none
 - [ ] **AC24** — For a descriptor received as raw JSON (never validated by Python) whose `endpoint`
       fails the path rule, the renderer makes no request and never calls the host's `headers()`.
 - [ ] **AC25** — The renderer sends a host request only when the resolved URL's origin equals the
-      configured base URL's origin and its path is under the base path; it sends with
+      configured base URL's origin and its pathname equals exactly base path + endpoint; it sends with
       `redirect: 'error'` and does not read a response whose final URL has another origin.
 - [ ] **AC26** — `/sources/{key}/data` for any static key (host, derived from it, or a slug that joins
       or unions one, at any depth) answers 404 `source_not_found` with no authorization call.
@@ -784,13 +820,16 @@ markers: none
       starts at an executable source (success, failure, or `refreshAll`) never recomputes them and never
       reports them as `error`.
 - [ ] **AC31** — `A2UISurface` accepts an optional `hosts` prop, forwards it to `createLinkedLane`,
-      and takes it from no other place (envelope, `config`).
+      and takes it from no other place (envelope, `config`); a static source on snapshot shows a notice
+      that does not tell the viewer to save the surface.
 - [ ] **AC32** — A server `/refresh` response never overwrites the rows of a static key in the
       visible data model; slug keys are merged as today.
 - [ ] **AC33** — KPICard `trend` and `comparisonPeriod` accept exactly `{"path": <string>}` in the
       catalog schema (no other keys, no non-string path) and are not rejected by
       `component_model("KPICard")`; a literal `trend` outside up/down/flat is still reported
-      (`INVALID_PROP_VALUE`); a malformed binding degrades (never rendered, never raises).
+      (`INVALID_PROP_VALUE`); a malformed binding (non-string `path`, or extra keys even when the path
+      resolves to a valid value) is never rendered and never raises — in the bake + `lower()` lanes
+      and in the bundled renderer.
 - [ ] **AC34** — The bundled renderer resolves bound `trend` / `comparisonPeriod` and re-renders them
       when the data model changes; `lower()` never emits a binding dict as text or as
       `parrot_trend` / `parrot_comparison_period`.
@@ -800,7 +839,7 @@ markers: none
       `scripts/a2ui/check_catalog_version.py` passes.
 - [ ] **AC19** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies (the §3 Necessity Ladder holds); the only files outside `linked/`
-      are `A2UISurface.svelte`, `A2UINode.svelte`, `kpicard.py`, the catalog artifact pair,
+      are `A2UISurface.svelte`, `A2UINode.svelte`, `a2ui-binding.ts`, `kpicard.py`, `baking.py` (one guard), the catalog artifact pair,
       `catalog/__init__.py`, `catalog/base.py` (constants + version), `ui_surfaces.py` (handler, one
       argument), `bots/mixins/infographic_authoring.py` (one argument),
       `parrot_tools/ui_surfaces.py` (one argument), `test_export_artifact.py` (line 49) and the new
@@ -975,8 +1014,9 @@ export function resolveProps(props, dataModel): Record<string, unknown>   // lin
 - ~~`HostDataSource`~~, ~~`host_endpoint`~~, ~~`HOST_SOURCE_SNAPSHOT_REQUIRED`~~, ~~`HOST_SOURCE_RECIPE_BACKED`~~,
   ~~`static_source_keys`~~, ~~`recipe_backed`~~, ~~`fetchHostSource`~~, ~~`HostEndpointRejected`~~,
   ~~`isHostEndpoint`~~, ~~`isSafeHostEndpoint`~~, ~~`staticSourceKeys`~~, ~~`HostConfig`~~,
-  ~~`LinkedLaneOptions.hosts`~~, ~~`A2UISurface` prop `hosts`~~, ~~`_PATH_BINDING`~~ (private, `kpicard.py`) — added by this feature
+  ~~`LinkedLaneOptions.hosts`~~, ~~`A2UISurface` prop `hosts`~~, ~~`_PATH_BINDING`~~ (private, `kpicard.py`), ~~`isPathOnlyBinding`~~, ~~`kpiProp`~~ (local to `A2UINode.svelte`), ~~`contract/fixtures/host_endpoints.json`~~ — added by this feature
   (query: `grep -rn "host_endpoint\|HostDataSource\|static_source_keys\|HOST_SOURCE_\|fetchHostSource\|isSafeHostEndpoint\|staticSourceKeys\|HostConfig" packages/*/src packages/ai-parrot-server/ui/src` → 0 hits at `789b14d6a9`).
+  Round 3: `grep -rn "isPathOnlyBinding\|kpiProp\|host_endpoints.json" packages/*/src packages/ai-parrot-server/ui/src` → 0 hits at `342f696a12`.
 - ~~a `lane`, `endpoint` or `url` field on `LinkedDataSource`~~ — it has none; the only routing field is `tenant`.
 - ~~a source kind for a dataset, an entity, SQL or a URL~~ — only `query_slug` and `derived` exist today.
 - ~~a parrot-server endpoint that proxies a host source~~ — not built; server lanes never run host sources.
@@ -1044,10 +1084,14 @@ Verified against: `789b14d6a9` (`grep -cF` on each verbatim anchor).
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py` | MODIFY | `                    text=_as_text(delta) if delta is not None else str(trend or ""),` | `kpicard.py:281` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py` | MODIFY | `        if props.get("comparisonPeriod") is not None:` | `kpicard.py:301` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` | MODIFY (regenerated) | — | — | — |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/baking.py` | MODIFY (M8, round 3) | `    return isinstance(value, dict) and set(value) == {"path"}` | `baking.py:83` | 1 |
+| `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/a2ui-binding.ts` | MODIFY (M8, round 3: add `isPathOnlyBinding` after it) | `export function isBinding(v: unknown): v is Binding {` | `a2ui-binding.ts:13` | 1 |
+| `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UISurface.svelte` | MODIFY (M7, round 3: static-source notice) | `						{key}: saved data — as of {status.snapshotAt ?? 'never'} (save the surface to refresh live)` | `A2UISurface.svelte:239` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` | MODIFY (regenerated from `PARROT_CATALOG_VERSION`, never by hand) | `"version": "1.1.0"` | `version.lock:3` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UINode.svelte` | MODIFY | `		trend={resolved.trend as 'up' \| 'down' \| 'flat' \| undefined}` | `A2UINode.svelte:220` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UINode.svelte` | MODIFY | `		comparison_period={resolved.comparisonPeriod as string \| undefined}` | `A2UINode.svelte:222` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/host_endpoints.json` | CREATE | — | — | — |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/host-types.test-d.ts` | CREATE | — | — | — |
 | `packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_host_types.py` | CREATE | — | — | — |
 | `wiki/outputs/a2ui-linked-surfaces.md` | MODIFY | `### Source kinds` | `a2ui-linked-surfaces.md:45` | 1 |
@@ -1185,7 +1229,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:835da4eecdf9b09c904a20508251fae39b109a0ef9f84639ce5de7ab03e20bb9 evaluation_digest=sha256:77c18aaa28593738b70921f5824ec99c15b8d0d1a2fa9d3ae4a58f38708de958 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f7f07cd1762a34016aa09b95e65f4cd06775c9defed2392a7551386cc3535fce evaluation_digest=sha256:bd0425c7c6d26b92c355bd21bbde491cff63e63af23dbead2dc35337a82186ef rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1233,10 +1277,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:77c18aaa28593738b70921f5824ec99c15b8d0d1a2fa9d3ae4a58f38708de958",
+  "evaluation_digest": "sha256:bd0425c7c6d26b92c355bd21bbde491cff63e63af23dbead2dc35337a82186ef",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:835da4eecdf9b09c904a20508251fae39b109a0ef9f84639ce5de7ab03e20bb9",
+  "input_digest": "sha256:f7f07cd1762a34016aa09b95e65f4cd06775c9defed2392a7551386cc3535fce",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1258,45 +1302,47 @@ Coverage:
   overrides; the host applies defaults and locked values.**
 - [x] **Q3** — Several hosts. **Resolved 2026-12-04 (Jesus Lara): yes, by identifier (`host`),
   resolved by the renderer's own configuration.**
-- [ ] **Q4** — What happens to a recipe-backed surface (`recipe_name` set) whose envelope contains a
+- [x] **Q4** — What happens to a recipe-backed surface (`recipe_name` set) whose envelope contains a
   host source? Its `/refresh` runs the recipe and replaces the whole stored envelope
   (`ui_surfaces.py:663`→`:702`), bypassing the static-snapshot rule. Recommended: refuse at pin with 422
   `HOST_SOURCE_RECIPE_BACKED` (applied in this revision) because no recipe produces host sources today,
   and adapting the recipe lane to merge stored static snapshots into a freshly generated envelope is a
-  second refresh path to keep correct for no current consumer. — *Owner: Juan / Jesus Lara*
-- [ ] **Q5** — May a host source that uses `transform.ref` have `derived` children? Recommended: no —
+  second refresh path to keep correct for no current consumer. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q5** — May a host source that uses `transform.ref` have `derived` children? Recommended: no —
   keep the existing rule that a derived parent may not use a renderer-side `ref`
   (`catalog/__init__.py:692`, applied in this revision) because the same rule already binds slug
   parents, a host can apply that transform server-side and return final rows, and lifting it only for
-  hosts would split the rule by kind. — *Owner: Juan / Jesus Lara*
-- [ ] **Q6** — How does the bundled renderer receive the trusted `hosts` configuration? Recommended: an
+  hosts would split the rule by kind. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q6** — How does the bundled renderer receive the trusted `hosts` configuration? Recommended: an
   optional `hosts` prop on `A2UISurface`, set only by the embedding application (applied in this
   revision) because it keeps the credential decision with the code that owns the credentials, adds no
   global/env registry an envelope could steer, and leaves the in-repo callers (`ChatBubble`,
   `InfographicCanvas`) on snapshots until someone decides they should call a host. Alternative
   considered: a `config.a2uiHosts` map from `PUBLIC_*` env (one registry per deployment). —
-  *Owner: Juan / Jesus Lara*
-- [ ] **Q7** — Should `editable: false` be enforced? §2 already said "declared, editable"; the lanes
+  *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q7** — Should `editable: false` be enforced? §2 already said "declared, editable"; the lanes
   never read `editable`. Recommended: enforce it for host sources only — in the renderer's `setParam`,
   in the request body, and as `FILTER_PARAM_UNDECLARED` in FilterBar validation (applied in this
   revision) — because it is the documented contract for the new kind, while enforcing it for slug
-  sources would change existing surfaces (G5) and deserves its own decision. — *Owner: Juan / Jesus Lara*
-- [ ] **Q8** — Redirect policy for host requests. Recommended: `redirect: 'error'` plus a final-URL
+  sources would change existing surfaces (G5) and deserves its own decision. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q8** — Redirect policy for host requests. Recommended: `redirect: 'error'` plus a final-URL
   origin check (applied in this revision) because a data POST has no legitimate reason to redirect and
   a followed redirect is the remaining path for credentials to leave the configured origin; a host
-  that needs to move its endpoint changes its own `baseUrl`. — *Owner: Juan / Jesus Lara*
-- [ ] **Q9** — Should a malformed KPICard binding (`{"path": 123}`, extra keys) be rejected at
+  that needs to move its endpoint changes its own `baseUrl`. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q9** — Should a malformed KPICard binding (`{"path": 123}`, extra keys) be rejected at
   validation time? Recommended: no new validator — publish the exact `{"path": <string>}` schema and
-  rely on the safe degrade (bake passes it through, `lower()` and `A2UINode` drop it; pinned by tests)
+  rely on the safe degrade, made real by two consumer guards (round 3: `_is_path_expr` requires a
+  string `path`; `A2UINode` checks the original prop is a literal or a path-only binding) — bake passes
+  it through, `lower()` and `A2UINode` drop it; pinned by tests
   (applied in this revision) because `validate_envelope` type-checks no prop today (a literal
   `comparisonPeriod: 5` passes), so a KPICard-only check would be an inconsistent one-off; a general
-  schema-type pass for catalog props is its own feature. — *Owner: Juan / Jesus Lara*
-- [ ] **Q10** — Should this feature make `examples/a2ui/static/linked.js` (and, by extension, other
+  schema-type pass for catalog props is its own feature. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q10** — Should this feature make `examples/a2ui/static/linked.js` (and, by extension, other
   pre-existing renderers) degrade a host source to its snapshot? Recommended: no — state it as a
   compatibility limitation and require producers to emit host sources only to renderers that implement
   this spec (applied in this revision) because the example is a demo lane outside the product, the
   external renderers are not in this repository, and a generic unknown-kind guard there would be a
-  second implementation of the snapshot-only rule to keep in sync. — *Owner: Juan / Jesus Lara*
+  second implementation of the snapshot-only rule to keep in sync. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
 
 ---
 
@@ -1336,6 +1382,20 @@ behaviour choice, applied with a recommendation and listed as §8 Q4–Q8).
 Summary (round 2): **5** confirmed · **0** rejected · **0** escalated (two carry a behaviour choice,
 applied with a recommendation as §8 Q9–Q10; Q4–Q8 unchanged).
 
+> Model: Codex review round 3, 2026-12-04 · against `dev` `bda653d500` (rev 0.4), verdict NO APROBABLE
+> (0 blocker, 3 major, 1 minor) · each finding re-verified against the code by Claude.
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+| R3-1 | The bake does not degrade `{"path": 123}` safely (major) | CONFIRM | `_is_path_expr` (`baking.py:83`) checks only `set(value) == {"path"}`; `_resolve_value` (`:127`) then calls `_resolve_scoped_pointer` (`functions.py:414`, `expr.startswith("/")`) → `AttributeError`; rev 0.4's "bake passes it through" was false | M8 guard in `baking.py:83` (string `path` required — parity with the browser's `isBinding`), §4 bake test with a non-string path, AC33, §6 Edit Site, Q9 wording |
+| R3-2 | A binding with extra keys renders in the browser (major) | CONFIRM | `isBinding` (`a2ui-binding.ts:13`) accepts any object with a string `path`, so `resolveBinding` (`:56`) resolves `{"path": "/x", "extra": 1}` to a valid value that rev 0.4's narrowing accepted | M8: `isPathOnlyBinding` + original-shape guard in `A2UINode`; §4 vitest with extra keys pointing at VALID values; AC33 |
+| R3-3 | The path-prefix guard admits encoded traversal (major, credentials) | CONFIRM | The rev 0.4 deny-list never mentions `%`; `/.%2e%2fadmin` has no literal `..` segment, stays under the base path after URL parsing, and a decoding proxy can normalise it out of the prefix | §2 endpoint rule replaced by one allow-list regex shared by Python and TS (no `%` at all — so no `%2e`, `%2f`, `%5c` nor double encoding — and no segment starting with `.`), exact-pathname check after URL parsing, shared case list `host_endpoints.json` (M5), §4 percent/double-encoding cases in both suites + "encoded traversal never reaches fetch", AC2, AC25 |
+| R3-4 | The UI recommends saving the surface, which never enables a host source (minor) | CONFIRM | Every `snapshot` status renders "(save the surface to refresh live)" (`A2UISurface.svelte:239`) | M7 static-source notice; §4 `hosts prop reaches the lane` asserts both texts; AC31 |
+
+Summary (round 3): **4** confirmed · **0** rejected · **0** escalated. No new behaviour decision: R3-1/R3-2
+realise the accepted Q9 (safe degrade), R3-3 tightens the accepted endpoint rule, R3-4 is copy for the
+accepted Q6 outcome. Q4–Q10 resolved by the owner (recommendations accepted).
+
 ---
 
 ## 10. Documentation
@@ -1369,3 +1429,4 @@ applied with a recommendation as §8 Q9–Q10; Q4–Q8 unchanged).
 | 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: pin as static snapshot (422 without rows), overrides only, several hosts by identifier |
 | 0.3 | 2026-12-04 | Juan (Claude) | Codex review findings addressed + KPICard trend/comparisonPeriod bindable for RB FEAT-37 Q5 |
 | 0.4 | 2026-12-04 | Juan (Claude) | Codex round-2 findings addressed: recipe refusal on all three persistence paths, snapshot-only exclusion from executable cascades, catalog version bump via `PARROT_CATALOG_VERSION`, exact path-binding schema, renderer compatibility limitation; Q9–Q10 added |
+| 0.5 | 2026-12-04 | Juan (Claude) | Codex round 3 addressed; Q4–Q10 resolved (recommendations accepted); approved |
