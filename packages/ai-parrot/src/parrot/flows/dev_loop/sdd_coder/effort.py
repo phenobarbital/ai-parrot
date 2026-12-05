@@ -15,6 +15,7 @@ EFFORT_FIELD_BY_BACKEND: Dict[str, str] = {
     "moonshot": "reasoning_effort",
     "google-compat": "reasoning_effort",
     "google_coding": "effort",
+    "google_antigravity": "thinking_level",
     "codex": "reasoning_effort",
 }
 

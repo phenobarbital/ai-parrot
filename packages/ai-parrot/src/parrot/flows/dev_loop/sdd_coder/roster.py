@@ -8,6 +8,7 @@ import shutil
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
@@ -20,6 +21,7 @@ SmokeFn = Callable[[RosterSeat, str], Awaitable[bool]]
 _KEY_RULES: Dict[str, tuple[str, ...]] = {
     "nova": ("BEDROCK_MANTLE_API_KEY", "AWS_NOVA_API_KEY"),  # verified: mantle.py:110
     "google-compat": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "google_antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 _CLI_RULES: Dict[str, str] = {"codex": "codex", "google_coding": "agy"}
 
@@ -96,9 +98,23 @@ class RosterProbe:
                 reason = f"none of {', '.join(keys)} is configured"
         elif backend in _CLI_RULES:
             binary = _CLI_RULES[backend]
-            if self._which(binary) is None:
+            found = self._which(binary)
+            if found is None:
                 static_available = False
                 reason = f"'{binary}' CLI not found on PATH"
+            elif backend == "google_coding":
+                try:
+                    from parrot.flows.dev_loop.feature_launcher import (  # noqa: PLC0415
+                        OFFICIAL_AGY_INSTALL,
+                        agy_is_snap,
+                    )
+
+                    if agy_is_snap(Path(found)):
+                        static_available = False
+                        reason = f"snap 'agy' is unsupported; install the official build: {OFFICIAL_AGY_INSTALL}"
+                except Exception as exc:  # noqa: BLE001 — probe must remain total
+                    static_available = False
+                    reason = f"unable to verify 'agy' CLI installation: {exc}"
         else:
             reason = "no probe rule; assumed available"
 

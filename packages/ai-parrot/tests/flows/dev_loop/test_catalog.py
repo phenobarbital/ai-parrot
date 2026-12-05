@@ -105,3 +105,13 @@ def test_fable_in_claude_code_backend_models():
     assert "claude-fable-5-2" in cc["models"]
     assert "claude-fable-5-1" in cc["models"]
     assert "claude-fable-5" in cc["models"]
+
+
+def test_google_antigravity_in_catalog():
+    from parrot.flows.dev_loop import catalog
+
+    backend = catalog.get_backend("google_antigravity")
+
+    assert backend is not None
+    assert backend.transport == "api"
+    assert backend.roles == ("development",)

@@ -277,6 +277,18 @@ BACKENDS: Tuple[BackendInfo, ...] = (
         "barred from every reviewer role (see JudgeBackend).",
     ),
     BackendInfo(
+        id="google_antigravity",
+        label="Google Antigravity (API)",
+        transport="api",
+        model_env="DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL",
+        default_model="gemini-4-carbon",
+        models=("gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"),
+        requires="GEMINI_API_KEY or GOOGLE_API_KEY",
+        roles=("development",),
+        notes="antigravity-preview-09-2026 managed agent; remote sandbox sync. Development only — "
+        "barred from every reviewer role (see JudgeBackend).",
+    ),
+    BackendInfo(
         id="google_coding",
         label="Google Coding (agy)",
         transport="cli",

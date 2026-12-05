@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import get_args
+
 import pytest
 
 from parrot.flows.dev_loop.agent_builder import (
@@ -12,8 +14,7 @@ from parrot.flows.dev_loop.agent_builder import (
     parse_pool_env,
     resolve_pool_max,
 )
-from parrot.flows.dev_loop.models import DevAgentSpec, LLMCodeDispatchProfile
-
+from parrot.flows.dev_loop.models import DevAgentSpec, JudgeBackend, LLMCodeDispatchProfile
 
 def fake_getter(env: dict):
     def _get(key, fallback=None):
@@ -23,9 +24,10 @@ def fake_getter(env: dict):
 
 
 class TestBuildDispatcher:
+
     @pytest.mark.parametrize(
         "backend",
-        ["claude-code", "codex", "gemini", "nvidia", "grok", "zai", "moonshot"],
+        ["claude-code", "codex", "gemini", "nvidia", "grok", "zai", "moonshot", "google_antigravity"],
     )
     def test_all_backends_build(self, backend):
         dispatcher, profile = build_dispatcher(
@@ -99,6 +101,35 @@ class TestBuildDispatcher:
             config_getter=fake_getter({}),
         )
         assert profile.model == "claude-sonnet-4-6"
+
+    def test_build_dispatcher_google_antigravity(self):
+        _, default_profile = build_dispatcher(
+            DevAgentSpec(agent="google_antigravity"),
+            redis_url="redis://localhost:6379/0",
+            max_concurrent=1,
+            stream_ttl_seconds=3600,
+            config_getter=fake_getter({}),
+        )
+        _, configured_profile = build_dispatcher(
+            DevAgentSpec(agent="google_antigravity"),
+            redis_url="redis://localhost:6379/0",
+            max_concurrent=1,
+            stream_ttl_seconds=3600,
+            config_getter=fake_getter(
+                {
+                    "DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL": "gemini-4-neon",
+                    "DEV_LOOP_GOOGLE_ANTIGRAVITY_BRIDGE": "local_tools",
+                }
+            ),
+        )
+
+        assert default_profile.llm == "google_antigravity:gemini-4-carbon"
+        assert default_profile.bridge_mode == "remote_sync"
+        assert configured_profile.llm == "google_antigravity:gemini-4-neon"
+        assert configured_profile.bridge_mode == "local_tools"
+
+    def test_judge_backend_unchanged(self):
+        assert "google_antigravity" not in get_args(JudgeBackend)
 
 
 class TestLLMTurnBudget:
