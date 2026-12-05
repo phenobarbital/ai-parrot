@@ -114,15 +114,18 @@ say "evaluate this identity, which I have authorized".
 - **G7** — The PDP stays authoritative: an explicit identity with unauthorized groups or roles is
   denied (`web.HTTPUnauthorized`, as today); "no PDP configured" stays fail-open as today; an
   evaluator error or a malformed identity while evaluating an **explicit** identity fails
-  **closed** (Q8). `authorized_identity=None` (the default) is byte-for-byte today's behaviour,
+  **closed** (Q8). Malformed covers groups, programs **and roles** (a plain `str` is rejected,
+  never exploded into characters; non-`str` elements are rejected) and a half or non-`int`
+  tenant pair. `authorized_identity=None` (the default) is byte-for-byte today's behaviour,
   including today's fail-open on evaluator errors and its pre-existing cache/tenant limitations
   (§7, follow-ups).
 - **G8** — The identity is programmatic only. A value that is not a `PermissionContext` raises
   `TypeError` on entry, so nothing decoded from JSON, a query string or a header can satisfy it;
   no handler forwards client data into `session()` keyword arguments, and both HTTP dynamic
   method dispatchers (AgentTalk `method_name`, ChatHandler `/{method_name}`) refuse `session` as a
-  method and strip an `authorized_identity` key from dispatched kwargs (§2 Part B, security
-  evidence).
+  method and strip an `authorized_identity` key from the **final** dispatched kwargs (body and
+  multipart attachments alike) (§2 Part B, security evidence). The legitimate outer
+  `session()` call each handler makes before dispatching is unaffected.
 - **G9** — AgentTalk hosts pass the identity through **one overridable method**,
   `AgentTalk._session_identity()` (default `None`), which `_post_with_agent` passes to its single
   request-scoped `agent.session(...)` call. RB's `DesignTalk` overrides it; RB's assistant handler
@@ -178,7 +181,7 @@ say "evaluate this identity, which I have authorized".
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c520b0827220c2b6bb97f32e9ebec021f0249ca23756e7308cfa259f7a200c19 evaluation_digest=sha256:4014664729ff898035d0fe123edd99bf3ee61cd64e4ddc1b62876880e2cb72bc rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:19930ee015cf0bc2a2e033052064c7b5e94c4f7c73bdd17eb4136abc61f5c1e3 evaluation_digest=sha256:4e261b8d88a0de589a83737dfb948b700711040388b1dd2c54e79d60e432c206 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
@@ -331,7 +334,10 @@ the **identity** — `UserSession.metadata["org_id"]` and `["client_id"]` (both 
 passed as explicit `org_id`/`client_id` kwargs to `EvalContext`, so navigator-auth's own
 `_resolve_tenant` ranks them first; when the identity carries no pair, the pair navigator-auth
 resolves for the real request applies (trusted `X-Org-Id`/`X-Client-Id` headers when
-`ABAC_TENANT_TRUST_HEADERS`, else `(1, 1)`). `session()` then calls `check_access(...,
+`ABAC_TENANT_TRUST_HEADERS`, else `(1, 1)`). `0` is a valid tenant id, as in navigator-auth
+(`_resolve_tenant` keeps it, `context.py:55`–`:59`): every fallback tests `is None`, never
+truthiness (`1 if org is None else org`), so a `(0, 0)` identity or a request resolved to
+`(0, 0)` is evaluated as `(0, 0)`, not silently moved to `(1, 1)`. `session()` then calls `check_access(...,
 org_id=eval_ctx_org, client_id=eval_ctx_client)`. Justification: the host has authorized the
 caller **for a tenant**, so that tenant must be the one evaluated, exactly as the existing
 host-side authorizer does — `NavigatorConnectionAuthorizer` takes the pair from its trusted user
@@ -389,11 +395,12 @@ session(..., authorized_identity=<not PermissionContext>) → TypeError on entry
 session(..., authorized_identity=pc), no evaluator        → no check (fail-open, as today)
 session(..., authorized_identity=pc), evaluator present:
     eval_ctx, org_id, client_id = identity_eval_context(pc, request)   # new helper, parrot/auth/permission.py
-        validates metadata: groups/programs = list|tuple|set|frozenset of str; org_id/client_id = both ints or both absent
+        validates: session.roles elements are str (a str container is already refused by UserSession);
+                   metadata groups/programs = list|tuple|set|frozenset of str; org_id/client_id = both ints or both absent
         request is not None → EvalContext(request=request, user=ui, userinfo=ui, session=None,
                                           org_id=<pc org or None>, client_id=<pc client or None>)
                               ui = permission_userinfo(pc); pair = (eval_ctx.org_id, eval_ctx.client_id)
-        request is None     → to_eval_context(pc); pair = pc pair or (1, 1)
+        request is None     → to_eval_context(pc); pair = (1 if org is None else org, 1 if client is None else client)
     evaluator.invalidate_cache(eval_ctx.userinfo["username"])          # no await between this and the check
     check_access(eval_ctx, AGENT, self.name, "agent:chat", org_id=org_id, client_id=client_id)
         allowed → enter;  denied → web.HTTPUnauthorized (same reason text as today)
@@ -454,9 +461,15 @@ with the request body as keyword arguments. Today this is not an escalation — 
 `TypeError` without entering it (no PDP check is skipped, nothing runs inside), and a JSON value
 cannot be a `PermissionContext` — but it is a path from client data to `session()`'s arguments.
 Part B closes it explicitly (M8): both `_check_methods` add `"session"` to their forbidden sets,
-and both dispatchers **strip** an `"authorized_identity"` key from the kwargs they build (key
-presence, warning, same pattern as `persist_turn`), so no dispatched method — present or future
-— receives it from a client.
+and both dispatchers **strip** an `"authorized_identity"` key from the **final** kwargs, right
+before the dynamic call (key presence, warning, same pattern as `persist_turn`). Stripping the
+body alone is not enough: both dispatchers also fill parameters from multipart `attachments`,
+whose field names are client-chosen (`agent.py:1155`–`:1157`, `chat.py:489`–`:495`;
+`navigator/views/base.py:534`), so the strip sits on `final_kwargs` (`agent.py:1168`) and on the
+merged `method_params` (`chat.py:505`). No dispatched method — present or future — receives it
+from a client. Scope: the guard is on the **dynamic** call; each handler's legitimate outer
+`session()` (`agent.py:2682`, `chat.py:463`) still runs first, with named arguments only, and its
+PDP check may deny before the dispatcher is reached.
 
 Defence in depth on `session()` itself: the argument is a `PermissionContext` instance or `None`;
 anything else (a JSON object, string, list) raises `TypeError` before the PDP lookup. Outside the
@@ -504,7 +517,26 @@ RB assistant handler ── bot.session(..., authorized_identity=pc) (direct cal
 
 ### Data Models
 
-None new. Part B reuses `parrot.auth.permission.PermissionContext` / `UserSession` unchanged.
+None new. Part B reuses `parrot.auth.permission.PermissionContext` / `UserSession`, with **one
+contract change** to `UserSession` (M5): `__post_init__` raises `TypeError` when `roles` is a
+`str` or `bytes`, instead of converting it with `frozenset(...)` (which explodes `"reader"` into
+`{'r','e','a','d'}` — reproduced: a policy for role `r` then allows). Every other input keeps
+today's behaviour (a `frozenset` is stored as is; another iterable is converted). Why here and not
+in the helper: after `__post_init__` the helper sees only a `frozenset` of one-character strings
+and cannot tell that it came from a string; the element check (`str` only) stays in the helper,
+scoped to the explicit branch, so no existing `UserSession` producer can start failing on it.
+Existing producers are unaffected — every non-test `UserSession(...)` in the repo passes a
+`frozenset` (`grep -rn "UserSession(" packages --include=*.py | grep -v /tests/`: 9 real
+constructions — `msagentsdk/resume.py:299`, `msagentsdk/agent.py:370`, `telegram/wrapper.py:788`,
+`:1482` (`frozenset()`), `semantic/bootstrap.py:101` (`frozenset(subject.roles)`),
+`handlers/semantic.py:151` (`frozenset(roles)`), `connection_authorization.py:155`
+(`frozenset(user.get("roles") or ())`), `auth/permission.py:203` (`roles or frozenset()`, typed
+`Optional[frozenset[str]]`), `knowledge/ontology/tool_dispatcher.py:209` (`frozenset(roles_raw)`
+or `frozenset()`); the rest are docstrings/examples with `frozenset({...})` and other classes
+named `*UserSession`); the test helpers that pass `roles=roles` type it `frozenset[str]`
+(`ai-parrot-semantic/tests/test_context.py:20`, `test_e2e_dataset_source.py:40`,
+`test_pipeline.py:40`, `ai-parrot/tests/auth/test_pbac_resolver.py:52`). `/sdd-task` re-runs the
+grep on its base.
 
 ### New Public Interfaces
 
@@ -549,12 +581,12 @@ async def _session_identity(self) -> Optional[PermissionContext]: ...           
 | M2: Abstract declarations | R6 | `AbstractBot.ask` `abstract.py:6065`, `ask_stream` `abstract.py:6120` | AC1 | 2 keyword-only parameters + docstring lines | ~8 |
 | M3: Handler body strip | R6 | the existing tenant drop — verified `handlers/agent.py:2493`, `handlers/chat.py:456` | G5, AC10–AC11 | 2 `pop` + warning blocks | ~8 |
 | M4: Documentation (Part A) | R6 | `wiki/memory/durable-conversation-memory.md` exists | §10 | one section | ~0 |
-| M5: Session identity | R6 | `PermissionContext`/`UserSession` — verified `auth/permission.py:20`, `:80`; `to_eval_context` — verified `:212` (userinfo dict `:233`–`:240`); `AbstractBot.session` PBAC block — verified `abstract.py:5718`–`:5776` | G6–G8, AC15–AC19 | one keyword-only parameter + docstring, one `isinstance` check, one branch in the PBAC block, one fail-closed branch in its `except Exception`, one scoped `invalidate_cache` call, tenant arguments on the explicit-branch `check_access`; `permission_userinfo` extracted (`to_eval_context` keeps its `session` local) + `identity_eval_context` (~35 lines with validation) | ~55 |
+| M5: Session identity | R6 | `PermissionContext`/`UserSession` — verified `auth/permission.py:20`, `:80`; `to_eval_context` — verified `:212` (userinfo dict `:233`–`:240`); `AbstractBot.session` PBAC block — verified `abstract.py:5718`–`:5776` | G6–G8, AC15–AC19 | one keyword-only parameter + docstring, one `isinstance` check, one branch in the PBAC block, one fail-closed branch in its `except Exception`, one scoped `invalidate_cache` call, tenant arguments on the explicit-branch `check_access`; `permission_userinfo` extracted (`to_eval_context` keeps its `session` local) + `identity_eval_context` (~37 lines with validation, roles included); `UserSession.__post_init__` refuses `str`/`bytes` roles (2 lines) | ~59 |
 | M6: AgentTalk seam | R6 | the one request-scoped call — verified `handlers/agent.py:2682`; override precedent `_get_user_session` `:1261`, `_lease_scoped_agent` `:2456` | G9, AC20–AC21 | one 3-line overridable coroutine + one keyword at the call | ~8 |
 | M7: Documentation (Part B) | R6 | `wiki/security/pbac-guardrails.md` exists (172 lines) | §10 | one section | ~0 |
 | M8: Dispatcher guard | R6 | the existing forbidden sets — verified `handlers/agent.py:1060`–`:1078`, `handlers/chat.py:194`–`:198`; the `persist_turn` strip pattern (M3) | G8, AC22 | `"session"` added to 2 sets; 2 key-presence strips + warnings | ~12 |
 
-Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 8 · new 0 · deferred 0 · est. new LOC ~106 (Part A ~31, Part B ~75)
+Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 8 · new 0 · deferred 0 · est. new LOC ~110 (Part A ~31, Part B ~79)
 
 - This table is binding downstream. A task that needs a public symbol, a file or a dependency
   that is not here goes back to the spec.
@@ -664,17 +696,29 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """EvalContext and tenant pair for a host-authorized identity (FEAT-975).
 
       Raises TypeError when metadata["groups"] / ["programs"] (if present) is not a
-      list/tuple/set/frozenset (container check), or holds a non-str element (element check),
-      or when exactly one of metadata["org_id"] / ["client_id"] is given, or either is not an int
-      (bool rejected).
+      list/tuple/set/frozenset (container check; a str is refused), or when they or
+      context.session.roles hold a non-str element (element check), or when exactly one of
+      metadata["org_id"] / ["client_id"] is given, or either is not an int (bool rejected).
       """
-      # 1. container check, 2. element check, 3. tenant pair check  (each raises TypeError)
+      # 1. container check, 2. element check (groups, programs AND session.roles),
+      # 3. tenant pair check  (each raises TypeError) — all on the raw values, before
+      #    permission_userinfo/to_eval_context normalise them into lists
       # 4. org, client = metadata.get("org_id"), metadata.get("client_id")   # both or neither
-      # request is None → ctx = to_eval_context(context); return ctx, org or 1, client or 1
+      # request is None → ctx = to_eval_context(context)
+      #                   return ctx, 1 if org is None else org, 1 if client is None else client
+      #                   # never `org or 1`: 0 is a valid tenant id
       # else            → ui = permission_userinfo(context)
       #                   ctx = EvalContext(request=request, user=ui, userinfo=ui, session=None,
       #                                     org_id=org, client_id=client)
       #                   return ctx, ctx.org_id, ctx.client_id   # navigator-auth's _resolve_tenant
+      #                   # (keeps 0; no truthiness fallback added on top)
+
+  # parrot/auth/permission.py — UserSession.__post_init__ (the only UserSession change):
+  def __post_init__(self) -> None:
+      if isinstance(self.roles, (str, bytes)):
+          raise TypeError("UserSession.roles must be a collection of role names, not a string (FEAT-975)")
+      if not isinstance(self.roles, frozenset):
+          object.__setattr__(self, 'roles', frozenset(self.roles))   # unchanged
       # (EvalContext imported lazily from navigator_auth.abac.context, as to_eval_context does;
       #  web / EvalContext annotations under TYPE_CHECKING — permission.py imports no aiohttp today)
 
@@ -756,20 +800,29 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```python
   # agent.py _check_methods forbidden set (:1060-:1078): add  "session",  after  "default_tools",
   # chat.py  _check_methods forbidden set (:194-:198): add  'session'  after  'default_tools'
-  # agent.py _execute_agent_method, before `remaining_kwargs = dict(data)` (:1139):
-  if "authorized_identity" in data:
-      data.pop("authorized_identity")
+  # agent.py _execute_agent_method, right after `final_kwargs = method_params | remaining_kwargs` (:1168)
+  # (final_kwargs already merges body keys AND attachments, :1155-:1157):
+  if "authorized_identity" in final_kwargs:
+      final_kwargs.pop("authorized_identity")
       self.logger.warning("Ignoring client-supplied 'authorized_identity' for method %s (FEAT-975)", method_name)
-  # chat.py, first statement inside `if method := self._check_methods(bot, method_name):` (:469):
-  if 'authorized_identity' in data:
-      data.pop('authorized_identity')
+  # chat.py, right after `method_params = {**method_params, **data}` (:505), before the call
+  # (method_params already holds attachments, :489-:495, and the body):
+  if 'authorized_identity' in method_params:
+      method_params.pop('authorized_identity')
       self.logger.warning(
           "Ignoring client-supplied 'authorized_identity' for method %s (FEAT-975)", method_name
       )
   ```
-  A forbidden `method_name=session` surfaces as today's "not available" path: AgentTalk catches
-  the `AttributeError` and answers 400 (`agent.py:1128`–`:1134`); ChatHandler's generic
-  `except Exception` answers its error response. The strip is limited to the dispatchers (the
+  If a bot method declares a **required** `authorized_identity` parameter, the client value
+  still satisfies the required-parameter check (it runs before the strip) and the call then
+  fails with a missing argument (`TypeError`, the dispatcher's existing error path) — the value
+  never reaches the method.
+  A forbidden `method_name=session` surfaces as today's "not available" path **when the request
+  gets that far**: AgentTalk catches the `AttributeError` and answers 400 (`agent.py:1128`–`:1134`);
+  ChatHandler's generic `except Exception` answers its error response. Both handlers first enter
+  their legitimate outer `session()` (`agent.py:2682`, `chat.py:463`); if its PDP check denies,
+  the response is that 401 and the dispatcher never runs — no specific status is promised, only
+  that no **dynamic** call to `session` happens. The strip is limited to the dispatchers (the
   `ask` path is Q9's, unchanged).
 
 ---
@@ -866,10 +919,13 @@ script, not committed) gave: session groups `rb_editors` → enters, `viewers` �
 | `test_no_pdp_stays_fail_open_with_identity` | M5 | `app` without `"abac"` (plain `web.Application()`): identity `viewers` → the block runs (G7, unchanged) |
 | `test_evaluator_error_fails_closed_only_with_identity` | M5 | `monkeypatch.setattr(app["abac"]._evaluator, "check_access", <raises RuntimeError>)`: identity given → `web.HTTPUnauthorized`; identity omitted → the block runs (today's fail-open, unchanged) |
 | `test_identity_type_checked[dict/str/UserSession/SimpleNamespace]` | M5 | `authorized_identity=<non-PermissionContext>` → `TypeError` on entry, also with no PDP installed and before any `get_session` call — nothing JSON-decoded can be an identity (G8) |
-| `test_identity_eval_context_rejects[container-str/container-dict/element-int/element-none/tenant-half/tenant-str/tenant-bool]` | M5 | **direct** call of `identity_eval_context(pc, request)` (both `request` and `None`): `metadata={"groups": "rb_editors"}`, `{"groups": {"rb_editors": 1}}` (container), `{"groups": ["rb_editors", 1]}`, `{"groups": [None]}` (element), `{"org_id": 2}` alone, `{"org_id": "2", "client_id": "2"}`, `{"org_id": True, "client_id": 2}` (tenant) → `pytest.raises(TypeError)`; the same checks for `programs`. This is the type-validation evidence — no 401 is used as such |
+| `test_identity_eval_context_rejects[container-str/container-dict/element-int/element-none/roles-element-int/tenant-half/tenant-str/tenant-bool]` | M5 | **direct** call of `identity_eval_context(pc, request)` (both `request` and `None`): `metadata={"groups": "rb_editors"}`, `{"groups": {"rb_editors": 1}}` (container), `{"groups": ["rb_editors", 1]}`, `{"groups": [None]}` (element), `{"org_id": 2}` alone, `{"org_id": "2", "client_id": "2"}`, `{"org_id": True, "client_id": 2}` (tenant) → `pytest.raises(TypeError)`; the same checks for `programs`; `roles-element-int`: `UserSession(..., roles=frozenset({1}))` (accepted by `UserSession`, which checks no elements) → the helper raises `TypeError`. This is the type-validation evidence — no 401 is used as such |
+| `test_user_session_rejects_str_roles[str/bytes]` + `test_user_session_roles_unchanged[frozenset/list/set/empty]` | M5 | `UserSession(user_id="42", tenant_id="t", roles="reader")` (and `b"reader"`) → `pytest.raises(TypeError)` at construction — never `{'r','e','a','d'}`; a `frozenset` is stored as the same object, a `list`/`set` is converted to the equal `frozenset`, `frozenset()` stays empty (today's behaviour pinned) |
+| `test_str_roles_never_reach_the_pdp` | M5 | through `session()` with an **adversarial real policy** allowing role `r`: building the identity with `roles="reader"` raises `TypeError` before `session()` is called (so the host cannot obtain such an identity), and an identity whose roles are `frozenset({1})` → `web.HTTPUnauthorized` (helper `TypeError`, fail closed) |
 | `test_malformed_groups_fail_closed_adversarial` | M5 | through `session()`, with an **adversarial real policy** that allows group `r` (a character of `"rb_editors"`): identity `metadata={"groups": "rb_editors"}` → `web.HTTPUnauthorized`. Without the container check the string would become `{'r','b',…}` and the policy would **allow** — so this test can only pass because validation rejected the value and the fail-closed branch denied |
 | `test_explicit_identity_role_revocation_not_cached` | M5 | same app, same PDP, policy allowing `agent:chat` to `roles: [agent_admin]` only: identity (`user_id="42"`, groups `["staff"]`, roles `{"agent_admin"}`) → enters; then the **same** user and groups with roles `frozenset()` → `web.HTTPUnauthorized` (without the scoped invalidation the second call returns the cached allow — reproduced on 0.29.3) |
 | `test_explicit_identity_tenant_isolation[2-2/3-3/no-pair-default]` | M5 | YAML global allow `agent:chat` for `rb_editors`, plus `app["abac"]._evaluator.load_policies([ResourcePolicy(name="t22_deny", effect=PolicyEffect.DENY, resources=["agent:<name>"], actions=["agent:chat"], subjects={"groups": ["rb_editors"]}, org_id=2, client_id=2)])` (the YAML loader does not parse tenant fields; `load_policies` adds, `evaluator.py:276`): identity `rb_editors` with `metadata org_id=2, client_id=2` → `HTTPUnauthorized`; with `3/3` → enters; with no pair and no trusted headers → enters (resolved `(1, 1)`). Also `request=None` with `2/2` → `HTTPUnauthorized` |
+| `test_explicit_identity_tenant_zero[identity-pair-request/identity-pair-no-request/request-resolved]` | M5 | same global allow plus a `(0, 0)` DENY added with `load_policies(... org_id=0, client_id=0)`: identity with `metadata org_id=0, client_id=0` and a real request → `HTTPUnauthorized`; the same with `request=None` → `HTTPUnauthorized` (a truthiness fallback would move it to `(1, 1)` and allow — reproduced by the reviewer); identity **without** a pair and a request carrying `X-Org-Id: 0` / `X-Client-Id: 0` with header trust on (monkeypatch of navigator-auth's cached tenant settings `_ABAC_TENANT_TRUST_HEADERS`/`_ABAC_TENANT_HEADER_ORG`/`_ABAC_TENANT_HEADER_CLIENT` in `navigator_auth.abac.context`, restored after the test) → `HTTPUnauthorized`; a direct call of `identity_eval_context` returns the pair `(0, 0)` in all three cases |
 | `test_identity_not_in_request_context` | M5 | inside the block `current_context().kwargs` has no `"authorized_identity"` key and `current_context().user_id` equals the `user_id=` argument (the identity is not swallowed by `**ctx_kwargs`) |
 | `test_identity_is_keyword_only` | M5 | `inspect.signature(AbstractBot.session).parameters["authorized_identity"]` is `KEYWORD_ONLY` with default `None` |
 | `test_to_eval_context_output_unchanged` | M5 | for a `PermissionContext` with groups/roles/programs: `ctx = to_eval_context(pc)` has exactly the store keys `["request", "user", "userinfo", "session"]` in that order (`ctx.keys()` / `_columns`), `ctx.request is None`, `ctx.user == pc.session.user_id`, `ctx.session is None`, and `ctx.userinfo` equals the literal dict of today's `to_eval_context` (`username == user_id`, `user_id`, `tenant_id`, `groups`, `roles`, `programs`) and `== permission_userinfo(pc)`; the real evaluator gives the same decision for it as before the change (one allow, one deny case) — the extraction is a pure move and `session` stays bound (`:251`) |
@@ -884,8 +940,9 @@ with `bot.session` replaced by a recording `asynccontextmanager` that stores its
 | `test_subclass_hook_identity_reaches_session[sync/stream]` | M6 | a subclass overriding `_session_identity` to return a `PermissionContext` `pc`: the recorded kwarg `is pc` |
 | `test_body_identity_ignored[sync/stream]` | M6 | plain `AgentTalk`, body `{"query": "q", "authorized_identity": {"session": {"user_id": "1", "metadata": {"groups": ["rb_editors"]}}}}` (and the stream variant): recorded `authorized_identity is None` |
 | `test_agenttalk_identity_reaches_real_pdp[hook/no-hook]` | M5, M6 | the join, end to end: the `_post_handler` shape but with `make_mocked_request(..., app=pdp_app)` (the core harness's `setup_pbac` app), HTTP session groups `viewers`, and the bot's **real** `AbstractBot.session` (`bot.session = AbstractBot.session.__get__(bot, type(bot))`, with `name`, `logger`, `_semaphore` set — the attributes `session()` reads); with a subclass whose `_session_identity` returns an `rb_editors` identity the request reaches `bot.ask`/`ask_stream`; with plain `AgentTalk` `_post_with_agent` raises `web.HTTPUnauthorized` (re-raised by `:2888`–`:2892`) and the bot is never asked |
-| `test_dispatch_refuses_session[agenttalk/chat]` | M8 | AgentTalk: `talk._execute_agent_method(bot, "session", data={"authorized_identity": {...}}, attachments={}, use_background=False)` on a recording bot → HTTP 400 "not available" and the bot's `session` is never called; also `method_name="session"` from the **body** and from the **query** through `_post_handler` (`agent.py:2308`). ChatHandler: `_chat_handler(method_name="session")` (`test_request_tenant_binding.py:87`) → the error response, no dispatched call. Both `_check_methods(bot, "session")` raise `AttributeError` |
+| `test_dispatch_refuses_session[agenttalk/chat]` | M8 | AgentTalk: `talk._execute_agent_method(bot, "session", data={"authorized_identity": {...}}, attachments={}, use_background=False)` on a bot whose `session` records its calls → HTTP 400 "not available" and `session` is never called (no outer call on this direct path). Through `_post_handler` with `method_name="session"` from the **body** and from the **query** (`agent.py:2308`), and through ChatHandler `_chat_handler(method_name="session")` (`test_request_tenant_binding.py:87`): the recorder shows **exactly one** `session` call — the outer one, whose kwargs are the handler's named arguments only — and **no** call carrying a client key (`authorized_identity`, `x`). The status is not asserted on these paths (the outer PDP may answer first). Both `_check_methods(bot, "session")` raise `AttributeError` |
 | `test_dispatch_strips_authorized_identity[agenttalk/chat]` | M8 | a recording custom method (`custom_calls`, `test_request_tenant_binding.py:53`, `:76`, for ChatHandler; an equivalent recording method on the AgentTalk bot): body `{"x": 1, "authorized_identity": {...}}` → the method's kwargs lack `authorized_identity`, other keys intact; warning logged on key presence (also for `null`) |
+| `test_dispatch_strips_authorized_identity_attachment[agenttalk/chat]` | M8 | multipart: the recording method declares an `authorized_identity` parameter with a default and accepts `**kwargs`; `data={}` and `attachments={"authorized_identity": [<file part>]}` (the shape the dispatchers receive from navigator's multipart reader) → the method is called **without** `authorized_identity` (it sees its default), warning logged. Reproduces the reviewer's 200-with-the-key case on today's code |
 
 #### Mutation table
 
@@ -929,8 +986,12 @@ guards: they must pass on the unmutated code and are not required to fail.
 | Y12 | drop `org_id=`/`client_id=` from the explicit branch's `check_access` | `test_explicit_identity_tenant_isolation[2-2]` | — |
 | Y13 | in `identity_eval_context`, ignore the identity's pair (always resolve from the request) | `test_explicit_identity_tenant_isolation[2-2]` (no trusted headers → `(1, 1)`) | — |
 | Y14a / Y14b | remove `"session"` from AgentTalk's / ChatHandler's forbidden set | `test_dispatch_refuses_session[agenttalk]` / `[chat]` | — |
-| Y15a / Y15b | remove the `authorized_identity` strip from AgentTalk's / ChatHandler's dispatcher | `test_dispatch_strips_authorized_identity[agenttalk]` / `[chat]` | — |
+| Y15a / Y15b | remove the `authorized_identity` strip from AgentTalk's / ChatHandler's dispatcher | `test_dispatch_strips_authorized_identity[agenttalk]`, `test_dispatch_strips_authorized_identity_attachment[agenttalk]` / the same `[chat]` | — |
+| Y15c / Y15d | move AgentTalk's / ChatHandler's strip back to the **body** only (pop from `data` before the parameter loop) | `test_dispatch_strips_authorized_identity_attachment[agenttalk]` / `[chat]` | — |
 | Y16 | in `to_eval_context`, replace `session = context.session` by the helper call too (the reviewer's `NameError` shape) | `test_to_eval_context_output_unchanged` | `tests/auth/test_pbac_resolver.py` |
+| Y17 | `request is None` → return `org or 1, client or 1` (truthiness fallback) | `test_explicit_identity_tenant_zero[identity-pair-no-request]` | — |
+| Y18 | remove the `str`/`bytes` rejection from `UserSession.__post_init__` | `test_user_session_rejects_str_roles[*]`, `test_str_roles_never_reach_the_pdp` | — |
+| Y19 | drop `session.roles` from the helper's element check (groups/programs only) | `test_identity_eval_context_rejects[roles-element-int]`, `test_str_roles_never_reach_the_pdp` | — |
 | Y8 | AgentTalk: do not pass `authorized_identity=` at the call | `test_default_hook_passes_none[*]`, `test_subclass_hook_identity_reaches_session[*]`, `test_agenttalk_identity_reaches_real_pdp[hook]` | — |
 | Y9 | AgentTalk: pass `data.get("authorized_identity")` instead of the hook | `test_body_identity_ignored[*]` (the recording harness records the body dict, not `None`) | `test_subclass_hook_identity_reaches_session[*]` |
 | Y10 | let the identity fall into `**ctx_kwargs` (drop the named parameter, read `ctx_kwargs.get(...)`) | `test_identity_not_in_request_context`, `test_identity_is_keyword_only` | — |
@@ -1030,7 +1091,7 @@ guards the request tenant resolution the explicit branch falls back to.
       files pass unchanged.
 - [ ] **AC12** — An `ask_stream` public-error partial (FEAT-973, merged) with `persist_turn=False`
       persists nothing and the `PublicAgentError` still propagates.
-- [ ] **AC13** — Each mutation of the §4 Mutation table (X1–X8b, Y1–Y10), applied **alone** to the
+- [ ] **AC13** — Each mutation of the §4 Mutation table (all rows: X1–X8b and Y1–Y19, including every lettered sub-row such as Y7a–c, Y14a–b, Y15a–d), applied **alone** to the
       single declaration or method it names, turns RED every test in its "Required RED" cell, and
       all tests pass once it is reverted (tests in "Extra regressions" are not part of this
       obligation); `ruff check` is clean on the touched files; both wiki pages document their part
@@ -1052,11 +1113,16 @@ guards the request tenant resolution the explicit branch falls back to.
       arguments — no tenant pair, no cache invalidation); `to_eval_context`'s full output
       (`user`, `session`, `request` and every `ctx` key, not only `userinfo`) is unchanged.
 - [ ] **AC18** — With an identity: no PDP → the block runs (fail-open, unchanged); an evaluator
-      error → `web.HTTPUnauthorized` (fail closed). A malformed identity (non-list container or
-      non-`str` element in groups/roles/programs, or a half/non-`int` tenant pair) makes
+      error → `web.HTTPUnauthorized` (fail closed). `UserSession(roles="reader")` (or `bytes`)
+      raises `TypeError` at construction — a string is never exploded into characters — while
+      every other `roles` input behaves as today. A malformed identity (non-list container or
+      non-`str` element in groups/programs, a non-`str` element in `session.roles` such as
+      `frozenset({1})`, or a half/non-`int` tenant pair) makes
       `identity_eval_context` raise `TypeError` — proven by calling the helper directly — and
       `session()` turns it into `web.HTTPUnauthorized`; a 401 alone is never accepted as evidence
-      of type validation. No MFA/assurance enforcement is claimed (§7 known risk).
+      of type validation. A `(0, 0)` tenant — from the identity (with or without a request) or
+      resolved from the request — is evaluated as `(0, 0)`, never replaced by `(1, 1)`. No
+      MFA/assurance enforcement is claimed (§7 known risk).
 - [ ] **AC19** — A non-`PermissionContext` `authorized_identity` raises `TypeError` before any PDP
       lookup or session read.
 - [ ] **AC20** — `AgentTalk._session_identity()` exists, returns `None` by default, and its value is
@@ -1067,11 +1133,14 @@ guards the request tenant resolution the explicit branch falls back to.
       named arguments only, and a client-supplied `authorized_identity` on the ask/stream body
       never reaches `session()` (§2 Part B security table, re-verified by `/sdd-task` with the
       same grep).
-- [ ] **AC22** — **Dynamic dispatch** cannot reach `session()`: AgentTalk with
-      `method_name=session` (body or query) and ChatHandler with `method=session` answer 400 and
-      never call `agent.session`; both dispatchers drop a client-supplied `authorized_identity`
-      key (logging a warning) before building the method's keyword arguments, so no other
-      dispatched method receives it.
+- [ ] **AC22** — **Dynamic dispatch** cannot reach `session()`: with `method_name=session` (AgentTalk,
+      body or query) or `method=session` (ChatHandler) there is **no dynamic call to
+      `session` with client keyword arguments** — the only `session()` call is each handler's
+      legitimate outer one, with its named arguments (whatever status results: 400 from the
+      dispatcher, or the outer check's 401 when the PDP denies first). Both dispatchers drop a
+      client-supplied `authorized_identity` from the final keyword arguments — whether it came as
+      a body key or as a multipart attachment field — and log a warning, so no dispatched method
+      receives it.
 
 ---
 
@@ -1266,13 +1335,14 @@ the declarations 6065–6145); whichever lands second edits by anchor, not by li
 | `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (wrap) | `                    # Build EvalContext from session` … through the closing `)` of `                    result = evaluator.check_access(` — becomes the `else:` arm of `if authorized_identity is not None:` (the explicit arm has its own `invalidate_cache` + tenant-scoped `check_access`) | `abstract.py:5725`–`:5753` | `# Build EvalContext from session` 1; `eval_ctx = _EvalContext(` 1; `result = evaluator.check_access(` 1 |
 | `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY (insert after) | `                    # Fail-open on unexpected evaluator errors` is preceded by `                except Exception as exc:  # pylint: disable=broad-except` — insert the fail-closed `if authorized_identity is not None:` block right after the `except` line, before that comment | `abstract.py:5769`–`:5770` | comment 1 |
 | `packages/ai-parrot/src/parrot/auth/permission.py` | MODIFY (extract) | `    userinfo: dict[str, Any] = {` … its closing `    }` (`:233`–`:240`) → `    userinfo = permission_userinfo(context)`. **`    session = context.session` (`:230`) stays** — `ctx.store["user"] = session.user_id` (`:251`) reads it; the `metadata` read moves into `permission_userinfo`; `from navigator_auth.abac.context import EvalContext as _EvalContext` (`:228`) stays | `permission.py:228`–`:251` | `    userinfo: dict[str, Any] = {` 1; `    session = context.session` 1; `    ctx.store["user"] = session.user_id` 1 |
+| `packages/ai-parrot/src/parrot/auth/permission.py` | MODIFY (insert before) | `        if not isinstance(self.roles, frozenset):` (`UserSession.__post_init__`) — the `str`/`bytes` → `TypeError` guard; docstring line "Raises TypeError if roles is a str/bytes" | `permission.py:53` | 1 |
 | `packages/ai-parrot/src/parrot/auth/permission.py` | MODIFY (append) | end of file, after `to_eval_context` — new `identity_eval_context` | `permission.py:212`–`:end` | `def to_eval_context(context: "PermissionContext") -> "EvalContext":` 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY (insert before) | `    async def _build_eval_context(self) -> Any:` — new `_session_identity` | `agent.py:690` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `            async with agent.session(request=self.request, app=app, user_id=user_id, session_id=user_session) as bot:` → the multi-line call with `authorized_identity=await self._session_identity(),` | `agent.py:2682` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY (insert after) | `            "default_tools",` — add `            "session",` (forbidden set of `_check_methods`) | `agent.py:1077` | 1 |
-| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY (insert before) | `        remaining_kwargs = dict(data)` — `authorized_identity` strip (M8) | `agent.py:1139` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY (insert after) | `        final_kwargs = method_params \| remaining_kwargs` — `authorized_identity` strip on the final kwargs (body + attachments) (M8) | `agent.py:1168` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/chat.py` | MODIFY | `            '_define_prompt', 'configure_llm', 'configure_store', 'default_tools'` → append `, 'session'` | `chat.py:198` | 1 |
-| `packages/ai-parrot-server/src/parrot/handlers/chat.py` | MODIFY (insert after) | `                if method := self._check_methods(bot, method_name):` — `authorized_identity` strip (M8) | `chat.py:469` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/chat.py` | MODIFY (insert after) | `                        method_params = {**method_params, **data}` — `authorized_identity` strip on the merged kwargs (body + attachments) (M8) | `chat.py:505` | 1 |
 | `packages/ai-parrot/tests/unit/bots/test_persist_turn_flag.py` | CREATE | — (absent, verified `ls`) | — | — |
 | `packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py` | CREATE | — (absent, verified `ls`) | — | — |
 | `packages/ai-parrot-server/tests/handlers/test_persist_turn_body_stripped.py` | CREATE | — (absent, verified `ls`) | — | — |
@@ -1380,7 +1450,7 @@ entries:
     rationale: A client that could set it would make off-the-record turns invisible to history and to the durable store.
     rejected_alternatives: ["expose persist_turn on AgentTalk", "a ContextVar that suppresses persistence for the task", "gate inside the shared persistence funnel"]
   - id: session-identity-is-host-authorized-and-programmatic
-    statement: AbstractBot.session accepts a keyword-only authorized_identity (an existing parrot.auth.permission.PermissionContext); when given, its agent:chat PDP check evaluates that identity instead of the HTTP session, for the identity's tenant pair (passed to check_access), after invalidating that user's cached decisions, fails closed on evaluator errors and malformed identities, and the value can never come from request body, query or headers; AgentTalk passes it through the overridable _session_identity() hook (default None), and the AgentTalk/ChatHandler dynamic dispatchers refuse the session method and drop an authorized_identity key.
+    statement: AbstractBot.session accepts a keyword-only authorized_identity (an existing parrot.auth.permission.PermissionContext); when given, its agent:chat PDP check evaluates that identity instead of the HTTP session, for the identity's tenant pair (passed to check_access), after invalidating that user's cached decisions, fails closed on evaluator errors and malformed identities (UserSession refuses a str/bytes roles value instead of exploding it; the helper checks role, group and program elements; 0 is a valid tenant id), and the value can never come from request body, query or headers; AgentTalk passes it through the overridable _session_identity() hook (default None), and the AgentTalk/ChatHandler dynamic dispatchers refuse the session method and drop an authorized_identity key from the final dispatched kwargs (body or multipart attachment).
     relation: requires
     about: [auth, bots, server]
     targets: ["file:packages/ai-parrot/src/parrot/bots/abstract.py", "file:packages/ai-parrot/src/parrot/auth/permission.py", "file:packages/ai-parrot-server/src/parrot/handlers/agent.py", "file:packages/ai-parrot-server/src/parrot/handlers/chat.py"]
@@ -1397,8 +1467,11 @@ entries:
   - T2 — M3 + `test_persist_turn_body_stripped.py` + M4 (docs). Depends on T1.
   - T3 — M5 + `test_session_authorized_identity.py`. Independent of T1/T2 (different hunks of
     `abstract.py`: `session()` vs the `ask`/`ask_stream` declarations; edit by anchor).
-  - T4 — M6 + `test_agenttalk_session_identity.py` + M7 (docs). Depends on T3. Touches
-    `handlers/agent.py` at `:690` and `:2682`, far from T2's `:2493`.
+  - T4 — M6 + **M8 (both handlers)** + `test_agenttalk_session_identity.py` (seam, join and
+    dispatcher tests) + M7 (docs). Depends on T3. Touches `handlers/agent.py` at `:690`, `:1077`,
+    `:1168`, `:2682` and `handlers/chat.py` at `:198`, `:505` — all disjoint from T2's hunks
+    (`agent.py:2493`, `chat.py:456`); edit by anchor. M8 and M6 share T4 because their tests
+    share one new file (a separate task would contend for it).
 - **Cross-feature dependencies**: FEAT-971 and FEAT-973 are **merged** on `dev`
   (`47d38514e8`, `63c2fee0af`; base verified `1cb42cceda`). S6, its test and AC12 are therefore
   unconditional. Downstream: RB FEAT-36 consumes Part A (Q5) and Part B (Q6 / AC33); it pins an
@@ -1426,7 +1499,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c520b0827220c2b6bb97f32e9ebec021f0249ca23756e7308cfa259f7a200c19 evaluation_digest=sha256:4014664729ff898035d0fe123edd99bf3ee61cd64e4ddc1b62876880e2cb72bc rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:19930ee015cf0bc2a2e033052064c7b5e94c4f7c73bdd17eb4136abc61f5c1e3 evaluation_digest=sha256:4e261b8d88a0de589a83737dfb948b700711040388b1dd2c54e79d60e432c206 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1474,10 +1547,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:4014664729ff898035d0fe123edd99bf3ee61cd64e4ddc1b62876880e2cb72bc",
+  "evaluation_digest": "sha256:4e261b8d88a0de589a83737dfb948b700711040388b1dd2c54e79d60e432c206",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:c520b0827220c2b6bb97f32e9ebec021f0249ca23756e7308cfa259f7a200c19",
+  "input_digest": "sha256:19930ee015cf0bc2a2e033052064c7b5e94c4f7c73bdd17eb4136abc61f5c1e3",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1621,6 +1694,24 @@ Summary round 2: **5** confirmed · **0** rejected · **0** escalated.
 
 Summary round 3: **7** confirmed · **0** rejected · **0** escalated.
 
+#### Round 4
+
+> Model: fourth independent static review of rev 0.5, 2026-12-05 (`HEAD = 3c847c2f72`,
+> navigator-auth 0.29.3 in `~/.parrot/venv`) · Status: done (verdict "NO APROBABLE": 3 major +
+> 2 minor, all Part B; Part A gates, §6 anchors, multiplicities and CREATE files confirmed) ·
+> Every claim re-verified against the code · Transcript:
+> `/tmp/claude-1000/s/080054849622/scratchpad/specreview4-feat975.txt` (session scratch)
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+| 1 | The `request=None` fallback `org or 1, client or 1` turns a valid `(0, 0)` tenant into `(1, 1)`; `_resolve_tenant` keeps `0` (`context.py:55`–`:59`) (security, major) | CONFIRM | Verified; reviewer reproduced allow-instead-of-deny | M5 skeleton and §2 pseudo-code use `1 if org is None else org`; §2 Tenant paragraph; `test_explicit_identity_tenant_zero[identity-pair-request/identity-pair-no-request/request-resolved]`; Y17; AC18 |
+| 2 | Roles were not validated: `UserSession.__post_init__` turns `roles="reader"` into `{'r','e','a','d'}` and accepts `frozenset({1})`; after normalisation the helper cannot see the string (security, major) | CONFIRM | Verified (`permission.py:51`–`:55`); every non-test producer passes a `frozenset` (grep listed in §2 Data Models) | `UserSession.__post_init__` refuses `str`/`bytes` roles (explicit contract change, §2 Data Models, Edit Sites `permission.py:53`); helper element check covers `session.roles`; `test_user_session_rejects_str_roles`, `test_user_session_roles_unchanged`, `test_str_roles_never_reach_the_pdp`, `[roles-element-int]`; Y18, Y19; AC18; G7 |
+| 3 | AC22 required "400 and never call `agent.session`", but both handlers enter the legitimate outer `session()` first (`agent.py:2682`, `chat.py:463`) and the PDP may deny before the dispatcher (testing, major) | CONFIRM | Verified | AC22 now requires no **dynamic** call to `session` with client kwargs, outer call allowed, no status promised; M8 note; `test_dispatch_refuses_session` asserts one outer call with named kwargs only; G8 |
+| 4 | Multipart attachments re-introduce `authorized_identity` after a body-only strip (`agent.py:1155`–`:1157`, `chat.py:489`–`:495`; field names are client-chosen, `navigator/views/base.py:534`) (security, minor) | CONFIRM | Verified | Strip moved to the final kwargs (`agent.py:1168`, `chat.py:505`); M8 skeleton, Edit Sites, security paragraph; `test_dispatch_strips_authorized_identity_attachment[agenttalk/chat]`; Y15c/Y15d; AC22 |
+| 5 | Worktree Strategy did not assign M8; AC13 still bounded mutations to Y1–Y10 (planning, minor) | CONFIRM | Verified | T4 = M6 + M8 (both handlers) + M7; AC13 covers X1–X8b and Y1–Y19 with every lettered sub-row |
+
+Summary round 4: **5** confirmed · **0** rejected · **0** escalated.
+
 ---
 
 ## 10. Documentation
@@ -1644,7 +1735,9 @@ Summary round 3: **7** confirmed · **0** rejected · **0** escalated.
     to `check_access`, per-call `invalidate_cache(username)` before the explicit check); known
     limitations: **no MFA/assurance enforcement on either branch**, default-branch roles cache and
     default-tenant evaluation (navigator-auth follow-ups); the dispatcher guard (AgentTalk
-    `method_name` and ChatHandler `method` refuse `session` and drop `authorized_identity`); fail
+    `method_name` and ChatHandler `method` refuse `session` and drop `authorized_identity` from the
+    final kwargs, attachments included); `UserSession` refuses a string `roles`; `0` is a valid
+    tenant id; fail
     modes table (no PDP → open; deny → 401; evaluator error → open without identity,
     closed with identity; non-`PermissionContext` → `TypeError`); the AgentTalk hook
     `_session_identity()` with a short `DesignTalk`-style override example; the rule "never build
@@ -1666,3 +1759,4 @@ Summary round 3: **7** confirmed · **0** rejected · **0** escalated.
 | 0.3 | 2026-12-04 | Juan (Claude) | Second independent review applied (5/5 CONFIRM, §9 round 2): baseline refreshed to `origin/dev` `1cb42cceda` (FEAT-971/973 merged; old refs kept as history); S6, its test and AC12 unconditional, `PublicAgentError` a verified import; mutation matrix split per declaration/method with "Required RED" vs "Extra regressions", AC13 rewritten; AfterInvokeEvent `question`/`response`/`turn_id` + single-terminal comparison between equivalent runs (plain/transformed/blocked); `test_invoke_event_content.py`, `test_agenttalk_stream_failures.py`, `test_agenttalk_sse_stream.py` in the Validation Contract; "nothing persisted" = no increment after a post-setup snapshot; inventory S9 (OUTPUT_STREAM block after an emitted prefix) with its test; AgentTalk stream strip test on the merged SSE harness |
 | 0.4 | 2026-12-05 | Juan (Claude) | Product owner adds Part B (RB FEAT-36 §8 Q6): `AbstractBot.session(..., authorized_identity: Optional[PermissionContext] = None)` — explicit, host-authorized identity evaluated by the PDP instead of the HTTP session (real request kept; fail closed on evaluator error for that branch; `TypeError` for non-`PermissionContext`; `None` unchanged); `permission_userinfo` extracted + `identity_eval_context` in `parrot.auth.permission`; new overridable `AgentTalk._session_identity()` passed at the single request-scoped `agent.session(...)` call (no existing seam reaches `session()`); security evidence table over every `session()` call site; real-PDP tests (`setup_pbac`), join test through AgentTalk, mutations Y1–Y10, AC15–AC21, docs in `wiki/security/pbac-guardrails.md`; Q7–Q9 opened with recommendations; title/goals/LOC (~84) updated |
 | 0.5 | 2026-12-05 | Juan (Claude) | Third independent review applied (7/7 CONFIRM, §9 round 3); Q7–Q9 resolved by the product owner (recommendations accepted): `to_eval_context` keeps its `session` local and its full output is pinned; explicit branch calls the existing `PolicyEvaluator.invalidate_cache(username)` before `check_access` (roles are not in the cache key; no per-call bypass exists) and passes the identity's tenant pair (`metadata` `org_id`/`client_id`, else request resolution); MFA/assurance guarantee removed (not enforced on either branch, navigator-auth follow-up) with roles-cache and default-tenant gaps of the default branch recorded as known risks; Y7 split into Y7a–c with direct `TypeError` tests; new M8 dispatcher guard (AgentTalk `method_name`/ChatHandler `method` refuse `session`, drop `authorized_identity`), AC21 narrowed, AC22 added; `EmployeeProfile` listed and rejected; LOC ~106 |
+| 0.6 | 2026-12-05 | Juan (Claude) | Fourth independent review applied (5/5 CONFIRM, §9 round 4): tenant fallback `1 if org is None else org` (0 is a valid tenant) with `(0, 0)` tests on the identity-pair and request-resolved paths; `UserSession.__post_init__` refuses `str`/`bytes` roles (explicit, grep-backed contract change) and the helper checks role elements, tests for `roles="reader"` and `frozenset({1})`; AC22 rewritten to "no dynamic call to `session` with client kwargs" (outer call allowed, no status promised); dispatcher strip moved to the final kwargs so multipart attachments are covered, with a multipart test; mutations Y15c–d, Y17–Y19; AC13 covers every mutation row; T4 owns M8 (both handlers); LOC ~110 |
