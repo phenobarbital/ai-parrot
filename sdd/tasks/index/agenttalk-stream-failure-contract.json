@@ -145,7 +145,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -156,8 +156,9 @@
       "parallelism_notes": "Modifies handlers/agent.py and test_agenttalk_stream_failures.py after TASK-6111, and bots/abstract.py after TASK-6109 (same files, lower id first).",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6112-finish-turn-on-disconnect.md"
+      "completed_at": "2026-12-05T02:39:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6112-finish-turn-on-disconnect.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6113",

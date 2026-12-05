@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-973 — AgentTalk stream failure contract — typed errors and turns that outlive the client
 **Spec**: `sdd/specs/agenttalk-stream-failure-contract.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6109, TASK-6111
@@ -432,8 +432,8 @@ async def test_disconnect_non_connection_error_propagates(monkeypatch):
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: finish_turn_on_disconnect attr, detach on _sse_tool_events, client_gone gating in _handle_stream_response; 7 M4 tests pass; SSE and resume suites unmodified.
 
 **Deviations from spec**: none
