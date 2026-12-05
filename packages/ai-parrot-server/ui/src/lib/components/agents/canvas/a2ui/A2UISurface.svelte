@@ -21,11 +21,13 @@
 	import {
 		createLinkedLane,
 		currentParams,
+		staticSourceKeys,
 		LINKED_LANE_CONTEXT,
 		FILTER_CONTEXT,
 		type LinkedLane,
 		type SourceUpdate,
 		type FilterController,
+		type HostConfig,
 	} from './linked';
 	import { querySourceBaseUrl, querySourceHeaders } from '$lib/api/querysource';
 	import { getAuthHeaders } from '$lib/api/auth-headers';
@@ -36,7 +38,15 @@
 		persistedSurfaceId,
 		transformsBase,
 		shareToken,
-	}: { envelope: A2UIEnvelope; persistedSurfaceId?: string; transformsBase?: string; shareToken?: string } = $props();
+		hosts,
+	}: {
+		envelope: A2UIEnvelope;
+		persistedSurfaceId?: string;
+		transformsBase?: string;
+		shareToken?: string;
+		/** FEAT-972: host-served source endpoints — supplied by the embedding application only (never the envelope). */
+		hosts?: Record<string, HostConfig>;
+	} = $props();
 
 	let root = $derived<WireComponent | undefined>(
 		envelope.createSurface.components.find((c) => c.id === 'root') ??
@@ -94,6 +104,8 @@
 	});
 
 	let sources = $derived(getDataSources(envelope.createSurface));
+	// FEAT-972: host sources (and views over them) are static for the server: its /refresh returns their stored snapshot.
+	let staticKeys = $derived(sources ? staticSourceKeys(sources) : new Set<string>());
 	let statuses = $state<Record<string, SourceUpdate>>({});
 	// Server-lane refresh feedback (§9 S3): X-Parrot-Refresh-Warnings entries and refresh failures.
 	let refreshNotices = $state<string[]>([]);
@@ -145,6 +157,7 @@
 				headers: querySourceHeaders,
 				transformsBase: transformsBase ?? `${config.apiBaseUrl}/static/a2ui/transforms`,
 				surface: { baseUrl: config.apiBaseUrl, surfaceId: persistedSurfaceId, shareToken, headers: getAuthHeaders },
+				hosts,
 				onUpdate: (u: SourceUpdate) => {
 					if (u.rows !== null) {
 						// S9/AC16: a source's rows always land as `dataModel[key] = {rows: [...]}` — the whole
@@ -208,7 +221,11 @@
 		const surface = (body.envelope?.createSurface ?? body.envelope) as
 			| { dataModel?: Record<string, unknown> }
 			| undefined;
-		if (surface?.dataModel) baseDataModel = { ...baseDataModel, ...structuredClone(surface.dataModel) };
+		if (surface?.dataModel) {
+			// Never overwrite live host rows with the server's stored snapshot of a static source (FEAT-972).
+			const merged = Object.fromEntries(Object.entries(surface.dataModel).filter(([k]) => !staticKeys.has(k)));
+			baseDataModel = { ...baseDataModel, ...structuredClone(merged) };
+		}
 		refreshNotices = notices;
 	}
 
@@ -236,7 +253,11 @@
 					</p>
 				{:else if status.status === 'snapshot'}
 					<p class="text-xs text-muted-foreground" data-testid="notice-snapshot-{key}">
-						{key}: saved data — as of {status.snapshotAt ?? 'never'} (save the surface to refresh live)
+						{#if staticKeys.has(key)}
+							{key}: saved data — as of {status.snapshotAt ?? 'never'} (live data is not available in this view)
+						{:else}
+							{key}: saved data — as of {status.snapshotAt ?? 'never'} (save the surface to refresh live)
+						{/if}
 					</p>
 				{:else if status.snapshotAt === null}
 					<p class="text-xs text-muted-foreground italic" data-testid="notice-loading-{key}">
