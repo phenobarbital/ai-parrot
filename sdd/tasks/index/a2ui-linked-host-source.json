@@ -222,7 +222,7 @@
       "feature_id": "FEAT-972",
       "feature": "a2ui-linked-host-source",
       "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -232,8 +232,9 @@
       "parallelism_notes": "Independent of the linked code; depends on TASK-6129 only because both edit catalog/base.py (line 56 vs after 96). Exclusive writer of parrot_catalog.json + version.lock (export CLI). Version bump is relative: next minor of base.py at implementation time (1.2.0 -> 1.3.0 today; TASK-5979 may bump first).",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6135-kpicard-bindable-trend-comparison.md"
+      "completed_at": "2026-12-05T05:28:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6135-kpicard-bindable-trend-comparison.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6136",

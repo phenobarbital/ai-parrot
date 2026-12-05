@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6129
@@ -289,10 +289,8 @@ Spec §4 rows tagged M8 (Python, vitest) plus the existing artifact tests
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: Catalog version bumped 1.2.0 -> 1.3.0 (base.py held 1.2.0; branch is at origin/dev tip); parrot_catalog.json/version.lock regenerated with the export CLI; check_catalog_version.py passes. Own AC met; vitest A2UINode/a2ui-binding + wrapper test_vitest_a2ui_linked_surface PASS; mutations (a)(b)(c) RED. Extra edit outside the listed lines: test_export_artifact.py::test_version_bump_tied_to_schema_hash hard-coded '1.2.1' as the bumped version (now below 1.3.0 so the guard rejected it) -> now derives patch+1 from PARROT_CATALOG_VERSION. UNRESOLVED FALLOUT (two pre-existing tests in files outside this task, both verified green with the old kpicard.py): (1) catalog/test_filterbar_gate.py::test_offered_off_is_byte_identical — immutable FEAT-967 baseline fixture filterbar_gate_legacy.json contains the old KPICard schema; any KPICard change breaks it (ledger issue:259e29d3ade4). (2) test_catalog_model.py::TestLooseVocabulary::test_enum_literal — anyOf maps to Any in _model.py so the model no longer rejects trend='sideways' (conformance still does, new test covers it) (ledger issue:069dfecc404b). Left untouched per file fidelity / the fixture's immutability rule; needs a human decision. Other a2ui test failures in the sweep (querysource/azure modules missing, pandas import, utf8 surrogate) are pre-existing environment issues.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: Closed as partial because of the two unresolved fallout tests above.
