@@ -78,7 +78,7 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
@@ -86,8 +86,9 @@
       "parallelism_notes": "no dependency: sole editor of packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py and test_graph_retrieval.py",
       "assigned_to": null,
       "started_at": "2026-12-05T13:12:12+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6139-retrieval-truncation-and-table-cap-alternatives.md"
+      "completed_at": "2026-12-05T13:25:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6139-retrieval-truncation-and-table-cap-alternatives.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6140",
