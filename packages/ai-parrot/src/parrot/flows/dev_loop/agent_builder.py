@@ -265,6 +265,21 @@ def build_dispatcher(
         )
         return dispatcher, profile
 
+    if spec.agent == "google_antigravity":
+        from parrot.flows.dev_loop.dispatchers.google_antigravity import GoogleAntigravityDispatcher  # noqa: PLC0415
+        from parrot.flows.dev_loop.models.google_antigravity import GoogleAntigravityDispatchProfile  # noqa: PLC0415
+
+        model = spec.model or config_getter("DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL", "gemini-4-carbon")
+        extra: dict = {}
+        bridge = config_getter("DEV_LOOP_GOOGLE_ANTIGRAVITY_BRIDGE", None)
+        if bridge:
+            extra["bridge_mode"] = bridge
+        profile = GoogleAntigravityDispatchProfile(
+            llm=f"google_antigravity:{model}", max_turns=llm_max_turns, **extra
+        )
+        dispatcher = GoogleAntigravityDispatcher(**common)
+        return dispatcher, profile
+
     if spec.agent == "google_coding":
         dispatcher = GoogleCodingDispatcher(**common)
         profile = GoogleCodingDispatchProfile(model=spec.model or config_getter("DEV_LOOP_GOOGLE_CODING_MODEL", "auto"))
