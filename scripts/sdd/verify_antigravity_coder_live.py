@@ -41,13 +41,17 @@ PRICING_TABLE = (
 )
 ESTIMATE_LABEL = "estimate (model tokens only; excludes tool usage)"
 PARTIAL_LABEL = "partial — not the billed total"
+WAIT_SLICE_S = 300
+WAIT_SLICES = 8
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser for the Tier 2 verification."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--backend", choices=("google_antigravity", "google_coding", "both"), default="both")
-    parser.add_argument("--native-agy", action="store_true", help="also run an agy-hosted worker parity probe")
+    parser.add_argument(
+        "--native-agy", action="store_true", help="agy-hosted worker parity probe (not implemented: exits 2)"
+    )
     parser.add_argument("--out", type=Path, default=Path("artifacts/logs"))
     parser.add_argument("--keep", action="store_true", help="keep the disposable repository")
     return parser
@@ -222,6 +226,19 @@ async def _call_tool(session: Any, name: str, arguments: Mapping[str, Any]) -> D
     return payload.get("data", payload)
 
 
+async def _wait_for_job(session: Any, job_id: str) -> Dict[str, Any]:
+    """Wait in bounded ``coder_wait`` slices until the job leaves the ``running`` state.
+
+    Raises:
+        RuntimeError: If the job is still running after ``WAIT_SLICES`` slices.
+    """
+    for _ in range(WAIT_SLICES):
+        data = await _call_tool(session, "coder_wait", {"job_id": job_id, "timeout_seconds": WAIT_SLICE_S})
+        if data.get("state") != "running":
+            return data
+    raise RuntimeError(f"job {job_id} still running after {WAIT_SLICES * WAIT_SLICE_S} seconds")
+
+
 def _attempt_projections(repo: Path) -> list[Dict[str, Any]]:
     """Read attempt journals and map them to the report vocabulary."""
     from parrot.flows.dev_loop.sdd_coder.telemetry import AttemptUsageRow, measurement_projection  # noqa: PLC0415
@@ -305,7 +322,7 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
                 job_id = run.get("job_id")
                 if not job_id:
                     raise RuntimeError("coder_run_chunk returned no job_id")
-                await _call_tool(session, "coder_wait", {"job_id": job_id, "timeout_seconds": 300})
+                await _wait_for_job(session, job_id)
                 for task_id in task_ids:
                     merge = await _call_tool(
                         session,
@@ -441,6 +458,9 @@ def _missing_prerequisite(backends: Sequence[str], *, native_agy: bool) -> Optio
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Exit 0 when every requested backend merged; 1 otherwise; 2 on a missing prerequisite."""
     args = build_parser().parse_args(argv)
+    if args.native_agy:
+        logger.error("--native-agy is not implemented: no parity probe would run")
+        return 2
     backends = ("google_antigravity", "google_coding") if args.backend == "both" else (args.backend,)
     missing = _missing_prerequisite(backends, native_agy=args.native_agy)
     if missing:

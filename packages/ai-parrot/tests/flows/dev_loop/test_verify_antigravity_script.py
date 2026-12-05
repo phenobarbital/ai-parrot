@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 from pathlib import Path
@@ -62,3 +63,20 @@ def test_missing_prerequisite_exits_2(script, monkeypatch) -> None:
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.setattr(script, "provision_repo", lambda *args, **kwargs: pytest.fail("server setup started"))
     assert script.main(["--backend", "google_antigravity"]) == 2
+
+
+def test_waits_until_job_leaves_running(script, monkeypatch) -> None:
+    """One expired coder_wait slice is not treated as a finished job."""
+    states = iter(["running", "running", "done"])
+
+    async def call_tool(session, name, arguments):
+        return {"state": next(states)}
+
+    monkeypatch.setattr(script, "_call_tool", call_tool)
+
+    assert asyncio.run(script._wait_for_job(None, "job-1")) == {"state": "done"}
+
+
+def test_native_agy_is_refused(script) -> None:
+    """The unimplemented parity probe never reports success."""
+    assert script.main(["--native-agy"]) == 2
