@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-977
 **Date**: 2026-12-05
 **Author**: Claude (Juan asked to advance the Carlos-pilot items that need ai-parrot)
-**Status**: **draft — needs Juan's review of the Governing Decisions (D1–D7) before `/sdd-task`**
+**Status**: approved for implementation (Juan confirmed D1–D8 and the §8 answers on 2026-12-05)
 **Target version**: `parrot-catalog@1.4.0` (`PARROT_CATALOG_VERSION` is `1.3.0` today)
 **Counterparts**:
 - navigator-svelte: renderer support for each new prop, landing **before** this repo exports it;
@@ -46,7 +46,7 @@ and FEAT-1082 (renderer-only), the remaining differences need vocabulary the cat
 | 6 | bubble size by value, legend by category | `MapLayer.markerColor` only (`MODELS:768-798`) | flex-0 map |
 | 7 | ▲▼ indicator column in a grouped ledger; row click on a grouped row | `formats` kinds badge/bar/threshold/heat (`CAT/parrot/datatable.py:93-127`); rowClick on grouped rejected (`CAT/_conformance.py:503-506`) | troc-0 "EBITDA Indicator" |
 
-## Governing Decisions (proposed — Juan to confirm)
+## Governing Decisions (confirmed by Juan, 2026-12-05)
 
 - **D1 — Renderer first, then catalog (FEAT-950 D25 order).** Each item exports only after navigator-svelte implements it.
   Items that change what an agent may author go behind a feature gate in `ENABLED_FEATURES`, like `cross-filter` and
@@ -60,9 +60,17 @@ and FEAT-1082 (renderer-only), the remaining differences need vocabulary the cat
   - Subtotals and the grand total compute Σnumerator / Σdenominator over the group.
   - `numerator`/`denominator` must be other measures, or columns in the rows. A dangling name is a validator error.
   - Rejected alternative: producer-supplied subtotal rows. They break client-side filtering, which cross-filter needs.
+  - **Gated** behind `ratio-subtotals`: a renderer that does not know `ratio` would print an averaged or summed
+    subtotal, a wrong number that looks right (Flex "% Worked" total: Carlos 73.71%, unweighted mean 75.3%).
 - **D4 — Notation as two props, not new format values.** The `format` enums stay as they are; KPICard and Chart gain:
   - `notation: "full" | "compact"` (default `full`);
   - `signDisplay: "auto" | "always"` (default `auto`).
+  - `compact` has **no threshold**; it is opt-in per KPI or chart, and its digits are a fixed renderer rule read off
+    Carlos's dashboards (troc-0, epson_dash-0): |v| ≥ 1,000,000 → 2 decimals and `M` (`$5.46M`, `($2.91M)`);
+    |v| ≥ 1,000 → 1 decimal and `K` (`($193.9K)`, `+$110.6K`, `13.2K`); below that, whole (`+$0`). Percent is not
+    compacted. The catalog INSTRUCTIONS describe the rule; they do not make it configurable.
+  - Carlos uses full notation where he wants it (epson KPI `$4,487,678`, every ledger cell), so the default stays
+    `full`.
   - Accounting parentheses stay a **look** decision (System A, navigator-svelte FEAT-1082), not catalog vocabulary.
   - Chart also gains `valueFormat: "number" | "currency" | "percent"`, the one meaning the chart lacks today.
 - **D5 — Chart styling, all optional and ungated (renderer fallback = ignore):**
@@ -73,9 +81,20 @@ and FEAT-1082 (renderer-only), the remaining differences need vocabulary the cat
   `asOf`. A nested chart inside the banner (epson hero) is out of scope; it needs `Card` composition.
 - **D7 — Map bubbles:** `MapLayer` gains `sizeField` (numeric; radius scaled by `sqrt`) and `colorField` (categorical;
   renderer legend). A flat US base map (no tiles) stays out: `baseLayer` is a free string, and the renderer decides.
+- **D8 — Grouped ledger interactions (M7, in scope), gated behind `grouped-interactions`:**
+  - a `formats` kind `indicator` (`{kind: "indicator", up?: tone, down?: tone}`) that shows ▲ for a positive value and
+    ▼ for a negative one, coloured by tone. In troc-0 "EBITDA Indicator" it appears on leaf rows only; group and total
+    rows stay blank.
+  - `rowClick` on a `grouped` DataTable: clicking a group row emits the group's keys down to its level (a first-level
+    group gives `region`; a second-level one gives `region` and `type`); clicking a leaf row behaves like a flat table.
+    `_conformance.py:503-506` stops rejecting it for `grouped` when the gate is open; pivot and server-paged stay rejected.
+  - It is the last ai-parrot task, so if the renderer side slips, 1.4.0 ships without it and the gate stays closed.
+- **D9 — One release.** Everything ships as `parrot-catalog@1.4.0`: every prop is additive with today's behaviour as
+  default, and each bump costs two re-vendor PRs. Gates stay closed until their renderer counterpart is merged.
 - **Out of this feature**:
   - key-value list, status-dot row, KPI progress segment (new components; separate spec);
-  - ▲▼ glyph column and grouped `rowClick` (M7 below is **optional**, decided by Juan);
+  - grouped-ledger structure controls (group sort, default expanded, hide the "Rows" column, footer colour);
+  - a Map legend prop and a FilterBar reset button;
   - page tabs above the hero.
 
 ## 2. Architectural Design
@@ -106,10 +125,12 @@ All changes follow the existing catalog mechanics:
 | M4 | Chart styling (D5): `pointLabels`, `seriesStyles`, `colorBy` (`MODELS` after `limit` `:543`) | ungated | `chart-option.ts` |
 | M5 | `InfoCard.variant: "banner"` (D6) (`infocard.py:30`) | ungated (fallback = default card) | `A2uiInfoCard` banner style |
 | M6 | Map `sizeField`, `colorField` (D7) (`MODELS` next to `marker_color` `:798`) | ungated (fallback = fixed markers) | map layer bubbles + legend |
-| M7 (optional) | ▲▼ `formats` kind `indicator`; grouped `rowClick` (`_conformance.py:503-506`) | gate `grouped-interactions` | rich-table |
+| M7 | ▲▼ `formats` kind `indicator`; grouped `rowClick` (D8, `_conformance.py:503-506`) | gate `grouped-interactions` | rich-table leaf glyph; group-row `setFilter` with the level's keys |
 | M8 | Version 1.4.0, artifact and lock, guide, fixtures, `expected.json`; re-vendor proof (`revendor.py` on scratch trees) | — | re-vendor PRs in svelte and report-builder |
 
-M1–M6 are independent; M8 runs last.
+M1–M7 are independent in code; M7 is scheduled last among them. M8 runs last. The gates `ratio-subtotals` and
+`grouped-interactions` are **declared closed** by M2/M7; opening each one is a one-line follow-up once its renderer
+counterpart is merged (FEAT-950 TASK-5994 pattern), not part of these tasks.
 
 ## 4. Test Specification
 - Every new prop:
@@ -127,7 +148,9 @@ M1–M6 are independent; M8 runs last.
 - Mutation-check every new assertion.
 
 ## 5. Acceptance Criteria
-- [ ] Juan confirmed D1–D7 (and decided M7).
+- [x] Juan confirmed D1–D9 (2026-12-05).
+- [ ] M3 notation: `compact` documented with the fixed M/K rule; no threshold prop.
+- [ ] M2 and M7 gated (`ratio-subtotals`, `grouped-interactions`), closed until the renderer lands.
 - [ ] Each module exports only after its renderer counterpart is merged in navigator-svelte.
 - [ ] `parrot-catalog@1.4.0` exported, lock regenerated, version guard passes.
 - [ ] Re-vendor proven on scratch copies of navigator-svelte and report-builder.
@@ -183,12 +206,11 @@ M1–M6 are independent; M8 runs last.
 - Never hand-edit the exported artifact or the lock.
 - The renderer readiness for every gate is recorded in that gate's task Completion Note (FEAT-950 TASK-5994 pattern).
 
-## 8. Open Questions (for Juan)
-1. D3: gate `ratio-subtotals`, or ship ungated once the renderer is in? The proposal gates it, because an old renderer
-   would print a wrong number.
-2. D4: is `notation: compact` enough, or does Carlos's rule also need a threshold (compact only ≥ 1M)?
-3. M7: include ▲▼ and grouped `rowClick` now, or a later round?
-4. Order: one 1.4.0 release with everything, or several minor bumps (1.4 nesting + notation, 1.5 charts + map)?
+## 8. Open Questions — resolved by Juan, 2026-12-05
+1. D3 ratio subtotal: **gated** behind `ratio-subtotals`.
+2. D4 compact: **no threshold**; fixed M (2 decimals) / K (1 decimal) / whole rule, opt-in per component.
+3. M7 ▲▼ and grouped `rowClick`: **in this release** (D8), gated behind `grouped-interactions`, last task.
+4. Release: **one `1.4.0`** (D9).
 
 ## Design Compliance
 N/A for fieldsync rules R2/R3/R5 (no endpoint, no `app.py`). R1: reuses the catalog's own `derive_schema`, gate and
@@ -198,3 +220,5 @@ and real fixtures, no doubles.
 ## Revision History
 - 0.1 (2026-12-05): draft from the Carlos pilot and navigator-svelte FEAT-1081 §8; anchors from a read-only survey of
   `5a93dff967` (identical catalog files on `b8268ba095`).
+- 0.2 (2026-12-05): approved. Juan's answers to §8: ratio gated, compact without threshold (M/K rule read off troc-0
+  and epson_dash-0), M7 in scope as D8 behind `grouped-interactions`, one 1.4.0 (D9).
