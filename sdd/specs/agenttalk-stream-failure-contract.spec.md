@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-973
 **Date**: 2026-12-04
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.3.0
 
 ---
@@ -54,8 +54,9 @@ exception from `execute_llm_stream` (`base.py:2821`), keeps it as `stream_error`
 - **G2** — This works in both stream framings, in the non-streaming response, in the agent-method
   call (`method_name`) and in the HITL resume response, including when the public error is raised
   inside the model stream (`BaseBot.ask_stream` re-raises it instead of synthesizing a fallback
-  message). The REST voice endpoint (`AgentVoiceTalk`/`AgentTranscribeOnly`), which delegates to
-  `AgentTalk.post`, gets the same contract (Q6). The agent-method part covers foreground calls only
+  message). The REST voice endpoint `AgentVoiceTalk`, which delegates to `AgentTalk.post`, gets the
+  same contract (Q6); `AgentTranscribeOnly` does not (it overrides `post`, `agent_voice.py:703`). A
+  public error is also never absorbed by the bot's model fallback (Q8). The agent-method part covers foreground calls only
   (`background=false`, Q7).
 - **G3** — Any other exception is reported exactly as today, on every path.
 - **G4** — An agent can opt in to finishing its turn when the client disconnects mid-stream.
@@ -76,6 +77,8 @@ exception from `execute_llm_stream` (`base.py:2821`), keeps it as `stream_error`
   (`infographic.py:102`) catches generation errors itself (`self.error(f"Generation failed: {exc}",
   status=500)`, `infographic.py:231-233`). They keep today's behaviour; deferred until one of them
   needs public errors.
+- `AgentTranscribeOnly`. It subclasses `AgentVoiceTalk` but overrides `post` to run STT only and
+  return `{"text": ...}` (`agent_voice.py:703`, `:731`); it never calls `AgentTalk.post`.
 - Delivering a public error from an agent method run with `background=true`. The client receives
   the acknowledgement before the method runs (`agent.py:1117-1120`); a later error response is only
   logged by `_finish_background_request` (`agent.py:2338-2339`). There is no channel to deliver it (Q7).
@@ -96,7 +99,7 @@ exception from `execute_llm_stream` (`base.py:2821`), keeps it as `stream_error`
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:0b3b31112faa80092fa06f05d158c2c260e6d916ee2bf4f99afed9b8dcee1abb evaluation_digest=sha256:a64dacaf3109d8713daf5b129c68193c67e64d9528c3cc729e11dabaa2d39496 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f3526cd81162f847b4320a42b3390e316e2d8c07cd09a4518d45748ee243a0f5 evaluation_digest=sha256:bd6b99d9ab089cc31fb30a59f6154b61dad0941f49db8bb35549e591519d02d2 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
@@ -120,10 +123,20 @@ walk.
 
 **Precedence (Q5).** The exception types AgentTalk already answers with a dedicated reply —
 `SessionDeletedError`, `HydrationUnavailableError`, `AuthorizationRequired`, `CredentialRequired`,
-`HumanInteractionInterrupt` — keep that reply even when they wrap a `PublicAgentError`: on the
-non-streaming path their branches run first (the new branch is last); on the stream path the error
-branch does not look for a public error inside them and sends today's generic frame. The chain walk
-applies only to exceptions no existing branch handles by type.
+`HumanInteractionInterrupt` — keep that reply even when they wrap a `PublicAgentError`. The rule
+lives in the one chain walk, in core: `find_public_error(exc)` returns None when `exc` itself is an
+instance of `typed_reply_errors()`. So every consumer applies it identically: on the non-streaming
+path the typed branches run first anyway; on the stream path the error branch sends today's generic
+frame; inside `BaseBot.ask_stream` (M6) such an exception is not re-raised and keeps today's fallback
+`AIMessage` (`message` + `done`); and the model fallback (M7) treats it as an ordinary error.
+
+**Model fallback (Q8).** With a resilience policy, `execute_llm_call` / `execute_llm_stream` switch
+to the secondary model on any exception except `CancelledError` and `BudgetError`
+(`should_switch_on`, `abstract.py:1651`; call sites `:1497`, `:1587`), and contrastive mode returns
+the surviving branch's answer (`model_switching.py:218`). A public error would be absorbed there and
+never reach the client. M7 makes `should_switch_on` return False when `find_public_error(error)` is
+not None, and makes contrastive mode re-raise a branch's public error the way it already re-raises a
+branch's `BudgetError`.
 
 | Path | Unexpected exception | `PublicAgentError` |
 |---|---|---|
@@ -202,7 +215,7 @@ client disconnects ─► chunk write raises ConnectionError ─► bot.finish_t
 | `AgentTalk._handle_hitl_resume_inner` | modified | its catch-all (`agent.py:2144`) answers a public error with `_public_error_response`; otherwise unchanged |
 | `AbstractBot` | modified | one class attribute |
 | `_sse_tool_events` | modified | keyword-only `detach: asyncio.Event | None = None`; when set, the pump writes nothing and `_publish` drops events |
-| `AgentVoiceTalk` / `AgentTranscribeOnly` (REST voice) | inherited, unchanged | `super().post()`; `_augment_with_audio` returns non-200 responses unchanged (`agent_voice.py:596`) |
+| `AgentVoiceTalk` (REST voice) | inherited, unchanged | `super().post()`; `_augment_with_audio` returns non-200 responses unchanged (`agent_voice.py:596`) |
 
 ### Data Models
 
@@ -232,14 +245,16 @@ finish_turn_on_disconnect: bool = False
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Public error class | R7 | `ParrotError` — verified: `packages/ai-parrot/src/parrot/exceptions.py:12`; stub — verified: `packages/ai-parrot/src/parrot/exceptions.pyi:5`. No exception carries a client-safe code and nothing walks a cause chain for one: Does NOT Exist `PublicAgentError`, `find_public_error` (query: `grep -rn "PublicAgentError\|find_public_error" packages/*/src` → 0 hits) | G1, AC1, AC2, AC5 | 1 class, 1 function, 2 stub entries | ~45 |
-| M2: Stream error frame | R7 | the stream error branch — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:3711`; `_sse_frame` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:149`; `find_public_error` of M1. Nothing maps an exception to a public payload: Does NOT Exist `_public_error` (query: `grep -n "_public_error" packages/ai-parrot-server/src/parrot/handlers/agent.py` → 0 hits) | G1–G3, AC3–AC7 | 1 helper, 1 type tuple, 1 branch | ~35 |
+| M1: Public error class | R7 | `ParrotError` — verified: `packages/ai-parrot/src/parrot/exceptions.py:12`; stub — verified: `packages/ai-parrot/src/parrot/exceptions.pyi:5`. No exception carries a client-safe code and nothing walks a cause chain for one: Does NOT Exist `PublicAgentError`, `find_public_error` (query: `grep -rn "PublicAgentError\|find_public_error" packages/*/src` → 0 hits) | G1, AC1, AC2, AC5, AC23 | 1 class, 2 functions (chain walk + cached typed-reply tuple), 3 stub entries | ~55 |
+| M2: Stream error frame | R7 | the stream error branch — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:3711`; `_sse_frame` — verified: `packages/ai-parrot-server/src/parrot/handlers/agent.py:149`; `find_public_error` of M1. Nothing maps an exception to a public payload: Does NOT Exist `_public_error` (query: `grep -n "_public_error" packages/ai-parrot-server/src/parrot/handlers/agent.py` → 0 hits) | G1–G3, AC3–AC7 | 1 helper, 1 branch | ~32 |
 | M3: Non-streaming responses | R6 | the `except` chain after `bot.ask` in `_post_with_agent` — verified: `agent.py:2698`–`2829`; the catch-alls of `_execute_agent_method` — verified: `agent.py:1132` — and of `_handle_hitl_resume_inner` — verified: `agent.py:2144`; navigator `BaseHandler.json_response` (any status) — verified: `navigator/views/base.py:144` (navigator-api 4.0.1, `uv.lock:9872`); `find_public_error` (M1) and `_public_error` (M2) | G2, G3, AC5, AC8, AC18 | 1 method, 3 guarded branches | ~30 |
 | M4: Finish turn on disconnect | R7 | the chunk writes — verified: `agent.py:3605`, `agent.py:3607`; `_sse_tool_events` pump write — verified: `agent.py:252`; `AbstractBot` — verified: `packages/ai-parrot/src/parrot/bots/abstract.py:281`. No opt-in exists: Does NOT Exist `finish_turn_on_disconnect`, `client_gone`, a `detach` parameter on `_sse_tool_events` (query: `grep -rn "finish_turn_on_disconnect\|client_gone" packages/*/src` → 0 hits; `grep -n "detach" agent.py` → only `_detach_avatar_finish`) | G4, G5, AC9–AC13, AC20 | 1 attribute, 1 guarded write, 1 flag that gates later frames, 1 keyword parameter + 2 guards in the tool-event writer, 1 suggestions-task cancel + reap | ~65 |
 | M5: Documentation | R6 | `wiki/server/agenttalk-streaming.md` exists | §10 | two sections | ~0 |
 | M6: Public error out of the model stream | R6 | the inner capture of `BaseBot.ask_stream` — verified: `packages/ai-parrot/src/parrot/bots/base.py:2821`–`2828`; `_save_stream_turn` — verified: `base.py:2713`; the outer `except Exception` that emits `InvokeFailedEvent` and re-raises — verified: `base.py:2971`; `find_public_error` (M1) | G2, AC19 | 1 guarded re-raise | ~8 |
 
-Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 3 · deferred 2 · est. new LOC ~185
+| M7: Public errors bypass model fallback | R6 | `should_switch_on` — verified: `packages/ai-parrot/src/parrot/bots/abstract.py:1651` (body `:1653`), called at `:1497`, `:1587`; contrastive `BudgetError` re-raise loop — verified: `packages/ai-parrot/src/parrot/bots/mixins/model_switching.py:198`; `find_public_error` (M1) | G1, G2, AC22 | 1 guard, 1 loop | ~8 |
+
+Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 3 · deferred 2 · est. new LOC ~198
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -256,6 +271,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M3: Non-streaming responses | yes | Payload, status, `self.json_response` (never `self.error`), branch positions and the re-raise / unchanged fallbacks fixed in §2 and Module 3 | — |
 | M4: Finish turn on disconnect | no | — | Concurrency in a shared handler and its independent tool-event writer task: which exceptions mean "client gone", every later write that must be skipped, and the detach of the pump |
 | M5: Documentation | yes | Page and required content fixed in §10 | — |
+| M7: Public errors bypass model fallback | yes | Guard and re-raise position fixed in Module 7 | — |
 | M6: Public error out of the model stream | no | — | Core streaming semantics with turn persistence: the partial save must happen exactly once and ordinary errors must keep the fallback |
 
 ### Module 1: Public error class
@@ -284,12 +300,21 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       ) -> None: ...
 
   # packages/ai-parrot/src/parrot/exceptions.py  (modifies; new module-level function after the class)
+  @functools.cache
+  def typed_reply_errors() -> tuple[type[BaseException], ...]:
+      """Exception types AgentTalk answers with a dedicated reply (Q5): ``SessionDeletedError``,
+      ``HydrationUnavailableError`` (``parrot.memory.hydration``), ``AuthorizationRequired``
+      (``parrot.auth.exceptions``), ``CredentialRequired`` (``parrot.auth.credentials``),
+      ``HumanInteractionInterrupt`` (``parrot.core.exceptions``). Imports are function-scoped:
+      ``parrot.core.exceptions`` imports this module, so a module-level import would cycle."""
+
   def find_public_error(exc: BaseException) -> Optional[PublicAgentError]:
       """Return the first ``PublicAgentError`` in ``exc`` or its ``__cause__``/``__context__`` chain
-      (``exc`` itself counts; at most 8 links; cycle-safe); None when there is none. Never raises."""
+      (``exc`` itself counts; at most 8 links; cycle-safe); None when there is none or when ``exc`` is
+      an instance of ``typed_reply_errors()``. Never raises."""
   ```
   `ParrotError.__init__` assigns `self.args = kwargs`; the subclass must leave `str(exc)` equal to the message.
-  Both names get an entry in `exceptions.pyi`.
+  All three names get an entry in `exceptions.pyi`.
 
 ### Module 2: Stream error frame
 - **Path**: `packages/ai-parrot-server/src/parrot/handlers/agent.py`
@@ -298,16 +323,10 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Interface Skeleton**:
   ```python
   # packages/ai-parrot-server/src/parrot/handlers/agent.py  (modifies; new module-level names next to _sse_frame)
-  _TYPED_REPLY_ERRORS: tuple[type[BaseException], ...] = (
-      SessionDeletedError, HydrationUnavailableError, AuthorizationRequired, CredentialRequired,
-      HumanInteractionInterrupt,
-  )
-  """Exception types AgentTalk answers with a dedicated reply; never searched for a public error (Q5)."""
-
   def _public_error(exc: BaseException) -> Optional[dict[str, Any]]:
       """Return ``{"error", "code", "details"}`` for the ``PublicAgentError`` that
-      ``parrot.exceptions.find_public_error`` finds in ``exc``; None when there is none or when ``exc``
-      is a ``_TYPED_REPLY_ERRORS`` instance. ``details`` that ``json_encoder`` cannot serialize become
+      ``parrot.exceptions.find_public_error`` finds in ``exc`` (precedence included); None when there
+      is none. ``details`` that ``json_encoder`` cannot serialize become
       ``{}`` and a warning is logged. Never raises."""
   ```
   `find_public_error` (M1) is the one chain walk; `_public_error` is the one payload builder; every
@@ -393,8 +412,23 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   full_response`; `_save_stream_turn` already guards single-write), then `raise`. No fallback
   `AIMessage`, no `_complete_agent_memory`. Ordinary exceptions keep the capture and fallback
   unchanged. The outer `except Exception` (`base.py:2971`) emits `InvokeFailedEvent` and re-raises as
-  today (Q3).
+  today (Q3). A `typed_reply_errors()` instance that wraps a public error is NOT re-raised here
+  (`find_public_error` returns None for it) and keeps today's fallback (Q5).
 - **Interface Skeleton**: no new function.
+- **Depends on**: M1.
+
+### Module 7: Public errors bypass model fallback
+- **Path**: `packages/ai-parrot/src/parrot/bots/abstract.py`,
+  `packages/ai-parrot/src/parrot/bots/mixins/model_switching.py`
+- **Responsibility**: a public error raised by the primary model call is never turned into a
+  secondary model's answer (Q8).
+  - `AbstractBot.should_switch_on` (`abstract.py:1651`): also return False when
+    `find_public_error(error)` is not None. Both call sites (`:1497` non-streaming, `:1587`
+    streaming, before the first chunk) then re-raise it unchanged.
+  - `ModelSwitchingMixin._contrastive_call` (`model_switching.py:171`): after the existing
+    `BudgetError` loop (`:198`), re-raise the first branch result for which `find_public_error`
+    is not None (primary checked first), instead of returning the survivor or merging.
+- **Interface Skeleton**: no new function; `should_switch_on` keeps its signature.
 - **Depends on**: M1.
 
 ---
@@ -423,11 +457,17 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_method_public_error` | M3 | an agent method raising `PublicAgentError(status=409)` → 409 with message, code, details |
 | `test_method_private_error_unchanged` | M3 | an agent method raising `ValueError("x")` → today's 500 body `{"error": "Error calling method …: x"}` |
 | `test_hitl_resume_public_error` | M3 | `agent.resume` raising `PublicAgentError(status=409)` → 409 with message, code, details |
+| `test_hitl_resume_typed_branches_unchanged` | M3 | `agent.resume` raising `HitlAuditUnavailable` → today's 503; raising `HumanInteractionInterrupt` → re-raised to `_post_with_agent`'s suspend branch, as today |
 | `test_hitl_resume_private_error_unchanged` | M3 | `agent.resume` raising `ValueError("x")` → today's 500 `{"status": "error", "message": "resume failed: x"}` |
 | `test_method_background_public_error_keeps_ack` | M3 | `background=true`, the method raises `PublicAgentError(status=409)` → the client response is today's acknowledgement (200, "Request is being processed in the background."); the 409 is only logged |
 | `test_voice_rest_public_error_passthrough` | M3 | `AgentVoiceTalk._augment_with_audio` returns the 409 response built by `_public_error_response` unchanged (inherited contract) |
 | `test_ask_stream_public_error_propagates` | M6 | a real `BaseBot` subclass whose `execute_llm_stream` yields one chunk then raises `PublicAgentError` → `ask_stream` yields the chunk, then raises that error (no fallback `AIMessage`); `InvokeFailedEvent` is emitted |
 | `test_ask_stream_public_error_saves_partial_turn` | M6 | same, with conversation history on → the partial turn is saved exactly once with the error text |
+| `test_ask_stream_typed_error_wrapping_public_keeps_fallback` | M6 | real `BaseBot`, `execute_llm_stream` raises each `typed_reply_errors()` type (parametrized) `from` a `PublicAgentError` → no re-raise; fallback `AIMessage` with `finish_reason="error"`, as today |
+| `test_typed_reply_errors_contents` | M1 | the tuple is exactly the five types, and `find_public_error` returns None for each of them wrapping a public error |
+| `test_should_switch_on_public_error` | M7 | `should_switch_on(PublicAgentError(...))` and a `RuntimeError` raised `from` one → False; `RuntimeError` → True (unchanged) |
+| `test_fallback_does_not_absorb_public_error` | M7 | bot with a resilience policy and a secondary client; the primary `ask` / `ask_stream` (before the first chunk) raises `PublicAgentError` → it propagates, the secondary is never called |
+| `test_contrastive_reraises_public_error` | M7 | contrastive mode, primary raises `PublicAgentError`, secondary succeeds → the public error is raised, no survivor answer |
 | `test_ask_stream_ordinary_error_fallback_unchanged` | M6 | `execute_llm_stream` raising `RuntimeError` → fallback `AIMessage` with `finish_reason="error"`, as today |
 | `test_disconnect_default_abandons_turn` | M4 | writes fail after the first chunk, bot not opted in → the bot's stream is not read to the end (today's behaviour) |
 | `test_disconnect_opt_in_finishes_turn` | M4 | same with `finish_turn_on_disconnect = True` → the stream is read to the end and the bot's completion marker is set |
@@ -449,6 +489,9 @@ None.
 tests:
 - packages/ai-parrot/tests/test_exceptions.py
 - packages/ai-parrot/tests/bots/test_ask_stream_public_error.py
+- packages/ai-parrot/tests/bots/test_resilience_policy.py
+- packages/ai-parrot/tests/bots/test_resilience_stream.py
+- packages/ai-parrot/tests/bots/test_model_switching_mixin.py
 - packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py
 - packages/ai-parrot-server/tests/handlers/test_agenttalk_stream_failures.py
 markers: none
@@ -456,6 +499,8 @@ markers: none
 ### Test Data / Fixtures
 
 - M1 tests extend `packages/ai-parrot/tests/test_exceptions.py`.
+- M7 tests extend `test_resilience_policy.py` (non-streaming fallback), `test_resilience_stream.py`
+  (streaming fallback) and `test_model_switching_mixin.py` (contrastive), using their existing fakes.
 - M6 tests live in a new `packages/ai-parrot/tests/bots/test_ask_stream_public_error.py` and drive
   `BaseBot.ask_stream` itself on a real `BaseBot` subclass (override `execute_llm_stream`; a stub
   generator in place of `ask_stream` does not count).
@@ -479,7 +524,7 @@ markers: none
 - [ ] **AC4** — The raw framing ends with the NUL trailer carrying message, code and details.
 - [ ] **AC5** — A `PublicAgentError` wrapped by another exception is still delivered, in both stream
       framings, in the non-streaming response, the agent-method response and the HITL resume
-      response — unless the wrapping exception is one of `_TYPED_REPLY_ERRORS`, whose existing reply
+      response — unless the wrapping exception is one of `typed_reply_errors()`, whose existing reply
       is kept on both the stream and the non-streaming path (Q5).
 - [ ] **AC6** — Any non-public exception that reaches the error branch of `_handle_stream_response`
       produces byte-for-byte the frame (SSE) or trailer (raw) of today, and its text never reaches
@@ -505,10 +550,13 @@ markers: none
 - [ ] **AC17** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies (the §3 Necessity Ladder holds).
 - [ ] **AC18** — A foreground agent method (`background=false`) or a HITL resume that raises a
-      `PublicAgentError` answers with its status and message/code/details; any other exception there
-      gets today's 500 body unchanged (Q4). A `background=true` method keeps today's acknowledgement
+      `PublicAgentError` answers with its status and message/code/details; any other exception that
+      reaches their catch-all gets today's 500 body unchanged (Q4), and the HITL resume's earlier
+      branches keep today's behaviour (`HumanInteractionInterrupt` re-raised, `HitlAuditUnavailable`
+      → 503, `agent.py:2134-2143`). A `background=true` method keeps today's acknowledgement
       and the error is only logged (Q7). The REST voice endpoint (`AgentVoiceTalk`) passes a
-      public-error response through unchanged (Q6). `A2UIHandler` and `InfographicTalk` are unchanged.
+      public-error response through unchanged (Q6). `AgentTranscribeOnly`, `A2UIHandler` and
+      `InfographicTalk` are unchanged.
 - [ ] **AC19** — A `PublicAgentError` raised inside `execute_llm_stream` leaves `BaseBot.ask_stream`
       as that exception (after the partial turn is saved once and `InvokeFailedEvent` is emitted), so
       the client receives the public `error` frame, not `message` + `done`; any other exception there
@@ -516,6 +564,13 @@ markers: none
 - [ ] **AC20** — On a usable connection an SSE stream ends with exactly one of `done` or `error`; a
       raw stream ends with the NUL envelope (success) or the NUL `error` trailer (failure), then EOF.
       A stream whose client left under the opt-in gets no terminal frame or trailer from the handler.
+- [ ] **AC22** — With a resilience policy, a public error from the primary model (non-streaming, or
+      streaming before the first chunk) propagates without calling the secondary, and contrastive
+      mode raises a branch's public error instead of returning the other branch's answer; a
+      `typed_reply_errors()` instance that wraps one, and any other exception, keep today's switching
+      (Q8).
+- [ ] **AC23** — Inside `BaseBot.ask_stream`, a `typed_reply_errors()` instance that wraps a public
+      error keeps today's fallback `AIMessage` (Q5).
 - [ ] **AC21** — When the client left under the opt-in, a deferred suggestions task of the final
       `AIMessage` is cancelled and awaited before the handler returns, and nothing is written for it.
 
@@ -560,6 +615,19 @@ class InvokeError(ParrotError):                                # line 61   (keyw
 
 # packages/ai-parrot/src/parrot/bots/abstract.py
 class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin, ToolInterface, VectorInterface, ABC):   # line 281
+
+# packages/ai-parrot/src/parrot/bots/abstract.py — resilience (FEAT-968)
+#   execute_llm_call: except Exception as primary_err: if secondary is None or not self.should_switch_on(primary_err): raise   # line 1497
+#   execute_llm_stream: same check before the first chunk                                                                     # line 1587
+#   def should_switch_on(self, error: Exception) -> bool:                                       # line 1651
+#       return not isinstance(error, (asyncio.CancelledError, BudgetError))                    # line 1653
+# packages/ai-parrot/src/parrot/bots/mixins/model_switching.py
+#   async def _contrastive_call(self, client, method, **llm_kwargs)    # line 171 (ask only); gather(return_exceptions=True)
+#   for _label, _res in ...: if isinstance(_res, BudgetError): raise _res   # lines 191-198
+#   primary_failed = isinstance(primary_res, BaseException)            # line 200; survivor returned at line 218
+# Typed-reply types are all in core: SessionDeletedError / HydrationUnavailableError (parrot/memory/hydration.py:34/:19),
+#   AuthorizationRequired (parrot/auth/exceptions.py:15), CredentialRequired (parrot/auth/credentials.py:129),
+#   HumanInteractionInterrupt (parrot/core/exceptions.py:12; that module imports parrot.exceptions at line 9)
 
 # packages/ai-parrot/src/parrot/bots/base.py — BaseBot.ask_stream                        # line 2354
 #   async def _save_stream_turn(error_text, commit=None)  # line 2713; saves at most once (_stream_saved)
@@ -634,7 +702,8 @@ class AgentVoiceTalk(AgentTalk):                               # line 222
     async def post(self) -> web.Response:                      # line 536 — response = await super().post()  (line 575)
     async def _augment_with_audio(self, response):             # line 581
         # if response.content_type != "application/json" or response.status != 200: return response   # line 596
-class AgentTranscribeOnly(AgentVoiceTalk):                     # line 664
+class AgentTranscribeOnly(AgentVoiceTalk):                     # line 664 — overrides post (line 703): STT only,
+#   returns web.Response({"text": ...}) (line 731); never calls AgentTalk.post → NOT covered
 # A2UIHandler (a2ui.py:83) and InfographicTalk (infographic.py:77) subclass AgentTalk but override post
 #   (a2ui.py:153 — own dispatch, agent.ask at :210; infographic.py:102 — own catch-all at :231-233);
 #   they do NOT inherit any touched path.
@@ -664,7 +733,7 @@ are not cancelled when the client disconnects and the failure surfaces at the ne
 ### Does NOT Exist (Anti-Hallucination)
 
 - ~~`PublicAgentError`~~, ~~`find_public_error`~~, ~~`_public_error`~~, ~~`_public_error_response`~~,
-  ~~`_TYPED_REPLY_ERRORS`~~, ~~`finish_turn_on_disconnect`~~, ~~`client_gone`~~ — added by this
+  ~~`typed_reply_errors`~~, ~~`finish_turn_on_disconnect`~~, ~~`client_gone`~~ — added by this
   feature (`grep -rn "PublicAgentError\|find_public_error\|_public_error\|finish_turn_on_disconnect\|client_gone" packages/*/src` → 0 hits).
 - ~~a `detach` parameter on `_sse_tool_events`~~ — added by M4; today the only `detach` in
   `agent.py` is `_detach_avatar_finish` (line 3358).
@@ -695,6 +764,11 @@ Verified against: `789b14d6a9` (`dev`, includes FEAT-970). Counts are `grep -cF`
 | `packages/ai-parrot/src/parrot/exceptions.pyi` | MODIFY | `class ToolError(ParrotError): ...` | `exceptions.pyi:18` | 1 |
 | `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY | `class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin, ToolInterface, VectorInterface, ABC):` | `abstract.py:281` | 1 |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                        stream_error = exc` (inside the inner `except Exception as exc:` at line 2821) | `base.py:2824` | 1 |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY | `        return not isinstance(error, (asyncio.CancelledError, BudgetError))` (body of `should_switch_on`, line 1651) | `abstract.py:1653` | 1 |
+| `packages/ai-parrot/src/parrot/bots/mixins/model_switching.py` | MODIFY | `        primary_failed = isinstance(primary_res, BaseException)` (insert the public-error re-raise just before it, after the `BudgetError` loop) | `model_switching.py:200` | 1 |
+| `packages/ai-parrot/tests/bots/test_resilience_policy.py` | MODIFY | (append) | — | — |
+| `packages/ai-parrot/tests/bots/test_resilience_stream.py` | MODIFY | (append) | — | — |
+| `packages/ai-parrot/tests/bots/test_model_switching_mixin.py` | MODIFY | (append) | — | — |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `def _stream_data_payload(message: Any) -> tuple[Any, Optional[str]]:` (new helpers go after it) | `agent.py:158` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `async def _sse_tool_events(` | `agent.py:186` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | `                await stream_resp.write(frame)` (pump write) | `agent.py:252` | 1 |
@@ -738,7 +812,7 @@ Verified against: `789b14d6a9` (`dev`, includes FEAT-970). Counts are `grep -cF`
   leaves them as they are (Q4) and the disclosure guarantee is scoped to the stream paths.
 - **Wrapped errors.** Walking `__context__` means a public error raised while handling another
   exception is delivered. That is intended: the agent raised it on purpose. Every path walks the same
-  chain, so they answer the same failure the same way — except that the `_TYPED_REPLY_ERRORS` keep
+  chain, so they answer the same failure the same way — except that the `typed_reply_errors()` keep
   their dedicated reply even when they wrap a public error (Q5).
 - **The last `except` in `_post_with_agent`.** Its `try` (line 2571) also covers the attachment path,
   so a `PublicAgentError` raised there gets the same JSON response. The HITL resume and agent-method
@@ -808,7 +882,7 @@ entries:
 
 - **Isolation**: one feature worktree for this spec.
 - **Module dependency graph**: M2 → M1; M3 → M1, M2; M4 after M2 (same function); M6 → M1;
-  M5 → M1–M4, M6.
+  M7 → M1; M5 → M1–M4, M6, M7.
 - **Shared files**: `handlers/agent.py` by M2, M3 and M4, in that order.
 - **Exclusive resources**: none.
 - **Cross-feature dependencies**: FEAT-970 (PR #2276) is already merged into `dev` (`86af236cd2`);
@@ -819,7 +893,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:0b3b31112faa80092fa06f05d158c2c260e6d916ee2bf4f99afed9b8dcee1abb evaluation_digest=sha256:a64dacaf3109d8713daf5b129c68193c67e64d9528c3cc729e11dabaa2d39496 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f3526cd81162f847b4320a42b3390e316e2d8c07cd09a4518d45748ee243a0f5 evaluation_digest=sha256:bd6b99d9ab089cc31fb30a59f6154b61dad0941f49db8bb35549e591519d02d2 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -868,10 +942,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:a64dacaf3109d8713daf5b129c68193c67e64d9528c3cc729e11dabaa2d39496",
+  "evaluation_digest": "sha256:bd6b99d9ab089cc31fb30a59f6154b61dad0941f49db8bb35549e591519d02d2",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:0b3b31112faa80092fa06f05d158c2c260e6d916ee2bf4f99afed9b8dcee1abb",
+  "input_digest": "sha256:f3526cd81162f847b4320a42b3390e316e2d8c07cd09a4518d45748ee243a0f5",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -896,40 +970,60 @@ Coverage:
   **Resolved 2026-12-04: no.** The agent's own limits apply; no attribute or timer is added. A turn
   that produces no chunk is not cut on disconnect today either, so the opt-in opens no new unbounded
   case. The documentation states that an agent that opts in needs its own turn deadline (§10).
-- [ ] **Q3** *(new, rev 0.3)* — When a `PublicAgentError` is raised inside `execute_llm_stream`,
+- [x] **Q3** *(new, rev 0.3)* — When a `PublicAgentError` is raised inside `execute_llm_stream`,
   should `BaseBot.ask_stream` re-raise it (after saving the partial turn once) instead of
   synthesizing its fallback `AIMessage`? Recommended: yes, re-raise after the partial save, only for
   public errors, because otherwise a public error from the model stream reaches the client as
   `message` + `done` with no code (Codex finding 2), while ordinary errors keep today's fallback and
   the partial turn is still persisted. Applied in M6, AC19. — *Owner: Juan / Jesus Lara*
-- [ ] **Q4** *(new, rev 0.3)* — The agent-method and HITL resume catch-alls send `str(exc)` of any
+  **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q4** *(new, rev 0.3)* — The agent-method and HITL resume catch-alls send `str(exc)` of any
   exception with a 500 today. Should this feature sanitize that text, or only add public-error
   handling there and scope the "no exception text reaches the client" guarantee to the stream paths?
   Recommended: only add public-error handling and scope the guarantee, because sanitizing changes
   responses existing clients may rely on and is a separate disclosure fix that deserves its own
   ledger issue; the public-error part is what FEAT-36 needs. Applied in Non-Goals, M3, AC18, the
   `only-public-errors-reach-the-client` decision. — *Owner: Juan / Jesus Lara*
-- [ ] **Q5** *(new, rev 0.3)* — Precedence when an exception AgentTalk already answers by type
+  **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q5** *(new, rev 0.3)* — Precedence when an exception AgentTalk already answers by type
   (`SessionDeletedError`, `HydrationUnavailableError`, `AuthorizationRequired`, `CredentialRequired`,
   `HumanInteractionInterrupt`) wraps a `PublicAgentError`. Recommended: the typed reply wins on both
-  the stream and the non-streaming path (`_TYPED_REPLY_ERRORS`), because those replies are protocol
+  the stream and the non-streaming path (`typed_reply_errors()`), because those replies are protocol
   envelopes clients act on (auth pill, paused HITL, deleted conversation) and a wrapped cause must not
   hijack them; on the non-streaming path this is also what branch order gives for free. Applied in
   §2 Precedence, M2, AC5, two tests. Note: this refines the resolved Q1 ("wrapped errors are
   delivered on every path") for these five types. — *Owner: Juan / Jesus Lara*
-- [ ] **Q6** *(new, rev 0.3)* — Does the REST voice endpoint (`AgentVoiceTalk`,
-  `AgentTranscribeOnly`) inherit the contract? Recommended: yes, explicitly, because it already does
+  **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  Round 3 refinement (intent unchanged — special replies win): the five types now live in core as
+  `parrot.exceptions.typed_reply_errors()` and `find_public_error` returns None for them, so the
+  same precedence also holds inside `BaseBot.ask_stream` (M6: no re-raise, fallback kept, AC23) and
+  in the model fallback (M7).
+- [x] **Q6** *(new, rev 0.3)* — Does the REST voice endpoint (`AgentVoiceTalk`; rev 0.3 also named
+  `AgentTranscribeOnly`, corrected in round 3) inherit the contract? Recommended: yes, explicitly, because it already does
   by inheritance (`super().post()`, non-200 responses returned unchanged by `_augment_with_audio`)
   and opting it out would need new code; WebSocket and realtime voice handlers stay deferred.
   Applied in G2, Non-Goals, AC18, `test_voice_rest_public_error_passthrough`. Round 2: the rev 0.3
   claim that `A2UIHandler` and `InfographicTalk` also inherit was wrong (they override `post`); they
   are now out of scope, Q6 itself is unchanged. — *Owner: Juan / Jesus Lara*
-- [ ] **Q7** *(new, rev 0.4)* — A `background=true` agent method that raises a `PublicAgentError`:
+  **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  Round 3 refinement (intent unchanged — REST voice inherits, others deferred): only
+  `AgentVoiceTalk` inherits; `AgentTranscribeOnly` overrides `post` (`agent_voice.py:703`, returns
+  `{"text": ...}` at `:731`) and is out of scope like `A2UIHandler` and `InfographicTalk`.
+- [x] **Q7** *(new, rev 0.4)* — A `background=true` agent method that raises a `PublicAgentError`:
   limit the contract to foreground methods (the client keeps today's acknowledgement; the error is
   only logged), or design a delivery channel (polling, notification)? Recommended: limit it, because
   the acknowledgement is sent before the method runs and no channel exists; a delivery mechanism is
   a separate feature and FEAT-36 does not use background methods. Applied in G2, Non-Goals, M3,
   AC18, `test_method_background_public_error_keeps_ack`. — *Owner: Juan / Jesus Lara*
+  **Resolved 2026-12-04 (Juan): recommendation accepted.**
+- [x] **Q8** *(new, rev 0.5)* — With a resilience policy, should a `PublicAgentError` from the
+  primary model stop the cross-provider fallback (`should_switch_on` → False) and should contrastive
+  mode re-raise a branch's public error instead of returning the other branch's answer? Recommended:
+  yes to both, because a public error is a failure the agent decided to report to the client (a
+  conflict, a quota, a timeout of its own); answering it with another model's text hides it and
+  breaks G1, and contrastive mode already treats `BudgetError` the same way. Typed-reply wrappers and
+  every other exception keep today's switching. Applied in G2, §2 Model fallback, M7, AC22, three
+  tests. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
 
 ---
 
@@ -943,7 +1037,7 @@ Coverage:
 | 2 | `BaseBot.ask_stream` swallows exceptions from `execute_llm_stream`; "nothing is saved on abandon" is false (blocker) | CONFIRM | inner capture `base.py:2821` sets `stream_error` and yields a fallback `AIMessage`; `base.py:2814` saves the partial turn on `GeneratorExit` | Problem Statement, §2 "Inside the model stream", new M6 + ladder row, M1 `find_public_error` moved to core, §4 three real-`BaseBot` tests, AC19, §6, Q3 |
 | 3 | `client_gone` does not control the independent SSE tool-event writer (major) | CONFIRM | `_pump` writes from its own task (`agent.py:252`) and keeps keep-alives; after it ends on a failed write the subscriptions still `put_nowait` into an unbounded queue (`agent.py:219`) until context exit | §2 step 2, M4 `detach` parameter + skeleton, §4 `test_disconnect_opt_in_tool_events_detached`, AC12, §6, §7 "Two writers" |
 | 4 | Agent-method and HITL catch-alls return 500 with `str(exc)`; the edited `try` is in `_post_with_agent`, not `post` (major) | CONFIRM | `agent.py:1132-1140` and `agent.py:2144-2153` catch everything and return first; the `try`/`except` chain is in `_post_with_agent` (`agent.py:2416`, `try` at 2571) | Non-Goals, §2 table, M3 (three sites), §4 four tests, AC18, §6 Edit Sites, §7, decision statement, Q4 |
-| 5 | Exception precedence contradicts universal delivery of wrapped public errors (major) | CONFIRM | `SessionDeletedError`…`HumanInteractionInterrupt` branches (`agent.py:2698-2720`) run before a last branch; the stream path has no such branches, so behaviour diverged | §2 Precedence, M2 `_TYPED_REPLY_ERRORS`, §4 two conflict tests (both modes), AC5, Q5 |
+| 5 | Exception precedence contradicts universal delivery of wrapped public errors (major) | CONFIRM | `SessionDeletedError`…`HumanInteractionInterrupt` branches (`agent.py:2698-2720`) run before a last branch; the stream path has no such branches, so behaviour diverged | §2 Precedence, M2 `typed_reply_errors()`, §4 two conflict tests (both modes), AC5, Q5 |
 | 6 | Voice handlers are excluded but `AgentVoiceTalk` inherits the changes (minor) | CONFIRM | `AgentVoiceTalk(AgentTalk)` (`agent_voice.py:222`) calls `super().post()` (line 575); `_augment_with_audio` returns non-200 unchanged (line 596) | G2, Non-Goals, §2 Integration Points, §4 voice test, AC18, §10, Q6 |
 | 7 | "exactly one of done/error" and "no more writes" contradict M4 and the kept `write_eof` (minor) | CONFIRM | `write_eof` is attempted in `finally` (`agent.py:3728`); M4 suppresses both terminal frames. aiohttp `finish_response` already calls `write_eof` and swallows `ConnectionError` (`web_protocol.py:841-845`), so the handler can skip it | §2 terminal-frame sentence + step 1, M4, AC12, AC20 |
 
@@ -957,7 +1051,16 @@ Coverage:
 | R2-4 | AC20 terminal criterion impossible in raw framing (minor) | CONFIRM | raw success writes the NUL envelope (`agent.py:3678`) and EOF; `done` only under `if sse` (`:3705`) | §2 terminal shape, AC20, §4 raw/SSE terminal-shape tests, §6 Does NOT Exist |
 | R2-5 | AC6 contradicts M6/AC19 for ordinary model-stream errors (minor) | CONFIRM | ordinary errors from `execute_llm_stream` are turned into the fallback `AIMessage` (`base.py:2821`, `:2850`) and never reach the handler's error branch | AC6 reworded, §4 `test_sse_ordinary_model_error_keeps_fallback` |
 
-Summary: round 1 **7** confirmed · **0** rejected · **0** escalated (owner decisions Q3–Q6); round 2 **5** confirmed · **0** rejected · **0** escalated (new owner decision Q7). Total **12** confirmed · **0** rejected · **0** escalated.
+**Codex review round 3, 2026-12-04** (rev 0.4 on `dev` `bda653d500`, verdict NO APROBABLE, 0 blocker · 2 major · 2 minor)
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+| R3-1 | M6 re-raises a typed-reply exception that wraps a public error, changing `message`+`done` into a generic `error` against Q5 (major) | CONFIRM | the inner capture (`base.py:2821`) would see the public error through the chain and re-raise; the handler then excludes the typed type and sends the generic frame | precedence moved into core (`typed_reply_errors()`, `find_public_error` returns None for them): §2 Precedence, M1, M2, M6, AC23, parametrized real-`BaseBot` test, Q5 refinement |
+| R3-2 | Model fallback can absorb a public error (`should_switch_on`, contrastive survivor) (major) | CONFIRM | `should_switch_on` accepts everything but `CancelledError`/`BudgetError` (`abstract.py:1651-1653`), used at `:1497` and `:1587`; contrastive returns the survivor (`model_switching.py:218`) | new M7 + ladder row, §2 Model fallback, G2, AC22, three tests, §6, new Q8 |
+| R3-3 | `AgentTranscribeOnly` does not inherit the dispatch (minor) | CONFIRM | overrides `post` (`agent_voice.py:703`), STT only, returns `{"text": ...}` (`:731`) | G2, Non-Goals, §2 Integration Points, AC18, §6, Q6 refinement |
+| R3-4 | AC18's "any other exception → 500" contradicts the HITL `HumanInteractionInterrupt` / `HitlAuditUnavailable` branches (minor) | CONFIRM | both are handled before the catch-all (`agent.py:2134-2143`) | AC18 reworded, `test_hitl_resume_typed_branches_unchanged` |
+
+Summary: round 1 **7** confirmed · **0** rejected · **0** escalated (owner decisions Q3–Q6); round 2 **5** confirmed · **0** rejected · **0** escalated (Q7); round 3 **4** confirmed · **0** rejected · **0** escalated (new owner decision Q8). Total **16** confirmed · **0** rejected · **0** escalated. Q3–Q8 resolved 2026-12-04 (Juan).
 
 ---
 
@@ -989,3 +1092,5 @@ Summary: round 1 **7** confirmed · **0** rejected · **0** escalated (owner dec
 | 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: Q1 — the non-streaming path walks the exception chain too (`_find_public_error`, final `except Exception` in `post`); Q2 — no server-side time limit for a turn without a client |
 | 0.3 | 2026-12-04 | Juan (Claude) | Codex review findings addressed (7/7 confirmed): status-preserving `self.json_response` instead of `self.error`; new M6 — `ask_stream` re-raises public errors after the partial save, chain walk moved to core `parrot.exceptions.find_public_error`; `_sse_tool_events` `detach`; public errors on agent-method and HITL resume paths, edit site is `_post_with_agent`; typed-reply precedence; REST voice inherits; terminal-frame / `write_eof` wording. Anchors re-verified on `dev` `789b14d6a9` (FEAT-970 merged). New open questions Q3–Q6 |
 | 0.4 | 2026-12-04 | Juan (Claude) | Codex review round 2 addressed (5/5 confirmed): A2UIHandler / InfographicTalk removed from the inheritance claim (out of scope); `background=true` methods keep their acknowledgement (new Q7); deferred suggestions task cancelled and reaped after a disconnect (AC21); raw vs SSE terminal shapes (AC20); AC6 scoped to the handler's error branch; ledger issue:6e91df1ee8a3 referenced for the pre-existing 410/503→400 |
+| 0.5 | 2026-12-04 | Juan (Claude) | Codex round 3 addressed (4/4 confirmed): typed-reply precedence moved into core `typed_reply_errors()` so M6 keeps the fallback for wrapped typed errors; new M7 — public errors bypass the model fallback and contrastive mode (new open Q8); `AgentTranscribeOnly` out of scope; AC18 keeps the HITL typed branches. Q3–Q7 resolved (recommendations accepted). Status stays draft pending Q8 |
+| 0.6 | 2026-12-04 | Juan | Q8 resolved (recommendation accepted); approved |
