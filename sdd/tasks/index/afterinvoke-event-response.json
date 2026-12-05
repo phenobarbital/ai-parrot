@@ -81,7 +81,7 @@
       "feature_id": "FEAT-971",
       "feature": "afterinvoke-event-response",
       "spec": "sdd/specs/afterinvoke-event-response.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -91,8 +91,9 @@
       "parallelism_notes": "Creates subscribers/webhook.py and edits the two lifecycle __init__ re-exports plus test_webhook_subscriber.py — no file shared with TASK-6115 or TASK-6117, so parallel with them. Depends on TASK-6114: the subclass imports INVOKE_CONTENT_EVENTS/INVOKE_CONTENT_FIELDS from events/invoke.py.",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6116-webhook-redaction.md"
+      "completed_at": "2026-12-05T02:35:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6116-webhook-redaction.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6117",
