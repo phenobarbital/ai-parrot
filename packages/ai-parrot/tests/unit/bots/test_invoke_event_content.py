@@ -6,6 +6,7 @@ module with the bot-path tests driven by the ``make_bot`` fixture (tests/unit/bo
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -639,3 +640,24 @@ async def test_exporters_drop_failed_question_end_to_end(make_bot: Any) -> None:
     failed = _terminals(events)[0]
     payload = redact_usage_event(failed)
     assert payload is not None and "question" not in payload and payload["turn_id"] == "T-x"
+
+
+_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "wiki").is_dir())
+_OBS_PAGE = _ROOT / "wiki/architecture/10-observability.md"
+
+
+def test_observability_page_documents_invoke_content() -> None:
+    """FEAT-971 AC11: §10.5 of the observability page names the shipped behaviour."""
+    text = _OBS_PAGE.read_text()
+    assert "## 10.5" in text
+    for symbol in (
+        "AfterInvokeEvent",
+        "InvokeFailedEvent",
+        "turn_id",
+        "INVOKE_CONTENT_FIELDS",
+        "WebhookSubscriber",
+        "GeneratorExit",
+        "TurnCompletedEvent",
+        "BeforeInvokeEvent",
+    ):
+        assert symbol in text
