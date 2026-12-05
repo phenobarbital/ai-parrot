@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-971 — AfterInvokeEvent carries the turn's question and response
 **Spec**: `sdd/specs/afterinvoke-event-response.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6117
@@ -263,8 +263,8 @@ See the blueprint block for `test_invoke_event_content.py`.
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: After emission moved after finalization/context exit in all 3 methods; ask_stream stamps turn_id. Tests in test_invoke_event_content.py (28 pass). Spec line numbers had drifted; anchors matched by text.
 
 **Deviations from spec**: none
