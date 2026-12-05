@@ -855,3 +855,81 @@ async def test_unambiguous_path_survives_when_an_ambiguous_pair_exceeds_the_tabl
     assert result.truncated
     assert ("alpha-gamma",) in result.join_paths
     assert {table.ref.table for table in result.tables} == {"alpha", "omega", "gamma"}
+
+
+def _bridged(*, gamma: bool = False) -> tuple[list[TableNode], GraphSnapshot]:
+    """Return alpha–omega over zz_left/zz_right, optionally with gamma joined to alpha."""
+    alpha = _table("alpha", columns=("id", "left_id", "right_id", "gamma_id"))
+    left = _table("zz_left", columns=("id", "omega_id"))
+    right = _table("zz_right", columns=("id", "omega_id"))
+    omega = _table("omega")
+    tables = [alpha, left, right, omega]
+    relations = [
+        _relation("alpha-left", alpha, left, source_column=1),
+        _relation("alpha-right", alpha, right, source_column=2),
+        _relation("left-omega", left, omega, source_column=1),
+        _relation("right-omega", right, omega, source_column=1),
+    ]
+    if gamma:
+        tables.append(_table("gamma"))
+        relations.append(_relation("alpha-gamma", alpha, tables[-1], source_column=3))
+    return tables, _snapshot(tuple(tables), tuple(relations))
+
+
+@pytest.mark.parametrize("cap", [3, 4, 5])
+async def test_alternatives_fit_after_accepted_tables_at_every_cap(store: SchemaStore, cap: int) -> None:
+    """A larger table cap never empties the context: tables and joins first, alternatives after."""
+    tables, snapshot = _bridged(gamma=True)
+    await _publish(store, snapshot)
+    alpha, _left, _right, omega, gamma = tables
+
+    result = await GraphRetriever(store, _limits(max_context_tables=cap)).retrieve(
+        RetrievalRequest(
+            question="", connection_id="warehouse", table_ids=(alpha.node_id, omega.node_id, gamma.node_id)
+        ),
+        _access(snapshot.tables),
+    )
+
+    assert result.status == "needs_clarification"
+    assert ("alpha-gamma",) in result.join_paths
+    if cap in (3, 4):
+        assert {table.ref.table for table in result.tables} == {"alpha", "omega", "gamma"}
+        assert result.alternatives == ()
+        assert result.truncated is True
+    else:
+        assert len(result.tables) == 5
+        assert result.alternatives
+
+
+async def test_lexical_bridge_of_a_dropped_pair_is_not_accepted(store: SchemaStore) -> None:
+    """A lexical candidate whose joins would complete a dropped pair's route is not accepted."""
+    _tables, snapshot = _bridged()
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits(max_context_tables=3, max_candidates_per_table=1)).retrieve(
+        RetrievalRequest(question="alpha omega", connection_id="warehouse"), _access(snapshot.tables)
+    )
+
+    assert {table.ref.table for table in result.tables} == {"alpha", "omega"}
+    assert result.join_paths == ()
+    assert result.alternatives == ()
+    assert (result.status, result.truncated) == ("needs_clarification", True)
+    assert result.clarification == "The ambiguous join options do not fit the context budget; request fewer tables."
+
+
+async def test_explicit_bridge_of_a_dropped_pair_shows_no_route(store: SchemaStore) -> None:
+    """A requested bridge table stays, but the joins that would complete the dropped route are withheld."""
+    tables, snapshot = _bridged()
+    await _publish(store, snapshot)
+    alpha, left, _right, omega = tables
+
+    result = await GraphRetriever(store, _limits(max_context_tables=3)).retrieve(
+        RetrievalRequest(question="", connection_id="warehouse", table_ids=(alpha.node_id, omega.node_id, left.node_id)),
+        _access(snapshot.tables),
+    )
+
+    assert {table.ref.table for table in result.tables} == {"alpha", "omega", "zz_left"}
+    assert result.join_paths == ()
+    assert result.alternatives == ()
+    assert not {"alpha-left", "left-omega"} & {relation.relation_id for relation in result.relations}
+    assert (result.status, result.truncated) == ("needs_clarification", True)
