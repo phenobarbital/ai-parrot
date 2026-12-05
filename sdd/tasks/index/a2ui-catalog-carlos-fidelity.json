@@ -196,7 +196,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -205,7 +205,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6149: both modify _interactions.py (ENABLED_FEATURES / offered_schema) and test_guide.py. Operator readiness: navigator-svelte PR #2479 merged before launch.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6150-open-nested-grouping.md"
     },
@@ -216,7 +216,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -225,7 +225,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6150: checks the final artifact after every schema task (6143-6150) landed; edits only test_export_artifact.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6151-release-1-5-0-and-revendor-proof.md"
     },
@@ -236,7 +236,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -245,7 +245,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6150: documents RATIO_SUBTOTALS, GROUPED_INTERACTIONS, ChartSeriesStyle, MapLayer fields created by TASK-6144..6150; edits only the wiki page, parallel with TASK-6151.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6152-documentation-system-a-and-interactions.md"
     }
