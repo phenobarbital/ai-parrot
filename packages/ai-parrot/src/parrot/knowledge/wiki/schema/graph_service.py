@@ -6,10 +6,10 @@ from typing import Any
 
 from parrot.knowledge.wiki.schema.graph_adapters import BigQueryGraphAdapter, PgGraphAdapter
 from parrot.knowledge.wiki.schema.graph_enrichment import (
-    _MAX_DESCRIPTION_CHARS,
-    _PROMPT_VERSION,
+    MAX_DESCRIPTION_CHARS,
     GraphEnricher,
-    _snapshot_digest,
+    snapshot_digest,
+    snapshot_enrichment_current,
 )
 from parrot.knowledge.wiki.schema.graph_models import (
     CatalogScan,
@@ -115,7 +115,7 @@ class DatabaseGraphService:
         Host-only. Validates that the table exists in the published snapshot, that every category id
         exists in the snapshot categories or the taxonomy, that the author is 1–64 printable characters after
         stripping, that the description is a non-empty single paragraph (no blank line) of at most
-        _MAX_DESCRIPTION_CHARS, and that every support ref names a table or column of the same partition (default:
+        MAX_DESCRIPTION_CHARS, and that every support ref names a table or column of the same partition (default:
         the table id plus all of its column ids). At least one of description/category_ids is required.
 
         Args:
@@ -154,7 +154,7 @@ class DatabaseGraphService:
             # A blank line separates paragraphs; the contract accepts exactly one paragraph.
             multi_paragraph = any(not line.strip() for line in description.strip().splitlines())
             normalized_description = " ".join(description.split())
-            if not normalized_description or multi_paragraph or len(normalized_description) > _MAX_DESCRIPTION_CHARS:
+            if not normalized_description or multi_paragraph or len(normalized_description) > MAX_DESCRIPTION_CHARS:
                 raise GraphError("invalid_request", "The description is invalid.")
 
         taxonomy_categories = {category.category_id: category for category in self.enricher.taxonomy.categories}
@@ -213,7 +213,7 @@ class DatabaseGraphService:
                 "revision": previous.revision + 1,
             }
         )
-        snapshot = snapshot.model_copy(update={"enrichment_digest": _snapshot_digest(snapshot, snapshot.communities)})
+        snapshot = snapshot.model_copy(update={"enrichment_digest": snapshot_digest(snapshot, snapshot.communities)})
         snapshot = GraphSnapshot.model_validate(snapshot.model_dump(mode="python"))
         return await self.store.publish_graph(snapshot, expected_revision=previous.revision)
 
@@ -251,7 +251,10 @@ class DatabaseGraphService:
         candidate = self._merge_scan(connection, previous, scan, old_revision + 1, full=full)
 
         unchanged = previous is not None and self._physical_signature(candidate) == self._physical_signature(previous)
-        if unchanged and self._enrichment_current(previous) and not self._can_retry_enrichment(previous):
+        current = previous is not None and snapshot_enrichment_current(
+            previous, self.enricher.taxonomy, self.enricher.model
+        )
+        if unchanged and current and not self._can_retry_enrichment(previous):
             return self._unchanged_report(previous, scan.failures)
 
         enriched = await self.enricher.enrich(candidate, previous)
@@ -259,11 +262,7 @@ class DatabaseGraphService:
             raise GraphError("metadata_incomplete", "Enrichment returned metadata for another connection generation.")
         if enriched.revision != candidate.revision:
             raise GraphError("metadata_incomplete", "Enrichment changed the candidate graph revision.")
-        if (
-            unchanged
-            and self._enrichment_current(previous)
-            and self._enriched_facts(enriched) == self._enriched_facts(previous)
-        ):
+        if unchanged and current and self._enriched_facts(enriched) == self._enriched_facts(previous):
             return self._unchanged_report(previous, scan.failures)
         return await self.store.publish_graph(enriched, expected_revision=old_revision)
 
@@ -399,22 +398,6 @@ class DatabaseGraphService:
             )
         )
         return snapshot.generation, tables, relations, failures
-
-    def _enrichment_current(self, snapshot: GraphSnapshot) -> bool:
-        """Whether stored enrichment was produced under the configured taxonomy, model and prompt version."""
-        if snapshot.taxonomy_version != self.enricher.taxonomy.version:
-            return False
-        prompt = f"prompt={_PROMPT_VERSION}"
-        for table in snapshot.tables:
-            evidence = (
-                *table.description_evidence,
-                *(item for values in table.category_evidence.values() for item in values),
-            )
-            if any(
-                item.kind == "llm" and (item.model != self.enricher.model or item.detail != prompt) for item in evidence
-            ):
-                return False
-        return True
 
     def _can_retry_enrichment(self, snapshot: GraphSnapshot) -> bool:
         """Whether a configured LLM client could still complete pending enrichment."""

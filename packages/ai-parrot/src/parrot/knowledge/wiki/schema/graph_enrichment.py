@@ -34,7 +34,7 @@ from parrot.knowledge.wiki.schema.graph_models import (
 _COMMUNITY_ALGORITHM_VERSION = "louvain-v1"
 _MAX_REPAIR_CALLS = 1
 _MAX_PROVIDER_FAILURES = 3
-_MAX_DESCRIPTION_CHARS = 240
+MAX_DESCRIPTION_CHARS = 240
 _MAX_COMPOSITE_OPTIONS = 64
 _PROMPT_VERSION = "enrichment-v3"
 _MAX_NEW_CATEGORIES = 8
@@ -199,7 +199,7 @@ class GraphEnricher:
         )
         communities = build_communities(base)
         enriched = base.model_copy(
-            update={"communities": communities, "enrichment_digest": _snapshot_digest(base, communities)}
+            update={"communities": communities, "enrichment_digest": snapshot_digest(base, communities)}
         )
         enriched = GraphSnapshot.model_validate(enriched.model_dump(mode="python"))
         # Failed or partial LLM results must stay retryable.
@@ -491,6 +491,23 @@ def _enrichment_current(prior: TableNode, taxonomy: Taxonomy, previous: GraphSna
     )
     return all(
         item.model == model and item.detail == f"prompt={_PROMPT_VERSION}" for item in evidence if item.kind == "llm"
+    )
+
+
+def snapshot_enrichment_current(snapshot: GraphSnapshot, taxonomy: Taxonomy, model: str | None) -> bool:
+    """Whether a published snapshot's enrichment uses the current taxonomy, model, and prompt version.
+
+    Args:
+        snapshot: The published graph snapshot.
+        taxonomy: The configured taxonomy; only its ``version`` is read.
+        model: The configured enrichment model.
+
+    Returns:
+        False when the snapshot's taxonomy version differs, otherwise whether every table's LLM evidence names this
+        model and the current prompt version.
+    """
+    return snapshot.taxonomy_version == taxonomy.version and all(
+        _enrichment_current(table, taxonomy, snapshot, model) for table in snapshot.tables
     )
 
 
@@ -1038,7 +1055,7 @@ def _clean_description(value: str | None, samples: dict[str, list[dict[str, Any]
     if not isinstance(value, str):
         return None
     value = " ".join(value.split())
-    if not value or len(value) > _MAX_DESCRIPTION_CHARS:
+    if not value or len(value) > MAX_DESCRIPTION_CHARS:
         return None
     sample_values = {
         str(sample_value).casefold()
@@ -1104,8 +1121,9 @@ def _enrichment_prompt(
             "Classify one database table from metadata only. "
             "Return JSON with descriptions and categories keyed by table id.",
             f"Allowed category ids: {categories}",
-            "You may propose new categories in new_categories (label, description, aliases); "
-            "reference them in categories by their label.",
+            "You may propose new categories in new_categories (label, description, aliases); a proposal is kept "
+            "only when categories references it by its label's normalized id (lowercase letters and digits, other "
+            "characters replaced by underscores).",
             f"{table.node_id}: {table.ref.schema_name}.{table.ref.table}; "
             f"comment={table.comment or ''}; columns={columns}{support}",
         )
@@ -1151,7 +1169,7 @@ def _cache_key(
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _snapshot_digest(snapshot: GraphSnapshot, communities: tuple[CommunityRecord, ...]) -> str:
+def snapshot_digest(snapshot: GraphSnapshot, communities: tuple[CommunityRecord, ...]) -> str:
     """Produce a stable digest without storing raw samples or prompts."""
     payload = {
         "connection_id": snapshot.connection_id,
