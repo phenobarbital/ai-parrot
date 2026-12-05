@@ -262,11 +262,7 @@ class DatabaseGraphService:
             raise GraphError("metadata_incomplete", "Enrichment returned metadata for another connection generation.")
         if enriched.revision != candidate.revision:
             raise GraphError("metadata_incomplete", "Enrichment changed the candidate graph revision.")
-        if (
-            unchanged
-            and current
-            and self._enriched_facts(enriched) == self._enriched_facts(previous)
-        ):
+        if unchanged and current and self._enriched_facts(enriched) == self._enriched_facts(previous):
             return self._unchanged_report(previous, scan.failures)
         return await self.store.publish_graph(enriched, expected_revision=old_revision)
 
