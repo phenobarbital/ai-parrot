@@ -103,7 +103,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -113,8 +113,9 @@
       "parallelism_notes": "Imports find_public_error from TASK-6107 into handlers/agent.py; creates tests/handlers/test_agenttalk_stream_failures.py; files disjoint from 6108/6109.",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6110-stream-public-error-frame.md"
+      "completed_at": "2026-12-05T02:37:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6110-stream-public-error-frame.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6111",
