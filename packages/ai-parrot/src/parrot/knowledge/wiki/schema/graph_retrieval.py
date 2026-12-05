@@ -174,27 +174,34 @@ class GraphRetriever:
         node_ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
         for candidate in candidates:
             linking = [paths[previous, candidate] for previous in accepted if (previous, candidate) in paths]
-            alternatives = [
-                ambiguous[previous, candidate] for previous in accepted if (previous, candidate) in ambiguous
-            ]
-            alternative_nodes = {
-                node_ids_by_ref[table_ref]
-                for found in alternatives
-                for path in found
-                for relation_id in path
-                for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
-            }
-            nodes = {candidate, *alternative_nodes}.union(*(path.node_ids for path in linking))
-            if len(selected | nodes) > cap:
+            found = [ambiguous[previous, candidate] for previous in accepted if (previous, candidate) in ambiguous]
+            base = {candidate}.union(*(path.node_ids for path in linking))
+            # Alternatives are narrowed whole — all, two per pair, none — before the table cap decides (FEAT-976 R-R2).
+            rungs = [found, [group[:2] for group in found], []] if found else [found]
+            fitted: list[tuple[tuple[str, ...], ...]] | None = None
+            nodes: set[str] = base
+            for alternatives in rungs:
+                nodes = base | {
+                    node_ids_by_ref[table_ref]
+                    for group in alternatives
+                    for path in group
+                    for relation_id in path
+                    for table_ref in (view.relations[relation_id].source, view.relations[relation_id].target)
+                }
+                if len(selected | nodes) <= cap:
+                    fitted = alternatives
+                    break
+            if fitted is None:
                 # A join is returned whole or not at all.
-                if explicit or ((linking or alternatives) and len(accepted) < 2):
+                if explicit or ((linking or found) and len(accepted) < 2):
                     return _empty_context(snapshot=view.snapshot, truncated=True)
                 truncated = True
                 break
+            truncated = truncated or fitted != found
             accepted.append(candidate)
             selected |= nodes
             join_paths.extend(linking)
-            groups.extend(alternatives)
+            groups.extend(fitted)
 
         # Both ends of an ambiguous pair stay in the context even when no alternative fits.
         pair_ends = {node_id for pair in ambiguous if set(pair) <= set(accepted) for node_id in pair}
@@ -205,7 +212,7 @@ class GraphRetriever:
                 join_paths,
                 offered,
                 pair_ends,
-                ambiguous=bool(groups),
+                ambiguous=bool(pair_ends),
                 explicit=explicit,
                 truncated=truncated or offered != groups,
             )
@@ -564,6 +571,8 @@ def _with_columns(table: TableNode, columns: tuple[ColumnFact, ...]) -> TableNod
             "facets": facets,
             "comment": None,
             "description": _visible_description(table, columns),
+            # Generated visible prose has no stored provenance (FEAT-976 R-R1).
+            "description_evidence": (),
         }
     )
 
