@@ -237,7 +237,10 @@ async def test_local_tools_delegate_to_run_tool(dispatcher: GoogleAntigravityDis
     fake = FakeGeminiEnvironments({})
     calls: list[tuple[str, dict[str, object], str]] = []
 
+    seen: dict[str, object] = {}
+
     async def run_managed_agent(*args: object, **kwargs: object) -> object:
+        seen.update(kwargs)
         adapter = next(tool for tool in kwargs["tools"] if tool.name == "read_file")
         await adapter.function(path="src/a.py")
         return fake.message
@@ -259,6 +262,29 @@ async def test_local_tools_delegate_to_run_tool(dispatcher: GoogleAntigravityDis
 
     assert message is fake.message
     assert calls == [("read_file", {"path": "src/a.py"}, str(tmp_path))]
+    assert (seen["environment_id"], fake.deleted) == ("env-1", ["env-1"])
+    assert seen["max_iterations"] == GoogleAntigravityDispatchProfile().max_turns
+
+
+async def test_local_tools_deletes_environment_and_keeps_system_prompt_on_failure(
+    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
+) -> None:
+    """The sandbox the API requires is removed when the agent run fails, and the system prompt reaches it."""
+    fake = FakeGeminiEnvironments({})
+    fake.run_managed_agent = AsyncMock(side_effect=RuntimeError("agent failed"))
+
+    with pytest.raises(RuntimeError, match="agent failed"):
+        await dispatcher._run_local_tools(
+            fake,
+            prompt="work",
+            system_instruction="rules",
+            profile=GoogleAntigravityDispatchProfile(),
+            cwd=str(tmp_path),
+            output_model=DevelopmentOutput,
+        )
+
+    assert fake.run_managed_agent.await_args.kwargs["system_instruction"] == "rules"
+    assert fake.deleted == ["env-1"]
 
 
 async def test_remote_manifest_never_aliases_outside_files(dispatcher: GoogleAntigravityDispatcher) -> None:

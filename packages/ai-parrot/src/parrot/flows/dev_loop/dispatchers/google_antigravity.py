@@ -105,6 +105,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                     message = await self._run_local_tools(
                         client,
                         prompt=prompt,
+                        system_instruction=system_instruction,
                         profile=profile,
                         cwd=cwd,
                         output_model=output_model,
@@ -178,10 +179,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         baseline = build_baseline(cwd, writable=writable, read_only=read_only)
         environment_id: Optional[str] = None
         try:
-            environment = await client.create_environment(EnvironmentConfig())
-            environment_id = str(environment.get("id") or environment.get("environment_id") or "")
-            if not environment_id:
-                raise DispatchExecutionError("Google Antigravity environment creation returned no environment id")
+            environment_id = await self._create_environment(client, EnvironmentConfig())
             for path in baseline.entries:
                 await client.upload_environment_file(environment_id, f"{PROJECT_ROOT}/{path}", Path(cwd, path))
             message = await client.run_managed_agent(
@@ -210,12 +208,25 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             return message
         finally:
             if environment_id is not None:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(client.delete_environment(environment_id)), timeout=_CLEANUP_TIMEOUT_S
-                    )
-                except Exception:  # noqa: BLE001 - cleanup must never mask the dispatch result
-                    self.logger.warning("Google Antigravity environment cleanup failed", exc_info=True)
+                await self._delete_environment(client, environment_id)
+
+    @staticmethod
+    async def _create_environment(client: Any, config: Any) -> str:
+        """Create a remote environment and return its id."""
+        environment = await client.create_environment(config)
+        environment_id = str(environment.get("id") or environment.get("environment_id") or "")
+        if not environment_id:
+            raise DispatchExecutionError("Google Antigravity environment creation returned no environment id")
+        return environment_id
+
+    async def _delete_environment(self, client: Any, environment_id: str) -> None:
+        """Delete a remote environment, shielded and bounded; a failure is logged, never raised."""
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(client.delete_environment(environment_id)), timeout=_CLEANUP_TIMEOUT_S
+            )
+        except Exception:  # noqa: BLE001 - cleanup must never mask the dispatch result
+            self.logger.warning("Google Antigravity environment cleanup failed", exc_info=True)
 
     async def _run_local_tools(
         self,
@@ -225,8 +236,14 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         profile: GoogleAntigravityDispatchProfile,
         cwd: str,
         output_model: Type[BaseModel],
+        system_instruction: str = "",
     ) -> Any:
-        """Run the managed agent in the foreground with cwd-confined local tool adapters."""
+        """Run the managed agent in the foreground with cwd-confined local tool adapters.
+
+        The API requires a remote environment (probe C1), so one is created here and deleted on every exit path.
+        Nothing is synced from it: the agent is told to work only through the local function tools.
+        """
+        from parrot.clients.google.gemini4_io import EnvironmentConfig  # noqa: PLC0415 - provider import is lazy
         from parrot.clients.google.models import ManagedAgent  # noqa: PLC0415 - provider import is lazy
         from parrot.tools.manager import ToolDefinition
 
@@ -256,14 +273,25 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             )
 
         adapters = [make_adapter(schema) for schema in self._tool_schemas(output_model)]
-        message = await client.run_managed_agent(
-            prompt,
-            agent=ManagedAgent.ANTIGRAVITY,
-            model=LLMFactory.parse_llm_string(profile.llm)[1] or None,
-            tools=adapters,
-            background=False,
-            timeout=profile.timeout_seconds,
+        prompt += (
+            "\n\nThe project exists only behind the provided function tools: read, edit and validate it with them. "
+            "Your own remote sandbox is discarded, so changes made there are lost."
         )
+        environment_id = await self._create_environment(client, EnvironmentConfig())
+        try:
+            message = await client.run_managed_agent(
+                prompt,
+                agent=ManagedAgent.ANTIGRAVITY,
+                model=LLMFactory.parse_llm_string(profile.llm)[1] or None,
+                environment_id=environment_id,
+                system_instruction=system_instruction or None,
+                tools=adapters,
+                background=False,
+                max_iterations=profile.max_turns,
+                timeout=profile.timeout_seconds,
+            )
+        finally:
+            await self._delete_environment(client, environment_id)
         if final_output is not None:
             message.content = final_output.model_dump_json()
         return message
