@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6128, TASK-6132
@@ -222,10 +222,8 @@ Spec §4 rows `test_envelope_with_host_source_validates` (M2, deferred here), `s
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: Fixture, Python test, lane test (vitest 32 pass), test-d suite + wrapper (PASS, not skipped). Typecheck needs --typecheck.ignoreSourceErrors (191 unrelated pre-existing UI type errors, e.g. Security.test.ts), as the task anticipated; flag spelling confirmed with vitest --help. Mutations (kind, endpoint removal, @ts-expect-error removal) all RED. FINDING: generated ParamSpec.default is typed 'Default' = {[k:string]: unknown} (Python 'default: Any' -> object in the TS schema), so a string default does not satisfy the generated type; the fixture's region param therefore omits 'default' (spec §2 example has default 'EU'). Ledger candidate: ParamSpec.default should be generated as unknown.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: Fixture host param has no 'default' (see Notes).
