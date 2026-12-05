@@ -79,7 +79,9 @@ class FakeGeminiEnvironments:
         self.fail_agent = False
         self.fail_cleanup = False
         self.remote_updates: dict[str, bytes] = {}
-        self.message = SimpleNamespace(content='{"files_changed": ["src/target.py"], "commit_shas": ["abc"], "summary": "done"}')
+        self.message = SimpleNamespace(
+            content='{"files_changed": ["src/target.py"], "commit_shas": ["abc"], "summary": "done"}'
+        )
 
     async def create_environment(self, config: object) -> dict[str, str]:
         return {"id": "env-1"}
@@ -228,9 +230,7 @@ def test_invalid_thinking_level_fails_dispatch(dispatcher: GoogleAntigravityDisp
 
 
 @pytest.mark.asyncio
-async def test_local_tools_mode_raises_until_built(
-    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
-) -> None:
+async def test_local_tools_mode_raises_until_built(dispatcher: GoogleAntigravityDispatcher, tmp_path: Path) -> None:
     task_file = tmp_path / "task.md"
     task_file.write_text("## Files to Create / Modify\n| File | Action |\n| --- | --- |\n| `src/a.py` | CREATE | x |\n")
     brief = SimpleNamespace(task_file="task.md", research=SimpleNamespace(spec_path="spec.md"))

@@ -48,9 +48,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         )
         self.logger = logging.getLogger(__name__)
 
-    def _create_gemini_client(
-        self, llm: str, *, model_args: Optional[Dict[str, Any]] = None, **kwargs: Any
-    ) -> Any:
+    def _create_gemini_client(self, llm: str, *, model_args: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """Build a Gemini client lazily, validating model and thinking level before dispatch."""
         from parrot.clients.google import GeminiClient  # noqa: PLC0415 - provider import stays lazy (AC-8)
         from parrot.clients.google.models import Gemini4Model  # noqa: PLC0415 - provider import stays lazy (AC-8)
