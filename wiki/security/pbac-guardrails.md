@@ -100,6 +100,80 @@ of being blocked. Default is `fail_closed` when no covering policy sets
 > argument (`AbstractPolicy.__init__`'s `**kwargs` → `self.attributes`) —
 > exactly what `PBACToolCallGuardrail`'s own end-to-end test does.
 
+## Agent-session check and host-authorized identity (FEAT-975)
+
+`AbstractBot.session()` evaluates `agent:chat` on `agent:<bot.name>` against the shared PDP
+evaluator (`app["abac"]._evaluator`). By default the identity it evaluates is the **HTTP
+session's userinfo**: the check is exactly what it was before FEAT-975.
+
+A host that has already authorized the caller itself (for example ReportBuilder, which decides
+per request who may edit) passes that decision instead:
+
+```python
+async with bot.session(request=request, app=app, user_id=uid, session_id=sid,
+                       authorized_identity=PermissionContext(session=UserSession(
+                           user_id="42", tenant_id="rb", roles=frozenset({"editor"}),
+                           metadata={"groups": ["rb_editors"], "org_id": 7, "client_id": 7}))):
+    ...
+```
+
+`authorized_identity` is keyword-only and must be a `PermissionContext` (or `None`); anything
+else raises `TypeError` before any PDP lookup. When given and an evaluator is installed:
+
+- the HTTP session is **not read**; the identity *replaces* it, nothing is merged;
+- the evaluated userinfo is `permission_userinfo(identity)`: `username == user_id`, `user_id`,
+  `tenant_id`, `groups`/`programs` from `metadata`, `roles` from the `UserSession`;
+- the tenant pair comes from `metadata["org_id"]` / `["client_id"]` (both or neither, `int`) and is
+  passed to `check_access`; with no pair, the pair navigator-auth resolves for the request applies
+  (trusted tenant headers, else `(1, 1)`). `0` is a valid tenant id and is kept;
+- the user's cached decisions are invalidated right before the check (`invalidate_cache(username)`):
+  navigator-auth's cache key has no roles, so a revoked role would otherwise be served from cache;
+- groups/programs/roles are validated first (`identity_eval_context`): a `str` where a collection is
+  expected, a non-`str` element or a half/non-`int` tenant pair raises `TypeError`, which the explicit
+  branch turns into a 401. `UserSession` itself refuses a `str`/`bytes` `roles`.
+
+### Fail modes
+
+| Situation | Result |
+|---|---|
+| No PDP installed (no `app`, no `"abac"`) | no check (fail-open), as before |
+| Policy denies | `web.HTTPUnauthorized` |
+| Evaluator error, **no** identity | warning, request continues (today's fail-open) |
+| Evaluator error, **with** identity | `web.HTTPUnauthorized` (fail closed) |
+| Malformed identity metadata/roles | `web.HTTPUnauthorized` (fail closed) |
+| Identity is not a `PermissionContext` | `TypeError` on entry |
+
+### Known limitations
+
+- **No MFA/assurance enforcement on either branch.** The evaluator never forwards `mfa`/`amr`/
+  `auth_method` to the engine and drops non-environment conditions, so a policy with a
+  `conditions.context.mfa` rule is not enforced. Pre-existing; a navigator-auth follow-up.
+- The default (`None`) branch keeps its roles-cache gap and default-tenant evaluation.
+
+### AgentTalk hook
+
+AgentTalk has one overridable coroutine feeding the request-scoped `session()` call:
+
+```python
+class DesignTalk(AgentTalk):
+    async def _session_identity(self) -> Optional[PermissionContext]:
+        record = await self.rb_authorizer.resolve(self.request)  # the host's own decision
+        return PermissionContext(session=UserSession(
+            user_id=record.user_id, tenant_id=record.tenant, roles=frozenset(record.roles),
+            metadata={"groups": record.groups},
+        ))
+```
+
+The default returns `None`. **Never build the identity from the request body, query string or
+headers.** View-level filters (`_build_eval_context`) still use the HTTP session.
+
+### Dispatcher guard
+
+AgentTalk's `method_name` dispatcher and ChatHandler's `/{method_name}` dispatcher refuse `session`
+as a method, and drop an `authorized_identity` key from the **final** call kwargs (request body and
+multipart attachments alike), logging a warning. No client data therefore reaches `session()`'s
+keyword arguments.
+
 ## Sample policies
 
 `policies/tool-business-hours.yaml` and `policies/tool-business-hours-soft.yaml`

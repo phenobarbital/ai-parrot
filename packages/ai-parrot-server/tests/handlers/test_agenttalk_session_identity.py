@@ -1,0 +1,257 @@
+"""FEAT-975 M6/M8 — AgentTalk identity seam and the dispatcher guard of both handlers."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.abac import pdp as pdp_module
+from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_session.conf import SESSION_OBJECT
+
+from parrot.auth.pbac import setup_pbac
+from parrot.auth.permission import PermissionContext, UserSession
+from parrot.bots.abstract import AbstractBot
+from parrot.handlers.chat import ChatHandler
+
+from .test_agenttalk_sse_stream import _post_handler, agent_module
+from .test_request_tenant_binding import _chat_handler, _unwrap
+
+AgentTalk = agent_module.AgentTalk
+CLIENT_IDENTITY = {"session": {"user_id": "1", "metadata": {"groups": ["rb_editors"]}}}
+SESSION_KWARGS = {"request", "app", "user_id", "session_id", "authorized_identity", "llm"}
+
+POLICY = """\
+version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: allow_rb_editors
+    effect: allow
+    resources: ["agent:alpha"]
+    actions: ["agent:chat"]
+    subjects:
+      groups: ["rb_editors"]
+    priority: 1
+"""
+
+
+def _identity(groups=("rb_editors",)) -> PermissionContext:
+    return PermissionContext(
+        session=UserSession(user_id="42", tenant_id="t", roles=frozenset(), metadata={"groups": list(groups)})
+    )
+
+
+def _record_session(bot: Any) -> list:
+    """Replace ``bot.session`` with a context manager that stores the kwargs of every call."""
+    calls: list = []
+
+    @asynccontextmanager
+    async def session(*args: Any, **kwargs: Any):
+        calls.append(kwargs)
+        yield bot
+
+    bot.session = session
+    return calls
+
+
+def _payload(stream: bool) -> dict:
+    payload: dict[str, Any] = {"query": "q"}
+    if stream:
+        payload["stream"] = True
+    return payload
+
+
+STREAMING = pytest.mark.parametrize("stream", [False, True], ids=["sync", "stream"])
+
+
+async def _drive(monkeypatch, payload: dict, *, handler_cls: Any = None, stream: bool = False):
+    accept = "text/event-stream" if stream else ""
+    handler, bot = _post_handler(monkeypatch, payload, accept=accept)
+    if handler_cls is not None:
+        handler.__class__ = handler_cls
+    calls = _record_session(bot)
+    await handler.post()
+    return handler, bot, calls
+
+
+# ---------------------------------------------------------------------------
+# M6 — the seam
+# ---------------------------------------------------------------------------
+
+
+@STREAMING
+async def test_default_hook_passes_none(monkeypatch, stream):
+    _, _, calls = await _drive(monkeypatch, _payload(stream), stream=stream)
+    assert len(calls) == 1
+    assert "authorized_identity" in calls[0] and calls[0]["authorized_identity"] is None
+
+
+@STREAMING
+async def test_subclass_hook_identity_reaches_session(monkeypatch, stream):
+    pc = _identity()
+
+    class HostTalk(AgentTalk):
+        async def _session_identity(self):
+            return pc
+
+    _, _, calls = await _drive(monkeypatch, _payload(stream), handler_cls=HostTalk, stream=stream)
+    assert calls[0]["authorized_identity"] is pc
+
+
+@STREAMING
+async def test_body_identity_ignored(monkeypatch, stream):
+    payload = {**_payload(stream), "authorized_identity": CLIENT_IDENTITY}
+    _, _, calls = await _drive(monkeypatch, payload, stream=stream)
+    assert calls[0]["authorized_identity"] is None
+
+
+@pytest.mark.parametrize("hook", [True, False], ids=["hook", "no-hook"])
+async def test_agenttalk_identity_reaches_real_pdp(monkeypatch, tmp_path, hook):
+    """The join: the host identity (not the HTTP session) is what the real PDP evaluates."""
+    (tmp_path / "agent.yaml").write_text(POLICY, encoding="utf-8")
+    monkeypatch.setattr(pdp_module, "AuditLog", MagicMock)
+    app = web.Application()
+    pdp, _, _ = setup_pbac(app, policy_dir=str(tmp_path))
+    assert pdp is not None
+
+    pc = _identity()
+
+    class HostTalk(AgentTalk):
+        async def _session_identity(self):
+            return pc
+
+    handler, bot = _post_handler(monkeypatch, {"query": "q"})
+    bot.name = "alpha"
+    bot.logger = logging.getLogger("test-real-session")
+    bot._semaphore = asyncio.Semaphore(1)
+    bot.session = AbstractBot.session.__get__(bot, type(bot))
+    request = make_mocked_request("POST", "/api/v1/agents/chat/alpha", app=app, headers={"Accept": ""})
+    request["authenticated"] = True
+    request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": ["viewers"]}}
+    handler._request = request
+    if hook:
+        handler.__class__ = HostTalk
+
+    if hook:
+        await handler.post()
+        bot.ask.assert_awaited()
+    else:
+        with pytest.raises(web.HTTPUnauthorized):
+            await handler.post()
+        bot.ask.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# M8 — dispatcher guard
+# ---------------------------------------------------------------------------
+
+
+def _check_methods_refuse_session() -> None:
+    bot = MagicMock()
+    bot.session = lambda **kwargs: None
+    talk = AgentTalk.__new__(AgentTalk)
+    with pytest.raises(AttributeError):
+        talk._check_methods(bot, "session")
+    chat = ChatHandler.__new__(ChatHandler)
+    with pytest.raises(AttributeError):
+        chat._check_methods(bot, "session")
+
+
+@pytest.mark.parametrize("handler_kind", ["agenttalk", "chat"])
+async def test_dispatch_refuses_session(monkeypatch, handler_kind):
+    _check_methods_refuse_session()
+    body = {"query": "q", "x": 1, "authorized_identity": CLIENT_IDENTITY}
+    if handler_kind == "agenttalk":
+        handler, bot = _post_handler(monkeypatch, {})
+        calls = _record_session(bot)
+        # direct path: no outer call at all
+        response = await handler._execute_agent_method(
+            bot, "session", data=dict(body), attachments={}, use_background=False
+        )
+        assert response.status == 400
+        assert calls == []
+        # through post(): method_name from the body, then from the query
+        for source in ("body", "query"):
+            handler, bot = _post_handler(monkeypatch, {"query": "q", "x": 1, "authorized_identity": CLIENT_IDENTITY,
+                                                       **({"method_name": "session"} if source == "body" else {})})
+            if source == "query":
+                handler.query_parameters = lambda request: {"method_name": "session"}
+            calls = _record_session(bot)
+            await handler.post()
+            assert len(calls) == 1  # the outer call only
+            assert set(calls[0]) <= SESSION_KWARGS and calls[0]["authorized_identity"] is None
+            assert "x" not in calls[0]
+    else:
+        handler, bot, request = _chat_handler(method_name="session")
+        calls = _record_session(bot)
+        request.json = AsyncMock(return_value=body)
+        with contextlib.suppress(web.HTTPException):  # status is not part of the contract here
+            await _unwrap(ChatHandler.post)(handler)
+        assert len(calls) == 1
+        assert "x" not in calls[0] and "authorized_identity" not in calls[0]
+
+
+class _Part:
+    """Stand-in for a multipart file part."""
+
+
+async def _record_method(sink: list):
+    async def record(authorized_identity: Any = "DEFAULT", **kwargs: Any) -> dict:
+        sink.append({"authorized_identity": authorized_identity, **kwargs})
+        return {"ok": True}
+
+    return record
+
+
+@pytest.mark.parametrize("handler_kind", ["agenttalk", "chat"])
+@pytest.mark.parametrize("value", [CLIENT_IDENTITY, None], ids=["object", "null"])
+async def test_dispatch_strips_authorized_identity(monkeypatch, caplog, handler_kind, value):
+    sink: list = []
+    record = await _record_method(sink)
+    body = {"x": 1, "authorized_identity": value}
+    if handler_kind == "agenttalk":
+        handler, bot = _post_handler(monkeypatch, {"query": "q", "method_name": "record", **body})
+        bot.record = record
+        await handler.post()
+        warnings = [call.args[0] % call.args[1:] for call in handler.logger.warning.call_args_list]
+        assert any("authorized_identity" in w for w in warnings)
+    else:
+        handler, bot, request = _chat_handler(method_name="record")
+        bot.record = record
+        request.json = AsyncMock(return_value={"query": "q", **body})
+        with caplog.at_level(logging.WARNING):
+            await _unwrap(ChatHandler.post)(handler)
+        assert "Ignoring client-supplied 'authorized_identity'" in caplog.text
+    assert sink, "the method was reached"
+    assert sink[-1]["authorized_identity"] == "DEFAULT"  # it sees its own default
+    assert sink[-1]["x"] == 1
+
+
+@pytest.mark.parametrize("handler_kind", ["agenttalk", "chat"])
+async def test_dispatch_strips_authorized_identity_attachment(monkeypatch, caplog, handler_kind):
+    sink: list = []
+    record = await _record_method(sink)
+    attachments = {"authorized_identity": [_Part()]}
+    if handler_kind == "agenttalk":
+        handler, bot = _post_handler(monkeypatch, {})
+        bot.record = record
+        handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q", "method_name": "record"}))
+        await handler.post()
+        warnings = [call.args[0] % call.args[1:] for call in handler.logger.warning.call_args_list]
+        assert any("authorized_identity" in w for w in warnings)
+    else:
+        handler, bot, request = _chat_handler(method_name="record")
+        bot.record = record
+        handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q"}))
+        with caplog.at_level(logging.WARNING):
+            await _unwrap(ChatHandler.post)(handler)
+        assert "Ignoring client-supplied 'authorized_identity'" in caplog.text
+    assert sink, "the method was reached"
+    assert sink[-1]["authorized_identity"] == "DEFAULT"

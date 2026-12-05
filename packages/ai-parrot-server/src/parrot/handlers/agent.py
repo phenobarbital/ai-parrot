@@ -88,6 +88,7 @@ from .connection_events import KEEPALIVE_SECONDS
 if TYPE_CHECKING:
     from ..manager import BotManager
     from ..manager.scoped import ScopedBotEntry
+    from parrot.auth.permission import PermissionContext
 
 # FEAT-146: Web HITL ContextVar helpers
 from .web_hitl import set_current_web_session, reset_current_web_session
@@ -687,6 +688,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("PBAC MCP server filtering failed (fail-open): %s", exc)
             return mcp_server_configs
 
+    async def _session_identity(self) -> Optional["PermissionContext"]:
+        """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-975).
+
+        Default ``None`` (the HTTP session decides, as before). A host subclass that has already
+        authorized the caller (e.g. ReportBuilder's DesignTalk) overrides it. Never derive it from
+        the request body, query string or headers.
+        """
+        return None
+
     async def _build_eval_context(self) -> Any:
         """Build an EvalContext from the current request session.
 
@@ -1075,6 +1085,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             "configure_llm",
             "configure_store",
             "default_tools",
+            "session",
         }
         if not method_name:
             return None
@@ -1166,6 +1177,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
 
         final_kwargs = method_params | remaining_kwargs
+        if "authorized_identity" in final_kwargs:
+            final_kwargs.pop("authorized_identity")
+            self.logger.warning("Ignoring client-supplied 'authorized_identity' for method %s (FEAT-975)", method_name)
         try:
             if use_background:
                 self._background_ready.set_result(
@@ -2682,7 +2696,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
-            async with agent.session(request=self.request, app=app, user_id=user_id, session_id=user_session) as bot:
+            async with agent.session(
+                request=self.request,
+                app=app,
+                user_id=user_id,
+                session_id=user_session,
+                authorized_identity=await self._session_identity(),
+            ) as bot:
                 if method_name:
                     return await self._execute_agent_method(
                         bot=bot,

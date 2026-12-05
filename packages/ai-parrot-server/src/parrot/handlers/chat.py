@@ -195,7 +195,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
             '__init__', '__del__', '__getattribute__', '__setattr__',
             'configure', '_setup_database_tools', 'save', 'delete',
             'update', 'insert', '__dict__', '__class__', 'retrieval',
-            '_define_prompt', 'configure_llm', 'configure_store', 'default_tools'
+            '_define_prompt', 'configure_llm', 'configure_store', 'default_tools', 'session'
         }
         if not method_name:
             return None
@@ -508,6 +508,11 @@ class ChatHandler(SafeUploadMixin, BaseView):
                         )
                     try:
                         method_params = {**method_params, **data}
+                        if 'authorized_identity' in method_params:
+                            method_params.pop('authorized_identity')
+                            self.logger.warning(
+                                "Ignoring client-supplied 'authorized_identity' for method %s (FEAT-975)", method_name
+                            )
                         response = await method(
                             **method_params
                         )
