@@ -20,7 +20,7 @@ from parrot.flows.dev_loop.models.google_antigravity import GoogleAntigravityDis
 
 def test_profile_defaults() -> None:
     profile = GoogleAntigravityDispatchProfile()
-    assert profile.bridge_mode == "remote_sync" and profile.thinking_level is None
+    assert profile.bridge_mode == "local_tools" and profile.thinking_level is None
     assert profile.llm == "google_antigravity:gemini-4-carbon"
 
 
@@ -232,21 +232,33 @@ def test_invalid_thinking_level_fails_dispatch(dispatcher: GoogleAntigravityDisp
 
 
 @pytest.mark.asyncio
-async def test_local_tools_mode_raises_until_built(dispatcher: GoogleAntigravityDispatcher, tmp_path: Path) -> None:
-    task_file = tmp_path / "task.md"
-    task_file.write_text("## Files to Create / Modify\n| File | Action |\n| --- | --- |\n| `src/a.py` | CREATE | x |\n")
-    brief = SimpleNamespace(task_file="task.md", research=SimpleNamespace(spec_path="spec.md"))
-    profile = GoogleAntigravityDispatchProfile(bridge_mode="local_tools")
-    with pytest.raises(DispatchExecutionError, match="local_tools bridge is not available"):
-        await dispatcher._dispatch_loop(
-            brief=brief,
-            profile=profile,
-            output_model=MagicMock(),
-            run_id="run-1",
-            node_id="development",
-            stream_key="stream",
-            cwd=str(tmp_path),
-        )
+async def test_local_tools_delegate_to_run_tool(dispatcher: GoogleAntigravityDispatcher, tmp_path: Path) -> None:
+    """Adapter calls reach _run_tool with the dispatch cwd."""
+    fake = FakeGeminiEnvironments({})
+    calls: list[tuple[str, dict[str, object], str]] = []
+
+    async def run_managed_agent(*args: object, **kwargs: object) -> object:
+        adapter = next(tool for tool in kwargs["tools"] if tool.name == "read_file")
+        await adapter.function(path="src/a.py")
+        return fake.message
+
+    async def run_tool(*, tool_name: str, tool_args: dict[str, object], cwd: str, profile: object) -> dict[str, bool]:
+        calls.append((tool_name, tool_args, cwd))
+        return {"ok": True}
+
+    fake.run_managed_agent = run_managed_agent
+    dispatcher._run_tool = run_tool
+
+    message = await dispatcher._run_local_tools(
+        fake,
+        prompt="work",
+        profile=GoogleAntigravityDispatchProfile(),
+        cwd=str(tmp_path),
+        output_model=DevelopmentOutput,
+    )
+
+    assert message is fake.message
+    assert calls == [("read_file", {"path": "src/a.py"}, str(tmp_path))]
 
 
 async def test_remote_manifest_never_aliases_outside_files(dispatcher: GoogleAntigravityDispatcher) -> None:
@@ -293,7 +305,10 @@ async def test_cancelled_dispatch_reports_failed_and_sends_model(
     dispatcher._initial_messages = lambda *args, **kwargs: []
     seen: list = []
     dispatcher._emit_attempt_telemetry = seen.append
-    profile = GoogleAntigravityDispatchProfile(llm="google_antigravity:gemini-4-neon")
+    profile = GoogleAntigravityDispatchProfile(
+        llm="google_antigravity:gemini-4-neon",
+        bridge_mode="remote_sync",
+    )
     brief = SimpleNamespace(task_file=read_only[0], research=SimpleNamespace(spec_path=read_only[1]))
 
     with pytest.raises(asyncio.CancelledError):
