@@ -18,6 +18,8 @@ from benchmarks.coder_seat_compare.task import SOURCE_FILE, materialize
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_OUTPUT = _REPO_ROOT / "benchmarks" / "coder_seat_compare" / "results"
 _FIXED_LIMITS = [
+    "Scoring requires Linux, Bubblewrap and system CPython under /usr; unavailable containment aborts the run.",
+    "Scoring isolates host files, environment and network; it does not prevent forged scores or impose resource quotas.",
     "One task, one repetition: a go/no-go for a plain seat, not a ranking of models.",
     "Ergo runs the parrot nova seat loop; codex (gpt-5.6-luna, a strong model) and agy run their own harnesses.",
     "Arms are isolated by directory only; a CLI arm could read files outside its workdir.",
@@ -48,7 +50,10 @@ def _preflight() -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
-    parser = argparse.ArgumentParser(prog="python -m benchmarks.coder_seat_compare")
+    parser = argparse.ArgumentParser(
+        prog="python -m benchmarks.coder_seat_compare",
+        description="Scoring requires Linux, Bubblewrap (bwrap) and system CPython under /usr.",
+    )
     parser.add_argument("--live", action="store_true", help="run the three model arms and the judge (costs money)")
     parser.add_argument("--output-dir", type=Path, default=_DEFAULT_OUTPUT)
     parser.add_argument("--seed", type=int, default=964)

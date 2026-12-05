@@ -96,6 +96,7 @@ def test_blanked_candidate_fails_deterministic_checks(tmp_path):
     materialize(REPO_ROOT, pristine)
     score = score_candidate("blank", pristine / "models.py", pristine)
     assert not score.deterministic_pass
+    assert score.tests_total > 0 and score.tests_passed < score.tests_total
     assert score.changed_lines == 0
 
 
@@ -328,22 +329,155 @@ def test_terminal_result_usage_is_not_added_to_the_steps():
     assert _parse_usage(stdout) == (40, 7, 1)
 
 
-def test_scoring_hides_later_environment_from_the_candidate(tmp_path, monkeypatch):
-    import subprocess
-    from pathlib import Path
+def test_scoring_contains_host_access(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real candidate cannot reach host secrets, files, imports or loopback sockets."""
+    import socket
 
+    secret = tmp_path / "host-secret.env"
+    secret.write_text("HOST_ONLY_SECRET=canary", encoding="utf-8")
+    monkeypatch.setenv("HOST_ONLY_SECRET", "canary")
+    monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT / "packages/ai-parrot/src"))
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--deliberately-invalid-host-option")
+    pristine = tmp_path / "pristine"
+    materialize(REPO_ROOT, pristine)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        checks = f"""
+import importlib
+import os
+import pathlib
+import socket
+assert 'HOST_ONLY_SECRET' not in os.environ
+assert 'PYTEST_ADDOPTS' not in os.environ
+assert 'PYTHONPATH' not in os.environ
+for target in ({str(secret)!r}, {str(REPO_ROOT)!r}, '/proc/1/root' + {str(secret)!r}):
+    assert not pathlib.Path(target).exists(), target
+try:
+    pathlib.Path({str(secret)!r}).write_text('changed')
+except OSError:
+    pass
+else:
+    raise AssertionError('host write succeeded')
+try:
+    pathlib.Path('/work/models.py').write_text('changed')
+except OSError:
+    pass
+else:
+    raise AssertionError('input write succeeded')
+try:
+    importlib.import_module('parrot.conf')
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError('real project configuration loaded')
+with socket.socket() as probe:
+    probe.settimeout(0.5)
+    assert probe.connect_ex(('127.0.0.1', {port})) != 0
+"""
+        candidate = tmp_path / "candidate.py"
+        candidate.write_text((REPO_ROOT / SOURCE_FILE).read_text() + checks, encoding="utf-8")
+        result = score_candidate("containment", candidate, pristine)
+    assert result.deterministic_pass and result.tests_total > 0
+    assert secret.read_text() == "HOST_ONLY_SECRET=canary"
+
+
+@pytest.mark.parametrize("binary", [None, "/usr/bin/false"])
+def test_scoring_refuses_unavailable_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary: str | None
+) -> None:
+    """Neither absent nor failing Bubblewrap can execute a candidate on the host."""
     from benchmarks.coder_seat_compare import score
 
-    seen = []
+    marker = tmp_path / "must-not-execute"
+    pristine = tmp_path / "pristine"
+    materialize(REPO_ROOT, pristine)
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(f"from pathlib import Path; Path({str(marker)!r}).touch()")
+    original_which = score.shutil.which
+    monkeypatch.setattr(score.shutil, "which", lambda name: binary if name == "bwrap" else original_which(name))
+    with pytest.raises(RuntimeError, match="requires Linux|preflight failed"):
+        score_candidate("refused", candidate, pristine)
+    assert not marker.exists()
 
-    def fake_run(argv, **kwargs):
-        seen.append((argv, kwargs.get("env")))
-        return subprocess.CompletedProcess(argv, 0, "", "")
 
-    for name in ("models.py", "test_bedrock_models.py", "conftest.py"):
-        (Path(tmp_path) / name).write_text("", encoding="utf-8")
-    monkeypatch.setenv("LOADED_AFTER_IMPORT_SECRET", "x")
-    monkeypatch.setattr(score.subprocess, "run", fake_run)
-    score.score_candidate("ergo", tmp_path / "models.py", tmp_path)
-    env = next(env for argv, env in seen if "pytest" in argv)
-    assert env is not None and "LOADED_AFTER_IMPORT_SECRET" not in env
+def test_scoring_timeout_cannot_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A timeout cannot use a partial or forged passing result."""
+    from benchmarks.coder_seat_compare import score
+
+    pristine = tmp_path / "pristine"
+    materialize(REPO_ROOT, pristine)
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text("import time; time.sleep(30)")
+    monkeypatch.setattr(score, "_PYTEST_TIMEOUT_S", 0.5)
+    result = score_candidate("timeout", candidate, pristine)
+    assert not result.deterministic_pass and result.tests_total == 0
+
+
+def test_sandbox_timeout_kills_detached_descendants(tmp_path: Path) -> None:
+    """A setsid child in the scoring namespace stops when its sandbox times out."""
+    import subprocess
+    import time
+
+    from benchmarks.coder_seat_compare.score import _run_sandbox, _sandbox_argv
+
+    work, runtime, results = (tmp_path / name for name in ("inputs", "runtime", "results"))
+    for directory in (work, runtime, results):
+        directory.mkdir()
+    code = """
+import os, time
+if os.fork() == 0:
+    os.setsid()
+    while True:
+        with open('/results/heartbeat', 'a') as stream:
+            stream.write('x')
+        time.sleep(0.01)
+else:
+    time.sleep(30)
+"""
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_sandbox([*_sandbox_argv(work, runtime, results), code], 0.5)
+    assert time.monotonic() - started < 5
+    heartbeat = results / "heartbeat"
+    assert heartbeat.stat().st_size > 0
+    time.sleep(0.1)
+    count = heartbeat.stat().st_size
+    time.sleep(0.2)
+    assert heartbeat.stat().st_size == count
+
+
+def test_junit_reader_rejects_symlinks_and_fifos(tmp_path: Path) -> None:
+    """Candidate results cannot redirect the host parser or block it on a FIFO."""
+    import os
+
+    from benchmarks.coder_seat_compare.score import _junit_counts
+
+    host = tmp_path / "host.xml"
+    host.write_text('<testsuite tests="1"/>')
+    link = tmp_path / "junit.xml"
+    link.symlink_to(host)
+    assert _junit_counts(link) is None
+    fifo = tmp_path / "pipe.xml"
+    os.mkfifo(fifo)
+    assert _junit_counts(fifo) is None
+    assert _junit_counts(host) == (1, 0, 0, 0)
+
+
+def test_nonzero_pytest_cannot_pass_with_green_junit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test process that exits abnormally cannot pass from report counts alone."""
+    from benchmarks.coder_seat_compare import score
+
+    pristine = tmp_path / "pristine"
+    materialize(REPO_ROOT, pristine)
+    real_run = score._run_sandbox
+
+    def fail_after_tests(argv: list[str], timeout: float, *, diagnostic: bool = False) -> int:
+        code = real_run(argv, timeout, diagnostic=diagnostic)
+        return 2 if "pytest.main" in argv[-1] else code
+
+    monkeypatch.setattr(score, "_run_sandbox", fail_after_tests)
+    result = score_candidate("abnormal-exit", REPO_ROOT / SOURCE_FILE, pristine)
+    assert result.tests_total > 0 and result.tests_passed == result.tests_total
+    assert not result.deterministic_pass

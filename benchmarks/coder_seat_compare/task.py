@@ -18,7 +18,16 @@ import importlib.util
 import pathlib
 import sys
 
-import parrot.clients.amazon as _amazon_pkg
+import types
+
+for _name in ("parrot", "parrot.clients", "parrot.clients.amazon"):
+    _package = types.ModuleType(_name)
+    _package.__path__ = []
+    sys.modules[_name] = _package
+    if "." in _name:
+        _parent, _child = _name.rsplit(".", 1)
+        setattr(sys.modules[_parent], _child, _package)
+_amazon_pkg = sys.modules["parrot.clients.amazon"]
 
 _PATH = pathlib.Path(__file__).with_name("models.py")
 _SPEC = importlib.util.spec_from_file_location("parrot.clients.amazon.models", _PATH)
