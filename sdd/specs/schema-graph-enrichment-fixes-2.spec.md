@@ -1,0 +1,668 @@
+---
+type: feature
+base_branch: dev
+projects: [ai-parrot]
+tags: [knowledge-wiki, schema-graph, provenance, ledger-fix]
+docs:
+  policy: none
+---
+
+# Feature Specification: Schema graph — FEAT-962 follow-ups: annotation path, category support, table-cap alternatives
+
+**Feature ID**: FEAT-976
+**Date**: 2026-12-05
+**Author**: Claude (`/sdd-fix fixgroup:8fab5a91763d`, `agent:sdd-fix:8acff425`)
+**Status**: approved
+**Target version**: next dev release
+
+---
+
+## 1. Motivation & Business Requirements
+
+> Ledger group `fixgroup:8fab5a91763d` (10 issues, all discovered from FEAT-962
+> `schema-graph-enrichment-fixes`, merged in PR #2273). Four of them had already shipped in FEAT-962
+> without a ledger close and were closed by `/sdd-fix` on their fixing commits after a mutation check
+> (`issue:46e6e2bcb10c`, `issue:bd68b93cc871` → `238bf56394`; `issue:d5132934bd79` → `0de8096721`;
+> `issue:de17d020ae03` → `f3099a7bb2`). This spec covers the six that remain open plus one regression
+> found while verifying them:
+> `issue:fce3580dcceb` (major bug, new), `issue:3803d4472b92` (minor bug), `issue:2e8034c26b5a` (minor bug),
+> `issue:8831397e4ccf` (minor bug), `issue:c3652c8e1cec` (low tech_debt), `issue:3ece27bd37bc` (low tech_debt),
+> `issue:567ab3db914c` (low tech_debt).
+
+### Problem Statement
+
+1. **`annotate_table` crashes on `dev` (`fce3580dcceb`, `c3652c8e1cec`).** `DatabaseGraphService.annotate_table`
+   (`graph_service.py:99`) calls `encode_column_id` (`graph_service.py:157`, `:161`) but the module does not
+   import it: FEAT-961 TASK-6027 (`b4fca0b76b`) dropped the then-unused import, FEAT-962 added the calls, and the
+   two PRs merged 32 seconds apart (merge `96c20d54a4`). Every call that passes the table/category/description
+   checks raises `NameError`, so `test_annotate_table_publishes_human_evidence` and
+   `test_annotate_table_rejects_invalid_input` are red on `dev`. The `support_refs=()` guard that resolves
+   `c3652c8e1cec` (`if not refs`, `graph_service.py:163`) sits after the crashing line and is never reached.
+2. **Annotation input is under-validated (`3803d4472b92` item 1).** A multi-paragraph description is collapsed
+   into one paragraph (`" ".join(description.split())`, `graph_service.py:146`) instead of rejected, although the
+   contract says "a non-empty single paragraph"; `author` is written into the evidence detail unchecked.
+3. **A proposal can revive a removed category (`3803d4472b92` item 2).** `_accept_proposals`
+   (`graph_enrichment.py:672`) matches proposals against every snapshot category, including taxonomy categories
+   the current taxonomy removed (still in `candidate.categories`, e.g. because a human assigned them). A matching
+   proposal maps to the removed id, `_apply_llm_output` accepts the mapped id (`valid_category_ids`,
+   `graph_enrichment.py:628`), and the removed category is republished on a new table, against FEAT-962 AC2.
+4. **Truncated-view prose keeps its old provenance (`3803d4472b92` item 3).** `_with_columns`
+   (`graph_retrieval.py:554`) replaces the description with generated visible text but keeps
+   `description_evidence`, so the generated text is reported as `human` or `llm` prose.
+5. **A re-asserted model category stays invisible (`2e8034c26b5a`).** When a column is removed, a model-created
+   category whose record evidence cites that column keeps the stale reference; `_depends_on_hidden`
+   (`graph_retrieval.py:431`) treats the unknown physical ref as hidden, so even a caller with full access never
+   sees the category. Re-proposing it maps to the existing record (`graph_enrichment.py:713`) and keeps the stale
+   evidence.
+6. **An ambiguous pair empties the context at the table cap (`8831397e4ccf`).** `_build_context`
+   (`graph_retrieval.py:145`) counts the bridge tables of every alternative path against `max_context_tables`
+   before any narrowing (`:180`–`:191`). Two 2-hop paths between two tables with `max_context_tables=3` return
+   `status="empty"` although FEAT-962 AC9 says an ambiguous pair never yields an empty context; for the second
+   accepted candidate the early return also loses the unambiguous paths of later candidates (AC10).
+   `test_ambiguous_pair_over_the_table_cap_is_never_reported_ready` (`test_graph_retrieval.py:426`) asserts the
+   current `empty` result.
+7. **A proposals-only reply is treated as junk (`3ece27bd37bc`).** `_parse_enrichment_response`
+   (`graph_enrichment.py:1009`) returns `None` unless the reply has descriptions or categories, so a reply that only
+   proposes categories spends the run's single repair call and marks the run `llm_failed`.
+8. **Tidy-ups (`567ab3db914c`).** `DatabaseGraphService._enrichment_current` (`graph_service.py:393`) repeats
+   `graph_enrichment._enrichment_current` (`:484`); `graph_service.py` imports three private names from the
+   enricher (`_MAX_DESCRIPTION_CHARS`, `_PROMPT_VERSION`, `_snapshot_digest`); the prompt asks for new categories
+   "by their label" while FEAT-962 R-E6 says by the label's normalized id. (The over-long prompt source line the
+   issue also names was already split in FEAT-962.)
+
+### Goals
+
+- **G1** `annotate_table` works again and rejects invalid input — an empty `support_refs`, a multi-paragraph
+  description, an invalid author — with `GraphError("invalid_request")` and nothing published.
+- **G2** Category enrichment never revives a category the taxonomy removed, and a model-created category that a
+  table asserts again carries support that exists in the snapshot.
+- **G3** A proposals-only reply leaves its table unanswered (pending) without spending a repair call or failing
+  the run.
+- **G4** A column-truncated table view never reports generated prose as stored prose.
+- **G5** An ambiguous join pair whose alternative paths exceed the table cap is narrowed (two paths, then none)
+  before the cap decision and stays `needs_clarification`; unambiguous paths of the request survive.
+- **G6** The service uses one enrichment-currency check and only public names from `graph_enrichment`.
+
+### Non-Goals (explicitly out of scope)
+
+- Refreshing the support of a model-created category that no enriched table asserts in the run. Its stale
+  record stays withheld (fail closed); a later assertion refreshes it.
+- A `_PROMPT_VERSION` bump for the clarified proposal instruction (see §7 *Decisions taken in this spec*).
+- Offering a single path of an ambiguous pair as a "choice". The narrowing ladder stays FEAT-962 R-J3's
+  (all → two per pair → none).
+- Changes to `describe_table`, the agent-facing toolkit, or `annotate_table`'s signature.
+
+---
+
+## Governing Decisions
+
+<!-- decision-audit: input_digest=sha256:851da8e00c937013250bb6e791deb1a1b0fa218686f715441ba14b57de791517 evaluation_digest=sha256:433cfa491d79ab30310464d4ffac86f1ff71c51735147eebb6dbf2563ea420fe rules_version=1 status=pass -->
+
+## 2. Architectural Design
+
+### Overview
+
+Three files change; no model, store or public signature changes except two renamed module-level names in
+`graph_enrichment.py` that become public (and one new public helper).
+
+- `graph_service.py`: restore the `encode_column_id` import; validate `author` and paragraph structure in
+  `annotate_table`; replace `_enrichment_current` with the enricher module's public helper; import only public
+  names.
+- `graph_enrichment.py`: proposals match only current taxonomy and model-created categories; a re-asserted
+  model category drops stale support; a proposals-only reply parses but does not answer; public
+  `MAX_DESCRIPTION_CHARS`, `snapshot_digest`, `snapshot_enrichment_current`; prompt wording.
+- `graph_retrieval.py`: `_with_columns` clears `description_evidence`; `_build_context` narrows alternatives
+  before the table-cap decision and derives `needs_clarification` from accepted ambiguous pairs.
+
+### Component Diagram
+
+```
+annotate_table ──► (validation) ──► SchemaStore.publish_graph
+_refresh ──► snapshot_enrichment_current ──► GraphEnricher.enrich ──► _apply_llm_output ──► _accept_proposals
+GraphRetriever.retrieve ──► _build_context (cap narrowing) ──► _pack_context ──► _fit_context ──► _with_columns
+```
+
+### Integration Points
+
+| Existing Component | Integration Type | Notes |
+|---|---|---|
+| `DatabaseGraphService` (`graph_service.py:31`) | modify | import fix, `annotate_table` validation, currency helper |
+| `graph_enrichment` module (`graph_enrichment.py`) | modify | proposal matching, stale support, parsing, public names, prompt line |
+| `GraphRetriever` (`graph_retrieval.py:75`) | modify | `_build_context` cap narrowing; `_with_columns` |
+
+### Data Models
+
+No model changes. `CategoryRecord` (`graph_models.py:222`) is frozen; a refreshed record is built with
+`model_copy(update={"evidence": ...})`.
+
+### New Public Interfaces
+
+```python
+# packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py
+MAX_DESCRIPTION_CHARS = 240  # renamed from _MAX_DESCRIPTION_CHARS; every reference updated, no alias kept
+
+
+def snapshot_digest(snapshot: GraphSnapshot, communities: tuple[CommunityRecord, ...]) -> str:
+    """Renamed from _snapshot_digest; body unchanged; every reference updated, no alias kept."""
+
+
+def snapshot_enrichment_current(snapshot: GraphSnapshot, taxonomy: Taxonomy, model: str | None) -> bool:
+    """Whether a published snapshot's enrichment was produced under this taxonomy version, model and prompt version.
+
+    Exactly: snapshot.taxonomy_version == taxonomy.version and every table passes
+    _enrichment_current(table, taxonomy, snapshot, model). Reads only taxonomy.version.
+    """
+```
+
+---
+
+## 3. Module Breakdown
+
+#### Necessity Ladder
+
+| Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
+|---|---|---|---|---|---|
+| M1: service annotation path and public imports | R2 | `encode_column_id` — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py:668`; `_enrichment_current` — verified: `graph_enrichment.py:484` | G1, G6, AC1–AC3, AC9 | one import, two validation clauses, one call-site swap | ~30 |
+| M2: enrichment category rules, parsing, public names | R2 | `_is_llm_category` — verified: `graph_enrichment.py:448`; `_llm_evidence` — verified: `graph_enrichment.py:473`; `_comment_evidence` — verified: `graph_enrichment.py:436`; `_answers` — verified: `graph_enrichment.py:431` | G2, G3, G6, AC4–AC6, AC9, AC10 | matching-set split, stale-ref refresh, parse condition, renames, one helper | ~70 |
+| M3: retrieval truncation and table-cap narrowing | R2 | `_alternative_budgets` ladder — verified: `graph_retrieval.py:317`; `_OMITTED_CLARIFICATION` — verified: `graph_retrieval.py:41` | G4, G5, AC7, AC8 | one field in `_with_columns`, narrowing loop in `_build_context` | ~35 |
+
+Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single change 0 · new 0 · deferred 1 · est. new LOC ~135
+
+- This table is binding downstream. A task that needs a public symbol, a file or a dependency that is not
+  here goes back to the spec; it is not added during implementation.
+
+#### Delegation-eligible modules
+
+| Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
+|---|---|---|---|
+| M1 | yes | rules R-S1…R-S3 below; `_MAX_AUTHOR_CHARS = 64` | — |
+| M2 | yes | rules R-E1…R-E4 below and §2 New Public Interfaces | — |
+| M3 | yes | rules R-R1, R-R2 below | — |
+
+### Module 1: Service (`graph_service.py`)
+
+- **R-S1 Import.** `encode_column_id` joins the `parrot.knowledge.wiki.schema.graph_models` import block
+  (`graph_service.py:14`). With it, the existing `if not refs or ...` guard (`:163`) rejects
+  `support_refs=()` with `GraphError("invalid_request", ...)` (resolves `c3652c8e1cec`; already covered by the
+  last case of `test_annotate_table_rejects_invalid_input`).
+- **R-S2 Annotation input.** Before any other validation of the request body:
+  - `author` is valid only when `author.strip()` is non-empty, at most `_MAX_AUTHOR_CHARS = 64` characters
+    (new private module constant) and `str.isprintable()` (rejects line breaks and control characters).
+    Otherwise `GraphError("invalid_request", "The author is invalid.")`. The human evidence detail records the
+    stripped author: `f"host annotation by {author.strip()}"`.
+  - a `description` is rejected (`GraphError("invalid_request", "The description is invalid.")`) when it is
+    empty after `strip()`, when any line of `description.strip().splitlines()` is empty or whitespace-only (a
+    paragraph break), or when its whitespace-normalized form (`" ".join(description.split())`, unchanged) is
+    longer than `MAX_DESCRIPTION_CHARS`. Single line breaks inside one paragraph are still collapsed.
+  - Error messages never echo the description or the author (FEAT-962 R-S3).
+  - The docstring names `MAX_DESCRIPTION_CHARS` and the author rule.
+- **R-S3 One currency check, public names only.** `DatabaseGraphService._enrichment_current` is removed; both
+  early-return sites of `_refresh` (`graph_service.py:244`, `:254`) call
+  `snapshot_enrichment_current(previous, self.enricher.taxonomy, self.enricher.model)`. The
+  `graph_enrichment` import block becomes exactly
+  `GraphEnricher, MAX_DESCRIPTION_CHARS, snapshot_digest, snapshot_enrichment_current`; `_PROMPT_VERSION` is no
+  longer imported. Behavior is unchanged, including `False` for an empty snapshot whose taxonomy version differs.
+
+### Module 2: Enrichment (`graph_enrichment.py`)
+
+- **R-E1 Proposals never revive removed categories.** In `_accept_proposals`, the `known` lookup is built from
+  the taxonomy categories and the `existing` records for which `_is_llm_category(category, taxonomy)` is true
+  (model-created snapshot categories and records accepted earlier in the run). The values (normalized id, label,
+  aliases) of every other `existing` record — a category the current taxonomy removed, possibly still
+  human-assigned — form a `blocked` set. For each proposal: a `known` match maps to that id (unchanged); else a
+  `blocked` match drops the proposal (no mapping, no record); else a new record is created as today. Direct
+  assignments of a removed id are already filtered by `valid_category_ids` and stay so.
+- **R-E2 A re-asserted model category drops stale support.** In `_apply_llm_output`, let `current_refs` be the
+  node ids and encoded column ids (`encode_column_id`) of every table in `tables`. A reference is *stale* when it
+  starts with `"table:"` or `"column:"` and is not in `current_refs`. For each target, in `targets` order, and
+  each id in its accepted `llm_categories` that names an `existing` record with
+  `_is_llm_category(record, taxonomy)` true, not created in this run, and whose evidence contains a stale
+  reference, the first asserting target publishes a refreshed record: every evidence item keeps only its
+  non-stale `source_refs` (order preserved), an item left with none is dropped, and if no item remains the
+  evidence becomes that target's model evidence `(_llm_evidence(table, model, prompt_digest), *_comment_evidence(table))`.
+  `category_id`, `label`, `aliases` and `description` are unchanged. Refreshed records are returned after the
+  new ones in `_apply_llm_output`'s second element, do not count against `_MAX_NEW_CATEGORIES`, and replace the
+  existing record in `_merge_categories` (`records.update(proposed)` already runs after `existing`).
+- **R-E3 A proposals-only reply is unanswered, not junk.** `_parse_enrichment_response` returns the validated
+  output when it has descriptions, categories or `new_categories`, and `None` only when validation fails or all
+  three are empty. In `_apply_llm_output`, `_accept_proposals` runs only for a reply that answers its table
+  (`_answers(output, table.node_id)`), so the proposals of a non-answering reply are ignored. Such a table stays
+  `enrichment_pending` through the existing unanswered path: no repair call, `run.failed` stays false, and the
+  run reports `failed_objects["enrichment"] == "incomplete_response"` when nothing else applies.
+- **R-E4 Public names and prompt wording.** Rename `_MAX_DESCRIPTION_CHARS` → `MAX_DESCRIPTION_CHARS` and
+  `_snapshot_digest` → `snapshot_digest` (every reference in the module and in `graph_service.py`; no aliases).
+  Add `snapshot_enrichment_current` (§2) next to `_enrichment_current`. The proposal line of `_enrichment_prompt`
+  reads: `"You may propose new categories in new_categories (label, description, aliases); a proposal is kept "
+  "only when categories references it by its label's normalized id (lowercase letters and digits, other "
+  "characters replaced by underscores)."` — split over source lines of at most 120 columns.
+  `_PROMPT_VERSION` stays `"enrichment-v3"`.
+
+### Module 3: Retrieval (`graph_retrieval.py`)
+
+- **R-R1 Truncated views carry no stored provenance.** `_with_columns` also sets `description_evidence=()`,
+  matching `_filter_table` when prose is not preserved. `category_evidence` is untouched.
+- **R-R2 Narrow alternatives before the table cap.** In `_build_context`, when a candidate's nodes
+  (`{candidate}` ∪ its linking path nodes ∪ the nodes of its alternative paths) together with `selected` exceed
+  `max_context_tables` and the candidate has alternatives, retry with the candidate's alternatives narrowed by the
+  FEAT-962 R-J3 ladder: first `group[:2]` for each of its pairs, then no paths at all (both pair ends stay, as
+  accepted tables). The first rung that fits within the cap is used, and the context is marked `truncated`. Only
+  when no rung fits does the existing rule apply (empty context for an explicit request or when fewer than two
+  candidates are accepted, otherwise stop accepting candidates). `_pack_context` derives `ambiguous` from the
+  accepted ambiguous pairs (`bool(pair_ends)`) instead of `bool(groups)`, so a pair whose paths were all dropped
+  still yields `status="needs_clarification"`, with `_OMITTED_CLARIFICATION` when no path is offered.
+  `test_ambiguous_pair_over_the_table_cap_is_never_reported_ready` is renamed
+  `test_ambiguous_pair_over_the_table_cap_stays_needs_clarification` and asserts the new result (status
+  `needs_clarification`, `truncated` true, tables `alpha` and `omega`, no alternatives, `_OMITTED_CLARIFICATION`).
+
+---
+
+## 4. Test Specification
+
+### Unit Tests
+
+| Test | Module | Description |
+|---|---|---|
+| `test_annotate_table_publishes_human_evidence` | M1 | existing; passes again once `encode_column_id` is imported |
+| `test_annotate_table_rejects_invalid_input` | M1 | existing cases incl. `support_refs=()`, plus: two-paragraph description, empty/whitespace author, 65-character author, author with a line break → `invalid_request`, nothing published, no echo |
+| `test_annotate_table_collapses_one_paragraph_and_strips_author` | M1 | description with single line breaks publishes collapsed; `author="  operator  "` → detail `host annotation by operator` |
+| `test_refresh_reenriches_on_taxonomy_or_model_change` | M1 | existing; still passes with the shared currency helper |
+| `test_snapshot_enrichment_current_checks_taxonomy_model_and_prompt_version` | M2 | true when all match; false for another taxonomy version (also with zero tables), another model, another prompt version |
+| `test_proposal_matching_a_removed_taxonomy_category_is_dropped` | M2 | new taxonomy without `legacy`; snapshot still holds `legacy`; a proposal labelled `Legacy` is neither mapped nor created; `legacy` is not assigned to the target table |
+| `test_reasserted_model_category_drops_stale_support` | M2 | a column is removed, the table re-proposes its model category: the published record cites only refs of the enriched snapshot; the record keeps id/label/description |
+| `test_reply_with_only_new_categories_is_unanswered_without_repair` | M2 | one LLM call, no repair prefix sent, table `enrichment_pending`, `failed_objects["enrichment"] == "incomplete_response"`, proposal not published |
+| `test_prompt_asks_for_proposals_by_normalized_id` | M2 | the prompt contains the R-E4 instruction |
+| `test_column_truncated_table_drops_description_evidence` | M3 | `max_columns_per_table` truncation → generated description with empty `description_evidence` |
+| `test_ambiguous_pair_over_the_table_cap_stays_needs_clarification` | M3 | renamed existing test with the R-R2 expectations |
+| `test_alternatives_narrow_to_two_paths_to_fit_the_table_cap` | M3 | three 2-hop paths, `max_context_tables=4` → two alternatives offered, `needs_clarification`, `truncated` |
+| `test_unambiguous_path_survives_when_an_ambiguous_pair_exceeds_the_table_cap` | M3 | explicit `alpha, omega, gamma`; `alpha`–`omega` paths exceed the cap; `alpha`–`gamma` stays in `join_paths` |
+
+### Integration Tests
+
+| Test | Description |
+|---|---|
+| `packages/ai-parrot/tests/bots/database/test_graph_agent.py` (existing) | the database agent still reads graph context through the runtime |
+
+### Validation Contract
+
+tests:
+- packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py
+- packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py
+- packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py
+- packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_runtime.py
+- packages/ai-parrot/tests/bots/database/test_graph_agent.py
+markers: none
+
+### Validation Notes
+
+> Inside a worktree run the contract with `PYTHONPATH=packages/ai-parrot/src` (the shared venv is
+> editable-installed against the main checkout). On `origin/dev` at `5a93dff967` the two `annotate_table`
+> tests of `test_graph_runtime.py` fail with `NameError`; every other contract test passes.
+
+### Test Data / Fixtures
+
+```python
+# Reuse the builders in each test file (_table, _relation, _snapshot, _publish, _limits, _access, the fake
+# client returning _EnrichmentOutput-shaped JSON, and test_graph_runtime.py's _Enricher fake, which exposes
+# only `taxonomy` and `model` — the reason R-S3 uses a module-level helper rather than a GraphEnricher method).
+```
+
+---
+
+## 5. Acceptance Criteria
+
+- [ ] AC1: `DatabaseGraphService.annotate_table` publishes a human annotation on `dev` again (no `NameError`), and `support_refs=()` is rejected with `invalid_request` without publishing.
+- [ ] AC2: A multi-paragraph description and an empty, over-long (more than 64 characters) or non-printable author are rejected with `invalid_request`, nothing is published, and the message echoes neither value; single line breaks within one paragraph are still collapsed and the stored author is stripped.
+- [ ] AC3: `_refresh` decides enrichment currency through `snapshot_enrichment_current`, with unchanged results; `graph_service.py` imports no underscore name from `graph_enrichment`.
+- [ ] AC4: A proposal that matches a category the current taxonomy removed is dropped; the removed id is never assigned by enrichment.
+- [ ] AC5: When a table asserts again a model-created category whose support names a removed table or column, the published record cites only references present in the snapshot.
+- [ ] AC6: A reply carrying only `new_categories` leaves its table `enrichment_pending` with no repair call and no `llm_failed`.
+- [ ] AC7: A column-truncated table view returns its generated description with empty `description_evidence`.
+- [ ] AC8: An ambiguous pair whose alternative paths exceed `max_context_tables` returns `needs_clarification` (narrowed to two paths, or to none with the omitted-options clarification), never `empty`, and unambiguous paths of the same request are kept.
+- [ ] AC9: The enrichment prompt asks for proposals by their label's normalized id; `_PROMPT_VERSION` stays `enrichment-v3`.
+- [ ] AC10: `MAX_DESCRIPTION_CHARS`, `snapshot_digest` and `snapshot_enrichment_current` are public in `graph_enrichment`, and no reference to the old private names remains in the repository.
+- [ ] AC11: All Validation Contract tests pass; `ruff check` is clean on changed files.
+
+---
+
+## 6. Codebase Contract
+
+### Verified Imports
+
+```python
+from parrot.knowledge.wiki.schema.graph_models import (  # graph_models.py
+    CategoryRecord, CommunityRecord, Evidence, GraphError, GraphSnapshot, TableNode, Taxonomy, encode_column_id,
+)
+from parrot.knowledge.wiki.schema.graph_enrichment import GraphEnricher  # graph_enrichment.py:130
+from parrot.knowledge.wiki.schema.graph_retrieval import GraphRetriever  # graph_retrieval.py:75
+from parrot.knowledge.wiki.schema.graph_service import DatabaseGraphService  # graph_service.py:31
+```
+
+### Existing Class Signatures
+
+```python
+# packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py
+class CategoryRecord(BaseModel):  # :222 — frozen; category_id, label, aliases, description, evidence
+def encode_table_id(ref: TableRef) -> str  # :634 — returns "table:v2:<urlsafe b64>"
+def encode_column_id(ref: ColumnRef) -> str  # :668 — returns "column:v2:<urlsafe b64>"
+
+# packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py
+_MAX_DESCRIPTION_CHARS = 240  # :37
+_PROMPT_VERSION = "enrichment-v3"  # :39
+_MAX_NEW_CATEGORIES = 8  # :40
+class _EnrichmentOutput(BaseModel):  # :66 — extra="forbid"; descriptions, categories, new_categories
+class GraphEnricher:  # :130
+    async def enrich(self, candidate: GraphSnapshot, previous: GraphSnapshot | None, *, samples=None) -> GraphSnapshot  # :146
+    async def _request_tables(self, targets, existing, samples) -> _EnrichmentRun  # :210
+    async def _request_enrichment(self, prompt: str, attempts: int) -> tuple[_EnrichmentOutput | None, str, int, bool]  # :252
+def _answers(output: _EnrichmentOutput, table_id: str) -> bool  # :431
+def _comment_evidence(table: TableNode) -> tuple[Evidence, ...]  # :436
+def _table_refs(table: TableNode) -> tuple[str, ...]  # :443
+def _is_llm_category(category: CategoryRecord, taxonomy: Taxonomy) -> bool  # :448
+def _llm_evidence(table: TableNode, model: str | None, prompt_digest: str | None) -> Evidence  # :473
+def _enrichment_current(prior: TableNode, taxonomy: Taxonomy, previous: GraphSnapshot, model: str | None) -> bool  # :484
+def _apply_llm_output(tables, targets, replies, taxonomy, samples, existing, *, model) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]  # :584
+def _accept_proposals(output, taxonomy, existing, model, prompt_digest, samples, *, source_refs, extra_evidence, capacity) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]  # :672
+def _normalise(value: str) -> str  # :955 — casefold, runs of non [a-z0-9] → one space, strip
+def _parse_enrichment_response(response: Any) -> _EnrichmentOutput | None  # :1009
+def _enrichment_prompt(table, taxonomy, own, samples, limit) -> str | None  # :1041
+def _merge_categories(existing, taxonomy, tables, proposed) -> tuple[CategoryRecord, ...]  # :1066
+def _snapshot_digest(snapshot: GraphSnapshot, communities: tuple[CommunityRecord, ...]) -> str  # :1104
+
+# packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py
+class DatabaseGraphService:  # :31 — imports :7-28 (graph_enrichment block :8-13, graph_models block :14-27)
+    async def annotate_table(self, connection_id, table_id, *, author, description=None, category_ids=None, support_refs=None) -> RefreshReport  # :99
+    async def _refresh(...) -> RefreshReport  # :225 — early returns :244, :254
+    def _enrichment_current(self, snapshot: GraphSnapshot) -> bool  # :393 — removed by R-S3
+
+# packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py
+_OMITTED_CLARIFICATION = "The ambiguous join options do not fit the context budget; request fewer tables."  # :41
+class GraphRetriever:  # :75
+    def _build_context(self, view, candidates, access, *, explicit: bool) -> GraphContext  # :145
+    def _pack_context(self, view, accepted, join_paths, offered, pair_ends, *, ambiguous, explicit, truncated) -> GraphContext | None  # :216
+    def _fit_context(...) -> GraphContext | None  # :273
+def _alternative_budgets(groups) -> Iterator[list[tuple[tuple[str, ...], ...]]]  # :317
+def _depends_on_hidden(evidence, support, hidden) -> bool  # :431
+def _filter_table(table, grants, category_ids, *, preserve_prose, preserve_comment) -> TableNode  # :496
+def _with_columns(table: TableNode, columns: tuple[ColumnFact, ...]) -> TableNode  # :554
+```
+
+### Integration Points
+
+| New Component | Connects To | Via | Verified At |
+|---|---|---|---|
+| `snapshot_enrichment_current` | `_enrichment_current` | function call | `graph_enrichment.py:484` |
+| `_refresh` currency check | `snapshot_enrichment_current` | function call | `graph_service.py:244`, `:254` |
+| stale-support refresh | `_merge_categories` | `proposed` override | `graph_enrichment.py:1075` |
+
+### Does NOT Exist (Anti-Hallucination)
+
+- `MAX_DESCRIPTION_CHARS`, `snapshot_digest`, `snapshot_enrichment_current` as public names — query:
+  `git grep -n -E '^(MAX_DESCRIPTION_CHARS|def snapshot_digest|def snapshot_enrichment_current)' origin/dev -- packages/ai-parrot/src/parrot/knowledge/wiki/schema/` → no hits.
+- `GraphEnricher.enrichment_current` (or any currency method on the enricher) — the runtime test fake
+  `_Enricher` (`test_graph_runtime.py:222`, subclass `_PendingEnricher` `:905`) has only `taxonomy` and `model`
+  besides `enrich`; do not add one.
+- An `encode_column_id` import in `graph_service.py` — query:
+  `git grep -n 'encode_column_id' origin/dev -- packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py` → only the two calls (`:157`, `:161`).
+- `_MAX_AUTHOR_CHARS` — new in this spec.
+
+### Edit Sites (Blueprint Anchors)
+
+| File | Action | Anchor |
+|---|---|---|
+| `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py` | MODIFY | imports :7-28, `annotate_table` :99, `_refresh` :244/:254, `_enrichment_current` :393 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py` | MODIFY | constants :37, `_enrichment_current` :484, `_apply_llm_output` :584, `_accept_proposals` :672, `_parse_enrichment_response` :1009, `_enrichment_prompt` :1041, `_snapshot_digest` :1104 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py` | MODIFY | `_build_context` :145, `_pack_context` :216, `_with_columns` :554 |
+| `packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_runtime.py` | MODIFY | `test_annotate_table_rejects_invalid_input` :1011 and new M1 tests |
+| `packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py` | MODIFY | new M2 tests |
+| `packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py` | MODIFY | rename :426, new M3 tests |
+
+---
+
+## 7. Implementation Notes & Constraints
+
+### Patterns to Follow
+
+- Frozen Pydantic v2 models with `model_copy(update=...)`; tuples and sorted, deterministic output.
+- Evidence must stay deterministic: `_enriched_facts` (`graph_service.py`) compares by value, so a refreshed
+  record's evidence order follows the original order.
+- Never log prompt text, descriptions, authors or sample values.
+
+### Decisions taken in this spec
+
+- **Ambiguous pair at the table cap (`8831397e4ccf`).** The issue asked for a spec decision because a test
+  asserts `empty`. Decided: follow FEAT-962 AC9/AC10 and narrow before the cap, staying `needs_clarification`;
+  the test is renamed and its expectation changed. The test's own invariant ("never reported ready") still holds.
+- **No prompt-version bump.** The R-E4 wording clarifies the existing output contract (proposals referenced by
+  normalized id, which `_apply_llm_output` already expects) without changing the schema. Bumping to
+  `enrichment-v4` would re-enrich every published table on its next refresh for no change in accepted values.
+- **Stale support is pruned, not replaced.** Replacing a re-asserted record's support with only the asserting
+  table could expose a label and description written from another table to a caller who cannot see that table;
+  pruning only references to objects that no longer exist cannot hide anything from anyone. The asserting
+  table's evidence is used only when nothing remains.
+
+### Known Risks / Gotchas
+
+- `graph_service.py` is also edited by R-S1 and R-S3: keep both changes in one task, or order the tasks, to
+  avoid an import-block conflict.
+- `_build_context`'s narrowing must not change results for requests whose alternatives already fit the cap
+  (`test_two_valid_join_paths_return_alternatives`, `test_alternatives_over_budget_are_dropped_without_losing_other_joins`).
+- Merge hazard that caused `fce3580dcceb`: the same file was changed by two features merged seconds apart.
+  Rebase on `origin/dev` and re-run the contract before `/sdd-done`.
+
+### External Dependencies
+
+None.
+
+### Known Shortcuts
+
+| Shortcut | Limit | When to upgrade |
+|---|---|---|
+| Stale model-category support refreshes only on re-assertion | a model category no enriched table asserts stays withheld | if withheld categories become a reported problem |
+
+---
+
+## Decisions
+
+```yaml
+schema_version: 1
+document_id: schema-graph-enrichment-fixes-2
+entries:
+  - id: proposals-never-revive-removed-categories
+    statement: An LLM category proposal maps only to a current taxonomy category or a model-created category; a proposal matching a category the taxonomy removed is dropped.
+    relation: constrains
+    about: [knowledge-wiki]
+    targets:
+      - sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_accept_proposals
+    contradicts: []
+    supersedes: []
+    rationale: FEAT-962 AC2 requires removed categories to disappear except where a human assigned them; mapping a proposal onto a removed id republished it on new tables.
+    rejected_alternatives:
+      - Re-create the removed id as a new model category (the removed category would reappear under model provenance).
+  - id: reasserted-category-support-is-pruned
+    statement: When a table asserts again a model-created category whose support names objects no longer in the snapshot, only those stale references are removed from the record's evidence; the asserting table's evidence is used only when nothing remains.
+    relation: constrains
+    about: [knowledge-wiki]
+    targets:
+      - sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output
+    contradicts: []
+    supersedes: []
+    rationale: Stale physical references are treated as hidden, so the category vanished for every caller; pruning restores it without widening who may see prose written from another table.
+    rejected_alternatives:
+      - Replace the record's support with the asserting table's references (could expose another table's prose to partial callers).
+  - id: ambiguous-pair-narrows-before-table-cap
+    statement: An ambiguous join pair whose alternative paths exceed the context table cap is narrowed to two paths and then to none before the cap decision, and the context stays needs_clarification.
+    relation: constrains
+    about: [knowledge-wiki]
+    targets:
+      - sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever
+    contradicts: []
+    supersedes: []
+    rationale: FEAT-962 AC9 and AC10 forbid an empty context for an ambiguous pair and the loss of unambiguous paths; the table cap was the one budget applied before narrowing.
+    rejected_alternatives:
+      - Keep returning an empty context at the table cap (deadlocks the agent and drops unrelated joins).
+      - Offer a single path of the pair (presents one option as a choice).
+```
+
+## Consequences
+
+<!-- decision-audit: input_digest=sha256:851da8e00c937013250bb6e791deb1a1b0fa218686f715441ba14b57de791517 evaluation_digest=sha256:433cfa491d79ab30310464d4ffac86f1ff71c51735147eebb6dbf2563ea420fe rules_version=1 status=pass -->
+
+Audit status: `pass` (exit 0)
+
+Findings:
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 21 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_alternatives_over_budget_are_dropped_without_losing_other_joins, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_connection_and_paths, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_pair_over_the_table_cap_is_never_reported_ready, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_budget_and_order, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_caps_never_hide_a_join_or_an_ambiguity, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_category_assigned_only_from_hidden_columns_is_withheld, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_eligible_alternative_survives_the_path_limit_and_narrowing, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_names_cannot_be_confirmed, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_support_never_leaks, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_tables_consume_no_budget_or_ranking, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_join_support_requires_use_and_visible_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_lone_unverified_candidate_is_not_offered_as_a_choice, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_nonlexical_bridge_is_retrieved, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_falls_back_when_support_hidden_or_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_keeps_supported_prose, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_comment_derived_model_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_hidden_refs_in_category_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_prose_without_support_refs, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_two_valid_join_paths_return_alternatives, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_unambiguous_paths_survive_an_ambiguous_pair
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#proposals-never-revive-removed-categories@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_accept_proposals; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_accept_proposals impacts 2 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#reasserted-category-support-is-pruned@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output impacts 22 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py#DatabaseGraphService._refresh, sym:packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py#_snapshot, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_call_budget_leaves_tables_pending_and_later_runs_finish_them, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_comment_in_prompt_marks_description_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_commented_prompt_marks_model_categories_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_each_prompt_and_its_values_cover_one_table_only, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_enrichment_is_bounded_and_idempotent, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failed_enrichment_is_retried_and_applied, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failing_tables_do_not_starve_the_others, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_decisions_survive_and_stale_ones_are_reported, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_description_and_categories_survive_structural_and_taxonomy_change, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_junk_and_truncated_responses_stay_pending, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_llm_output_records_model_and_prompt_digest, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_malformed_proposal_does_not_discard_the_response, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_new_rival_revokes_an_earlier_eligible_inference, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_own_model_categories_survive_reenrichment_and_stay_out_of_other_prompts, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_proposed_categories_are_normalized_deduplicated_and_capped, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_sales_category_and_llm_failure, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_taxonomy_version_change_recomputes_non_human_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreachable_provider_stops_the_run_early, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreferenced_llm_category_is_dropped_from_snapshot
+
+Diagnostics:
+- none
+
+Coverage:
+- Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
+- Unmapped tags: knowledge-wiki, ledger-fix, provenance, schema-graph
+- Targets resolved: 3/3
+- Impact complete: true
+- Inventory complete: true
+- Omitted ids: not recorded
+
+```json
+{
+  "coverage": {
+    "impact_complete": true,
+    "inventory_complete": true,
+    "omitted_ids": [],
+    "subsystems": [
+      "bots",
+      "clients",
+      "config",
+      "flows",
+      "knowledge-graphindex",
+      "knowledge-pageindex",
+      "knowledge-wiki",
+      "memory",
+      "outputs",
+      "skills",
+      "tools"
+    ],
+    "targets_resolved": 3,
+    "targets_total": 3,
+    "unmapped_tags": [
+      "knowledge-wiki",
+      "ledger-fix",
+      "provenance",
+      "schema-graph"
+    ]
+  },
+  "diagnostics": [],
+  "evaluation_digest": "sha256:433cfa491d79ab30310464d4ffac86f1ff71c51735147eebb6dbf2563ea420fe",
+  "exit_code": 0,
+  "findings": [
+    {
+      "blocking": false,
+      "fingerprint": "sha256:2f3ef386fb29027442f4229829e2c729577ee3ca259c1828f8358385b88230d1",
+      "kind": "blast-radius",
+      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 21 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_alternatives_over_budget_are_dropped_without_losing_other_joins, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_connection_and_paths, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_pair_over_the_table_cap_is_never_reported_ready, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_budget_and_order, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_caps_never_hide_a_join_or_an_ambiguity, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_category_assigned_only_from_hidden_columns_is_withheld, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_eligible_alternative_survives_the_path_limit_and_narrowing, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_names_cannot_be_confirmed, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_support_never_leaks, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_tables_consume_no_budget_or_ranking, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_join_support_requires_use_and_visible_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_lone_unverified_candidate_is_not_offered_as_a_choice, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_nonlexical_bridge_is_retrieved, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_falls_back_when_support_hidden_or_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_keeps_supported_prose, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_comment_derived_model_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_hidden_refs_in_category_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_prose_without_support_refs, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_two_valid_join_paths_return_alternatives, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_unambiguous_paths_survive_an_ambiguous_pair",
+      "participants": [
+        {
+          "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever"
+      ],
+      "waived_by": null
+    },
+    {
+      "blocking": false,
+      "fingerprint": "sha256:680b72bc18453e480aa4f553ea9345dd3582d96d373290323ea455d12eace8d1",
+      "kind": "blast-radius",
+      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_accept_proposals impacts 2 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output",
+      "participants": [
+        {
+          "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#proposals-never-revive-removed-categories",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_accept_proposals"
+      ],
+      "waived_by": null
+    },
+    {
+      "blocking": false,
+      "fingerprint": "sha256:7bdabc21bd43fdea55acd11019d18de9c2945e1d122f8ec9826a906fbbca9164",
+      "kind": "blast-radius",
+      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output impacts 22 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py#DatabaseGraphService._refresh, sym:packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py#_snapshot, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_call_budget_leaves_tables_pending_and_later_runs_finish_them, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_comment_in_prompt_marks_description_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_commented_prompt_marks_model_categories_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_each_prompt_and_its_values_cover_one_table_only, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_enrichment_is_bounded_and_idempotent, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failed_enrichment_is_retried_and_applied, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failing_tables_do_not_starve_the_others, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_decisions_survive_and_stale_ones_are_reported, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_description_and_categories_survive_structural_and_taxonomy_change, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_junk_and_truncated_responses_stay_pending, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_llm_output_records_model_and_prompt_digest, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_malformed_proposal_does_not_discard_the_response, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_new_rival_revokes_an_earlier_eligible_inference, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_own_model_categories_survive_reenrichment_and_stay_out_of_other_prompts, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_proposed_categories_are_normalized_deduplicated_and_capped, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_sales_category_and_llm_failure, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_taxonomy_version_change_recomputes_non_human_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreachable_provider_stops_the_run_early, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreferenced_llm_category_is_dropped_from_snapshot",
+      "participants": [
+        {
+          "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#reasserted-category-support-is-pruned",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output"
+      ],
+      "waived_by": null
+    }
+  ],
+  "input_digest": "sha256:851da8e00c937013250bb6e791deb1a1b0fa218686f715441ba14b57de791517",
+  "snapshot": {
+    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
+    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
+    "inventory": {
+      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
+      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
+      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
+      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
+      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
+      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
+      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
+      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
+      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
+    },
+    "rules_version": 1,
+    "structural_revision": "sha256:25a13b50dda6e4afa1b724936df1a05491e76b4fac11f3ed3ce269850f78b93e",
+    "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
+  },
+  "status": "pass"
+}
+```
+
+## 8. Open Questions
+
+- [x] Scope after triage? — *Resolved* (`/sdd-fix`, 2026-12-05): four issues had shipped in FEAT-962 and were
+  closed on their commits after a mutation check; the NameError regression found while verifying
+  `c3652c8e1cec` was filed as `issue:fce3580dcceb`, claimed with the same actor and added here.
+- [x] Table-cap behavior for an ambiguous pair (`8831397e4ccf`)? — *Resolved*: narrow and stay
+  `needs_clarification` (see §7 *Decisions taken in this spec*).
+
+---
+
+## 9. Design Research Cross-Check
+
+> Model: — · Status: skipped (no accepted exploration document; spec authored from ledger group
+> `fixgroup:8fab5a91763d` by `/sdd-fix`)
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+
+Summary: **0** confirmed · **0** rejected · **0** escalated.
+
+---
+
+## 10. Documentation
+
+- **Policy**: `none`. Internal fixes to the FEAT-938/962 graph pipeline; `annotate_table`'s docstring states the
+  author and paragraph rules, and the new public helper documents its contract in its docstring.
+
+---
+
+## Revision History
+
+| Version | Date | Author | Change |
+|---|---|---|---|
+| 0.1 | 2026-12-05 | Claude (`/sdd-fix fixgroup:8fab5a91763d`) | Initial spec from the seven open issues of the group |
