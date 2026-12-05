@@ -222,12 +222,12 @@ def test_format_recipe_union():
 
 def test_instructions_follow_gate(monkeypatch):
     defs = _defs()
-    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"filterbar-v2"})
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state
     for name in ("FilterBar", "DataTable"):
         text = instructions_text(defs[name])
         assert text == BASELINE["instructions"][name]
         assert "⟦" not in text and "⟧" not in text
-    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"filterbar-v2"})
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"filterbar-v2"}))
     fb = instructions_text(defs["FilterBar"])
     assert fb.startswith(BASELINE["instructions"]["FilterBar"])
     assert "control" in fb and "optionsFrom" in fb and "boundsFrom" in fb

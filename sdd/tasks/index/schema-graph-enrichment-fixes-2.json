@@ -1,0 +1,112 @@
+{
+  "feature": "schema-graph-enrichment-fixes-2",
+  "feature_id": "FEAT-976",
+  "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-05T13:10:01+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_runtime.py",
+          "packages/ai-parrot/tests/bots/database/test_graph_agent.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:42b49a517e602b6f89af445ba60df89658783e3dde809b1d89f993f0f11ce27f"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6137",
+      "slug": "annotate-table-import-and-input-validation",
+      "title": "annotate_table — restore the encode_column_id import and validate author and paragraphs",
+      "feature_id": "FEAT-976",
+      "feature": "schema-graph-enrichment-fixes-2",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: only task touching packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py before TASK-6140 and the only one editing test_graph_runtime.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6137-annotate-table-import-and-input-validation.md"
+    },
+    {
+      "id": "TASK-6138",
+      "slug": "enrichment-category-rules",
+      "title": "Enrichment — no revival of removed categories, stale model-category support, proposals-only replies",
+      "feature_id": "FEAT-976",
+      "feature": "schema-graph-enrichment-fixes-2",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: edits packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py and test_graph_enrichment.py, which TASK-6137/6139 do not touch",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6138-enrichment-category-rules.md"
+    },
+    {
+      "id": "TASK-6139",
+      "slug": "retrieval-truncation-and-table-cap-alternatives",
+      "title": "Retrieval — truncated views drop stored provenance; narrow alternatives before the table cap",
+      "feature_id": "FEAT-976",
+      "feature": "schema-graph-enrichment-fixes-2",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: sole editor of packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py and test_graph_retrieval.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6139-retrieval-truncation-and-table-cap-alternatives.md"
+    },
+    {
+      "id": "TASK-6140",
+      "slug": "enrichment-public-names-and-currency-helper",
+      "title": "Public enrichment names, one enrichment-currency check, proposal prompt wording",
+      "feature_id": "FEAT-976",
+      "feature": "schema-graph-enrichment-fixes-2",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6137",
+        "TASK-6138"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6137: both modify graph_service.py (import block and annotate_table's _MAX_DESCRIPTION_CHARS uses); TASK-6138: both modify graph_enrichment.py and test_graph_enrichment.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6140-enrichment-public-names-and-currency-helper.md"
+    }
+  ]
+}

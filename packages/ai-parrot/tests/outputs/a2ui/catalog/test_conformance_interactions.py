@@ -88,7 +88,12 @@ def test_not_allowed_on_component(phase1):
         assert _check([comp])[0]["code"] == "INTERACTION_NOT_ALLOWED_ON_COMPONENT"
 
 
-def test_closed_gate_rejects_everything():
+def test_closed_gate_rejects_everything(monkeypatch):
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset())  # explicit closed state
     assert _check([_chart(SET_FILTER)])[0]["code"] == "INTERACTION_NOT_ALLOWED_ON_COMPONENT"
 
 
