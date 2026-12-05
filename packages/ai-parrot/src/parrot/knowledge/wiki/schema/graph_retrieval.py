@@ -208,9 +208,7 @@ class GraphRetriever:
                 break
             truncated = True
             interior = {
-                node
-                for pair, path in shown
-                for node in _path_tables(view, node_ids_by_ref, [path]) - set(pair)
+                node for pair, path in shown for node in _path_tables(view, node_ids_by_ref, [path]) - set(pair)
             }
             removed = set() if explicit else {node for node in accepted if node in interior}
             if removed:

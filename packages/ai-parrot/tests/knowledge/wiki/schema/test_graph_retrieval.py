@@ -924,7 +924,9 @@ async def test_explicit_bridge_of_a_dropped_pair_shows_no_route(store: SchemaSto
     alpha, left, _right, omega = tables
 
     result = await GraphRetriever(store, _limits(max_context_tables=3)).retrieve(
-        RetrievalRequest(question="", connection_id="warehouse", table_ids=(alpha.node_id, omega.node_id, left.node_id)),
+        RetrievalRequest(
+            question="", connection_id="warehouse", table_ids=(alpha.node_id, omega.node_id, left.node_id)
+        ),
         _access(snapshot.tables),
     )
 
