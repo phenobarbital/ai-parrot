@@ -75,7 +75,7 @@
     {
       "id": "TASK-6049",
       "slug": "coder-compare-task-and-scoring",
-      "title": "Comparison harness \u2014 task materialization and deterministic scoring",
+      "title": "Comparison harness — task materialization and deterministic scoring",
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
@@ -116,7 +116,7 @@
     {
       "id": "TASK-6051",
       "slug": "coder-compare-arms-judge-cli",
-      "title": "Comparison harness \u2014 arms, blind judge, report and CLI",
+      "title": "Comparison harness — arms, blind judge, report and CLI",
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
@@ -138,7 +138,7 @@
     {
       "id": "TASK-6052",
       "slug": "ergo-live-benchmark-run",
-      "title": "Live run \u2014 Ergo tests and the 4-way comparison (host only)",
+      "title": "Live run — Ergo tests and the 4-way comparison (host only)",
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
@@ -151,7 +151,7 @@
         "TASK-6051"
       ],
       "parallel": false,
-      "parallelism_notes": "exclusive: spends money on real Bedrock/OpenAI/Gemini/Anthropic calls and needs host credentials plus codex/agy/claude on PATH \u2014 never alongside another task, never in a sandbox. Needs the Ergo rows from TASK-6047 (clients/amazon/models.py), the live tests from TASK-6050 (test_bedrock_live_matrix.py) and the CLI from TASK-6051 (benchmarks/coder_seat_compare/__main__.py)",
+      "parallelism_notes": "exclusive: spends money on real Bedrock/OpenAI/Gemini/Anthropic calls and needs host credentials plus codex/agy/claude on PATH — never alongside another task, never in a sandbox. Needs the Ergo rows from TASK-6047 (clients/amazon/models.py), the live tests from TASK-6050 (test_bedrock_live_matrix.py) and the CLI from TASK-6051 (benchmarks/coder_seat_compare/__main__.py)",
       "assigned_to": null,
       "started_at": null,
       "completed_at": "2026-12-04T23:33:29+00:00",
@@ -182,7 +182,7 @@
     {
       "id": "TASK-6054",
       "slug": "documentation-nova-ergo",
-      "title": "Documentation \u2014 nova-backend.md, sdd-coder-orchestrator.md",
+      "title": "Documentation — nova-backend.md, sdd-coder-orchestrator.md",
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
@@ -208,7 +208,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -218,8 +218,9 @@
       "parallelism_notes": "TASK-6051 creates the CLI and writes the shared harness tests; its TASK-6049 dependency creates score.py and task.py.",
       "assigned_to": "agent:sdd-fix:4c854838",
       "started_at": "2026-12-05T00:08:07.542059+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6102-coder-scoring-containment.md"
+      "completed_at": "2026-12-05T01:50:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6102-coder-scoring-containment.md",
+      "verification": "verified"
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 - Amazon Ergo code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6051
@@ -123,3 +123,21 @@ Use the shared venv with worktree PYTHONPATH. Store logs in the main checkout's
 artifacts/logs/issue-b36dd84c7401/. Run Black and Ruff on scoped files. Do not
 install dependencies, alter namespace policies, call live models, or execute a
 candidate outside the sandbox. Finalize using structured completion evidence.
+
+## Completion Note
+
+- Task: TASK-6102
+- Feature: amazon-ergo-code-seat
+- Implementation SHA: 4156a2f1bb7a44c667c4f594084de246422fddee
+- Closed at (UTC): 2026-12-05T01:50:38+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| issue | issue:b36dd84c7401 |
+| limits | Model generation arms, forged-score resistance and resource quotas remain out of scope. |
+| review | Independent review clean after two confirmed findings were fixed. |
+| summary | Candidate scoring runs only in an allowlist Bubblewrap sandbox; shim avoids real parrot imports; missing containment fails closed. |
+| tests | 22 targeted harness tests and 230 feature tests passed; live tests excluded. |
