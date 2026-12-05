@@ -139,9 +139,14 @@ def _printable(example: dict) -> tuple[str, str]:
 
 
 def _examples_section(enabled: frozenset[str]) -> str:
+    """Print the examples whose features are enabled.
+
+    An ``EXAMPLES`` entry may carry ``"guide": False``: a validation/revendor fixture that is never printed
+    in the guide (it stays visible to the tests that validate every example and to ``revendor.py``).
+    """
     parts = ["Canonical examples (createSurface documents):"]
     for name, example in EXAMPLES.items():
-        if example["requires"] <= enabled:
+        if example["requires"] <= enabled and example.get("guide", True):
             note, text = _printable(example)
             parts.append(f"{name}{note}: {text}")
     return "\n".join(parts)

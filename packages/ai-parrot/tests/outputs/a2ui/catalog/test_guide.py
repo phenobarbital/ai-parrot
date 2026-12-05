@@ -323,3 +323,11 @@ def test_filterbar_golden_matches_feat_1078():
 def test_filterbar_example_fails_while_gate_closed(filterbar_v2_disabled):
     with pytest.raises(Exception):
         _validate("filterbar_derived")
+
+
+def test_fixture_only_example_never_printed(monkeypatch, enable_all_features):
+    monkeypatch.setitem(EXAMPLES, "zz_fixture", {**EXAMPLES["nested_grouped_table"], "guide": False})
+    all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
+    for features in (frozenset(), all_gates):
+        assert "zz_fixture" not in build_guide(features)
+    _validate("zz_fixture")  # still validated like any other example
