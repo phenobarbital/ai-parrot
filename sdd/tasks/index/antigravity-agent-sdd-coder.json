@@ -300,7 +300,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -311,8 +311,9 @@
       "parallelism_notes": "Takes agy model ids from the agy models output in TASK-6063's Completion Note; modifies catalog.py and test_catalog.py after TASK-6068 (same files).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6069-examples-agy-doc-catalog.md"
+      "completed_at": "2026-12-05T01:26:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6069-examples-agy-doc-catalog.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6070",
