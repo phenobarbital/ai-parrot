@@ -16,7 +16,6 @@ from parrot.flows.dev_loop.test_scope.runners.pytest import (
     runner_output_excerpt,
 )
 
-
 def _target(path: str, reason: str = "declared") -> TestTarget:
     """Build one pytest target in the root test distribution."""
     return TestTarget(path, "root", reason)
