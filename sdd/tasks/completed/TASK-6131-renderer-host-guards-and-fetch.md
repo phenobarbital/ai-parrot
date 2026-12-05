@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6127
@@ -242,10 +242,8 @@ Spec §4 rows `isSafeHostEndpoint mirrors Python`, `encoded traversal never reac
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: isHostEndpoint/isSafeHostEndpoint, HostEndpointRejected, fetchHostSource (checks before headers(), exact pathname, redirect error, foreign res.url not read). Mutation proofs (a)(b)(c) done. NOTE: no pnpm on PATH in this session (contrary to the brief) — I ran vitest from node_modules/.bin under node 22 and used a scratch pnpm shim (scratchpad, outside the repo) so the pytest vitest wrappers run for real: both PASS (not skipped).
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

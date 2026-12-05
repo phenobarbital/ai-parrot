@@ -136,7 +136,7 @@
       "feature_id": "FEAT-972",
       "feature": "a2ui-linked-host-source",
       "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -146,8 +146,9 @@
       "parallelism_notes": "Consumes the generated HostDataSource type and fixtures/host_endpoints.json (TASK-6127). Sole editor of linked/types.ts and linked/fetch.ts.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6131-renderer-host-guards-and-fetch.md"
+      "completed_at": "2026-12-05T05:11:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6131-renderer-host-guards-and-fetch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6132",
