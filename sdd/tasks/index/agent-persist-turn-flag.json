@@ -69,7 +69,7 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -79,8 +79,9 @@
       "parallelism_notes": "Depends on TASK-6123: the wiki section in durable-conversation-memory.md documents the persist_turn parameter TASK-6123 creates in base.py. Edits agent.py:2493 / chat.py:456 hunks only; disjoint files from TASK-6125, so both run in wave 2.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:47+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6124-persist-turn-handler-strip-and-docs.md"
+      "completed_at": "2026-12-05T05:11:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6124-persist-turn-handler-strip-and-docs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6125",
