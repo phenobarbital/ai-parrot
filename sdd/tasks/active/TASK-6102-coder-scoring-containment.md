@@ -39,7 +39,8 @@ Verified against the parent worktree at a2587d6023707d92f3799adb4746a173734c61f4
   shutil, tempfile, importlib.util, types, difflib, xml.etree.ElementTree.
 - `benchmarks.coder_seat_compare.models.Score` exists with tests_passed,
   tests_total, lint_clean, changed_lines and deterministic_pass.
-- pytest and its installed dependencies pluggy, packaging, iniconfig and pygments.
+- pytest and its installed dependencies pluggy, packaging, iniconfig and pygments,
+  including pytest's installed `py.py` compatibility shim.
 - `/usr/bin/bwrap` supports --unshare-all, --clearenv, --ro-bind, --cap-drop,
   --new-session and --die-with-parent. No installation is required.
 
