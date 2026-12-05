@@ -61,7 +61,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -71,8 +71,9 @@
       "parallelism_notes": "Imports find_public_error from TASK-6107 (parrot/exceptions.py) into bots/base.py; touches no file shared with 6109/6110, so it runs in parallel with them.",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6108-ask-stream-public-error.md"
+      "completed_at": "2026-12-05T02:35:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6108-ask-stream-public-error.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6109",
