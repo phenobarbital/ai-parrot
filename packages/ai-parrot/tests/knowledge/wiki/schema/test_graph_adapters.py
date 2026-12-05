@@ -629,3 +629,17 @@ async def test_pg_scan_and_execution_share_search_path_and_deny_alias_columns(mo
     request = QueryRequest(connection_id="pg", sql="SELECT x.a FROM public.t AS x(b, a)", revision=1, generation=1)
     assert await _code(adapter.execute(request, snapshot)) == "unsupported_sql"
     assert raw.calls == []
+
+
+async def test_adapter_denies_table_sample_and_time_travel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The adapter refuses sampling and time travel on its own, before any session."""
+    adapter, raw, _toolkit = _pg(monkeypatch, (("public", "t", "BASE TABLE"),))
+    snapshot = _snapshot(adapter.connection, await adapter.scan())
+    raw.calls.clear()
+    for sql in (
+        "SELECT a FROM public.t TABLESAMPLE SYSTEM (10)",
+        "SELECT a FROM public.t FOR SYSTEM_TIME AS OF '2024-01-01'",
+    ):
+        request = QueryRequest(connection_id="pg", sql=sql, revision=1, generation=1)
+        assert await _code(adapter.execute(request, snapshot)) == "unsupported_sql"
+    assert raw.calls == []

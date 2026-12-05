@@ -527,11 +527,12 @@ def test_demo_prompt_has_no_schema_shortcuts() -> None:
 class _Boundary:
     """Fake host boundaries of a demo run."""
 
-    def __init__(self, answer: str, *, failures: dict[str, str] | None = None, error: Exception | None = None) -> None:
+    def __init__(self, answer: Any, *, failures: dict[str, str] | None = None, error: Exception | None = None) -> None:
         self.answer = answer
         self.failures = failures or {"enrichment": "llm_unavailable"}
         self.error = error
         self.prompts: list[str] = []
+        self.ask_options: list[dict[str, Any]] = []
         self.closed: list[str] = []
 
     def install(self, module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -557,9 +558,11 @@ class _Boundary:
             async def configure(self) -> None:
                 pass
 
-            async def ask(self, prompt: str) -> SimpleNamespace:
+            async def ask(self, prompt: str, **options: Any) -> SimpleNamespace:
                 boundary.prompts.append(prompt)
-                return SimpleNamespace(output=boundary.answer)
+                boundary.ask_options.append(options)
+                structured = None if isinstance(boundary.answer, str) else boundary.answer
+                return SimpleNamespace(output=boundary.answer, structured_output=structured)
 
             async def cleanup(self) -> None:
                 boundary.closed.append("agent")
@@ -597,28 +600,47 @@ def _host_policy(tmp_path: Path, **extra: Any) -> Path:
 @pytest.mark.parametrize(
     ("answer", "build", "expected", "outcome"),
     [
-        ("Alex Smith; Alex Smith; Jamie Doe", {}, True, "verified"),
-        ("Which program do you mean?", {}, True, "failed"),
-        ("Alex Smith; Jamie Doe", {}, True, "failed"),
-        ("Alex Smith; Alex Smith; Jamie Doe", {"failures": {"view": "permission_denied"}}, True, "failed"),
-        ("", {"error": GraphError("adapter_failed", "secret detail")}, True, "failed"),
-        ("Which program do you mean?", {}, False, "unverified"),
+        ({"explicit": ["Alex Smith", "Alex Smith", "Jamie Doe"]}, {}, True, "verified"),
+        ({"explicit": [], "clarification": "Which program do you mean?"}, {}, True, "failed"),
+        ({"explicit": ["Alex Smith", "Jamie Doe"]}, {}, True, "failed"),
+        ({"explicit": ["Alex Smith", "Alex Smith", "Jamie Doe", "Mallory Root"]}, {}, True, "failed"),
+        ({"explicit": ["Alex Smithson", "Alex Smith", "Jamie Doe"]}, {}, True, "failed"),
+        ("Alex Smith; Alex Smith; Jamie Doe", {}, True, "failed"),
+        (
+            {"explicit": ["Alex Smith", "Alex Smith", "Jamie Doe"]},
+            {"failures": {"view": "permission_denied"}},
+            True,
+            "failed",
+        ),
+        (None, {"error": GraphError("adapter_failed", "secret detail")}, True, "failed"),
+        ({"explicit": [], "clarification": "Which program do you mean?"}, {}, False, "unverified"),
     ],
-    ids=["verified", "clarification", "merged-names", "incomplete-scan", "build-error", "no-expectation"],
+    ids=[
+        "verified",
+        "clarification",
+        "merged-names",
+        "extra-person",
+        "substring",
+        "missing-structured-output",
+        "incomplete-scan",
+        "build-error",
+        "no-expectation",
+    ],
 )
 async def test_demo_main_reports_only_verified_success(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     capsys: pytest.CaptureFixture[str],
-    answer: str,
+    answer: Any,
     build: dict[str, Any],
     expected: bool,
     outcome: str,
 ) -> None:
     """The demo exits non-zero on failure, never logs the answer and claims success only when verified."""
     demo = _load_demo("navigator_graph_agent")
-    boundary = _Boundary(answer, **build)
+    payload = demo._AccessAnswer(implicit=[], **answer) if isinstance(answer, dict) else answer
+    boundary = _Boundary(payload, **build)
     boundary.install(demo, monkeypatch)
     people = {"expected_people": ["Alex Smith", "Alex Smith", "Jamie Doe"]} if expected else {}
     monkeypatch.setenv("NAVIGATOR_GRAPH_CONFIG", str(_host_policy(tmp_path, superuser_group_id=1, **people)))
@@ -638,8 +660,13 @@ async def test_demo_main_reports_only_verified_success(
     assert "Alex Smith" not in logged and "secret detail" not in logged
     assert boundary.closed == ["agent", "service"]
     if "error" not in build:
-        assert answer in capsys.readouterr().out
+        out = capsys.readouterr().out
+        if isinstance(answer, dict):
+            assert json.loads(out.strip().splitlines()[-1])["explicit"] == answer["explicit"]
+        else:
+            assert answer in out
         assert "mso_jobs" in boundary.prompts[0]
+        assert boundary.ask_options[0]["structured_output"] is demo._AccessAnswer
 
 
 async def test_demo_main_configuration_exit_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

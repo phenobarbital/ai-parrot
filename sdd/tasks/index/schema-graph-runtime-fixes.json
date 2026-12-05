@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-05T21:27:50+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T21:50:39+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -45,16 +45,17 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: only task editing graph_runtime.py and graph_adapters.py; first of two tasks editing test_graph_runtime.py (TASK-6155 waits)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6153-graph-sql-subset-table-modifiers-and-cte-scope.md"
+      "started_at": "2026-12-05T21:30:28+00:00",
+      "completed_at": "2026-12-05T21:40:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6153-graph-sql-subset-table-modifiers-and-cte-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6154",
@@ -63,16 +64,17 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: first of two tasks editing graph_models.py (TASK-6155 waits); only task editing graph_retrieval.py and the toolkit",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6154-filtered-columns-carry-project-and-use.md"
+      "started_at": "2026-12-05T21:30:28+00:00",
+      "completed_at": "2026-12-05T21:41:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6154-filtered-columns-carry-project-and-use.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6155",
@@ -81,7 +83,7 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -91,9 +93,10 @@
       "parallel": false,
       "parallelism_notes": "after TASK-6154 (graph_models.py) and TASK-6153 (test_graph_runtime.py); only task editing store.py, graph_service.py and graph_migration.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6155-connection-declares-legacy-origin.md"
+      "started_at": "2026-12-05T21:30:28+00:00",
+      "completed_at": "2026-12-05T21:50:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6155-connection-declares-legacy-origin.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6156",
@@ -102,16 +105,17 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: only task editing the demo and test_graph_navigator.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6156-navigator-demo-exact-structured-verification.md"
+      "started_at": "2026-12-05T21:30:28+00:00",
+      "completed_at": "2026-12-05T21:41:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6156-navigator-demo-exact-structured-verification.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6157",
@@ -120,16 +124,17 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: test-only, only task editing test_graph_connector_contracts.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6157-postgres-search-path-pin-contract-test.md"
+      "started_at": "2026-12-05T21:30:28+00:00",
+      "completed_at": "2026-12-05T21:41:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6157-postgres-search-path-pin-contract-test.md",
+      "verification": "verified"
     }
   ]
 }

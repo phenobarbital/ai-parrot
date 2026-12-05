@@ -24,6 +24,7 @@ from parrot.knowledge.wiki.schema.graph_models import (
     SamplePolicy,
     TableNode,
     decode_table_id,
+    encode_column_id,
 )
 from parrot.knowledge.wiki.schema.store import SchemaStore
 
@@ -205,7 +206,9 @@ class DatabaseGraphService:
         )
         snapshot = snapshot.model_copy(update={"enrichment_digest": _snapshot_digest(snapshot, snapshot.communities)})
         snapshot = GraphSnapshot.model_validate(snapshot.model_dump(mode="python"))
-        return await self.store.publish_graph(snapshot, expected_revision=previous.revision)
+        return await self.store.publish_graph(
+            snapshot, expected_revision=previous.revision, legacy_origin=connection.legacy_origin
+        )
 
     async def close(self) -> None:
         """Close only adapters owned by this service."""
@@ -255,7 +258,9 @@ class DatabaseGraphService:
             and self._enriched_facts(enriched) == self._enriched_facts(previous)
         ):
             return self._unchanged_report(previous, scan.failures)
-        return await self.store.publish_graph(enriched, expected_revision=old_revision)
+        return await self.store.publish_graph(
+            enriched, expected_revision=old_revision, legacy_origin=connection.legacy_origin
+        )
 
     def _merge_scan(
         self,

@@ -59,6 +59,8 @@ _DENIED_NODES = tuple(
     )
     if (node := getattr(exp, name, None)) is not None
 )
+# A table reference may carry only these parts; sampling, time travel, ONLY, hints and partitions are refused.
+_TABLE_ARGS = frozenset({"this", "db", "catalog", "alias"})
 _SAFE_TYPES = frozenset(
     {
         "BIGINT",
@@ -402,6 +404,10 @@ class GraphQueryRuntime:
             tree = normalize_identifiers(tree, dialect=dialect)
         if _DENIED_NODES and tree.find(*_DENIED_NODES) is not None:
             raise GraphError("unsupported_sql", "The query contains an unsupported SQL operation.")
+        if tree.find(exp.TableSample, exp.Version) is not None or any(
+            value for table in tree.find_all(exp.Table) for key, value in table.args.items() if key not in _TABLE_ARGS
+        ):
+            raise GraphError("unsupported_sql", "The query contains an unsupported SQL source or clause.")
         if tree.find(exp.UnicodeString) is not None:
             raise GraphError("unsupported_sql", "Unicode escape literals are not supported.")
         # An alias column list renames columns by position, defeating name-based authorization.
@@ -418,9 +424,8 @@ class GraphQueryRuntime:
         if any(not _NAME.fullmatch(str(item.this or "")) for item in tree.find_all(exp.Placeholder)):
             raise GraphError("invalid_parameter", "Only named ':name' placeholders are supported.")
         if dialect == "bigquery":
-            ctes = {cte.alias_or_name for cte in tree.find_all(exp.CTE)}
             for table in tree.find_all(exp.Table):
-                if table.db and not table.catalog and table.name not in ctes:
+                if table.db and not table.catalog:
                     table.set("catalog", exp.to_identifier(connection.database, quoted=True))
         return tree
 
@@ -537,13 +542,27 @@ class GraphQueryRuntime:
         connection: ConnectionSpec,
         access: GraphAccess,
     ) -> None:
-        """Require configured scalar base tables and at least one grant for COUNT(*)."""
+        """Resolve CTE references by scope; every other table must be a configured, verified, granted base table."""
         known = {(table.ref.schema_name, table.ref.table): table for table in snapshot.tables}
         physical = []
-        ctes = {cte.alias_or_name for cte in analysis.tree.find_all(exp.CTE)}
+        root = build_scope(analysis.tree)
+        if root is None:
+            raise GraphError("unresolved_lineage", "The query lineage could not be resolved.")
+        scopes = list(root.traverse())
+        physical_ids = {
+            id(source) for scope in scopes for source in scope.sources.values() if isinstance(source, exp.Table)
+        }
+        cte_ids = {
+            id(node)
+            for scope in scopes
+            for node, source in scope.selected_sources.values()
+            if not isinstance(source, exp.Table)
+        }
         for source in analysis.tree.find_all(exp.Table):
-            if not source.db and source.name in ctes:
-                continue
+            if id(source) in cte_ids and id(source) not in physical_ids:
+                continue  # a CTE reference visible in its own scope
+            if id(source) not in physical_ids:
+                raise GraphError("unsupported_source", "The query reads an unsupported physical source.")
             table = known.get((source.db, source.name))
             if (
                 table is None
