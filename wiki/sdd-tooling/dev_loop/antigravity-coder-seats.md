@@ -34,7 +34,7 @@ two-seat roster, and the Tier 2 script merged both backends.
 | `DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL` | model of the API seat when the seat names none | `gemini-4-carbon` |
 | `DEV_LOOP_GOOGLE_ANTIGRAVITY_BRIDGE` | `local_tools` or `remote_sync` | the profile default, `local_tools` |
 | `max_remote_files` / `max_remote_bytes` | `remote_sync` limits (profile) | 2000 / 20,000,000 |
-| roster `effort` | `thinking_level` of the API seat | unset |
+| roster `effort` | `thinking_level` of the API seat; rejected by the API, see Gotchas | unset |
 
 ### `google_coding` preflight
 
@@ -106,7 +106,9 @@ Exit 0 means every requested backend merged and its test passed, 1 a failure, 2 
 
 ## Gotchas
 
-- The API seat does not send `thinking_level` on managed-agent calls (`issue:53717a3f4761`).
+- The API seat forwards a configured `thinking_level`, and the managed agent rejects it (observed 2026-12-05:
+  `400 Unknown parameter 'thinking_level' at 'agent_config'`). Leave `effort` unset on `google_antigravity` seats and
+  their `strong_models` entries, or each dispatch fails.
 - A real remote listing carries directory entries, sizes as strings and `__pycache__` files. `remote_sync` passed the
   capability probe, but no live lifecycle run uses it (the default is `local_tools`).
 - `--native-agy` of the Tier 2 script is not implemented and exits 2 (`issue:eccdc19fee8e`).
