@@ -113,11 +113,11 @@ scripts/sdd/verify_antigravity_coder_live.py --backend both [--native-agy] [--ou
 
 ## Acceptance Criteria
 
-- [ ] AC-14: each backend merges a real code + pytest task; the two-seat roster run merges both; rows carry the
+- [x] AC-14: each backend merges a real code + pytest task; the two-seat roster run merges both; rows carry the
       six measurement fields
-- [ ] AC-15: the script ran against a real `parrot mcp-local sdd-coder` over stdio and wrote JSON + Markdown reports
-- [ ] AC-17: no attempt aborted because of cost
-- [ ] No remote environment left behind
+- [x] AC-15: the script ran against a real `parrot mcp-local sdd-coder` over stdio and wrote JSON + Markdown reports
+- [x] AC-17: no attempt aborted because of cost
+- [x] No remote environment left behind
 
 ---
 
@@ -189,10 +189,9 @@ could not import its module under the gate's `pytest` command; the API key was r
 
 **Acceptance**: AC-14, AC-15 and AC-17 are met by the runs above (no attempt was aborted for cost). The operator ran
 `test_verify_antigravity_script.py` on the host (9 passed, full merge included); the sdd-worker ran
-`test_antigravity_review_guards.py` (18 passed). "No remote environment left behind" is **not confirmed** against the
-account, so the task closes as `partial`.
-
-**Not confirmed**: that no remote environment remains after the lifecycle runs (only probe C2 records its deletion).
+`test_antigravity_review_guards.py` (18 passed). "No remote environment left behind" is met: after all the runs the
+operator listed the account's environments (`environments.list`, API `v1beta`, configured API key) and got
+`environments: 0`. The task was first closed as `partial` pending that check and is now `verified`.
 
 **Deviations from spec**: Tier 1 ran the whole live file (probes included) and wrote its evidence to
 `sdd/state/FEAT-966/` instead of `artifacts/logs/feat966-live/`.

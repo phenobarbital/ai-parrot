@@ -382,7 +382,7 @@
       "started_at": null,
       "completed_at": "2026-12-05T03:14:17+00:00",
       "file": "sdd/tasks/completed/TASK-6072-operator-live-verification.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6073",
