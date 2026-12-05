@@ -95,7 +95,8 @@ Timing records are opt-in and come from one logger, `parrot.knowledge.wiki.timin
 connection emits two and every write transaction three more, so they are too many for routine logs. Turn
 them on with `PARROT_WIKI_SQLITE_TIMING=1`, or give that logger an explicit DEBUG level
 (`logging.getLogger("parrot.knowledge.wiki.timing").setLevel(logging.DEBUG)`, as the benchmark does). A
-handler further up must accept DEBUG to show them. Each record carries, in `extra`, `event='wiki.sqlite.timing'`,
+handler further up must accept DEBUG to show them. Only that logger's own level counts: if a later logging
+configuration resets it to `NOTSET`, the records stay off rather than inheriting a DEBUG ancestor. Each record carries, in `extra`, `event='wiki.sqlite.timing'`,
 `operation`, `phase`, `duration_ms`, `outcome` (`success`, `error`, `cancelled`), `pid`, `db_name` (`wiki.db`,
 `ledger.db`, or `events.jsonl` for the log phases) and phase-specific counts (for example `fast_path`,
 `applied_events`). The message repeats them, for example

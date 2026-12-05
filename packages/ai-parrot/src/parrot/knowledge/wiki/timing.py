@@ -10,6 +10,10 @@ logs, and are therefore off unless explicitly enabled. A DEBUG root logger (navc
 * give the :data:`TIMING_LOGGER_NAME` logger an explicit DEBUG level
   (``logging.getLogger(TIMING_LOGGER_NAME).setLevel(logging.DEBUG)``), as the FEAT-902 benchmark does.
 
+Only the timing logger's **own** level counts. A logging configuration that later resets it to
+``NOTSET`` (``dictConfig`` does that to the existing children of every logger it configures) turns
+the records off instead of letting them inherit a DEBUG ancestor.
+
 Records are emitted at DEBUG level on that logger and propagate normally, so a handler further up
 must accept DEBUG to show them. Each record carries the structured fields in ``extra``
 (``event``, ``operation``, ``phase``, ``duration_ms``, ``outcome``, ``pid``, ``db_name`` and any
@@ -74,8 +78,11 @@ def emit_timing(
 ) -> None:
     """Emit one phase timing record when timing records are enabled.
 
-    The level check runs first, so a disabled logger costs one cached lookup. A failing handler
-    never reaches the caller: telemetry must not change a transaction or append outcome.
+    The level check runs first, so a disabled logger costs two attribute reads and one cached
+    lookup. A failing handler never reaches the caller: telemetry must not change a transaction or
+    append outcome. That includes a handler raising :class:`asyncio.CancelledError` (this function
+    never awaits, so a real task cancellation cannot arrive inside it), but not
+    :class:`KeyboardInterrupt` or :class:`SystemExit`, which still propagate.
 
     Args:
         operation: The timed operation (for example ``ledger.sync`` or ``upsert_pages``).
@@ -85,7 +92,7 @@ def emit_timing(
         db_name: The basename of the database or log file, never its full path.
         **counts: Phase-specific counts such as ``fast_path`` or ``applied_events``.
     """
-    if not timing_logger.isEnabledFor(logging.DEBUG):
+    if timing_logger.level == logging.NOTSET or not timing_logger.isEnabledFor(logging.DEBUG):
         return
     try:
         duration_ms = (time.perf_counter() - started) * 1000
@@ -110,5 +117,5 @@ def emit_timing(
                 **counts,
             },
         )
-    except Exception:  # noqa: BLE001 -- a broken telemetry sink must not alter the timed operation
+    except (Exception, asyncio.CancelledError):  # noqa: BLE001 -- a broken sink must not alter the operation
         pass
