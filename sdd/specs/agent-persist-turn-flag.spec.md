@@ -53,12 +53,15 @@ There is no way to suppress persistence for one call today.
 ### Goals
 
 - **G1** — `BaseBot.ask` and `BaseBot.ask_stream` accept a keyword-only `persist_turn: bool = True`.
-  With `persist_turn=False` the turn is **not written to conversation memory** (working memory)
-  and **not published to the turn bus** (no `TurnCompletedEvent`, no outbox append), on every
+  With `persist_turn=False` the bot **does not append the current turn to conversation memory,
+  does not publish it to the turn bus** (no `TurnCompletedEvent`, no outbox append) **and does
+  not apply its compaction commit**, on every
   path the turn can end through: normal success; `ask_stream`'s absorbed client-error partial;
   caller cancel / `aclose()` partial; `BudgetExhausted` partial (both methods); the compaction
   commit; and — once FEAT-973 is merged — `ask_stream`'s public-error partial. This holds
   regardless of `use_conversation_history`, of an attached `turn_publisher`, and of the ids.
+  The guarantee is about the **current turn's write**, not "no memory I/O at all": the read side
+  it keeps can still write working memory exactly as today (§2 "Preserved read-side writes").
 - **G2** — Nothing else about the turn changes: the LLM receives exactly the same input
   (history hydration, rendered history, system prompt, tools); INPUT/OUTPUT/OUTPUT_STREAM
   guardrails run; tools run (and their own side effects happen); `BeforeInvokeEvent`,
@@ -78,10 +81,20 @@ There is no way to suppress persistence for one call today.
 - `conversation()` and `invoke()` — `conversation()` is deprecated (`base.py:406`–`:411`) and its
   emission/persistence block is being rewritten by FEAT-971; `invoke()` has no caller that needs
   it. Passing `persist_turn` to either lands in `**kwargs` and is ignored (Q2).
-- Subclasses with their own persistence: `PandasAgent`/`DataBot` (`bots/data.py:1987`),
-  `DatabaseAgent` (`bots/database/agent.py:588`, `:956`), `VoiceBot` (`bots/voice.py:709`, `:749`).
-  `followup()` (`bots/agent.py:1519`) delegates to `self.ask(..., **kwargs)` and honours the flag
-  without changes.
+- Subclasses that override `ask`/`ask_stream`:
+  - `PandasAgent`/`DataBot` has its own persistence (`bots/data.py:1987`, `_persist_finalized_turn`
+    from `_finalize_answered_turn`); `VoiceBot` saves directly (`bots/voice.py:709`, `:749`). Both
+    receive `persist_turn` in `**kwargs` and keep persisting.
+  - `DatabaseAgent.ask` (`bots/database/agent.py:588`) has two routes that must be described
+    separately. **SQL route**: ends by returning the response without saving any turn
+    (`database/agent.py:870`–`:875`) — nothing to gate, the flag is moot there. **Graph route**
+    (`_ask_graph`): filters its kwargs to `_GRAPH_ASK_OPTIONS` (`database/agent.py:76`, filter at
+    `:917`–`:920`, which logs and drops unknown options) and then calls `super().ask(...)`
+    (`:937`) — so today `persist_turn` would be **dropped with a warning** and the parent would
+    persist with the default. Supporting it there means adding `persist_turn` to
+    `_GRAPH_ASK_OPTIONS`, not "one gate" (Q2).
+  - `followup()` (`bots/agent.py:1519`) delegates to `self.ask(..., **kwargs)` and honours the
+    flag without changes.
 - The `_fire_memory_hook` / `_fire_post_ask` fire-and-forget hooks in `ask`
   (`base.py:2203`–`:2238`). They are extension hooks, not turn persistence; in this repository
   `_post_response_memory_hook` has no definition and `_on_post_ask` is the base no-op
@@ -102,7 +115,7 @@ There is no way to suppress persistence for one call today.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:b1620d2218c6fb13a1ffba0437679f8f087df1b5343aaa53c68564f7283483cc evaluation_digest=sha256:246aabfde66140b574bde51bdc633465ace1410fbf973670797e375f69e02521 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d1fb241d310316006e2d8dfb7835462c674ba97ed8ff9eeafa4664748e39fdd3 evaluation_digest=sha256:38784f397ad7e2654308901b24bd4dadfe8904f9240ce9490e594945d3bae908 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
@@ -116,8 +129,24 @@ All bot-side persistence of `ask`/`ask_stream` funnels through one chain in `Abs
 sequence stamp, outbox append via `_publish_turn_completed`, `add_turn` with the compaction
 commit, `MessageAddedEvent`, `Stage2CompactionNeededEvent`) or, with history off, the lock +
 `_snapshot_turn` + `_publish_turn_completed` (`:3161`–`:3165`). The gate sits **above** the funnel,
-at the two entry points, so none of those steps run: no lock, no sequence allocation, no outbox
-append, no working-memory write, no compaction commit, no `MessageAddedEvent`/`Stage2…` event.
+at the two entry points, so none of those steps run for the current turn: no lock, no sequence
+allocation, no outbox append, no `add_turn` of the current turn, no compaction commit, no
+`MessageAddedEvent`/`Stage2…` event.
+
+#### Preserved read-side writes (unchanged, outside the gate)
+
+The read path that feeds the LLM is kept identical (G2), and it has its own working-memory
+side effects, exactly as with `persist_turn=True`:
+
+- `_load_or_hydrate_history` may **create an empty history** for a new session
+  (`abstract.py:3441`–`:3443`, `get_history(...) or create_history(...)`);
+- hydration may **install historical turns** from the hydration source into working memory
+  (`abstract.py:3492`, `memory.install_history(...)`);
+- budgeted rendering may **write omissions** to the omission store (`abstract.py:2592`–`:2594`,
+  `memory.omission_store.put_many(...)`).
+
+These materialize existing state; none of them adds the current turn. They only run when
+`use_conversation_history=True` (the repair pass uses `False`, so it reaches none of them).
 
 The gate is a parameter, not a change to the funnel, because the funnel is shared with
 `invoke`, `conversation` and `PandasAgent`, and because a per-call parameter cannot leak into
@@ -174,7 +203,8 @@ Recommendation: **not exposed**; the two handlers that forward the raw body drop
 Once `persist_turn` is a real parameter, a body `{"query": "…", "persist_turn": false}` would make
 an off-the-record turn: no history, nothing in the durable store. Both handlers already drop a
 client-supplied `tenant` for the same reason (`agent.py:2434`, `chat.py:456`); `persist_turn` is
-dropped right next to it, with the same warning shape. Other server entry points build their
+dropped right next to it, with the same warning text but triggered by **key presence**
+(`"persist_turn" in data`), so `null` also warns. Other server entry points build their
 kwargs server-side and are unaffected: the A2A server (`a2a/server.py:1623` `_build_ask_kwargs`),
 `services/agent_service.py:395`–`:407` (task metadata `max_iterations` only).
 
@@ -299,14 +329,19 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Interface Skeleton**:
   ```python
   # agent.py, after the tenant drop (:2434-:2435)
-  if data.pop("persist_turn", None) is not None:
+  if "persist_turn" in data:
+      data.pop("persist_turn")
       self.logger.warning("Ignoring client-supplied 'persist_turn' for agent %s (FEAT-975)", agent_name)
   # chat.py, after the tenant drop (:456-:459)
-  if data.pop('persist_turn', None) is not None:
+  if 'persist_turn' in data:
+      data.pop('persist_turn')
       self.logger.warning(
           "Ignoring client-supplied 'persist_turn' for chatbot %s (FEAT-975)", getattr(chatbot, 'name', chatbot)
       )
   ```
+  The test is **key presence**, not value: a body carrying `"persist_turn": null` (or `false`,
+  `true`, `0`) is dropped **and** logged. This deliberately differs from the neighbouring
+  `tenant` drop, which tests `pop(...) is not None` and so stays silent for `null`.
 
 ### Module 4: Documentation
 - **Path**: `wiki/memory/durable-conversation-memory.md`
@@ -321,7 +356,10 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 All bot rows live in **one new file**, `packages/ai-parrot/tests/unit/bots/test_persist_turn_flag.py`,
 built on the real `BaseBot`, a real `InMemoryConversation` and the `RecordingPublisher` /
 `Client` / `_bot` helpers of `test_turn_publish_after_save.py` (import them as
-`test_finalize_persist_turn.py:25` does). "Nothing persisted" always means all three:
+`test_finalize_persist_turn.py:25` does). Every behaviour-preservation row compares a
+`persist_turn=False` run against an **equivalent `persist_turn=True` run** (same bot setup, same
+client, fresh memory/publisher) rather than against absolute values, so "unchanged" means
+"equal to today", including fields that are `None` today. "Nothing persisted" always means all three:
 `bot.turn_publisher.events == []`; `await bot.conversation_memory.get_history("u", "s",
 chatbot_id=bot.memory_key_id)` is `None` or has no turns (or, when a history was seeded, its
 `turns` and `metadata` are unchanged); and no `MessageAddedEvent` was emitted.
@@ -336,8 +374,14 @@ chatbot_id=bot.memory_key_id)` is `None` or has no turns (or, when a history was
 | `test_compaction_not_committed[ask/ask_stream]` | M1 | bot with `context_budget=ContextBudget(window=50_000)` (as `test_ask_stream_compaction_commit.py:58`–`:66`) and one seeded persisted turn: a `persist_turn=False` round leaves `history.metadata` and `history.turns` unchanged and emits no `Stage2CompactionNeededEvent` — A3, S5 |
 | `test_public_error_partial_not_persisted` | M1 | **only if FEAT-973 is in the base** (else omitted, see Worktree Strategy): a client that yields one chunk then raises `PublicAgentError("x", code="bad_input")`: the error propagates, nothing persisted — S6 |
 | `test_agent_memory_not_completed[ask/ask_stream]` | M1 | bot instance with a recording async `complete_memory` attribute (the seam `_complete_agent_memory_unit` reads, `base.py:278`–`:305`): `persist_turn=False` → never called; default → called once with `kind == "response"` — A4, S7, G3 |
-| `test_llm_input_identical` | M1 | a client subclass recording `ask`/`ask_stream` kwargs; with a seeded history and `use_conversation_history=True`, the `prompt`, `history` and `system_prompt` received for `persist_turn=False` equal those for `True`; `"persist_turn"` is in no client kwargs — G2 |
-| `test_lifecycle_events_still_fire[ask/ask_stream]` | M1 | subscriber on `LifecycleEvent`: `BeforeInvokeEvent` and `AfterInvokeEvent` are emitted with `input_tokens == 3`, `output_tokens == 5` (the `Client` usage) for `persist_turn=False`; `MessageAddedEvent` is not — G2 |
+| `test_llm_input_identical[ask/ask_stream]` | M1 | a client subclass recording `ask`/`ask_stream` kwargs; with a seeded history and `use_conversation_history=True`, the `prompt`, `history` and `system_prompt` received for `persist_turn=False` equal those for `True`; `"persist_turn"` is in no client kwargs — G2, AC6 |
+| `test_flag_never_reaches_create_system_prompt[ask/ask_stream]` | M1 | wrap the bot's `create_system_prompt` (instance attribute delegating to the real bound method and recording its kwargs): for `persist_turn=False` and `True`, `"persist_turn"` is not among the recorded kwargs, and the two recorded kwarg sets are equal — AC6 |
+| `test_lifecycle_events_still_fire[ask/ask_stream]` | M1 | subscriber on `LifecycleEvent`, run once with `persist_turn=True` and once with `False` (fresh bot each): the sequence of event **types** for `Before/AfterInvokeEvent` is the same, and `AfterInvokeEvent.input_tokens`/`output_tokens` are **equal between the two runs** — today that is `3`/`5` for `ask` and `None`/`None` for `ask_stream` (its `AfterInvokeEvent` carries no token fields, `base.py:2927`; this feature does not add them). `MessageAddedEvent` appears in the `True` run only — G2, AC7 |
+| `test_guardrails_still_run[ask/ask_stream]` | M1 | active guardrails on all three stages: INPUT (a transforming guardrail on `_guardrail_pipelines[GuardrailStage.INPUT]` whose rewrite is observable in the client's `prompt`), OUTPUT (`SecretsGuardrail`, as `test_finalize_persist_turn.py:28`–`:33`), OUTPUT_STREAM (a chunk-transforming guardrail, pattern `tests/unit/test_guardrails_pipeline.py`): with `persist_turn=False` the client prompt, the returned/streamed text and the guardrail metadata equal the `True` run; nothing persisted — G2 |
+| `test_tool_still_runs` | M1 | a tool registered on the bot's `ToolManager` (`tools/manager.py:956` `register_tool(name=…, function=…)`) whose function appends to a list; a stub client whose `ask` calls it through `self._execute_tool(name, params)` (`clients/base.py:1719`) before answering: with `persist_turn=False` the list grows exactly as in the `True` run; nothing persisted — G2. (`/sdd-task` verifies the client shares the bot's ToolManager after `configure()`; if not, register on `bot._llm.tool_manager`.) |
+| `test_failure_still_emits_invoke_failed[ask/ask_stream]` | M1 | a failure that propagates to the caller (`ask`: client `ask` raises `RuntimeError`; `ask_stream`: a step after the client loop raises, e.g. `_run_output_pipeline` patched to raise, since client-loop errors are absorbed): with `persist_turn=False` the same exception propagates and exactly one `InvokeFailedEvent` is emitted, as in the `True` run; nothing persisted — G2 |
+| `test_nested_agent_call_keeps_its_persistence` | M1 | outer bot A and inner bot B, each with its own `InMemoryConversation` and `RecordingPublisher`; A's tool (as in `test_tool_still_runs`) awaits `B.ask("inner", user_id="u", session_id="s-b")` with no flag. `A.ask(..., persist_turn=False)`: A persists nothing; B has exactly one stored turn and one publisher event — the flag is per call, not per task (no ContextVar) |
+| `test_no_publisher_still_suppresses_local_write[ask/ask_stream]` | M1 | `turn_publisher = None`, `use_conversation_history=True`: `persist_turn=False` leaves the history without the current turn (the `True` run stores one) — the gate does not depend on the publisher |
 | `test_repair_pass_same_turn_id_leaves_turn_intact` | M1 | the FEAT-36 scenario: `ask_stream("question", turn_id="T")` (persisted) then `ask_stream("repair", use_conversation_history=False, turn_id="T", persist_turn=False)`: exactly one publisher event and one stored turn, both `turn_id == "T"` with `user_message == "question"` |
 | `test_no_ids_still_publishes_nothing` | M1 | `ask_stream("repair", persist_turn=False)` with no `user_id`/`session_id` and a publisher attached: no event (today it publishes to an `"anonymous"` / random-session thread) |
 | `test_hitl_reentry_forwards_flag[ask/ask_stream]` | M1 | a journal that records appends (pattern `RecordingJournal`, `tests/human/test_hitl_audit_ingress.py:24`–`:47`) bound with `bot.bind_hitl_journal`: `persist_turn=False` still persists nothing (the re-entry forwards the flag) |
@@ -349,15 +393,27 @@ reusing the existing harnesses by import:
 
 | Test | Module | Description |
 |---|---|---|
-| `test_chat_handler_drops_client_persist_turn[sync/stream/custom]` | M3 | `_chat_handler` (`test_request_tenant_binding.py:87`, a `make_mocked_request` request) with body `{"query": "hello", "persist_turn": False}`: `"persist_turn"` is absent from `bot.ask_calls[-1]` / `bot.stream_calls[-1]` / `bot.custom_calls[-1]`; the warning is logged |
-| `test_agenttalk_drops_client_persist_turn` | M3 | `_post_talk` + `_pandas_agent` (`test_dataset_context_profiles.py:179`, `:209`), `talk._post_with_agent(agent, data={"query": "q", "persist_turn": False}, …)` as `test_post_explicit_context_wins` (`:402`) does: `"persist_turn"` not in `agent.ask.await_args.kwargs` |
+| `test_chat_handler_drops_client_persist_turn[sync/stream/custom × false/null]` | M3 | `_chat_handler` (`test_request_tenant_binding.py:87`, a `make_mocked_request` request) with body `{"query": "hello", "persist_turn": <False|None>}`: `"persist_turn"` is absent from `bot.ask_calls[-1]` / `bot.stream_calls[-1]` / `bot.custom_calls[-1]`; the warning is logged for **both** values (key presence) |
+| `test_agenttalk_drops_client_persist_turn[false/null]` | M3 | `_post_talk` + `_pandas_agent` (`test_dataset_context_profiles.py:179`, `:209`), `talk._post_with_agent(agent, data={"query": "q", "persist_turn": <False|None>}, …)` as `test_post_explicit_context_wins` (`:402`) does: `"persist_turn"` not in `agent.ask.await_args.kwargs`; warning logged for both values |
+| `test_agenttalk_stream_drops_client_persist_turn` | M3 | streaming variant: body `{"query": "q", "stream": True, "persist_turn": False}`; the kwargs the bot's `ask_stream` receives (captured by a recording bot) lack `"persist_turn"`. **Gating**: if FEAT-973 is merged in the base, reuse its stream harness (`tests/handlers/test_agenttalk_stream_failures.py`, recording bots `_Bot`/`_CountingBot`, `:332`); otherwise build the same shape from `test_agenttalk_tenant_metadata.py:35`–`:80` (`_StreamResponse` + a `_Bot` recording `ask_stream(**kwargs)`), driving `_post_with_agent` so the body passes through the strip before `_handle_stream_response` |
 
-Mutation checks (each must turn its rows RED, then be restored):
-- remove `not persist_turn or` from `_save_stream_turn` → S-rows, repair-pass, no-ids, stream HITL rows;
-- remove the `if persist_turn:` in `ask` (dedent) → ask rows of persist/budget/compaction/agent-memory/HITL;
-- remove `persist_turn and` from the S7 condition → `test_agent_memory_not_completed[ask_stream]`;
-- drop `persist_turn=persist_turn,` from either HITL re-entry → the matching HITL row;
-- delete either handler `pop` → the matching server row.
+#### Mutation table
+
+Each mutation below MUST be detected (go RED) by **every test assigned to it**. Rows not assigned
+to any mutation (the behaviour-preservation rows, `test_default_is_true`) are regression guards:
+they must pass on the unmutated code and are not required to fail under these mutations.
+
+| # | Mutation (applied alone) | Assigned tests that must go RED |
+|---|---|---|
+| X1 | remove `not persist_turn or` from `_save_stream_turn`'s first condition | `test_ask_stream_persist_false_persists_nothing[*]`, `test_ask_stream_absorbed_error_partial_not_persisted`, `test_ask_stream_caller_cancel_not_persisted[*]`, `test_budget_partial_not_persisted[ask_stream]`, `test_compaction_not_committed[ask_stream]`, `test_repair_pass_same_turn_id_leaves_turn_intact`, `test_no_ids_still_publishes_nothing`, `test_no_publisher_still_suppresses_local_write[ask_stream]`, `test_public_error_partial_not_persisted` (when present) |
+| X2 | remove the `if persist_turn:` in `ask` (dedent both calls) | `test_ask_persist_false_persists_nothing[*]`, `test_budget_partial_not_persisted[ask]`, `test_compaction_not_committed[ask]`, `test_agent_memory_not_completed[ask]`, `test_no_publisher_still_suppresses_local_write[ask]` |
+| X3 | remove `persist_turn and` from the S7 condition | `test_agent_memory_not_completed[ask_stream]` |
+| X4 | drop `persist_turn=persist_turn,` from the `ask` HITL re-entry / from the `ask_stream` one | `test_hitl_reentry_forwards_flag[ask]` / `[ask_stream]` |
+| X5 | make the parameter positional-or-keyword (remove the bare `*`) or default it to `False`, on any of the four declarations | `test_flag_is_keyword_only` (default `False` also turns `test_default_is_true[*]` RED) |
+| X6 | leave the flag in `**kwargs` instead of a named parameter (read it with `kwargs.get("persist_turn", True)` without popping) | `test_flag_never_reaches_create_system_prompt[ask_stream]`, `test_flag_is_keyword_only` |
+| X7 | remove the ChatHandler strip / the AgentTalk strip | `test_chat_handler_drops_client_persist_turn[*]` / `test_agenttalk_drops_client_persist_turn[*]` and `test_agenttalk_stream_drops_client_persist_turn` |
+| X8 | revert the strip to `if data.pop(..., None) is not None:` | the `null` cases of the two `drops_client_persist_turn` rows (warning not logged) |
+
 Restore by re-applying the edit, never with `git checkout` of a file holding uncommitted work.
 
 ### Integration Tests
@@ -394,28 +450,38 @@ markers: none
 
 - [ ] **AC1** — `BaseBot.ask`, `BaseBot.ask_stream`, `AbstractBot.ask` and `AbstractBot.ask_stream`
       declare a keyword-only `persist_turn: bool = True`, documented in their docstrings.
-- [ ] **AC2** — `ask(…, persist_turn=False)` publishes no `TurnCompletedEvent` and writes nothing to
-      conversation memory, with `use_conversation_history` `True` or `False`.
+- [ ] **AC2** — `ask(…, persist_turn=False)` does not append the current turn to conversation
+      memory, does not publish it (`TurnCompletedEvent` / outbox) and does not apply its compaction
+      commit, with `use_conversation_history` `True` or `False` and with or without a
+      `turn_publisher`. Read-side writes of history hydration/rendering (§2 "Preserved read-side
+      writes") are unchanged and not covered by this criterion.
 - [ ] **AC3** — The same holds for `ask_stream` on normal completion, absorbed client error, caller
       cancel, `aclose()`, and `BudgetExhausted`; and for `ask`'s `BudgetExhausted` partial.
 - [ ] **AC4** — No compaction state is committed and no `MessageAddedEvent` /
       `Stage2CompactionNeededEvent` is emitted for a `persist_turn=False` round.
-- [ ] **AC5** — The agent-memory response event is not recorded for a `persist_turn=False` round
-      (pending Q1 confirmation).
+- [ ] **AC5** — The agent-memory response event is not recorded for a `persist_turn=False` round.
 - [ ] **AC6** — The LLM receives the same prompt, history and system prompt for `persist_turn=False`
-      as for `True`; `persist_turn` never reaches the client or `create_system_prompt`.
-- [ ] **AC7** — `BeforeInvokeEvent` and `AfterInvokeEvent` (with token usage) fire as today for a
-      `persist_turn=False` round; the caller receives the same chunks and final message.
+      as for `True`; `persist_turn` never reaches the client or `create_system_prompt` (observed on
+      both).
+- [ ] **AC7** — Lifecycle events, guardrails, tools and failure reporting behave as in an equivalent
+      `persist_turn=True` run: the same `BeforeInvokeEvent`/`AfterInvokeEvent` with the same token
+      fields (today `3/5` for `ask`, `None/None` for `ask_stream` — no token change for streaming);
+      INPUT/OUTPUT/OUTPUT_STREAM guardrails apply the same transforms; a tool runs with the same
+      effect; a propagated failure raises the same exception and emits one `InvokeFailedEvent`; the
+      caller receives the same chunks and final message.
 - [ ] **AC8** — A `persist_turn=False` pass that reuses a persisted turn's `turn_id` leaves that turn
-      and the publisher's event list unchanged; with no ids it publishes nothing.
+      and the publisher's event list unchanged; with no ids it publishes nothing; a nested agent
+      call made by a tool during the pass keeps its own persistence.
 - [ ] **AC9** — With a HITL journal bound, `persist_turn=False` is honoured (re-entry forwards it).
-- [ ] **AC10** — AgentTalk and ChatHandler never pass a client-supplied `persist_turn` to the bot
-      (sync, stream, and ChatHandler custom-method paths) and log a warning when one is sent.
+- [ ] **AC10** — AgentTalk (sync and stream) and ChatHandler (sync, stream and custom-method paths)
+      never pass a client-supplied `persist_turn` to the bot, and log a warning whenever the key is
+      present in the body — including `"persist_turn": null`.
 - [ ] **AC11** — Omitting the flag behaves exactly as today: the Validation Contract's pre-existing
       files pass unchanged.
 - [ ] **AC12** — If FEAT-973 is in the base: an `ask_stream` public-error partial with
       `persist_turn=False` persists nothing.
-- [ ] **AC13** — Every row of §4 was mutation-checked (§4 list) and went RED; `ruff check` is clean on
+- [ ] **AC13** — Each mutation X1–X8 of the §4 Mutation table, applied alone, is detected (RED) by
+      every test assigned to it, and all tests pass once it is reverted; `ruff check` is clean on
       the touched files; `wiki/memory/durable-conversation-memory.md` documents the flag
       (`parrot sdd techwiki check`).
 - [ ] **AC14** — No public symbol, file or dependency beyond §3 and §6 Edit Sites.
@@ -503,8 +569,13 @@ class AbstractBot(...):
 
 ### Does NOT Exist (Anti-Hallucination)
 
-- ~~`persist_turn` / `persist` / `save_turn` / `skip_persist` parameter on any bot entry point~~ —
-  `git grep -n "persist_turn" origin/dev -- packages/*/src` returns nothing.
+- ~~A `persist_turn` **parameter or keyword argument** anywhere in `packages/*/src`~~ — verified by
+  AST, not by text search: walking every `FunctionDef`/`AsyncFunctionDef` (positional,
+  positional-only and keyword-only args) and every call `keyword` named `persist_turn` over
+  `packages/*/src/**/*.py` on `c605620595` returns **0** hits. A plain
+  `git grep "persist_turn"` is NOT valid evidence: it matches the existing private helper
+  `AbstractBot._persist_turn_unit` (`abstract.py:3212`, `:3221`, `:3620`; called at
+  `base.py:2742`), which is unrelated and unchanged by this feature.
 - ~~A suppression `ContextVar` for turn persistence~~ — none; and none is to be added (Non-Goals).
 - ~~`BaseBot._post_response_memory_hook`~~ — only probed with `hasattr` (`base.py:2204`); no
   definition in `packages/*/src`.
@@ -545,13 +616,16 @@ included).
 - Keyword-only parameter with a `True` default; never read it from `kwargs`.
 - Gate at the entry point, above the shared persistence funnel; do not touch the funnel.
 - Client-supplied control keys are dropped in the handler next to the existing `tenant` drop,
-  with the same warning shape.
+  warning on key presence (not on a non-`None` value).
 
 ### Known Risks / Gotchas
 
-- **Subclasses that bypass BaseBot persistence** (`PandasAgent`, `DatabaseAgent`, `VoiceBot`)
-  receive `persist_turn` in `**kwargs` and ignore it — their turns are still persisted. The
-  docstring says the flag is honoured by `BaseBot.ask`/`ask_stream`; Q2 lists the follow-up.
+- **Subclasses that override `ask`/`ask_stream`** (§1 Non-Goals): `PandasAgent` and `VoiceBot`
+  receive `persist_turn` in `**kwargs` and keep persisting. `DatabaseAgent` differs per route:
+  its SQL route persists no turn at all (flag moot); its graph route drops unknown options with a
+  warning (`_GRAPH_ASK_OPTIONS`, `database/agent.py:76`, `:917`–`:920`) before `super().ask`
+  (`:937`), so the flag is dropped and the parent persists with the default. The docstring says
+  the flag is honoured by `BaseBot.ask`/`ask_stream`; Q2 records the follow-up.
 - **`conversation()` / `invoke()` silently ignore it** (it lands in `**kwargs` →
   `create_system_prompt(**kwargs)`). Acceptable while no caller needs it (Q2).
 - **Cost accounting from the turn bus.** Usage that downstream reports read from
@@ -562,8 +636,13 @@ included).
   `AfterInvokeEvent` will log the repair invocation (its question is the repair prompt). That is
   an accurate record of an LLM invocation; telling it apart from a user turn is Q4.
 - **Nested call inside an outer turn.** The repair pass runs while the outer `ask_stream` is still
-  open; it takes no save lock, allocates no sequence number and writes nothing, so it cannot
+  open; it takes no save lock, allocates no sequence number and appends nothing, so it cannot
   reorder or block the outer turn's save.
+- **Read-side writes are kept.** With `use_conversation_history=True`, hydration may create an
+  empty history or install historical turns, and budgeted rendering may write omissions
+  (`abstract.py:3441`, `:3492`, `:2593`). These are unchanged and outside the gate; the guarantee
+  is only that the current turn is not appended/published and its compaction commit is not
+  applied.
 - **Indentation edit in `ask`.** Wrapping A1+A4 re-indents ~18 lines. It touches no line FEAT-971
   or FEAT-973 edits (§ Worktree Strategy), but `/sdd-task` must re-check the hunk boundaries on
   the base it branches from.
@@ -624,7 +703,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:b1620d2218c6fb13a1ffba0437679f8f087df1b5343aaa53c68564f7283483cc evaluation_digest=sha256:246aabfde66140b574bde51bdc633465ace1410fbf973670797e375f69e02521 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d1fb241d310316006e2d8dfb7835462c674ba97ed8ff9eeafa4664748e39fdd3 evaluation_digest=sha256:38784f397ad7e2654308901b24bd4dadfe8904f9240ce9490e594945d3bae908 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -671,10 +750,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:246aabfde66140b574bde51bdc633465ace1410fbf973670797e375f69e02521",
+  "evaluation_digest": "sha256:38784f397ad7e2654308901b24bd4dadfe8904f9240ce9490e594945d3bae908",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:b1620d2218c6fb13a1ffba0437679f8f087df1b5343aaa53c68564f7283483cc",
+  "input_digest": "sha256:d1fb241d310316006e2d8dfb7835462c674ba97ed8ff9eeafa4664748e39fdd3",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -689,44 +768,59 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Q1** — Should `persist_turn=False` also skip the agent long-term-memory response event
+All five resolved by the product owner on 2026-12-04; each recommendation was accepted.
+
+- [x] **Q1** — Should `persist_turn=False` also skip the agent long-term-memory response event
   (`_complete_agent_memory`, `base.py:2183`, `:2844`)? The requirement names conversation memory
-  and the turn bus only. **Recommended: yes (as specified, G3)**, because the event id is a pure
-  function of `(agent, user, session, turn_id)` (`models.py:169`) — a repair pass reusing the turn
-  id would claim the real turn's response event — and its evidence ref points at a ChatStorage
-  turn that will not exist. — *Owner: Juan / Jesus Lara*
-- [ ] **Q2** — Add the flag to `conversation()` and `invoke()` (and to `PandasAgent.ask`,
-  `DatabaseAgent`, `VoiceBot`) now? **Recommended: no.** `conversation()` is deprecated and its
-  persistence block is being rewritten by FEAT-971 (conflict); no caller needs `invoke()`; the
-  subclasses own separate persistence paths. Each is a one-guard follow-up when a caller appears.
-  — *Owner: Juan / Jesus Lara*
-- [ ] **Q3** — Should `persist_turn=False` also skip `ask`'s fire-and-forget hooks
-  (`_post_response_memory_hook`, `_on_post_ask`, `base.py:2203`–`:2238`)? **Recommended: no.** They
-  are host extension points, not turn persistence; nothing in this repository persists through
-  them; `ask_stream` (the FEAT-36 path) never calls them. A host override that records episodes
-  can be revisited if one appears. — *Owner: Juan / Jesus Lara*
-- [ ] **Q4** — Should `AfterInvokeEvent` say the invocation was not persisted (e.g. a
+  and the turn bus only. Recommended: yes (G3), because the event id is a pure function of
+  `(agent, user, session, turn_id)` (`models.py:169`) — a repair pass reusing the turn id would
+  claim the real turn's response event — and its evidence ref points at a ChatStorage turn that
+  will not exist. — *Owner: Juan / Jesus Lara*
+  **Resolved by the product owner (2026-12-04): yes — the agent-memory response event is skipped.**
+- [x] **Q2** — Add the flag to `conversation()` and `invoke()` (and to `PandasAgent.ask`,
+  `DatabaseAgent`, `VoiceBot`) now? Recommended: no. `conversation()` is deprecated and its
+  persistence block is being rewritten by FEAT-971 (conflict); no caller needs `invoke()`;
+  `PandasAgent` and `VoiceBot` own separate persistence paths; `DatabaseAgent`'s SQL route
+  persists nothing and its graph route would need `persist_turn` added to `_GRAPH_ASK_OPTIONS`
+  (`database/agent.py:76`) — a follow-up when a caller appears. — *Owner: Juan / Jesus Lara*
+  **Resolved by the product owner (2026-12-04): no — no other entry points in this feature.**
+- [x] **Q3** — Should `persist_turn=False` also skip `ask`'s fire-and-forget hooks
+  (`_post_response_memory_hook`, `_on_post_ask`, `base.py:2203`–`:2238`)? Recommended: no. They are
+  host extension points, not turn persistence; nothing in this repository persists through them;
+  `ask_stream` (the FEAT-36 path) never calls them. — *Owner: Juan / Jesus Lara*
+  **Resolved by the product owner (2026-12-04): no — the hooks are not skipped.**
+- [x] **Q4** — Should `AfterInvokeEvent` say the invocation was not persisted (e.g. a
   `persisted: bool` field), so a FEAT-971 turn-log subscriber can skip internal passes?
-  **Recommended: not in this feature.** The event is an accurate record of a cost-bearing LLM
-  invocation and FEAT-36 M8 quotas must count it; `invoke.py` is mid-change in FEAT-971. If the
-  audit log must exclude repair passes, add the field after FEAT-971 merges. — *Owner: Juan /
-  Jesus Lara*
-- [ ] **Q5** — Should a client-supplied `persist_turn` be rejected (HTTP 400) instead of dropped
-  with a warning? **Recommended: drop + warn**, matching the existing `tenant` handling in the
-  same handlers, so an old or curious client never gets a hard failure. — *Owner: Juan / Jesus
-  Lara*
+  Recommended: not in this feature. The event is an accurate record of a cost-bearing LLM
+  invocation and FEAT-36 M8 quotas must count it; `invoke.py` is mid-change in FEAT-971.
+  — *Owner: Juan / Jesus Lara*
+  **Resolved by the product owner (2026-12-04): no `AfterInvokeEvent` marker in this feature.**
+- [x] **Q5** — Should a client-supplied `persist_turn` be rejected (HTTP 400) instead of dropped
+  with a warning? Recommended: drop + warn, matching the existing `tenant` handling in the same
+  handlers, so an old or curious client never gets a hard failure. — *Owner: Juan / Jesus Lara*
+  **Resolved by the product owner (2026-12-04): strip with a warning (on key presence), no 400.**
 
 ---
 
 ## 9. Design Research Cross-Check
 
-> Model: — · Status: skipped (no Codex review run on this draft; recommended before approval,
-> with a neutral brief: this spec + the two open PR diffs).
+> Model: independent static review of rev 0.1, 2026-12-04 (`c605620595`; FEAT-971 `27d7d91be3`,
+> FEAT-973 `39c7db082a` read) · Status: done (verdict "NO APROBABLE", 8 findings: 3 major,
+> 5 minor; all 14 edit anchors and counts confirmed correct) · Transcript:
+> `/tmp/claude-1000/s/080054849622/scratchpad/specreview-feat975.txt` (session scratch)
 
 | # | Suggestion (kind) | Disposition | Reason | Landed in |
 |---|---|---|---|---|
+| 1 | Lifecycle test demanded `3/5` tokens for both methods, but `ask_stream`'s `AfterInvokeEvent` carries no token fields (`base.py:2927`; FEAT-971 keeps that) (testing, major) | CONFIRM | Adding stream tokens would widen scope and contradict G2 | §4 preamble (compare against an equivalent `persist_turn=True` run); `test_lifecycle_events_still_fire` (`3/5` ask, `None/None` stream); AC7 |
+| 2 | AC13 "every row goes RED" impossible: signature/default/equivalence rows are not hit by the persistence mutations (testing, major) | CONFIRM | Regression guards cannot fail under unrelated mutations | §4 Mutation table X1–X8 with assigned tests; X5/X6 cover signature, default and kwargs leakage; AC13 rewritten |
+| 3 | Preserved behaviour unproven: no active guardrails, no real tool, no propagated failure, `create_system_prompt` kwargs unobserved; also nested-agent and no-publisher cases (testing, major) | CONFIRM | G2/AC6 claims had no test | §4 rows `test_guardrails_still_run`, `test_tool_still_runs`, `test_failure_still_emits_invoke_failed`, `test_flag_never_reaches_create_system_prompt`, `test_nested_agent_call_keeps_its_persistence`, `test_no_publisher_still_suppresses_local_write`; AC6–AC8; X6 |
+| 4 | AgentTalk streaming path untested (AC10 includes it) (testing, minor) | CONFIRM | The common pop protects it but nothing proved it | §4 `test_agenttalk_stream_drops_client_persist_turn` (FEAT-973 harness when merged, else `test_agenttalk_tenant_metadata.py` shape); AC10 |
+| 5 | "No working-memory write" too broad: hydration creates/installs history and rendering writes omissions (`abstract.py:3441`, `:3492`, `:2593`) (architecture, minor) | CONFIRM | Those read-side writes stay outside the gate by design (G2) | G1 wording; §2 "Preserved read-side writes"; Overview; AC2; §7 Risks |
+| 6 | Does-NOT-Exist evidence wrong: `git grep persist_turn` matches `_persist_turn_unit` (correctness of evidence, minor) | CONFIRM | Conclusion right, evidence not | §6 Does NOT Exist: AST check (0 hits) and why text search is invalid |
+| 7 | `DatabaseAgent` mischaracterised: SQL route persists nothing, graph route filters to `_GRAPH_ASK_OPTIONS` then `super().ask` (`database/agent.py:875`, `:917`, `:937`) (scope, minor) | CONFIRM | Verified in source | §1 Non-Goals; §7 Risks; Q2 |
+| 8 | `pop(...) is not None` drops `null` silently, but AC10 requires the warning (correctness, minor) | CONFIRM | Key presence is the intended trigger | M3 skeleton (`"persist_turn" in data`); §2 HTTP; §7 Patterns; server rows `[false/null]`; X8; AC10 |
 
-Summary: **0** confirmed · **0** rejected · **0** escalated.
+Summary: **8** confirmed · **0** rejected · **0** escalated.
 
 ---
 
@@ -735,9 +829,10 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Policy**: `required`
 - **Pages**:
   - `wiki/memory/durable-conversation-memory.md` — update: new section "Suppressing a turn
-    (`persist_turn=False`)": what it skips (working memory, outbox / `TurnCompletedEvent`,
-    compaction commit, `MessageAddedEvent`/`Stage2…`, agent-memory response event) and what it
-    does not (history read, guardrails, tools, invoke lifecycle events, usage); independent of
+    (`persist_turn=False`)": what it skips (appending the current turn to working memory, outbox /
+    `TurnCompletedEvent`, its compaction commit, `MessageAddedEvent`/`Stage2…`, agent-memory
+    response event) and what it does not (history read with its hydration/render side effects,
+    guardrails, tools, invoke lifecycle events, usage); independent of
     `use_conversation_history`; honoured by `BaseBot.ask`/`ask_stream` only (not `conversation`,
     `invoke`, or subclasses with their own persistence); never settable from AgentTalk/ChatHandler
     bodies; a short repair-pass example calling `super().ask_stream(..., use_conversation_history=False,
@@ -753,3 +848,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Juan (Claude) | Initial draft from the product-owner request (navigator-report-builder FEAT-36 repair pass) |
+| 0.2 | 2026-12-04 | Juan (Claude) | Q1–Q5 resolved by the product owner (recommendations accepted); independent review applied (8/8 CONFIRM): guarantee narrowed to the current turn's append/publish/compaction commit with preserved read-side writes documented; lifecycle test compares against an equivalent `True` run (no stream token change); new tests for guardrails, tools, propagated failure, `create_system_prompt` kwargs, nested agent, no publisher, AgentTalk streaming, `null` body value; mutation table X1–X8 and AC13 rewritten; AST-based Does-NOT-Exist evidence; DatabaseAgent routes described separately; handler strip warns on key presence |
