@@ -100,7 +100,17 @@ async def _serve_with_shutdown(server: "StdioMCPServer") -> None:
 
 
 def _configure_stderr_logging() -> None:
-    """Route root logging to stderr only — stdout is the JSON-RPC channel."""
+    """Route root logging to stderr only, at WARNING — stdout is the JSON-RPC channel.
+
+    navconfig configures logging once, when ``navconfig.logging`` is first imported: its ``dictConfig``
+    resets the root logger to navconfig's own level (DEBUG whenever navconfig's ``DEBUG`` is true) and
+    handlers. Left to the deferred ``parrot`` import in :func:`mcp_local`, that reset would run after
+    this one and stream every DEBUG record to stderr and navconfig's log files (issue:54f11dcd290d).
+    So navconfig's logging is loaded first and the root logger is reset after it. stdout is redirected
+    meanwhile, because navconfig prints on import and binds its console handlers to ``sys.stdout``.
+    """
+    with contextlib.redirect_stdout(sys.stderr), contextlib.suppress(ImportError):
+        import navconfig.logging  # noqa: F401  -- run navconfig's one-time dictConfig before the reset below
     root_logger = logging.getLogger()
     for handler in list(root_logger.handlers):
         root_logger.removeHandler(handler)

@@ -46,6 +46,8 @@ from urllib.parse import quote
 import aiosqlite
 from pydantic import BaseModel, Field
 
+from parrot.knowledge.wiki.timing import emit_timing, timing_outcome
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from parrot.knowledge.wiki.symbols import SymbolRecord
 
@@ -1522,27 +1524,11 @@ class SQLiteWikiStore(BaseWikiStore):
     @staticmethod
     def _timing_outcome(exc: BaseException) -> str:
         """Classify an exception for a structured timing record."""
-        return "cancelled" if isinstance(exc, asyncio.CancelledError) else "error"
+        return timing_outcome(exc)
 
     def _emit_timing(self, operation: str, phase: str, started: float, outcome: str) -> None:
-        """Emit a failure-contained SQLite phase record when DEBUG is enabled."""
-        if not self.logger.isEnabledFor(logging.DEBUG):
-            return
-        try:
-            self.logger.debug(
-                "wiki.sqlite.timing",
-                extra={
-                    "event": "wiki.sqlite.timing",
-                    "operation": operation,
-                    "phase": phase,
-                    "duration_ms": (time.perf_counter() - started) * 1000,
-                    "outcome": outcome,
-                    "pid": os.getpid(),
-                    "db_name": self._db_path.name,
-                },
-            )
-        except BaseException:
-            pass
+        """Emit an opt-in SQLite phase record for this plane (see :mod:`parrot.knowledge.wiki.timing`)."""
+        emit_timing(operation, phase, started, outcome, db_name=self._db_path.name)
 
     async def _ensure_schema(self, conn: aiosqlite.Connection) -> None:
         """Replay the schema when a cheap presence probe shows it missing.

@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -31,6 +30,7 @@ from parrot.knowledge.wiki.ledger.events import (
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid
 from parrot.knowledge.wiki.store import WikiPageRecord
+from parrot.knowledge.wiki.timing import emit_timing, timing_outcome
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import aiosqlite
@@ -40,31 +40,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 
-def _timing_outcome(exc: BaseException) -> str:
-    """Classify an index exception for timing telemetry."""
-    return "cancelled" if isinstance(exc, asyncio.CancelledError) else "error"
-
-
 def _emit_timing(store: "LedgerStore", phase: str, started: float, outcome: str, **counts: int | bool) -> None:
-    """Emit guarded index timings without exposing ledger content."""
-    if not logger.isEnabledFor(logging.DEBUG):
-        return
-    try:
-        logger.debug(
-            "wiki.sqlite.timing",
-            extra={
-                "event": "wiki.sqlite.timing",
-                "operation": "ledger.sync",
-                "phase": phase,
-                "duration_ms": (time.perf_counter() - started) * 1000,
-                "outcome": outcome,
-                "pid": os.getpid(),
-                "db_name": store.db_path.name,
-                **counts,
-            },
-        )
-    except BaseException:
-        pass
+    """Emit an opt-in ``ledger.sync`` timing record (see :mod:`parrot.knowledge.wiki.timing`)."""
+    emit_timing("ledger.sync", phase, started, outcome, db_name=store.db_path.name, **counts)
 
 
 class ClaimHeldByOther(Exception):
@@ -364,7 +342,7 @@ class LedgerIndex:
                     except LedgerCursorInvalid:
                         pass
         except BaseException as exc:
-            _emit_timing(self.store, "sync_probe", probe_started, _timing_outcome(exc), fast_path=False)
+            _emit_timing(self.store, "sync_probe", probe_started, timing_outcome(exc), fast_path=False)
             raise
         _emit_timing(self.store, "sync_probe", probe_started, "success", fast_path=False)
 
@@ -398,7 +376,7 @@ class LedgerIndex:
             else:
                 result = await self._apply_from(conn, offset, last_event_id)
         except BaseException as exc:
-            _emit_timing(self.store, "replay", replay_started, _timing_outcome(exc))
+            _emit_timing(self.store, "replay", replay_started, timing_outcome(exc))
             raise
         _emit_timing(self.store, "replay", replay_started, "success", applied_events=result[0])
         return result
