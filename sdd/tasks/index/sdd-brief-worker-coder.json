@@ -246,7 +246,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -258,7 +258,7 @@
       "parallel": true,
       "parallelism_notes": "documents the prompts shipped by TASK-6042 (sdd-worker.md), TASK-6043 (sdd-brief.md), TASK-6044 (sdd-fix.md) and TASK-6045 (sdd-done.md); last in the graph, so its check_asset_sync.py --write never overlaps another task",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T00:13:38Z",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6046-documentation-delegated-fix-lane.md"
     }
