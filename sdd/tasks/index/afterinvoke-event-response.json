@@ -144,7 +144,7 @@
       "feature_id": "FEAT-971",
       "feature": "afterinvoke-event-response",
       "spec": "sdd/specs/afterinvoke-event-response.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -154,8 +154,9 @@
       "parallelism_notes": "Edits the same bots/base.py methods and test_invoke_event_content.py as TASK-6118, and its _invoke_terminal guard is set next to the After dispatches 6118 places — so it runs strictly after 6118. Overlaps FEAT-973's outer except Exception (2971) only by an in-place emission edit; noted in Implementation Notes.",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6119-failure-emission-wiring.md"
+      "completed_at": "2026-12-05T02:40:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6119-failure-emission-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6120",

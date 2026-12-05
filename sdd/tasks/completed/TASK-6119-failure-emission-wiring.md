@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-971 — AfterInvokeEvent carries the turn's question and response
 **Spec**: `sdd/specs/afterinvoke-event-response.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6118
@@ -236,8 +236,8 @@ See the blueprint block for `test_invoke_event_content.py`.
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: Terminal flag, early bindings, six Failed sites via _emit_terminal, GeneratorExit handler, Before moved after INPUT in ask_stream. Deviation: GeneratorExit error_message is 'Closed by caller' per spec (task blueprint said 'Stream closed').
 
 **Deviations from spec**: none
