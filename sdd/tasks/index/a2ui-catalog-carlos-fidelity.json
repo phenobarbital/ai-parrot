@@ -217,7 +217,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -227,8 +227,9 @@
       "parallelism_notes": "Depends on TASK-6150: checks the final artifact after every schema task (6143-6150) landed; edits only test_export_artifact.py.",
       "assigned_to": null,
       "started_at": "2026-12-05T20:41:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6151-release-1-5-0-and-revendor-proof.md"
+      "completed_at": "2026-12-05T20:48:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6151-release-1-5-0-and-revendor-proof.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6152",

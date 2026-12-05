@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
 **Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6150
@@ -101,3 +101,9 @@ Never touch the real navigator-svelte or report-builder checkouts. Close with
 `parrot sdd task close TASK-6151 a2ui-catalog-carlos-fidelity verified`.
 
 ## Completion Note
+
+Done. export --check: 0 (no drift, nothing rewritten). check_catalog_version.py needs a full SHA, not a ref: ran with --base-commit $(git rev-parse origin/dev) = df3a661c7a… -> 'schema changed, version bumped 1.4.0 -> 1.5.0', exit 0. Title parrot-catalog@1.5.0.
+
+Re-vendor proof (scratch copies only, under the session scratchpad; the real navigator-svelte and navigator-report-builder checkouts were only READ to make the copies). svelte (--target svelte) and report-builder (--subdir reportbuilder/schemas/a2ui_catalog) both exit 0. Per target the run wrote/changed: schema/parrot_catalog.json, version.lock, SOURCE.md, __fixtures__/agent-output/expected.json, and added valid/{chart_styling,compact_notation,grouped_indicator_click,map_bubbles,ratio_subtotals,section_banner}.json (report-builder also adds valid/filterbar_derived.json, which its copy did not have yet). Nothing removed. expected.json: every new example is under 'valid' with its requires (ratio_subtotals [ratio-subtotals]; grouped_indicator_click [cross-filter, grouped-interactions]; the other four []), including the fixture-only ones; the 'invalid' block is byte-equal to the real checkouts' in both targets. Re-vendor PRs themselves stay with the operator.
+
+Finding: the exported artifact carries the OFFERED (closed-gate) schema, so DataTable ratio/numerator/denominator and the indicator format are NOT in it while their gates are closed (the task text expected the full contract). The vocabulary test therefore asserts the four ungated facts (KPICard notation/signDisplay, Chart valueFormat + styling props, InfoCard banner, MapLayer sizeField/colorField) and asserts the two gated ones are absent. Mutation (remove 'banner' from the InfoCard enum, re-export) turned the vocabulary test red; restored and re-exported, artifact back to the committed bytes. export_artifact/export/guide/filterbar_gate: 115 passed.
