@@ -51,7 +51,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -59,8 +59,9 @@
       "parallelism_notes": "No dependencies: first task; creates the `guide: False` filter in guide.py and bumps PARROT_CATALOG_VERSION that every later task's export --write relies on.",
       "assigned_to": null,
       "started_at": "2026-12-05T20:22:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6143-fixture-only-examples-and-version-1-5-0.md"
+      "completed_at": "2026-12-05T20:23:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6143-fixture-only-examples-and-version-1-5-0.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6144",
