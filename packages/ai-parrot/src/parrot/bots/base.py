@@ -825,6 +825,10 @@ class BaseBot(AbstractBot):
                         llm_kwargs["max_tokens"] = max_tokens
 
                     response = await self.execute_llm_call(client, "ask", **llm_kwargs)
+                    # FEAT-971: did the client return a text answer? (before any formatter / get_response wrapper)
+                    _has_text_answer = isinstance(response.output, str) or (
+                        isinstance(response.response, str) and bool(response.response)
+                    )
 
                     # Extract the vector-specific metadata
                     vector_info = vector_metadata.get("vector", {})
@@ -890,21 +894,6 @@ class BaseBot(AbstractBot):
                         if extracted_data and not response.data:
                             response.data = extracted_data
 
-                    # FEAT-176: emit AfterInvokeEvent on success.
-                    _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
-                    await self.events.emit(
-                        AfterInvokeEvent(
-                            trace_context=_trace_ctx_conv,
-                            agent_name=self.name,
-                            method="conversation",
-                            duration_ms=_conv_duration_ms,
-                            source_type="agent",
-                            source_name=self.name,
-                            tenant=current_tenant.get(),
-                            user_id=current_user_id.get(),
-                            session_id=current_session_id.get(),
-                        )
-                    )
                     # `get_response` runs the output pipeline: save + publish AFTER it, once, from the response
                     # the caller receives (single shared step, FEAT-886).
                     _plain_answer = response.to_text  # before get_response writes its markdown wrapper
@@ -915,6 +904,7 @@ class BaseBot(AbstractBot):
                             compaction_result,
                             self.estimate_prompt_tokens(rendered_history, system_prompt, question),
                         )
+                    _stored_text = await self._stored_turn_text(final, _plain_answer)
                     await self._persist_finalized_turn(
                         final,
                         question=question,
@@ -926,11 +916,28 @@ class BaseBot(AbstractBot):
                         compaction=_commit,
                         output_mode=output_mode,
                         started=_conv_started_ms,
-                        assistant_text=await self._stored_turn_text(final, _plain_answer),
+                        assistant_text=_stored_text,
                     )
-                    return final
             finally:
                 await self._llm.close()
+            # FEAT-971: the turn is final (guardrails ran, turn persisted, LLM closed) — emit on success.
+            _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
+            await _emit_terminal(
+                self.events,
+                AfterInvokeEvent(
+                    trace_context=_trace_ctx_conv,
+                    agent_name=self.name,
+                    method="conversation",
+                    duration_ms=_conv_duration_ms,
+                    source_type="agent",
+                    source_name=self.name,
+                    tenant=current_tenant.get(),
+                    user_id=current_user_id.get(),
+                    session_id=current_session_id.get(),
+                    **_invoke_content(question, final, _stored_text, has_text=_has_text_answer),
+                ),
+            )
+            return final
 
         except asyncio.CancelledError:
             self.logger.info("Conversation task was cancelled.")
@@ -2043,6 +2050,10 @@ class BaseBot(AbstractBot):
                 # The answer as the LLM gave it, before a formatter / envelope finalizer writes its
                 # presentation wrapper to `response.response` (what the conversation keeps, FEAT-886).
                 _plain_answer = response.to_text if isinstance(response.output, str) or response.response else None
+                # FEAT-971: did the client return a text answer? (before any formatter / envelope finalizer)
+                _has_text_answer = isinstance(response.output, str) or (
+                    isinstance(response.response, str) and bool(response.response)
+                )
 
                 # Enhance response with metadata
                 vector_info = vector_metadata.get("vector", {})
@@ -2314,25 +2325,29 @@ class BaseBot(AbstractBot):
                     self.name,
                     (time.perf_counter() - ask_started) * 1000,
                 )
-                # FEAT-176: emit AfterInvokeEvent on success.
-                _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-                _usage = getattr(response, "usage", None)
-                await self.events.emit(
-                    AfterInvokeEvent(
-                        trace_context=_trace_ctx,
-                        agent_name=self.name,
-                        method="ask",
-                        duration_ms=_ask_duration_ms,
-                        input_tokens=getattr(_usage, "prompt_tokens", None) if _usage else None,
-                        output_tokens=getattr(_usage, "completion_tokens", None) if _usage else None,
-                        source_type="agent",
-                        source_name=self.name,
-                        tenant=current_tenant.get(),
-                        user_id=current_user_id.get(),
-                        session_id=current_session_id.get(),
-                    )
-                )
-                return response
+
+            # FEAT-176/FEAT-971: emit AfterInvokeEvent on success, once the LLM context and budget scope
+            # have exited and the turn is final.
+            _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
+            _usage = getattr(response, "usage", None)
+            await _emit_terminal(
+                self.events,
+                AfterInvokeEvent(
+                    trace_context=_trace_ctx,
+                    agent_name=self.name,
+                    method="ask",
+                    duration_ms=_ask_duration_ms,
+                    input_tokens=getattr(_usage, "prompt_tokens", None) if _usage else None,
+                    output_tokens=getattr(_usage, "completion_tokens", None) if _usage else None,
+                    source_type="agent",
+                    source_name=self.name,
+                    tenant=current_tenant.get(),
+                    user_id=current_user_id.get(),
+                    session_id=current_session_id.get(),
+                    **_invoke_content(question, response, _stored_text, has_text=_has_text_answer),
+                ),
+            )
+            return response
 
         except asyncio.CancelledError:
             self.logger.info("Ask task was cancelled.")
@@ -2920,6 +2935,11 @@ class BaseBot(AbstractBot):
                             response_text=full_response,
                         )
 
+                    # FEAT-971: did the client return a text answer? (the fallback is built from the streamed str)
+                    _has_text_answer = ai_message is None or (
+                        isinstance(ai_message.output, str)
+                        or (isinstance(ai_message.response, str) and bool(ai_message.response))
+                    )
                     if ai_message is None:
                         # Defensive fallback: client did not yield an AIMessage sentinel
                         # (either because it errored mid-stream, because a
@@ -2957,6 +2977,8 @@ class BaseBot(AbstractBot):
                         ai_message.finish_reason = "error"
                         ai_message.stop_reason = "error"
 
+                    # FEAT-971: the final message carries the bot's turn id, whatever id the client produced.
+                    ai_message.turn_id = _turn_id
                     if _budget_scope is not None and not ai_message.metadata.get("token_budget"):
                         # Same fix as the ask() site above (code-reviewer finding, FEAT-550 wrap-up).
                         ai_message.metadata["token_budget"] = (await _budget_scope.ledger.report()).model_dump()
@@ -2994,21 +3016,6 @@ class BaseBot(AbstractBot):
                             "a2ui_surface_id": _published,
                         }
 
-                    # FEAT-176: emit AfterInvokeEvent on success.
-                    _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-                    await self.events.emit(
-                        AfterInvokeEvent(
-                            trace_context=_trace_ctx_stream,
-                            agent_name=self.name,
-                            method="ask_stream",
-                            duration_ms=_stream_duration_ms,
-                            source_type="agent",
-                            source_name=self.name,
-                            tenant=current_tenant.get(),
-                            user_id=current_user_id.get(),
-                            session_id=current_session_id.get(),
-                        )
-                    )
                     # FEAT-752: chips travel only in the final AIMessage (final stream envelope), never in text
                     # chunks. With defer_suggestions the handler sends them later as a trailer frame (rev 0.3).
                     _attach = self._attach_suggestions(
@@ -3019,7 +3026,26 @@ class BaseBot(AbstractBot):
                         ai_message._suggestions_task = asyncio.create_task(_attach)
                     else:
                         ai_message = await _attach
-                    yield ai_message
+
+            # FEAT-176/FEAT-971: emit AfterInvokeEvent on success once the LLM context and budget scope have
+            # exited and the turn is final; the final envelope is yielded after it.
+            _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
+            await _emit_terminal(
+                self.events,
+                AfterInvokeEvent(
+                    trace_context=_trace_ctx_stream,
+                    agent_name=self.name,
+                    method="ask_stream",
+                    duration_ms=_stream_duration_ms,
+                    source_type="agent",
+                    source_name=self.name,
+                    tenant=current_tenant.get(),
+                    user_id=current_user_id.get(),
+                    session_id=current_session_id.get(),
+                    **_invoke_content(question, ai_message, full_response or None, has_text=_has_text_answer),
+                ),
+            )
+            yield ai_message
 
         except asyncio.CancelledError:
             self.logger.info("Ask stream task was cancelled.")
