@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6066
@@ -303,3 +303,10 @@ Seven tests (spec §4 M8 rows plus the catalog entry check).
 **Notes**:
 
 **Deviations from spec**: none
+
+Closed with `task close … forced`, not `task finalize`: its reviews were recorded after TASK-6067's fix commit, so no
+commit satisfied both the review-ancestry and the file check. Evidence: coder merge fidelity passed (no unexpected
+files), validation `43f0150a:wave-6067-6068:merge-fix` green (69 passed), review `coder-review:096213ef1d1e6ef2768ffcf9`.
+Follow-up 924107b283 updates the default-mode assertion that TASK-6067 changed.
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 396.3s · Tokens: n/a
+
