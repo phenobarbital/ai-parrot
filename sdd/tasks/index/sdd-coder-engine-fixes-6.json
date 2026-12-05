@@ -39,7 +39,7 @@
       "feature_id": "FEAT-974",
       "feature": "sdd-coder-engine-fixes-6",
       "spec": "sdd/specs/sdd-coder-engine-fixes-6.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -47,9 +47,10 @@
       "parallelism_notes": "no dependencies; edits sdd_coder/engine.py (_run_attempt, run_chunk runner) and test_engine_dispatch.py only",
       "assigned_to": null,
       "started_at": "2026-12-05T02:09:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6103-cancelled-attempt-settlement.md",
-      "discovered_from": "issue:41f79fb1ad56"
+      "completed_at": "2026-12-05T02:20:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6103-cancelled-attempt-settlement.md",
+      "discovered_from": "issue:41f79fb1ad56",
+      "verification": "verified"
     },
     {
       "id": "TASK-6104",
