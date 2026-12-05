@@ -532,4 +532,55 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             },
         ),
     },
+    # FEAT-977 D8 - grouped ledger with a ▲▼ indicator column and a row click that filters a chart
+    # (fixture-only; deferred: grouped-interactions).
+    "grouped_indicator_click": {
+        "requires": frozenset({"cross-filter", "grouped-interactions"}),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["by_region", "ledger"]},
+                {
+                    "id": "by_region",
+                    "component": "Chart",
+                    "type": "bar",
+                    "x": "region",
+                    "y": ["revenue"],
+                    "data": {"path": "/ledger"},
+                },
+                {
+                    "id": "ledger",
+                    "component": "DataTable",
+                    "variant": "grouped",
+                    "style": "ledger",
+                    "title": "Variance by region",
+                    "columns": [
+                        {"name": "region", "type": "string", "title": "Region"},
+                        {"name": "type", "type": "string", "title": "Type"},
+                        {"name": "revenue", "type": "number", "title": "Revenue", "format": "currency"},
+                        {"name": "variance", "type": "number", "title": "Variance", "format": "currency"},
+                    ],
+                    "groupBy": ["region", "type"],
+                    "measures": [{"field": "revenue", "aggregate": "sum", "label": "Revenue"}],
+                    "formats": {"variance": {"kind": "indicator", "up": "good", "down": "bad"}},
+                    "interactions": {
+                        "rowClick": {
+                            "functionCall": {
+                                "call": "setFilter",
+                                "args": {"column": "region", "values": [{"path": "/$event/row/region"}]},
+                            }
+                        }
+                    },
+                    "data": {"path": "/ledger"},
+                },
+            ],
+            {
+                "ledger": [
+                    {"region": "South", "type": "Retail", "revenue": 1200, "variance": 110},
+                    {"region": "South", "type": "Online", "revenue": 800, "variance": -40},
+                    {"region": "West", "type": "Retail", "revenue": 1500, "variance": 75},
+                ]
+            },
+        ),
+    },
 }

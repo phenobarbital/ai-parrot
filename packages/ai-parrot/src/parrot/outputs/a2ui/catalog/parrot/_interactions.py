@@ -57,6 +57,8 @@ def max_group_levels() -> int:
 FILTERBAR_V2: Final[str] = "filterbar-v2"
 #: FEAT-977 D3: ratio measures (closed until navigator-svelte computes Σn/Σd).
 RATIO_SUBTOTALS: Final[str] = "ratio-subtotals"
+#: FEAT-977 D8: ``indicator`` format and grouped ``rowClick`` (closed until navigator-svelte draws/emits them).
+GROUPED_INTERACTIONS: Final[str] = "grouped-interactions"
 
 #: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
 DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
@@ -349,6 +351,12 @@ def interactions_schema(component: str, *, enabled_only: bool = True) -> dict[st
     return {"type": "object", "additionalProperties": False, "properties": props}
 
 
+def _is_indicator_branch(branch: dict[str, Any]) -> bool:
+    """True for the ``formats`` branch whose ``kind`` is the constant ``indicator``."""
+    kind = branch.get("properties", {}).get("kind")
+    return isinstance(kind, dict) and kind.get("const") == "indicator"
+
+
 def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     """Return the schema of ``component`` limited to what is offered in the enabled phase.
 
@@ -383,6 +391,13 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         column = out.get("$defs", {}).get("TableColumn", {})
         if isinstance(column.get("properties"), dict):
             column["properties"].pop("dateFormat", None)
+    if component == "DataTable" and GROUPED_INTERACTIONS not in ENABLED_FEATURES:
+        formats = props.get("formats")
+        branches = formats.get("additionalProperties", {}).get("oneOf") if isinstance(formats, dict) else None
+        if isinstance(branches, list):
+            formats["additionalProperties"]["oneOf"] = [
+                b for b in branches if not (isinstance(b, dict) and _is_indicator_branch(b))
+            ]
     if component == "DataTable" and RATIO_SUBTOTALS not in ENABLED_FEATURES:
         measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
         measure_props = measure.get("properties") if isinstance(measure, dict) else None
@@ -395,19 +410,26 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-_GATED_PROSE = re.compile(r"\u27e6(!?)([a-z0-9*-]+)\|(.*?)\u27e7", re.DOTALL)
+_GATED_PROSE = re.compile(r"\u27e6([a-z0-9*!+-]+)\|(.*?)\u27e7", re.DOTALL)
 
 
 def render_instructions(text: str) -> str:
     """Resolve the phase-gated segments of a component's ``INSTRUCTIONS`` against the current gate.
 
     A segment is written ``\u27e6feature|text\u27e7`` (kept when ``feature`` is enabled; ``*`` means any feature),
-    or ``\u27e6!feature|text\u27e7`` (kept when it is not). Read at call time, never snapshotted (D16).
+    or ``\u27e6!feature|text\u27e7`` (kept when it is not). Terms may be joined with ``+``
+    (``\u27e6cross-filter+!grouped-interactions|text\u27e7``): the segment is kept when every term holds.
+    Read at call time, never snapshotted (D16).
     """
 
-    def _pick(match: re.Match[str]) -> str:
-        negate, feature, body = match.groups()
+    def _term(term: str) -> bool:
+        negate = term.startswith("!")
+        feature = term.lstrip("!")
         on = bool(ENABLED_FEATURES) if feature == "*" else feature in ENABLED_FEATURES
-        return body if on != bool(negate) else ""
+        return on != negate
+
+    def _pick(match: re.Match[str]) -> str:
+        condition, body = match.groups()
+        return body if all(_term(term) for term in condition.split("+")) else ""
 
     return _GATED_PROSE.sub(_pick, text)

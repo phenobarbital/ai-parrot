@@ -34,8 +34,9 @@ MAP_INSTRUCTIONS = (
     "(source id), `columns` (name/type/title/format), optional `tooltipTemplate` "
     "(str.format_map template over feature properties), `labelField` (marker label "
     "property key), `dataShape` ('geojson'/'rows'), `totalCount`/`capped` (true "
-    "count vs. truncation), `geodesic` (path type), `markerColor`, `sizeField` (numeric column: bubble radius ~ sqrt(value)) and "
-    "`colorField` (categorical column: one colour per value, legend drawn by the renderer). Optional "
+    "count vs. truncation), `geodesic` (path type) and `markerColor`. "
+    "Bubbles: `sizeField` (numeric column: radius ~ sqrt(value)) and `colorField` (categorical column: one "
+    "colour per value, legend drawn by the renderer). Optional "
     "`viewport` (bbox/center/zoom), `query` (echoed spatial filter: point/radius/"
     "unit), `baseLayer`, `title`, `description`. Bind features with "
     '`data: {"path": "/pointer"}` (per-layer geo features); `datasets` is '

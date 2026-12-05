@@ -450,7 +450,22 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
             )
         elif key == "formats" and isinstance(value, dict):
             for column, fmt in list(value.items()):
-                if isinstance(fmt, dict) and fmt.get("kind") == "threshold":
+                if (
+                    isinstance(fmt, dict)
+                    and fmt.get("kind") == "indicator"
+                    and _ix.GROUPED_INTERACTIONS not in _ix.ENABLED_FEATURES
+                ):
+                    value.pop(column)
+                    findings.append(
+                        _finding(
+                            INVALID_PROP_VALUE,
+                            f"{name}.formats[{column!r}]: the 'indicator' format is not offered yet.",
+                            comp,
+                            f"formats.{column}",
+                            "dropped",
+                        )
+                    )
+                elif isinstance(fmt, dict) and fmt.get("kind") == "threshold":
                     problem = _thresholds_problem(fmt.get("thresholds"))
                     if problem:
                         value.pop(column)
@@ -588,7 +603,8 @@ def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
             return f"a chart with variant {comp.get('variant')!r} emits no clicks"
     elif name == "DataTable" and event == "rowClick":
         variant = comp.get("variant")
-        if variant in ("grouped", "pivot"):
+        grouped_ok = variant == "grouped" and _ix.GROUPED_INTERACTIONS in _ix.ENABLED_FEATURES
+        if variant in ("grouped", "pivot") and not grouped_ok:
             return f"a {variant!r} table emits no rowClick in this version"
         if comp.get("truncated") or comp.get("totalRows") is not None:
             return "a server-paged or capped table (`truncated`/`totalRows`) emits no rowClick"

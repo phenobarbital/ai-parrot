@@ -34,9 +34,41 @@ _SPEC_DIR = Path(export.__file__).resolve().parent / "parrot" / "spec"
 REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
     "KPICard": {
         # defaultPeriod: description only ("not a binding, like `trend`" no longer true)
-        "properties": ("trend", "comparisonPeriod", "defaultPeriod"),
-        "instructions_insert": (
-            '; `trend` and `comparisonPeriod` may also be a `{"path": "/..."}` binding so they follow the data'
+        # FEAT-977: notation / signDisplay
+        "properties": ("trend", "comparisonPeriod", "defaultPeriod", "notation", "signDisplay"),
+        "instructions_inserts": (
+            '; `trend` and `comparisonPeriod` may also be a `{"path": "/..."}` binding so they follow the data',
+            "Number display: `notation` (full|compact: $5.46M / $193.9K) and `signDisplay` (auto|always: +$110.6K "
+            "for variances). ",
+        ),
+    },
+    # FEAT-977: Chart valueFormat / notation / signDisplay, pointLabels / seriesStyles / colorBy
+    "Chart": {
+        "properties": ("valueFormat", "notation", "signDisplay", "pointLabels", "seriesStyles", "colorBy"),
+        "defs": ("ChartSeriesStyle",),
+        "instructions_inserts": (
+            "Number display: `valueFormat` (number/currency/percent), `notation` (full|compact: $5.46M, $193.9K) "
+            "and `signDisplay` (auto|always: +$30.8K). ",
+            "Styling: `pointLabels` (true = value on every point | 'last'), `seriesStyles` ({y column: {line: "
+            "solid|dashed|dotted}}, e.g. a dashed budget line) and `colorBy` (series|category: one colour per "
+            "bar). ",
+        ),
+    },
+    # FEAT-977: InfoCard variant banner
+    "InfoCard": {
+        "properties": ("variant",),
+        "instructions_inserts": (
+            "`variant`='banner' is a full-width section title strip (any number per page, e.g. "
+            "'Actuals as of October 2026'). ",
+        ),
+    },
+    # FEAT-977: MapLayer sizeField / colorField
+    "Map": {
+        "properties": (),
+        "defs": ("MapLayer",),
+        "instructions_inserts": (
+            "Bubbles: `sizeField` (numeric column: radius ~ sqrt(value)) and `colorField` (categorical column: one "
+            "colour per value, legend drawn by the renderer). ",
         ),
     },
 }
@@ -95,6 +127,8 @@ def test_offered_off_is_byte_identical(monkeypatch):
         patched = copy.deepcopy(expected["components"][name])
         for prop in migration["properties"]:
             patched["properties"][prop] = live["components"][name]["properties"][prop]
+        for def_name in migration.get("defs", ()):
+            patched.setdefault("$defs", {})[def_name] = live["components"][name]["$defs"][def_name]
         assert live["components"][name] == patched, f"{name}: changed beyond its declared properties"
         expected["components"][name] = patched
     # each migrated component's instructions line may differ only by its declared insertion
@@ -104,8 +138,11 @@ def test_offered_off_is_byte_identical(monkeypatch):
     for i, line in enumerate(expected_lines):
         for name, migration in REVIEWED_MIGRATIONS.items():
             if line.startswith(f"{name}: ") and live_lines[i] != line:
-                insert = migration["instructions_insert"]
-                assert live_lines[i].count(insert) == 1 and live_lines[i].replace(insert, "") == line
+                stripped = live_lines[i]
+                for insert in migration["instructions_inserts"]:
+                    assert stripped.count(insert) == 1, (name, insert)
+                    stripped = stripped.replace(insert, "")
+                assert stripped == line, name
                 expected_lines[i] = live_lines[i]
     expected["instructions"] = "\n".join(expected_lines)
     assert live == expected
