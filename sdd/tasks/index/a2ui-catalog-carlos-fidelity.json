@@ -51,14 +51,14 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: first task; creates the `guide: False` filter in guide.py and bumps PARROT_CATALOG_VERSION that every later task's export --write relies on.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:22:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6143-fixture-only-examples-and-version-1-5-0.md"
     },
@@ -69,7 +69,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -78,7 +78,7 @@
       "parallel": false,
       "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py (enable_all_features) loaded by every a2ui test. Depends on TASK-6143: uses the `guide: False` key read by guide.py::_examples_section and rewrites the artifact/lock TASK-6143 regenerated.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:22:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6144-ratio-measure-gate.md"
     },
@@ -89,7 +89,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -98,7 +98,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6144: both modify guide_examples.py, parrot_catalog.json and version.lock (serialize the shared generated artifact).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:22:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6145-kpi-and-chart-notation.md"
     },
@@ -109,7 +109,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -118,7 +118,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6145: inserts after the StructuredChartConfig.sign_display field TASK-6145 creates (models/outputs.py), and shares chart.py and the artifact.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:22:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6146-chart-styling-props.md"
     },
@@ -129,7 +129,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -138,7 +138,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6146: both modify guide_examples.py and regenerate parrot_catalog.json/version.lock; no code dependency.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:22:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6147-infocard-banner-variant.md"
     },
@@ -149,7 +149,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -158,7 +158,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6147 for guide_examples.py and the artifact; also shares models/outputs.py with TASK-6146 and _conformance.py with TASK-6144 (transitive).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:22:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6148-map-bubble-size-and-colour.md"
     },
@@ -169,7 +169,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -178,7 +178,7 @@
       "parallel": false,
       "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py. Depends on TASK-6148 for _conformance.py/guide_examples.py/artifact; places GROUPED_INTERACTIONS next to RATIO_SUBTOTALS from TASK-6144 (_interactions.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T20:22:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6149-grouped-indicator-and-rowclick.md"
     },
