@@ -24,6 +24,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
 from parrot.bots.database import DatabaseAgent
 from parrot.knowledge.wiki.schema.graph_enrichment import GraphEnricher
 from parrot.knowledge.wiki.schema.graph_models import (
@@ -96,9 +98,29 @@ def _blocking_failures(failures: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in failures.items() if (key, value) != ("enrichment", "llm_unavailable")}
 
 
-def _contains_expected(answer: str, expected: tuple[str, ...]) -> bool:
-    """Require every expected person, as many times as the operator listed the name."""
-    return bool(expected) and all(answer.count(name) >= count for name, count in Counter(expected).items())
+class _AccessAnswer(BaseModel):
+    """Structured final answer: people with explicit access, implicit (superuser) access, or a clarification."""
+
+    explicit: list[str]
+    implicit: list[str]
+    clarification: str | None = None
+
+
+def _structured_answer(response: Any) -> _AccessAnswer | None:
+    """Return the agent's structured answer, or None when the provider produced none."""
+    for value in (getattr(response, "structured_output", None), getattr(response, "output", None)):
+        if isinstance(value, _AccessAnswer):
+            return value
+    return None
+
+
+def _matches_expected(answer: _AccessAnswer, expected: tuple[str, ...]) -> bool:
+    """Require exactly the expected people: no extra, missing, merged or partial names, and no clarification."""
+    return (
+        bool(expected)
+        and answer.clarification is None
+        and Counter(name.strip() for name in answer.explicit) == Counter(expected)
+    )
 
 
 def _load_host_config() -> dict[str, Any]:
@@ -148,7 +170,7 @@ async def main() -> None:
 
     Raises:
         SystemExit: With status 1 when a configured run fails or does not match
-            the operator's expected people. An unconfigured run returns normally.
+            exactly the operator's expected people. An unconfigured run returns normally.
     """
     if not os.environ.get(_CONFIG_ENV):
         logger.error("Navigator graph demo is not configured: set %s to a host-owned policy file.", _CONFIG_ENV)
@@ -182,12 +204,12 @@ async def main() -> None:
         if blocking:
             logger.warning("Schema revalidation is incomplete: %s", ", ".join(sorted(set(blocking.values()))))
         await agent.configure()
-        response = await agent.ask(prompt)
-        answer = str(response.output)
-        sys.stdout.write(f"{answer}\n")
+        response = await agent.ask(prompt, structured_output=_AccessAnswer)
+        answer = _structured_answer(response)
+        sys.stdout.write(f"{answer.model_dump_json() if answer is not None else response.output}\n")
         if not expected:
             logger.warning("Answer is NOT verified: the host policy lists no expected_people.")
-        elif blocking or not _contains_expected(answer, expected):
+        elif blocking or answer is None or not _matches_expected(answer, expected):
             failed = True
             logger.error("Answer is NOT verified against the revalidated schema and expected people.")
         else:
