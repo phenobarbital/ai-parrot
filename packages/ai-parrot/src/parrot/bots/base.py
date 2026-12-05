@@ -1562,6 +1562,8 @@ class BaseBot(AbstractBot):
         use_tools: bool = True,
         trace_context=None,
         tenant: Optional[str] = None,
+        *,
+        persist_turn: bool = True,
         **kwargs,
     ) -> AIMessage:
         """
@@ -1583,6 +1585,11 @@ class BaseBot(AbstractBot):
             ctx: Request context
             tenant: Per-tenant skill scope (FEAT-707); consumed here, never forwarded.
                 Ignored by bots without SkillRegistryMixin.
+            persist_turn: When False the turn is neither saved to conversation memory nor published
+                to the turn bus, and its agent-memory response event is not recorded — whatever
+                ``use_conversation_history`` says. Everything else (LLM input, guardrails, tools,
+                lifecycle events, usage) is unchanged. For internal passes such as a repair
+                prompt; never set it from a client request.
             output_mode: Output formatting mode ('default', 'terminal', 'html', 'json')
             structured_output: Structured output configuration or model
             format_kwargs: Additional kwargs for formatter (show_metadata, show_sources, etc.)
@@ -1629,6 +1636,7 @@ class BaseBot(AbstractBot):
                     use_tools=use_tools,
                     trace_context=trace_context,
                     tenant=tenant,
+                    persist_turn=persist_turn,
                     **kwargs,
                 )
 
@@ -2266,24 +2274,25 @@ class BaseBot(AbstractBot):
                         self.estimate_prompt_tokens(rendered_history, system_prompt, question),
                     )
                 _stored_text = await self._stored_turn_text(response, _plain_answer)
-                await self._persist_finalized_turn(
-                    response,
-                    question=question,
-                    user_id=user_id,
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    use_history=bool(use_conversation_history and memory),
-                    context_used=vector_context if use_vector_context else None,
-                    compaction=_commit,
-                    output_mode=output_mode,
-                    started=_ask_started_ms,
-                    assistant_text=_stored_text,
-                )
-                await self._complete_agent_memory(
-                    scope=_memory_scope,
-                    question=question,
-                    response_text=_stored_text,
-                )
+                if persist_turn:
+                    await self._persist_finalized_turn(
+                        response,
+                        question=question,
+                        user_id=user_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        use_history=bool(use_conversation_history and memory),
+                        context_used=vector_context if use_vector_context else None,
+                        compaction=_commit,
+                        output_mode=output_mode,
+                        started=_ask_started_ms,
+                        assistant_text=_stored_text,
+                    )
+                    await self._complete_agent_memory(
+                        scope=_memory_scope,
+                        question=question,
+                        response_text=_stored_text,
+                    )
                 self.logger.debug(
                     "[%s] ask timing: memory_add_turn_ms=%.1f",
                     self.name,
@@ -2485,6 +2494,8 @@ class BaseBot(AbstractBot):
         system_prompt: Optional[str] = None,
         use_tools: bool = True,
         trace_context=None,
+        *,
+        persist_turn: bool = True,
         tenant: Optional[str] = None,
         **kwargs,
     ) -> AsyncIterator[Union[str, AIMessage]]:
@@ -2495,6 +2506,11 @@ class BaseBot(AbstractBot):
 
         Args:
             tenant: Per-tenant skill scope (FEAT-707); consumed here, never
+            persist_turn: When False the turn is neither saved to conversation memory nor published
+                to the turn bus, and its agent-memory response event is not recorded — whatever
+                ``use_conversation_history`` says. Everything else (LLM input, guardrails, tools,
+                lifecycle events, usage) is unchanged. For internal passes such as a repair
+                prompt; never set it from a client request.
                 forwarded. Ignored by bots without SkillRegistryMixin.
         """
         journal = getattr(self, "_hitl_journal", None)
@@ -2521,6 +2537,7 @@ class BaseBot(AbstractBot):
                     system_prompt=system_prompt,
                     use_tools=use_tools,
                     trace_context=trace_context,
+                    persist_turn=persist_turn,
                     tenant=tenant,
                     **kwargs,
                 )
@@ -2834,7 +2851,7 @@ class BaseBot(AbstractBot):
                     async def _save_stream_turn(error_text: Optional[str], commit: Any = None) -> None:
                         """Persist the (possibly partial) streamed turn exactly once (FEAT-524 single writer)."""
                         nonlocal _stream_saved
-                        if _stream_saved or not (
+                        if _stream_saved or not persist_turn or not (
                             (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
                             and full_response
                         ):
@@ -2969,7 +2986,7 @@ class BaseBot(AbstractBot):
                                 self.estimate_prompt_tokens(rendered_history, system_prompt, question),
                             )
                         await _save_stream_turn(str(stream_error) if stream_error else None, commit)
-                    if full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:
+                    if persist_turn and full_response and stream_error is None and not _stream_blocked and not _budget_exhausted_stream:
                         await self._complete_agent_memory(
                             scope=_memory_scope,
                             question=question,
