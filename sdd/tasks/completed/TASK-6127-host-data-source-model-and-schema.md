@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -280,10 +280,8 @@ Spec §4 Unit Tests rows tagged M1 (`test_host_source_parses`, `test_host_endpoi
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: Model, union, export, host_endpoints.json (+ '/a\n' case), regenerated schema.json/LinkedSources.json/LinkedSources.d.ts. pnpm shim was not on my PATH, so ran the same 'json2ts -i schemas -o src/lib/types/generated' command from node_modules/.bin under node 22 (only LinkedSources.d.ts changed). Installed declared dep jsonpointer into the worktree's own .venv (it was missing; test_contract_envelopes failed without it). test_a2ui_import_is_pandas_free fails pre-existing (parrot.tools.dataset_manager.tool imports pandas on 'import parrot.outputs.a2ui'; unrelated). pyproject.toml package-data does not ship fixtures/host_endpoints.json (one level) — not changed, per task; follow-up for owner.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

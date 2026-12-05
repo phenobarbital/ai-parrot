@@ -1,0 +1,187 @@
+{
+  "catalogId": "https://parrot.dev/catalogs/v1",
+  "components": [
+    {
+      "children": [
+        "sales_chart",
+        "top_chart",
+        "table"
+      ],
+      "component": "Column",
+      "id": "root"
+    },
+    {
+      "component": "Chart",
+      "data": {
+        "path": "/sales/rows"
+      },
+      "id": "sales_chart",
+      "type": "bar",
+      "x": "region",
+      "y": [
+        "amount"
+      ]
+    },
+    {
+      "component": "Chart",
+      "data": {
+        "path": "/sales_top/rows"
+      },
+      "id": "top_chart",
+      "type": "bar",
+      "x": "region",
+      "y": [
+        "amount"
+      ]
+    },
+    {
+      "columns": [
+        {
+          "name": "day"
+        },
+        {
+          "name": "visits"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "component": "DataTable",
+      "data": {
+        "path": "/activity/rows"
+      },
+      "id": "table"
+    }
+  ],
+  "dataModel": {
+    "activity": {
+      "rows": [
+        {
+          "day": "2026-09-01T00:00:00.000",
+          "program": "epson",
+          "visits": 10
+        },
+        {
+          "day": "2026-09-02T00:00:00.000",
+          "program": "pokemon",
+          "visits": 20
+        },
+        {
+          "day": "2026-09-03T00:00:00.000",
+          "program": "epson",
+          "visits": 30
+        }
+      ]
+    },
+    "sales": {
+      "rows": [
+        {
+          "amount": 3,
+          "region": "EU"
+        },
+        {
+          "amount": 5,
+          "region": "US"
+        }
+      ]
+    },
+    "sales_top": {
+      "rows": [
+        {
+          "amount": 3,
+          "region": "EU"
+        }
+      ]
+    }
+  },
+  "metadata": {
+    "extensions": {
+      "parrot_data_sources": {
+        "activity": {
+          "conditions": {
+            "firstdate": "YESTERDAY",
+            "lastdate": "TODAY"
+          },
+          "is_multiquery": false,
+          "kind": "query_slug",
+          "locked": [],
+          "multi_output": null,
+          "params": {},
+          "refresh": {
+            "interval_seconds": null,
+            "policy": "on_mount"
+          },
+          "request": {
+            "fields": [],
+            "filter": {},
+            "grouping": [],
+            "limit": null,
+            "offset": null,
+            "ordering": [],
+            "placeholders": {
+              "firstdate": "YESTERDAY",
+              "lastdate": "TODAY"
+            }
+          },
+          "slug": "epson_field_activity",
+          "snapshot_at": "2026-09-25T00:00:00Z",
+          "snapshot_truncated": false,
+          "target": "/activity/rows",
+          "tenant": null,
+          "transform": null
+        },
+        "sales": {
+          "endpoint": "/reports/42/sources/sales/data",
+          "host": "reportbuilder",
+          "kind": "host_endpoint",
+          "locked": [],
+          "name": "entity:sales",
+          "params": {
+            "region": {
+              "editable": true,
+              "required": false,
+              "type": "string"
+            }
+          },
+          "refresh": {
+            "interval_seconds": null,
+            "policy": "on_mount"
+          },
+          "snapshot_at": "2026-09-25T00:00:00Z",
+          "snapshot_truncated": false,
+          "target": "/sales/rows",
+          "transform": {
+            "ops": [
+              {
+                "aggregate": {
+                  "amount": "sum"
+                },
+                "by": [
+                  "region"
+                ],
+                "op": "group_by"
+              }
+            ]
+          }
+        },
+        "sales_top": {
+          "from": "sales",
+          "kind": "derived",
+          "snapshot_at": "2026-09-25T00:00:00Z",
+          "snapshot_truncated": false,
+          "target": "/sales_top/rows",
+          "transform": {
+            "ops": [
+              {
+                "n": 1,
+                "op": "limit"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "sendDataModel": false,
+  "surfaceId": "linked-host-endpoint"
+}

@@ -541,7 +541,9 @@ class InfographicAuthoringMixin:
                 guard=getattr(self, "_dataplane_guard", None)
             )
             owner_pctx = build_principal_context(resolved_user_id, channel="ui_surfaces")
-            await service.validate_for_persistence(envelope_model, owner_pctx=owner_pctx)
+            await service.validate_for_persistence(
+                envelope_model, owner_pctx=owner_pctx, recipe_backed=recipe_name is not None
+            )
             envelope_dump = await service.ensure_snapshot(envelope_dump, owner_pctx=owner_pctx)
 
         now = datetime.now(timezone.utc)

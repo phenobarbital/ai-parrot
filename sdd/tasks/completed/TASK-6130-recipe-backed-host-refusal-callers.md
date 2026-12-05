@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6129
@@ -239,10 +239,8 @@ Spec §4 Unit rows `test_every_persistence_call_passes_recipe_backed`, `test_mix
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: Three callers pass recipe_backed=; AST fence test; mixin/tool rows use a real LinkedSurfaceService; pin/recipe-pin/source-data rows over the real service. Mutation proofs done (handler False -> recipe pin row RED; fence RED). Pre-existing: test_save_guard_missing_403 fails in this env (Chart not registered under the default catalog when the file runs alone; fails identically with the pre-TASK-6129 service.py).
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

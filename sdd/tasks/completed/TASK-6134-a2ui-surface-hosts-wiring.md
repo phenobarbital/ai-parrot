@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6132, TASK-6133
@@ -184,10 +184,8 @@ Spec §4 rows `hosts prop reaches the lane`, `server refresh keeps live host row
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: hosts prop forwarded to the lane (read nowhere else), refresh merge skips staticSourceKeys, static notice. Vitest A2UISurface dir: 19 files / 276 tests pass; wrapper test_vitest_a2ui_linked_surface PASS (not skipped). Mutations (a)(b)(c) RED. Extra tests: no-hosts notice, python-transform slug keeps 'save the surface' text.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

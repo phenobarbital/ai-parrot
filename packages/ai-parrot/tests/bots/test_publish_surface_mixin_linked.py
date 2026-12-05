@@ -156,3 +156,52 @@ async def test_publish_surface_baked_unchanged(agent, fake_surface_store, fake_l
     fake_linked_service.ensure_snapshot.assert_not_awaited()
     record = fake_surface_store.save.call_args.args[0]
     assert record.envelope == envelope.model_dump(by_alias=True, mode="json")
+
+
+# --- FEAT-972: host_endpoint sources on a recipe-backed surface ----------------------------------------------
+def _host_envelope() -> CreateSurface:
+    """A snapshotted Chart surface whose only linked source is a host_endpoint source."""
+    return CreateSurface(
+        surfaceId="host-1",
+        catalogId=DEFAULT_CATALOG_ID,
+        components=[
+            Component(id="root", component="Chart", type="bar", x="day", y=["visits"], data={"path": "/host/rows"})
+        ],
+        dataModel={"host": {"rows": [{"day": "2026-09-01", "visits": 1}]}},
+        metadata=SurfaceMetadata(
+            extensions=Extensions(
+                {
+                    "parrot_data_sources": {
+                        "host": {
+                            "kind": "host_endpoint",
+                            "name": "entity:host",
+                            "endpoint": "/reports/1/host",
+                            "target": "/host/rows",
+                            "snapshot_at": "2026-09-01T00:00:00+00:00",
+                        }
+                    }
+                }
+            )
+        ),
+    )
+
+
+async def test_mixin_recipe_backed_host_source_not_stored(agent, fake_surface_store):
+    from parrot.outputs.a2ui.catalog.base import CatalogValidationError
+    from parrot.outputs.a2ui.linked.service import LinkedSurfaceService
+
+    guard = MagicMock()
+    guard.authorize_source = AsyncMock()
+    agent._linked_surface_service = LinkedSurfaceService(guard=guard)  # the real service: assert the join
+
+    with pytest.raises(CatalogValidationError) as exc_info:
+        await agent.publish_surface(
+            kind="dashboard",
+            title="Host",
+            envelope=_host_envelope(),
+            recipe_name="r",
+            surface_store=fake_surface_store,
+        )
+    assert [i["code"] for i in exc_info.value.issues] == ["HOST_SOURCE_RECIPE_BACKED"]
+    fake_surface_store.save.assert_not_awaited()
+    guard.authorize_source.assert_not_awaited()

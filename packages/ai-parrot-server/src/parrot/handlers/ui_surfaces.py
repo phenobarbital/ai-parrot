@@ -587,7 +587,9 @@ class UISurfacesHandler(BaseView):
         if has_data_sources(envelope):
             service = self._linked_service()
             try:
-                await service.validate_for_persistence(envelope, owner_pctx=owner_pctx)
+                await service.validate_for_persistence(
+                    envelope, owner_pctx=owner_pctx, recipe_backed=req.recipe_name is not None
+                )
                 envelope_dump = await service.ensure_snapshot(envelope_dump, owner_pctx=owner_pctx)
             except LinkedGuardRequired:
                 return self.json_response(

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6127
@@ -293,10 +293,8 @@ Spec §4 Unit Tests rows tagged M3 except `test_every_persistence_call_passes_re
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: static_source_keys, execute_sources refusal, service filters in 4 methods, recipe_backed keyword, two issue codes. Mutation proofs done (a)(b). 5 pre-existing test_executor failures (ModuleNotFoundError: querysource not installed in the worktree venv) are unrelated; my tests pass.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: In validate_for_persistence the recipe_backed refusal runs right after validate_envelope (not before): parsing sources first broke the pre-existing test_persist_validates_envelope (pydantic error instead of CatalogValidationError). Still before any authorization.

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6131
@@ -239,10 +239,8 @@ plus the lane halves of `host endpoint rejected in the browser` / `encoded trave
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: HostConfig, staticSourceKeys, hosts option, normalizeHosts/closeOverDependents helpers, six lane edits, host branch in execute. Vitest index.test.ts 31 pass; wrappers refresh/runtime/types PASS (not skipped; scratch pnpm shim). Mutation proofs (a),(c),(d) RED as expected. Mutation (b) (return true in execute's snapshot-only guard) is NOT caught: start/refreshAll/refreshSource/setParam/derivedDependents all skip snapshot-only keys before execute is ever reached, so that guard is unreachable defence-in-depth; it is kept as the spec's no-fallback backstop.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
