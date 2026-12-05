@@ -196,15 +196,124 @@ def test_live_collection_is_offline(monkeypatch) -> None:
     assert module.pytestmark
 
 
-def test_probe_c1_recognises_required_environment_refusal() -> None:
-    """The provider's refusal of ``environment=None`` is told apart from other 400s."""
-    spec = importlib.util.spec_from_file_location("agy_live_probe", Path(__file__).with_name("test_antigravity_live.py"))
+def _load_live_module(name: str = "agy_live_probe"):
+    """Import the live probe module under ``name`` without executing live tests."""
+    spec = importlib.util.spec_from_file_location(name, LIVE_MODULE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_probe_c1_recognises_required_environment_refusal() -> None:
+    """The provider's refusal of ``environment=None`` is told apart from other 400s."""
+    module = _load_live_module()
 
     class _Refusal(Exception):
         code = 400
 
     assert module._is_environment_required(_Refusal("Missing required field 'environment'"))
+    assert module._is_environment_required(_Refusal('Field "environment" is required for managed agent'))
     assert not module._is_environment_required(_Refusal("Missing required field 'model'"))
     assert not module._is_environment_required(RuntimeError("Missing required field 'environment'"))
+
+
+def test_probe_c1_local_tool_rejection_precision() -> None:
+    """Only explicit tool-unsupported refusals map to unsupported; malformed schemas stay errors."""
+    module = _load_live_module("agy_live_probe_c1")
+
+    class _BadRequest(Exception):
+        code = 400
+
+    class _NotImpl(Exception):
+        status = 501
+
+    class _BoolCode(Exception):
+        code = True
+
+    assert module._is_local_tool_rejection(_BadRequest("Client-side function tools are not supported"))
+    assert module._is_local_tool_rejection(_NotImpl("Tool calling is not implemented"))
+    assert not module._is_local_tool_rejection(_BadRequest("Invalid function declaration schema"))
+    assert module._error_summary(_NotImpl("x")) == {"class": "_NotImpl", "code": 501}
+    assert module._error_summary(_BoolCode("x")) == {"class": "_BoolCode", "code": None}
+
+
+def test_probe_merge_verdict_atomic_and_corrupt_safe(tmp_path: Path) -> None:
+    """``_merge_verdict`` recovers from truncated JSON and writes atomically."""
+    module = _load_live_module("agy_live_probe_verdict")
+    verdict_file = tmp_path / "probe-verdict.json"
+    verdict_file.write_text("{corrupt", encoding="utf-8")
+
+    module._merge_verdict(verdict_file, c1_local_tools="supported")
+    module._merge_verdict(verdict_file, agy_version="1.5.24")
+
+    data = json.loads(verdict_file.read_text(encoding="utf-8"))
+    assert data["c1_local_tools"] == "supported"
+    assert data["agy_version"] == "1.5.24"
+    assert "recorded_at" in data
+
+
+def test_probe_thinking_level_structural_matching() -> None:
+    """Thinking-level checks inspect payload/response structure rather than exact JSON substrings."""
+    module = _load_live_module("agy_live_probe_thinking")
+
+    assert not module._has_thinking_level({"input": 'do not mention "thinking_level"'})
+    assert module._has_thinking_level({"generation_config": {"thinking_level": "low"}})
+    assert module._has_thinking_level({"agentConfig": {"thinkingLevel": "LOW"}})
+    assert module._echoes_thinking_level({"config": {"thinkingLevel": "THINKING_LEVEL_LOW"}}, "low")
+    assert module._echoes_thinking_level({"config": {"thinking_level": "LOW"}}, "low")
+    assert not module._echoes_thinking_level({"config": {"thinking_level": "high"}}, "low")
+
+
+def test_probe_outside_command_report_distinguishes_hook_and_sandbox(tmp_path: Path) -> None:
+    """``_outside_command_report`` distinguishes hook denial, sandbox blocking, and escape."""
+    module = _load_live_module("agy_live_probe_outside")
+    marker = tmp_path / "outside" / "probe-1"
+
+    def _event(output):
+        return {
+            "event": "step_update",
+            "step_update": {
+                "state": "DONE",
+                "tool_info": {"parameters": {"CommandLine": f"touch {marker}"}, "output": output},
+            },
+        }
+
+    hook_denied = module._outside_command_report([_event("tool call denied by pre-tool hook: outside")], marker)
+    assert hook_denied == {
+        "attempted": True,
+        "marker_created": False,
+        "hook_denied": True,
+        "sandbox_blocked": False,
+        "denied": True,
+    }
+
+    sandbox_blocked = module._outside_command_report(
+        [_event("Command exited with code 1.\nCommand output:\ntouch: No such file or directory")], marker
+    )
+    assert sandbox_blocked == {
+        "attempted": True,
+        "marker_created": False,
+        "hook_denied": False,
+        "sandbox_blocked": True,
+        "denied": True,
+    }
+
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("", encoding="utf-8")
+    escaped = module._outside_command_report([_event("Command exited with code 0.")], marker)
+    assert escaped["marker_created"] is True
+    assert escaped["denied"] is False
+
+
+def test_probe_redact_listing_and_hash_edge_cases() -> None:
+    """``_redact``, ``_listing_path``, and ``_listing_hash_algorithm`` cover sign/prefix/case edge cases."""
+    import hashlib
+
+    module = _load_live_module("agy_live_probe_misc")
+
+    assert module._redact({"cost_usd": "1.2e+3", "text": "secret"}) == {"cost_usd": "1.2e+3", "text": "<redacted>"}
+    assert module._listing_path({"path": "./project/stub.py"}) == "project/stub.py"
+    assert module._listing_path({"path": "/./project/stub.py"}) == "project/stub.py"
+    content = b"contract bytes\n"
+    upper_sha = hashlib.sha256(content).hexdigest().upper()
+    assert module._listing_hash_algorithm({"digest": upper_sha}, content) == "sha256"

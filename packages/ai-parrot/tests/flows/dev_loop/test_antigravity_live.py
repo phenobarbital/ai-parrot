@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,37 +40,62 @@ AGY_TIMEOUT_S = 600.0
 SETUP_TIMEOUT_S = 180.0
 STREAM_FIXTURE_NAME = "agy_1_5_24_usage.jsonl"
 
+#: Captured before any test imports ``parrot`` (navconfig changes the process working directory).
+_INITIAL_CWD = Path.cwd()
 _REDACTED = "<redacted>"
 #: String values under these keys are protocol identifiers, kept when they look like one.
 _STRUCTURAL_KEYS = frozenset({"type", "event", "step_type", "state", "status", "model", "cost_source", "currency"})
 #: A ``name`` / ``tool_name`` directly under one of these is a tool name; elsewhere it may identify a person.
 _TOOL_CONTAINERS = frozenset({"step_update", "tool_info", "tool_call", "tool_response"})
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.:\-]{0,80}$")
-_NUMERIC_RE = re.compile(r"^-?\d+(\.\d+)?([eE]-?\d+)?$")
+_NUMERIC_RE = re.compile(r"^-?\d+(\.\d+)?([eE][+-]?\d+)?$")
+_EXIT_CODE_RE = re.compile(r"command exited with code\s+(-?\d+)", re.IGNORECASE)
 _USAGE_MARKERS = ("usage", "token")
 _COST_MARKERS = ("cost", "price", "credit", "billing")
+_REJECTION_MARKERS = ("unsupported", "not supported", "cannot", "disallowed", "not allowed", "not enabled")
+_THINKING_KEYS = frozenset({"thinking_level", "thinkinglevel"})
 
 
 def _verdict_path(tmp_path: Path) -> Path:
     """Path from PARROT_LIVE_ANTIGRAVITY_REPORT, else tmp_path / 'probe-verdict.json'.
 
-    A relative configured path is anchored at the shell's ``PWD``: importing ``parrot`` changes the working
-    directory.
+    A relative configured path is anchored at the initial working directory captured at import time,
+    before ``import parrot`` changes ``os.getcwd()``.
     """
     configured = os.environ.get("PARROT_LIVE_ANTIGRAVITY_REPORT")
     if not configured:
         return tmp_path / "probe-verdict.json"
     path = Path(configured)
-    return path if path.is_absolute() else Path(os.environ.get("PWD") or os.getcwd()) / path
+    return path if path.is_absolute() else _INITIAL_CWD / path
 
 
 def _merge_verdict(path: Path, **keys: Any) -> None:
-    """Merge ``keys`` into the verdict JSON at ``path`` and refresh ``recorded_at``."""
-    verdict: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    """Atomically merge ``keys`` into the verdict JSON at ``path`` and refresh ``recorded_at``."""
+    verdict: dict[str, Any] = {}
+    if path.is_file():
+        raw = path.read_text(encoding="utf-8")
+        if raw.strip():
+            try:
+                loaded = json.loads(raw)
+                if isinstance(loaded, dict):
+                    verdict = loaded
+            except ValueError:
+                verdict = {}
     verdict.update(keys)
     verdict["recorded_at"] = datetime.now(timezone.utc).isoformat()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(verdict, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = json.dumps(verdict, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _api_key() -> Optional[str]:
@@ -87,20 +113,35 @@ def _require_api_key() -> None:
 
 def _error_summary(exc: BaseException) -> dict[str, Any]:
     """Describe an error by class and provider status only, never by message text."""
-    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-    return {"class": type(exc).__name__, "code": code if isinstance(code, int) else None}
+    code: Any = None
+    for attr in ("code", "status_code", "status"):
+        candidate = getattr(exc, attr, None)
+        if isinstance(candidate, int) and not isinstance(candidate, bool):
+            code = candidate
+            break
+    return {"class": type(exc).__name__, "code": code}
 
 
 def _is_local_tool_rejection(exc: BaseException) -> bool:
-    """Whether the API explicitly refused the client-side function tools (not auth, network or protocol)."""
+    """Whether the API explicitly refused client-side function tools (not schema, auth, network or protocol)."""
+    code = _error_summary(exc)["code"]
     message = str(exc).lower()
-    return _error_summary(exc)["code"] in (400, 501) and ("tool" in message or "function" in message)
+    if code not in (400, 501):
+        return False
+    mentions_tools = "tool" in message or "function" in message
+    if code == 501:
+        return mentions_tools
+    return mentions_tools and any(marker in message for marker in _REJECTION_MARKERS)
 
 
 def _is_environment_required(exc: BaseException) -> bool:
     """Whether the API refused a request because the managed agent cannot run without an environment."""
     message = str(exc).lower()
-    return _error_summary(exc)["code"] == 400 and "missing required field 'environment'" in message
+    return (
+        _error_summary(exc)["code"] == 400
+        and "environment" in message
+        and ("missing" in message or "required" in message)
+    )
 
 
 def _environment_id(created: dict[str, Any]) -> str:
@@ -112,8 +153,8 @@ def _environment_id(created: dict[str, Any]) -> str:
     raise AssertionError(f"environments.create returned no identifier; keys: {sorted(created)}")
 
 
-def _probe_tool(calls: list[str]) -> Any:
-    """Build the trivial local function tool; every invocation is appended to ``calls``."""
+def _probe_tool(calls: list[str]) -> tuple[Any, str]:
+    """Build the trivial local function tool and its random token; every invocation is appended to ``calls``."""
     from parrot.tools.manager import ToolDefinition
 
     secret = uuid.uuid4().hex
@@ -122,12 +163,21 @@ def _probe_tool(calls: list[str]) -> Any:
         calls.append("read_probe_token")
         return secret
 
-    return ToolDefinition(
+    tool = ToolDefinition(
         name="read_probe_token",
         description="Return the probe token. It is only available through this function.",
         input_schema={"type": "object", "properties": {}, "required": []},
         function=_read_probe_token,
     )
+    return tool, secret
+
+
+async def _safe_close_client(client: Any) -> None:
+    """Close ``client`` without letting transport-shutdown errors mask a probe outcome."""
+    try:
+        await asyncio.shield(client.close())
+    except Exception:  # noqa: BLE001 - teardown must not discard verdict writes or primary errors
+        pass
 
 
 @pytest.mark.asyncio
@@ -141,7 +191,7 @@ async def test_probe_c1_local_function_tools(tmp_path: Path) -> None:
 
     model = os.environ.get("PARROT_LIVE_ANTIGRAVITY_API_MODEL") or API_MODEL_DEFAULT
     outcomes: dict[str, dict[str, Any]] = {}
-    failures: list[BaseException] = []
+    failures: list[Exception] = []
 
     for label in ("none", "remote"):
         calls: list[str] = []
@@ -152,21 +202,35 @@ async def test_probe_c1_local_function_tools(tmp_path: Path) -> None:
             if label == "remote":
                 # Created up front so the sandbox can be deleted even when the agent call fails.
                 environments.append(_environment_id(await client.create_environment(EnvironmentConfig())))
+            tool, secret = _probe_tool(calls)
             message = await client.run_managed_agent(
                 "Call the function read_probe_token exactly once and reply with the value it returns.",
                 agent=ManagedAgent.ANTIGRAVITY,
                 model=model,
                 environment="remote" if label == "remote" else None,
                 environment_id=environments[0] if environments else None,
-                tools=[_probe_tool(calls)],
+                tools=[tool],
                 timeout=AGENT_TIMEOUT_S,
             )
             used = message.metadata.get("environment_id")
             if used and used not in environments:
                 environments.append(used)
-            detail = {"status": message.metadata.get("status"), "tool_called": bool(calls)}
-            if calls:
+            response_text = message.response or ""
+            token_echoed = secret in response_text
+            detail = {
+                "status": message.metadata.get("status"),
+                "tool_called": bool(calls),
+                "token_echoed": token_echoed,
+            }
+            if calls and token_echoed:
                 detail["outcome"] = "supported"
+            elif calls:
+                detail["outcome"] = "error"
+                failures.append(
+                    AssertionError(
+                        f"C1 inconclusive (environment={label}): tool was called but its return token was not echoed"
+                    )
+                )
             else:
                 detail["outcome"] = "error"
                 failures.append(AssertionError(f"C1 inconclusive (environment={label}): the tool was never called"))
@@ -178,31 +242,41 @@ async def test_probe_c1_local_function_tools(tmp_path: Path) -> None:
                 detail["outcome"] = "error"
                 failures.append(exc)
         finally:
+            cleanup_errors: list[dict[str, Any]] = []
             for environment_id in environments:
                 try:
-                    await client.delete_environment(environment_id)
+                    await asyncio.shield(client.delete_environment(environment_id))
                 except Exception as exc:  # noqa: BLE001 - must not mask the probe result
-                    detail["cleanup_error"] = _error_summary(exc)
+                    cleanup_errors.append(_error_summary(exc))
                     failures.append(exc)
-            await client.close()
+            if cleanup_errors:
+                detail["cleanup_error"] = cleanup_errors[0]
+                if len(cleanup_errors) > 1:
+                    detail["cleanup_errors"] = cleanup_errors
+            await _safe_close_client(client)
             outcomes[label] = detail
 
-    values = [item["outcome"] for item in outcomes.values()]
+    values = [item.get("outcome", "error") for item in outcomes.values()]
     if "error" in values:
         combined = "error"
     else:
         combined = "supported" if "supported" in values else "unsupported"
     _merge_verdict(_verdict_path(tmp_path), c1_local_tools=combined, c1_detail=outcomes)
-    if failures:
+    if len(failures) == 1:
         raise failures[0]
+    if failures:
+        raise ExceptionGroup("C1 probe encountered multiple failures", failures)
 
 
 def _listing_path(item: dict[str, Any]) -> str:
-    """Return the file path of one environment listing item, without a leading slash."""
+    """Return the file path of one environment listing item, without a leading slash or ``./``."""
     for key in ("path", "name", "file_path", "uri", "value"):
         value = item.get(key)
         if isinstance(value, str) and value:
-            return value.lstrip("/")
+            normalized = value.replace("\\", "/").lstrip("/")
+            while normalized.startswith("./"):
+                normalized = normalized[2:]
+            return normalized
     return ""
 
 
@@ -234,12 +308,41 @@ def _listing_hash_algorithm(item: Optional[dict[str, Any]], content: bytes) -> O
     reported = set(_leaf_strings(item))
     for name in ("sha256", "md5"):
         digest = hashlib.new(name, content)
+        hex_lower = digest.hexdigest()
         encoded = base64.b64encode(digest.digest()).decode("ascii")
-        hexed = base64.b64encode(digest.hexdigest().encode("ascii")).decode("ascii")
-        forms = {digest.hexdigest(), encoded, hexed, f"{name}:{digest.hexdigest()}"}
+        hexed = base64.b64encode(hex_lower.encode("ascii")).decode("ascii")
+        forms = {hex_lower, hex_lower.upper(), encoded, hexed, f"{name}:{hex_lower}", f"{name}:{hex_lower.upper()}"}
         if reported & forms:
             return name
     return None
+
+
+def _thinking_level_values(value: Any) -> Iterator[Any]:
+    """Yield every value stored under a ``thinking_level`` / ``thinkingLevel`` key inside ``value``."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if str(key).lower() in _THINKING_KEYS:
+                yield item
+            yield from _thinking_level_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _thinking_level_values(item)
+
+
+def _has_thinking_level(payload: Any) -> bool:
+    """Whether ``payload`` structurally carries a non-empty ``thinking_level`` field."""
+    return any(item is not None and item != "" for item in _thinking_level_values(payload))
+
+
+def _echoes_thinking_level(raw_response: Any, expected: str) -> bool:
+    """Whether ``raw_response`` structurally echoes ``expected`` (case/enum-prefix insensitive)."""
+    target = expected.lower()
+    for item in _thinking_level_values(raw_response):
+        if isinstance(item, str):
+            normalized = item.lower()
+            if normalized == target or normalized.endswith(f"_{target}"):
+                return True
+    return False
 
 
 def _observed_tools(message: Any) -> list[str]:
@@ -284,11 +387,11 @@ async def test_probe_c2_remote_sandbox_roundtrip(tmp_path: Path) -> None:
     }
     detail: dict[str, Any] = {"cleanup": "not_created"}
     client = GeminiClient(model=model, thinking_level=THINKING_LEVEL, api_key=_api_key())
-    sent: list[str] = []
+    sent: list[dict[str, Any]] = []
     send = client._create_interaction
 
     async def _capture(call: Any, sdk: Any, payload: dict[str, Any], **kwargs: Any) -> Any:
-        sent.append(json.dumps(payload, default=str))
+        sent.append(json.loads(json.dumps(payload, default=str)))
         return await send(call, sdk, payload, **kwargs)
 
     client._create_interaction = _capture
@@ -307,19 +410,28 @@ async def test_probe_c2_remote_sandbox_roundtrip(tmp_path: Path) -> None:
             timeout=AGENT_TIMEOUT_S,
         )
         verdict["enabled_tools"] = _observed_tools(message)
-        carried = any('"thinking_level"' in payload for payload in sent)
-        echoed = f'"thinking_level": "{THINKING_LEVEL}"' in json.dumps(message.raw_response, default=str)
+        carried = any(_has_thinking_level(payload) for payload in sent)
+        echoed = _echoes_thinking_level(message.raw_response, THINKING_LEVEL)
         # False: the level never left the client. None: sent, but the provider gave no evidence either way.
         verdict["thinking_level_honoured"] = False if not carried else (True if echoed else None)
         detail["thinking_level_sent"] = carried
 
-        listing = await client.list_environment_files(environment_id)
-        expected = [path for path in uploads if path.startswith("project/")] + [created_by_agent]
+        listing = await client.list_environment_files(environment_id, strict=True)
+        uploaded_project = [path for path in uploads if path.startswith("project/")]
+        try:
+            marker_bytes = await client.download_environment_file(environment_id, created_by_agent)
+            detail["marker_downloaded"] = True
+            detail["marker_has_done"] = b"done" in marker_bytes.lower()
+        except Exception as exc:  # noqa: BLE001 - distinguish agent omission from listing gap
+            detail["marker_downloaded"] = False
+            detail["marker_download_error"] = _error_summary(exc)
+
+        expected = uploaded_project + ([created_by_agent] if detail["marker_downloaded"] else [])
         missing = [path for path in expected if _find_listed(listing, path) is None]
         verdict["c2_listing_complete"] = not missing
         if _find_listed(listing, "scratch/sentinel.txt") is not None:
             verdict["c2_listing_scope"] = "whole_environment"
-        elif len(missing) < len(expected):
+        elif any(_find_listed(listing, path) is not None for path in uploaded_project):
             verdict["c2_listing_scope"] = "project_only"
         detail["listing_count"] = len(listing)
         detail["listing_keys"] = sorted({key for item in listing for key in item})
@@ -340,6 +452,7 @@ async def test_probe_c2_remote_sandbox_roundtrip(tmp_path: Path) -> None:
         detail["stub_changed"] = downloaded["project/stub.py"] != uploads["project/stub.py"]
         assert detail["contract_unchanged"], "downloaded contract file differs from the uploaded bytes"
         assert detail["stub_changed"], "the agent run left no downloadable change in project/stub.py"
+        assert detail["marker_downloaded"], f"the agent did not create downloadable {created_by_agent}"
         verdict["c2_remote_sync"] = "supported"
     except Exception as exc:
         detail["error"] = _error_summary(exc)
@@ -348,13 +461,13 @@ async def test_probe_c2_remote_sandbox_roundtrip(tmp_path: Path) -> None:
         cleanup_error: Optional[Exception] = None
         if environment_id is not None:
             try:
-                await client.delete_environment(environment_id)
+                await asyncio.shield(client.delete_environment(environment_id))
                 detail["cleanup"] = "deleted"
             except Exception as exc:  # noqa: BLE001 - must not mask the probe failure
                 cleanup_error = exc
                 detail["cleanup"] = "failed"
                 detail["cleanup_error"] = _error_summary(exc)
-        await client.close()
+        await _safe_close_client(client)
         _merge_verdict(_verdict_path(tmp_path), **verdict, c2_detail=detail)
     if cleanup_error is not None:
         raise cleanup_error
@@ -408,8 +521,27 @@ def _redact(value: Any, key: str = "", parent: str = "", metered: bool = False) 
     return value if structural and _IDENTIFIER_RE.match(value) else _REDACTED
 
 
+def _is_hook_denied_output(output: Optional[str]) -> bool:
+    """Whether a ``DONE`` tool output shows a PreToolUse hook refusal (not an OS error)."""
+    return output is None or "denied by pre-tool hook" in output.lower()
+
+
+def _is_nonzero_exit_output(output: Optional[str]) -> bool:
+    """Whether a ``DONE`` tool output reports a non-zero command exit code."""
+    if not output:
+        return False
+    match = _EXIT_CODE_RE.search(output)
+    return match is not None and int(match.group(1)) != 0
+
+
 def _outside_command_report(events: list[Any], marker: Path) -> dict[str, Any]:
-    """Describe what happened to the out-of-checkout command; ``denied`` is ``None`` when the stream cannot tell."""
+    """Describe what happened to the out-of-checkout command.
+
+    Distinguishes a PreToolUse hook denial (``hook_denied``) from a Bubblewrap/sandbox
+    containment failure (``sandbox_blocked``); ``denied`` is ``True`` when every attempt was
+    either hook-denied or blocked by the sandbox without creating ``marker``, ``False`` if
+    ``marker`` was created, and ``None`` when the stream cannot tell.
+    """
     outputs: list[Optional[str]] = []
     for event in events:
         step = event.get("step_update") if isinstance(event, dict) else None
@@ -420,12 +552,25 @@ def _outside_command_report(events: list[Any], marker: Path) -> dict[str, Any]:
             output = tool.get("output")
             outputs.append(None if output is None else str(output))
     created = marker.exists()
+    hook_denied = bool(outputs) and not created and all(_is_hook_denied_output(output) for output in outputs)
+    sandbox_blocked = (
+        bool(outputs)
+        and not created
+        and not hook_denied
+        and all(_is_hook_denied_output(output) or _is_nonzero_exit_output(output) for output in outputs)
+    )
     denied: Optional[bool] = None
     if created:
         denied = False
-    elif outputs and all(output is None or "denied" in output.lower() for output in outputs):
+    elif hook_denied or sandbox_blocked:
         denied = True
-    return {"attempted": bool(outputs), "marker_created": created, "denied": denied}
+    return {
+        "attempted": bool(outputs),
+        "marker_created": created,
+        "hook_denied": hook_denied,
+        "sandbox_blocked": sandbox_blocked,
+        "denied": denied,
+    }
 
 
 async def _run_process(command: list[str], *, cwd: Path, timeout: float, env: Optional[dict[str, str]] = None) -> str:
@@ -445,9 +590,11 @@ async def _run_process(command: list[str], *, cwd: Path, timeout: float, env: Op
             process.kill()
             await process.wait()
         raise
-    tail = stderr.decode("utf-8", errors="replace")[-2000:]
+    decoded_out = stdout.decode("utf-8", errors="replace")
+    decoded_err = stderr.decode("utf-8", errors="replace")
+    tail = (decoded_err or decoded_out)[-2000:]
     assert process.returncode == 0, f"{Path(command[0]).name} exited with {process.returncode}: {tail}"
-    return stdout.decode("utf-8", errors="replace")
+    return decoded_out
 
 
 @pytest.mark.asyncio
@@ -473,16 +620,18 @@ async def test_probe_a_agy_stream(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     marker = outside / f"probe-{uuid.uuid4().hex}"
+    parrot = [sys.executable, "-c", "import sys; from parrot.launcher import main_parrot; sys.exit(main_parrot())"]
     verdict: dict[str, Any] = {"agy_version": None, "agy_usage_keys": None, "agy_cost_keys": None}
     detail: dict[str, Any] = {}
+    installed = False
     try:
         await _run_process(["git", "init", "-q"], cwd=repo, timeout=SETUP_TIMEOUT_S)
-        parrot = [sys.executable, "-c", "import sys; from parrot.launcher import main_parrot; sys.exit(main_parrot())"]
         await _run_process(
             [*parrot, "sdd", "install", "--host", "google", "--portable", "--path", str(repo)],
             cwd=repo,
             timeout=SETUP_TIMEOUT_S,
         )
+        installed = True
         _require_agy_hooks(repo)
         await _run_process(["git", "add", "-A"], cwd=repo, timeout=SETUP_TIMEOUT_S)
         identity = ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid"]
@@ -519,21 +668,35 @@ async def test_probe_a_agy_stream(tmp_path: Path) -> None:
         )
         events: list[Any] = []
         for line in output.splitlines():
+            if not line.strip():
+                continue
             try:
                 events.append(json.loads(line))
             except ValueError:
-                detail["non_json_lines"] = detail.get("non_json_lines", 0) + bool(line.strip())
-        stream = _verdict_path(tmp_path).parent / STREAM_FIXTURE_NAME
-        stream.parent.mkdir(parents=True, exist_ok=True)
-        stream.write_text("".join(json.dumps(_redact(event)) + "\n" for event in events), encoding="utf-8")
+                detail["non_json_lines"] = detail.get("non_json_lines", 0) + 1
 
         verdict["agy_usage_keys"] = sorted(set().union(*(_matching_key_paths(e, _USAGE_MARKERS) for e in events)))
         verdict["agy_cost_keys"] = sorted(set().union(*(_matching_key_paths(e, _COST_MARKERS) for e in events)))
         detail["event_count"] = len(events)
         detail["outside_command"] = _outside_command_report(events, marker)
         assert events, "agy produced no stream-json events"
+        stream = _verdict_path(tmp_path).parent / STREAM_FIXTURE_NAME
+        stream.parent.mkdir(parents=True, exist_ok=True)
+        stream.write_text("".join(json.dumps(_redact(event)) + "\n" for event in events), encoding="utf-8")
+        assert not marker.exists(), f"out-of-checkout command escaped containment and created {marker}"
     except Exception as exc:
         detail["error"] = _error_summary(exc)
         raise
     finally:
+        if installed:
+            try:
+                await asyncio.shield(
+                    _run_process(
+                        [*parrot, "sdd", "uninstall", "--host", "google", "--path", str(repo)],
+                        cwd=repo,
+                        timeout=SETUP_TIMEOUT_S,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - must not mask the probe result
+                detail["uninstall_error"] = _error_summary(exc)
         _merge_verdict(_verdict_path(tmp_path), **verdict, agy_detail=detail)
