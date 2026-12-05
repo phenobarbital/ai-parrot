@@ -175,17 +175,29 @@ class GraphRetriever:
         )
         routes = ambiguous | _classify_pairs(view, adjacency, unjudged, self.limits.max_hops, unverified)[1]
 
-        context = self._pack_alternatives(
-            view,
-            adjacency,
-            ambiguous,
-            routes,
-            accepted,
-            join_paths,
-            explicit=explicit,
-            truncated=over_cap or stopped,
-        )
-        return context if context is not None else _empty_context(snapshot=view.snapshot, truncated=True)
+        # The request stays ambiguous even when a pair later loses an end (FEAT-976 AC8).
+        had_pairs = bool(_accepted_pairs(ambiguous, accepted))
+        truncated = over_cap or stopped
+        while True:
+            context = self._pack_alternatives(
+                view,
+                adjacency,
+                ambiguous,
+                routes,
+                accepted,
+                join_paths,
+                had_pairs=had_pairs,
+                explicit=explicit,
+                truncated=truncated,
+            )
+            if context is not None:
+                return context
+            # Nothing fits: the worst-ranked candidate gives way, never down to a lone table.
+            if explicit or len(accepted) <= 2:
+                return _empty_context(snapshot=view.snapshot, truncated=True)
+            dropped, accepted = accepted[-1], accepted[:-1]
+            join_paths = [path for path in join_paths if dropped not in (path.node_ids[0], path.node_ids[-1])]
+            truncated = True
 
     def _pack_alternatives(
         self,
@@ -196,6 +208,7 @@ class GraphRetriever:
         accepted: list[str],
         join_paths: list[_Path],
         *,
+        had_pairs: bool,
         explicit: bool,
         truncated: bool,
     ) -> GraphContext | None:
@@ -208,6 +221,7 @@ class GraphRetriever:
             routes: Every ambiguous pair whose routes must not be shown as resolved.
             accepted: Candidates accepted by pass 1, in acceptance order.
             join_paths: Unambiguous join paths accepted by pass 1.
+            had_pairs: Whether pass 1 accepted an ambiguous pair.
             explicit: Whether the tables were requested.
             truncated: Whether candidates were already left out.
 
@@ -217,23 +231,10 @@ class GraphRetriever:
         cap = self.limits.max_context_tables
         node_ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
         pairs = _accepted_pairs(ambiguous, accepted)
-        had_pairs = bool(pairs)
         groups = [ambiguous[pair] for pair in pairs]
-        selected = set(accepted).union(*(path.node_ids for path in join_paths))
-        # The none rung always fits: `selected` already fits the cap.
-        first = next(
-            offered
-            for offered in _alternative_budgets(groups)
-            if len(selected | _path_tables(view, node_ids_by_ref, [path for group in offered for path in group])) <= cap
-        )
-        accepted, kept = _withhold_routes(view, adjacency, routes, accepted, join_paths, first, explicit=explicit)
-        withheld = kept != join_paths
-        join_paths = kept
-        pairs = _accepted_pairs(ambiguous, accepted)
-        groups = [ambiguous[pair] for pair in pairs]
-
+        # The none rung always fits the table cap: pass 1 did, and withholding only removes.
         for offered in _alternative_budgets(groups):
-            # The character budget may narrow further than the table cap did: each rung withholds its own routes.
+            # Each rung withholds from the pass-1 result, so what one rung drops never depends on a wider one.
             rung_accepted, rung_paths = _withhold_routes(
                 view, adjacency, routes, accepted, join_paths, offered, explicit=explicit
             )
@@ -244,14 +245,13 @@ class GraphRetriever:
             offered_tables = _path_tables(view, node_ids_by_ref, [path for group in rung_offered for path in group])
             if len(selected | offered_tables) > cap:
                 continue
-            narrowed = withheld or rung_paths != join_paths
+            narrowed = rung_paths != join_paths
             context = self._pack_context(
                 view,
                 rung_accepted,
                 rung_paths,
                 rung_offered,
                 {node_id for pair in rung_pairs for node_id in pair},
-                # The request stays ambiguous even when withholding removes a pair's ends (FEAT-976 AC8).
                 ambiguous=had_pairs or narrowed,
                 explicit=explicit,
                 truncated=truncated or narrowed or offered != groups,
@@ -350,7 +350,8 @@ class GraphRetriever:
                 continue
             if _trim_one_column(tables, join_columns):
                 continue
-            removable = [index for index, table in enumerate(tables) if table.node_id not in joined]
+            # The first table is the best-ranked candidate and is never the one to go.
+            removable = [index for index, table in enumerate(tables) if index and table.node_id not in joined]
             if explicit or len(tables) == 1 or not removable:
                 return None
             del tables[removable[-1]]
@@ -492,7 +493,7 @@ def _withhold_routes(
     """
     node_ids_by_ref = {table.ref: node_id for node_id, table in view.tables.items()}
     offered_paths = {path for group in offered for path in group}
-    while True:
+    while join_paths:
         join_relations = {relation_id for path in join_paths for relation_id in path.relation_ids}
         joined = {node: [edge for edge in edges if edge[1] in join_relations] for node, edges in adjacency.items()}
         # Search the shown joins themselves: a pair may have more shortest routes than it can offer.
@@ -514,6 +515,7 @@ def _withhold_routes(
         else:
             used = {relation_id for path in shown for relation_id in path}
             join_paths = [path for path in join_paths if not set(path.relation_ids) & used]
+    return accepted, join_paths
 
 
 def _alternative_budgets(

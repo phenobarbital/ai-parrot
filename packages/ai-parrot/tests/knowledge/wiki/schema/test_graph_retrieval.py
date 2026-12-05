@@ -1031,8 +1031,7 @@ async def test_route_ending_on_a_bridge_table_is_not_shown(store: SchemaStore) -
     """A complete route of an ambiguous pair is withheld even when one of its ends is only a bridge."""
     columns = ("id", "c0", "c1", "c2", "c3", "c4", "c5")
     names = ("ta", "tb", "tc", "td", "te", "tf")
-    descriptions = {"tc": "kappa " * 1, "te": "none"}
-    ranked = {
+    descriptions = {
         "tc": "kappa lambda sigma theta omicron upsilon",
         "te": "kappa lambda sigma theta omicron",
         "tb": "kappa lambda sigma theta",
@@ -1040,7 +1039,6 @@ async def test_route_ending_on_a_bridge_table_is_not_shown(store: SchemaStore) -
         "tf": "kappa lambda",
         "td": "kappa",
     }
-    descriptions.update(ranked)
     tables = {name: _table(name, columns=columns, description=descriptions[name]) for name in names}
     edges = ("ad", "bc", "bd", "ce", "de", "df", "ef")
     snapshot = _snapshot(
@@ -1063,3 +1061,70 @@ async def test_route_ending_on_a_bridge_table_is_not_shown(store: SchemaStore) -
         assert offered or not set(route) <= shown, result.join_paths
     assert result.status == "needs_clarification"
     assert "tc" in {table.ref.table for table in result.tables}
+
+
+async def test_character_budget_drops_worst_candidates_instead_of_emptying(store: SchemaStore) -> None:
+    """When no rung fits, the worst-ranked candidates give way and the best-ranked table stays."""
+    columns = tuple(f"c{index}" for index in range(12))
+    descriptions = ("kappa lambda sigma theta omicron", "kappa lambda", "kappa lambda", "kappa", "none", "none")
+    tables = [_table(f"t{index}", columns=columns, description=text) for index, text in enumerate(descriptions)]
+    edges = ((2, 3), (2, 4), (1, 4), (0, 1), (0, 4), (3, 4), (0, 2), (0, 3), (1, 3), (2, 5))
+    relations = tuple(
+        _relation(
+            f"r{number:02d}",
+            tables[source],
+            tables[target],
+            source_column=target + 1,
+            target_column=source + 1,
+            state="ambiguous" if number == 5 else "eligible",
+        )
+        for number, (source, target) in enumerate(edges)
+    )
+    snapshot = _snapshot(tuple(tables), relations)
+    await _publish(store, snapshot)
+    request = RetrievalRequest(question="kappa lambda sigma theta omicron upsilon", connection_id="warehouse")
+
+    for cap in (3, 4, 6):
+        limits = _limits(max_context_tables=cap, max_context_chars=4526, max_columns_per_table=12)
+        result = await GraphRetriever(store, limits).retrieve(request, _access(snapshot.tables))
+        assert result.status == "needs_clarification", cap
+        assert "t0" in {table.ref.table for table in result.tables}, cap
+        assert result.truncated, cap
+
+
+async def test_column_budget_drops_the_worst_candidate_instead_of_emptying(store: SchemaStore) -> None:
+    """A later join that needs too many key columns is left out; the better-ranked join stays."""
+    ta = _table("ta", columns=("id", "b_id"), description="kappa lambda sigma")
+    tb = _table("tb", columns=("id", "other"), description="kappa lambda")
+    tc = _table("tc", columns=("id", "b_id"), description="kappa")
+    snapshot = _snapshot(
+        (ta, tb, tc),
+        (_relation("a-b", ta, tb, source_column=1), _relation("c-b", tc, tb, source_column=1, target_column=1)),
+    )
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits(max_columns_per_table=1)).retrieve(
+        RetrievalRequest(question="kappa lambda sigma", connection_id="warehouse"), _access(snapshot.tables)
+    )
+
+    assert (result.status, result.truncated) == ("ready", True)
+    assert {table.ref.table for table in result.tables} == {"ta", "tb"}
+    assert result.join_paths == (("a-b",),)
+
+
+async def test_character_budget_never_deletes_the_best_ranked_table(store: SchemaStore) -> None:
+    """An unjoined best-ranked table is kept in preference to a lower-ranked join."""
+    descriptions = ("kappa lambda sigma theta", "kappa lambda sigma", "kappa lambda", "kappa")
+    top, second, third, fourth = (
+        _table(f"t{index}", columns=("id", "fk"), description=text) for index, text in enumerate(descriptions)
+    )
+    snapshot = _snapshot((top, second, third, fourth), (_relation("t1-t3", second, fourth, source_column=1),))
+    await _publish(store, snapshot)
+    request = RetrievalRequest(question="kappa lambda sigma theta", connection_id="warehouse")
+
+    for max_context_chars in range(800, 8_000, 50):
+        result = await GraphRetriever(store, _limits(max_context_chars=max_context_chars)).retrieve(
+            request, _access(snapshot.tables)
+        )
+        names = {table.ref.table for table in result.tables}
+        assert result.status == "empty" or "t0" in names, (max_context_chars, names)
