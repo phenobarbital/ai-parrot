@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-975 — `persist_turn` flag and host-authorized session identity
 **Spec**: `sdd/specs/agent-persist-turn-flag.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6123
@@ -255,10 +255,8 @@ See the blueprint block for `test_persist_turn_body_stripped.py` and spec §4 se
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-05
+**Notes**: Key-presence strip + warning in AgentTalk._post_with_agent and ChatHandler.post; 10 tests in test_persist_turn_body_stripped.py; mutations X7a/X7b/X8a/X8b each RED on exactly the required tests; wiki section added. Regression suites (tenant_binding, dataset_context_profiles, sse_stream, stream_failures) green.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

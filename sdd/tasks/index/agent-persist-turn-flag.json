@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-05T04:39:10+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T05:21:30+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -50,16 +50,17 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: creates BaseBot.ask/ask_stream persist_turn (base.py) and the AbstractBot declarations (abstract.py ~6083/6137) plus test_persist_turn_flag.py. No other task of this feature edits base.py; TASK-6125 also edits abstract.py and is serialized after this one.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6123-persist-turn-bot-gate.md"
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:09:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6123-persist-turn-bot-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6124",
@@ -68,7 +69,7 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -77,9 +78,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6123: the wiki section in durable-conversation-memory.md documents the persist_turn parameter TASK-6123 creates in base.py. Edits agent.py:2493 / chat.py:456 hunks only; disjoint files from TASK-6125, so both run in wave 2.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6124-persist-turn-handler-strip-and-docs.md"
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:11:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6124-persist-turn-handler-strip-and-docs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6125",
@@ -88,7 +90,7 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -97,9 +99,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6123 only for the shared file packages/ai-parrot/src/parrot/bots/abstract.py (this task edits session() 5665-5790 and the import at 106; TASK-6123 the ask/ask_stream declarations) - lower id first. Creates permission_userinfo / identity_eval_context (permission.py) and the authorized_identity keyword consumed by TASK-6126.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6125-session-authorized-identity.md"
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:17:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6125-session-authorized-identity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6126",
@@ -108,7 +111,7 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -118,9 +121,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6125: passes authorized_identity to AbstractBot.session and its join test uses identity_eval_context/the real explicit branch. Depends on TASK-6124: both edit handlers/agent.py and handlers/chat.py (different hunks) - serialized, lower id first; techwiki check needs TASK-6124's memory page section.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6126-agenttalk-session-identity-and-dispatch-guard.md"
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:21:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6126-agenttalk-session-identity-and-dispatch-guard.md",
+      "verification": "verified"
     }
   ]
 }

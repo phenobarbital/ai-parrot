@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-975 — `persist_turn` flag and host-authorized session identity
 **Spec**: `sdd/specs/agent-persist-turn-flag.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none
@@ -362,10 +362,8 @@ See the blueprint block for `test_persist_turn_flag.py` and spec §4 "Unit Tests
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder MCP unavailable)
+**Date**: 2026-12-05
+**Notes**: persist_turn added keyword-only to BaseBot/AbstractBot ask+ask_stream, HITL forwards, ask gate, _save_stream_turn guard, S7 term. 42 tests in test_persist_turn_flag.py. Mutation proof X1-X6b: every Required RED test went RED applied alone (X5f/X5g/X6a/X6b/X1/X2 also tripped extra regressions as expected). Regression suites green (turn_publish, finalize_persist, compaction_commit, invoke_event_content). test_hitl_audit_ingress.py has 2 pre-existing failures (TestAgentTalkIngress: SimpleNamespace request has no .app in enforce_agent_talk_rate_limit) unrelated to this change.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

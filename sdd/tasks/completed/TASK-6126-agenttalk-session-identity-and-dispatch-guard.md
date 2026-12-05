@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-975 — `persist_turn` flag and host-authorized session identity
 **Spec**: `sdd/specs/agent-persist-turn-flag.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6124, TASK-6125
@@ -297,10 +297,8 @@ the Mutation table rows Y1, Y8, Y9, Y14a–Y15d.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-05
+**Notes**: AgentTalk._session_identity() (default None) feeds authorized_identity= at the single request-scoped session() call; 'session' added to both _check_methods forbidden sets; authorized_identity stripped (key presence, warning) from AgentTalk final_kwargs and ChatHandler merged method_params, covering body and attachments. 16 tests incl. the real-PDP join. Mutations Y8, Y9, Y14a/b, Y15a-d and Y1[hook] RED on every Required test (Y14a/Y14b share one test body that checks both _check_methods, so each mutation trips both parametrisations; Y15c/Y15d were also red on the body rows because the warning disappeared with the mutation). PBAC wiki section added; parrot sdd techwiki check: Docs required — ok. Existing server suites green.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
