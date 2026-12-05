@@ -40,7 +40,7 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "no dependency: only task touching packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py before TASK-6140 and the only one editing test_graph_runtime.py",
       "assigned_to": null,
       "started_at": "2026-12-05T13:12:12+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6137-annotate-table-import-and-input-validation.md"
+      "completed_at": "2026-12-05T13:25:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6137-annotate-table-import-and-input-validation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6138",
