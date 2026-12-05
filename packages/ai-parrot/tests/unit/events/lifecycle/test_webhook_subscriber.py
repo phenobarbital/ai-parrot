@@ -218,3 +218,50 @@ async def test_exported_webhook_redacts_invoke_content(stub_server: tuple) -> No
     for r in received:
         expected = "sha256=" + hmac.new(secret.encode(), r["body"], hashlib.sha256).hexdigest()
         assert r["signature"] == expected
+
+
+async def _forward_through_bus(serializer=None) -> dict:
+    """Emit an AfterInvokeEvent through a bus-attached registry carrying the exported
+    WebhookSubscriber(forward_to_bus=True); return the payload forwarded to the bus."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from parrot.core.events.lifecycle import WebhookSubscriber as ExportedWebhook
+
+    bus = AsyncMock()
+    registry = EventRegistry(forward_to_global=False)
+    registry.attach_bus(bus, serializer=serializer)
+    sub = ExportedWebhook(url="https://example.invalid", forward_to_bus=True)
+    sub._post_with_retry = AsyncMock()
+    registry.add_provider(sub)
+    await registry.emit(
+        AfterInvokeEvent(
+            trace_context=TraceContext.new_root(),
+            question="private prompt",
+            response="private answer",
+        )
+    )
+    await asyncio.sleep(0)
+    assert json.loads(sub._post_with_retry.call_args.args[0])["question"] is None
+    return bus.emit.call_args.args[1]
+
+
+async def test_exported_webhook_redacts_bus_forward() -> None:
+    """FEAT-971 — forward_to_bus must not publish the question/response either."""
+    payload = await _forward_through_bus()
+    assert payload["question"] is None
+    assert payload["response"] is None
+
+
+async def test_exported_webhook_bus_forward_keeps_registry_serializer() -> None:
+    """The redacting serializer composes with (does not replace) the registry-level one."""
+    seen: list = []
+
+    def registry_serializer(event):
+        seen.append(event)
+        return {**event.to_dict(), "via_registry": True}
+
+    payload = await _forward_through_bus(registry_serializer)
+    assert payload["via_registry"] is True
+    assert payload["question"] is None and payload["response"] is None
+    assert seen and seen[0].question is None
