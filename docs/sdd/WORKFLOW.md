@@ -131,9 +131,15 @@ Findings verified but not fixed (e.g. deferred code-review items) go into the
 work ledger: `wikitoolkit ledger open --kind … --severity … --discovered-from spec:FEAT-<NNN> --about sym:<file>#<symbol> --title … --body …`.
 `/sdd-fix` drains it (`wikitoolkit ledger plan-fix --json`): `critical`/`major`,
 any `vulnerability`, or unscoped groups go through the **SDD lane** (spec →
-tasks → worktree → `/sdd-done`); single-file `minor`/`low` `tech_debt` go
-through the **Fast lane** (worktree `fix-<id>-<slug>` off `origin/dev`, always
-`gh pr create --base dev`, worktree reaped after the PR). `ledger claim` is authoritative; close with `ledger close --resolved-by`.
+tasks → worktree → `/sdd-done`); single-file `minor`/`low` `tech_debt` or `lint` go
+through the **Fast lane** (worktree `fix-<id>-<slug>` off `origin/dev`). `ledger claim` is authoritative; close with `ledger close --resolved-by`.
+
+**Delegated by default (FEAT-965).** `/sdd-fix` and `/sdd-brief` plan and hand off: they write the brief (or spec
+and tasks), run `parrot sdd launch worker <KEY|FEAT-ID> --tmux --detach` and stop. The issues stay claimed, and
+`/sdd-done <KEY|FEAT-ID>` closes them after the merge. Only a Fast-lane group of `lint` issues, or a run with
+`--inline`, is built in the invoking session: always `gh pr create --base dev`, worktree reaped after the PR.
+`fix_max_workers` in `sdd/config.json` (default 3) caps the workers one run leaves running. Details:
+`wiki/sdd-tooling/sdd/delegated-fix-lane.md`.
 
 ---
 
@@ -145,13 +151,13 @@ through the **Fast lane** (worktree `fix-<id>-<slug>` off `origin/dev`, always
 | `/sdd-proposal` | Research-first proposal from Jira / text / file |
 | `/sdd-fromjira` · `/sdd-tojira` | Brainstorm from a Jira ticket · export a spec to Jira |
 | `/sdd-spec` | Write a spec (from exploration, a request, or an intake interview) |
-| `/sdd-brief <source>` | Research a bug/alert/issue into a worktree-held brief (hotfix / single-issue fix; no FEAT/TASK ids) |
+| `/sdd-brief <source>` | Research a bug/alert/issue into a worktree-held brief (hotfix / single-issue fix; no FEAT/TASK ids), then launch its worker (`--inline` opts out) |
 | `/sdd-task <spec>` | Decompose a spec into tasks + per-spec index |
 | `/sdd-start <task>` | Implement and close one task in the feature worktree |
 | `/sdd-codereview <task>` | Review a completed task with adversarial cross-checks |
 | `/sdd-done <feat>` | Verify, push, PR/merge, clean up |
 | `/sdd-status` · `/sdd-next` | Task board · next unblocked tasks |
-| `/sdd-fix [issue]` | Drain the work ledger |
+| `/sdd-fix [issue]` | Drain the work ledger; groups are handed to detached workers (`--inline` opts out) |
 | `/sdd-explain <target>` | Code-grounded architecture map or trace |
 | `/sdd-insight` | Collaboration and SDD-adherence report |
 | `/remove-worktree` | Safely remove stale or finished worktrees |

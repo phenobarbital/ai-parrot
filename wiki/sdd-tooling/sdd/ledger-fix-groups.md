@@ -90,7 +90,7 @@ $sdd-fix fixgroup:f1311c69884d      # Codex
 ```
 
 The workflow loads a fresh, unfiltered `wikitoolkit ledger plan-fix --json` plan, checks that `planner_version` is
-`"1"`, and selects the one group whose `group_id` is exactly the copied value:
+`"2"`, and selects the one group whose `group_id` is exactly the copied value:
 
 ```python
 matches = [g for g in plan["groups"] if g["group_id"] == target]
@@ -99,6 +99,13 @@ matches = [g for g in plan["groups"] if g["group_id"] == target]
 No match means the ID is stale. The workflow claims nothing and asks you to run `ledger list` again. More than one
 match means the plan is malformed, and the workflow stops before any claim. With exactly one match it schedules
 every issue of the group and nothing else.
+
+Plan contract version `"2"` (FEAT-965) adds two keys to every group: `execution` (`inline` or `delegated`) and
+`execution_reason`. They say who builds the fix, and they do not change which issues a group holds or its ID. A
+Fast-lane group whose issues are all of kind `lint` is `inline`: `/sdd-fix` fixes it in the invoking session. Every
+other group is `delegated` to a detached worker. `lint` is a ledger issue kind for findings that the repository's
+configured linter fixes by itself; like `tech_debt`, it can take the Fast lane. See
+[Delegated fix lane](delegated-fix-lane.md).
 
 The issue forms still work as before: `/sdd-fix issue:2c3d4e5f6071` selects the same group through one of its
 members, and `/sdd-fix --top N` and the picker are unchanged.
@@ -142,4 +149,5 @@ members, and `/sdd-fix --top N` and the picker are unchanged.
 
 ## Related
 
+- [Delegated fix lane](delegated-fix-lane.md) — how a selected group is handed to a detached worker.
 - [Ledger outbox](ledger-outbox.md) — delivery of recorded ledger events to the base branch.
