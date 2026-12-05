@@ -2895,6 +2895,14 @@ class BaseBot(AbstractBot):
                     self._merge_guardrail_reports(ai_message, _input_outcome.flag_reports)
                     self._merge_guardrail_reports(ai_message, _stream_flag_reports)
 
+                    # FEAT-970: same tool-result data fill as ask() (base.py:2000), so a streamed
+                    # turn carries data under the same rule as a non-streamed one.
+                    if ai_message.data is None and ai_message.has_tools and return_sources:
+                        for tool_call in reversed(ai_message.tool_calls):
+                            if tool_call.result is not None and tool_call.error is None:
+                                ai_message.data = self._sanitize_tool_data(tool_call.result)
+                                break
+
                     # FEAT-396 (TASK-2029): run the OUTPUT guardrail pipeline on
                     # the final AIMessage at stream close (chunks were already
                     # covered by the StreamingGuardrail adapters above).

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-970 — AgentTalk streamed message carries `data`
 **Spec**: `sdd/specs/agenttalk-stream-data.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -210,4 +210,4 @@ Validation Commands, commit only the listed files, close with
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Inserted the `ask()`-mirroring data-fill block before the output pipeline in `ask_stream`. Created test_ask_stream_data_fill.py (four spec tests + a no-tool-calls case). Mutation check (block disabled) turned 2 tests RED as expected. test_ask_stream_compaction_commit.py 2 passed; ruff clean. No deviations.

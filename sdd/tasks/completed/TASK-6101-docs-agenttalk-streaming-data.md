@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-970 — AgentTalk streamed message carries `data`
 **Spec**: `sdd/specs/agenttalk-stream-data.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6099, TASK-6100
@@ -117,4 +117,4 @@ Standard. Close with `parrot sdd task close TASK-6101 agenttalk-stream-data veri
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Added `data` / `data_omitted` to the chunked envelope key list and one paragraph on origin, conversions, omission and guardrails; the SSE `message` row already says it carries the same keys as chunked mode. `parrot sdd techwiki check` -> Docs: required — ok. SSE test file 73 passed.

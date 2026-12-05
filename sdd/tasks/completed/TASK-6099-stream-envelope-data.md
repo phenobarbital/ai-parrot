@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-970 — AgentTalk streamed message carries `data`
 **Spec**: `sdd/specs/agenttalk-stream-data.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -226,4 +226,4 @@ Validation Commands, commit only the listed files, close with
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented `_stream_data_payload` next to `_sse_frame` and the call site before the `a2ui_envelope` block in `_handle_stream_response`. Added `_message(data=None)` and six M1 tests (plus a parametrized chunked variant of the no-data case). Validation: test_agenttalk_sse_stream.py 73 passed; test_agent_a2ui_stream.py 5 passed; test_stream_tool_events.py 3 passed; ruff clean. Implemented directly (no coder seats). No deviations.
