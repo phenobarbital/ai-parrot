@@ -552,6 +552,15 @@ def _binding_paths(value: Any) -> list[str]:
     return []
 
 
+def _host_param_not_editable(source: Any, name: str) -> bool:
+    """FEAT-972: a host source's declared parameter with ``editable: false`` cannot be a FilterBar target."""
+    return (
+        getattr(source, "kind", None) == "host_endpoint"
+        and name in source.params
+        and source.params[name].editable is False
+    )
+
+
 def _validate_filter_params(
     envelope: CreateSurface,
     sources: dict[str, Any],
@@ -623,6 +632,14 @@ def _validate_filter_params(
                         "message": f"FilterBar param {name!r} is undeclared on source {source_key!r}.",
                     }
                 )
+            elif _host_param_not_editable(source, name):
+                issues.append(
+                    {
+                        "code": FILTER_PARAM_UNDECLARED,
+                        "path": path,
+                        "message": f"FilterBar param {name!r} is not editable on source {source_key!r}.",
+                    }
+                )
 
 
 def _validate_date_range_param(
@@ -660,6 +677,8 @@ def _validate_date_range_param(
             problem = "is locked"
         elif endpoint not in source.params:
             problem = "is undeclared"
+        elif _host_param_not_editable(source, endpoint):
+            problem = "is not editable"
         else:
             continue
         issues.append(
@@ -865,7 +884,7 @@ def _validate_linked_sources(
     from pydantic import ValidationError
 
     from parrot.outputs.a2ui.linked.conditions import derive_conditions
-    from parrot.outputs.a2ui.linked.models import DerivedDataSource, LinkedSources
+    from parrot.outputs.a2ui.linked.models import DerivedDataSource, LinkedDataSource, LinkedSources
 
     try:
         sources = LinkedSources.model_validate(raw).root
@@ -946,15 +965,16 @@ def _validate_linked_sources(
                     )
         if isinstance(source, DerivedDataSource):
             continue  # no request/conditions/ref on a derived source (its model already enforces ops-only)
-        locked = {name: source.conditions.get(name) for name in source.locked}
-        if source.conditions != derive_conditions(source.request, locked=locked):
-            issues.append(
-                {
-                    "code": DATA_SOURCE_INVALID,
-                    "path": path,
-                    "message": "Source conditions do not match the derived request conditions.",
-                }
-            )
+        if isinstance(source, LinkedDataSource):  # a host source carries no request/conditions (FEAT-972)
+            locked = {name: source.conditions.get(name) for name in source.locked}
+            if source.conditions != derive_conditions(source.request, locked=locked):
+                issues.append(
+                    {
+                        "code": DATA_SOURCE_INVALID,
+                        "path": path,
+                        "message": "Source conditions do not match the derived request conditions.",
+                    }
+                )
         if source.transform is not None and source.transform.ref is not None:
             if manifest is None:
                 from parrot.outputs.a2ui.linked.manifest import load_manifest

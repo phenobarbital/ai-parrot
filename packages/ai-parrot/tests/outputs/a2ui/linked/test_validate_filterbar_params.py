@@ -114,3 +114,58 @@ def test_date_range_params_gate_off_and_legacy(linked_source, filterbar_v2_disab
     )
     # legacy {source, name} behaviour unchanged
     assert _codes(_envelope(linked_source, {"source": "missing", "name": "firstdate"})) == ["FILTER_PARAM_UNKNOWN_SOURCE"]
+
+
+# --- FEAT-972: host_endpoint sources -----------------------------------------------------------------------
+def _host_envelope(param: dict, *, locked=None, editable: bool = True, flt=None) -> CreateSurface:
+    """Chart + FilterBar over a host_endpoint source declaring firstdate/lastdate."""
+    spec = {"type": "date", "editable": editable, "required": False}
+    source = {
+        "kind": "host_endpoint",
+        "name": "entity:activity",
+        "endpoint": "/reports/42/sources/activity/data",
+        "params": {"firstdate": dict(spec), "lastdate": dict(spec)},
+        "locked": locked or [],
+        "target": "/activity/rows",
+    }
+    return CreateSurface(
+        surfaceId="fb-host",
+        catalogId=DEFAULT_CATALOG_ID,
+        components=[
+            Component(id="root", component="Column", children=["chart", "fb"]),
+            Component(id="chart", component="Chart", type="bar", x="day", y=["visits"], data={"path": "/activity/rows"}),
+            Component(
+                id="fb",
+                component="FilterBar",
+                filters=[flt or {"column": "day", "label": "From", "options": [], "param": param}],
+            ),
+        ],
+        dataModel={},
+        metadata=SurfaceMetadata(extensions=Extensions({"parrot_data_sources": {"activity": source}})),
+    )
+
+
+def test_filterbar_param_on_host_source() -> None:
+    ok = {"source": "activity", "name": "firstdate"}
+    validate_envelope(_host_envelope(ok), origin=ProducerOrigin.TOOL)
+    assert _codes(_host_envelope(ok, locked=["firstdate"])) == ["FILTER_PARAM_UNDECLARED"]
+
+
+def test_filterbar_param_host_not_editable(linked_source, filterbar_v2) -> None:
+    single = {"source": "activity", "name": "firstdate"}
+    codes_single = _codes(_host_envelope(single, editable=False))
+    assert codes_single == ["FILTER_PARAM_UNDECLARED"]
+    range_param = {"source": "activity", "from": "firstdate", "to": "lastdate"}
+    flt = {"control": "dateRange", "column": "day", "label": "D", "param": range_param}
+    validate_envelope(_host_envelope(range_param, flt=flt), origin=ProducerOrigin.TOOL)
+    with pytest.raises(CatalogValidationError) as exc_info:
+        validate_envelope(_host_envelope(range_param, editable=False, flt=flt), origin=ProducerOrigin.TOOL)
+    assert [i["code"] for i in exc_info.value.issues] == ["FILTER_PARAM_UNDECLARED"]
+    assert "not editable" in exc_info.value.issues[0]["message"]
+    # the same editable=False on a slug source is not enforced (G5)
+    from parrot.outputs.a2ui.linked.models import ParamSpec
+
+    relaxed = linked_source.model_copy(
+        update={"params": {**linked_source.params, "firstdate": ParamSpec(type="date", editable=False)}}
+    )
+    validate_envelope(_envelope(relaxed, single), origin=ProducerOrigin.TOOL)
