@@ -16,6 +16,7 @@ from parrot.flows.dev_loop.agent_builder import (
 )
 from parrot.flows.dev_loop.models import DevAgentSpec, JudgeBackend, LLMCodeDispatchProfile
 
+
 def fake_getter(env: dict):
     def _get(key, fallback=None):
         return env.get(key, fallback)
@@ -118,15 +119,15 @@ class TestBuildDispatcher:
             config_getter=fake_getter(
                 {
                     "DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL": "gemini-4-neon",
-                    "DEV_LOOP_GOOGLE_ANTIGRAVITY_BRIDGE": "local_tools",
+                    "DEV_LOOP_GOOGLE_ANTIGRAVITY_BRIDGE": "remote_sync",
                 }
             ),
         )
 
         assert default_profile.llm == "google_antigravity:gemini-4-carbon"
-        assert default_profile.bridge_mode == "remote_sync"
+        assert default_profile.bridge_mode == "local_tools"
         assert configured_profile.llm == "google_antigravity:gemini-4-neon"
-        assert configured_profile.bridge_mode == "local_tools"
+        assert configured_profile.bridge_mode == "remote_sync"
 
     def test_judge_backend_unchanged(self):
         assert "google_antigravity" not in get_args(JudgeBackend)
