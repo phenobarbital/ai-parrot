@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6058, TASK-6068
@@ -246,10 +246,15 @@ Check `parents[5]` resolves to the repo root from `packages/ai-parrot/tests/flow
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6071
+- Feature: antigravity-agent-sdd-coder
+- Implementation SHA: c65568ce97cb3e2970b1dada09d51059710bb85b
+- Closed at (UTC): 2026-12-05T01:27:06+00:00
+- Fix commits: c65568ce97cb3e2970b1dada09d51059710bb85b
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 444.2s · Tokens: n/a |

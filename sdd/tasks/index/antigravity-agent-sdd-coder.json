@@ -346,7 +346,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -357,8 +357,9 @@
       "parallelism_notes": "Imports measurement_projection from TASK-6058 (sdd_coder/telemetry.py); its temporary roster uses backend google_antigravity, accepted only after TASK-6068 (models/base.py, roster.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6071-mcp-verification-script.md"
+      "completed_at": "2026-12-05T01:27:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6071-mcp-verification-script.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6072",
