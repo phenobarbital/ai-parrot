@@ -91,7 +91,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -101,8 +101,9 @@
       "parallelism_notes": "Depends on TASK-6144: both modify guide_examples.py, parrot_catalog.json and version.lock (serialize the shared generated artifact).",
       "assigned_to": null,
       "started_at": "2026-12-05T20:22:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6145-kpi-and-chart-notation.md"
+      "completed_at": "2026-12-05T20:28:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6145-kpi-and-chart-notation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6146",
