@@ -143,6 +143,67 @@ async def test_debug_root_logger_does_not_enable_timing(tmp_path: Path, caplog: 
     assert not _timing_only(caplog.records)
 
 
+@pytest.mark.asyncio
+async def test_reset_timing_logger_does_not_inherit_debug(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A later logging config that resets the timing logger to NOTSET leaves records off under a DEBUG root."""
+    caplog.set_level(logging.DEBUG)
+    logger = logging.getLogger(TIMING_LOGGER_NAME)
+    previous_level = logger.level
+    logger.setLevel(logging.NOTSET)  # what dictConfig does to the existing children of a logger it configures
+    try:
+        assert logger.isEnabledFor(logging.DEBUG)
+        store = SQLiteWikiStore(tmp_path / "wiki.db", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1))
+        assert await store.upsert_pages([WikiPageRecord(concept_id="file:reset.md", title="Reset", body="off")]) == 1
+    finally:
+        logger.setLevel(previous_level)
+    assert not _timing_only(caplog.records)
+
+
+class _CancellingHandler(logging.Handler):
+    """A broken handler that raises ``CancelledError`` from inside ``emit``."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Raise the way a misbehaving sink would."""
+        raise asyncio.CancelledError
+
+
+class _InterruptingHandler(logging.Handler):
+    """A handler interrupted by Ctrl+C while emitting."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Simulate SIGINT arriving inside the handler."""
+        raise KeyboardInterrupt
+
+
+@pytest.mark.asyncio
+async def test_handler_cancelled_error_does_not_change_append(
+    tmp_path: Path, timing_records: list[logging.LogRecord]
+) -> None:
+    """A handler raising CancelledError cannot turn a completed append into a cancelled one."""
+    timing_logger = logging.getLogger(TIMING_LOGGER_NAME)
+    handler = _CancellingHandler()
+    timing_logger.addHandler(handler)
+    try:
+        log = LedgerLog(str(tmp_path / "events.jsonl"))
+        offset = await asyncio.to_thread(log.append_line, _opened_event(6).model_dump_json())
+    finally:
+        timing_logger.removeHandler(handler)
+    assert offset == 0
+    assert (tmp_path / "events.jsonl").read_text(encoding="utf-8").count("\n") == 1
+
+
+def test_keyboard_interrupt_in_a_handler_propagates(timing_records: list[logging.LogRecord]) -> None:
+    """Ctrl+C during a timing record is not swallowed."""
+    timing_logger = logging.getLogger(TIMING_LOGGER_NAME)
+    handler = _InterruptingHandler()
+    timing_logger.addHandler(handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            timing.emit_timing("probe", "phase", 0.0, "success", db_name="wiki.db")
+    finally:
+        timing_logger.removeHandler(handler)
+
+
 def _exec_fresh_timing_module() -> None:
     """Run the timing module's import-time code again, in a throwaway module object."""
     spec = importlib.util.spec_from_file_location("_timing_import_probe", timing.__file__)
