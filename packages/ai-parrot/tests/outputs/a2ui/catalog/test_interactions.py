@@ -21,7 +21,7 @@ def test_all_seven_registered():
 
 
 def test_phase1_gate_open():
-    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2"}) and ix.shipped_reactions() == {"setFilter", "clear"}
+    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2", "nested-grouping"}) and ix.shipped_reactions() == {"setFilter", "clear"}
 
 
 def test_phase_functions_flip(phase1, monkeypatch):
@@ -92,6 +92,8 @@ def test_offered_schema_does_not_mutate_and_prunes_aggregate(phase1, monkeypatch
     monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())
     assert "aggregate" not in ix.offered_schema("KPICard", src)["properties"]
     assert ix.offered_schema("DataTable", src)["properties"]["groupBy"]["maxItems"] == 2
+    monkeypatch.undo()
+    assert ix.offered_schema("DataTable", src)["properties"]["groupBy"]["maxItems"] == 4  # the real gate (TASK-6150)
     assert KPICARD_SCHEMA is not None
 
 
@@ -105,7 +107,7 @@ def test_fixture_restores_state(enable_all_features):
 def test_state_restored_after_fixtures():
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
-    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2"})
+    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2", "nested-grouping"})
     assert "drill" not in CHART_SCHEMA["properties"]
 
 

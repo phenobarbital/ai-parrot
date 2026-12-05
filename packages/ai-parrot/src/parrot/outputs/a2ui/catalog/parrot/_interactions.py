@@ -33,8 +33,9 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
     "drill": frozenset({"drillInto", "back"}),
 }
 
-# Phase gate (R3-4). FEAT-967 TASK-6098 opened "filterbar-v2"; FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set).
-ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2"})
+# Phase gate (R3-4). FEAT-977 TASK-6150 opened "nested-grouping"; FEAT-967 TASK-6098 opened "filterbar-v2";
+# FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set).
+ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "nested-grouping"})
 
 MAX_OVERLAY_DEPTH: Final[int] = 4
 MAX_ACTIONS_PER_EVENT: Final[int] = 3

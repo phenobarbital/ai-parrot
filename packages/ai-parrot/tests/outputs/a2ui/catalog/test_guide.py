@@ -29,6 +29,11 @@ def test_guide_budget_in_every_phase(phase1):
     assert len(build_guide(frozenset())) <= GUIDE_MAX_CHARS
 
 
+def test_default_guide_prints_three_level_example_within_budget():
+    g = build_guide()
+    assert "nested_grouped_table_3" in g and len(g) <= GUIDE_MAX_CHARS
+
+
 def test_closed_gate_has_no_interaction_section(monkeypatch):
     monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state (production opens filterbar-v2)
     g = build_guide()
