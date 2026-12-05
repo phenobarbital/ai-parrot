@@ -348,3 +348,26 @@ def test_revendor_filterbar_golden(tmp_path: Path):
     mod.revendor("report-builder", rb, "rb")
     assert (rb / "rb" / "__fixtures__" / "agent-output" / "valid" / "filterbar_derived.json").is_file()
     assert not list(rb.rglob("filterbar-derived.json"))
+
+
+def test_revendor_accepts_the_svelte_wrapper_and_the_bare_golden(tmp_path: Path):
+    """Svelte keeps the golden as ``{bar, dataModel}``; the bare component is also accepted. Neither is rewritten wrongly."""
+    mod = _revendor()
+    golden_path = tmp_path / mod.SVELTE_FILTERBAR_GOLDEN[1]
+    golden_path.parent.mkdir(parents=True)
+    # wrapper form: accepted, file left byte-for-byte (dataModel preserved)
+    wrapper = json.dumps({"bar": mod.filterbar_golden(), "dataModel": {"data": {"visits": []}}}, indent=2) + "\n"
+    golden_path.write_text(wrapper, encoding="utf-8")
+    mod.revendor("svelte", tmp_path)
+    assert golden_path.read_text(encoding="utf-8") == wrapper
+    # bare form: accepted
+    golden_path.write_text(json.dumps(mod.filterbar_golden()), encoding="utf-8")
+    mod.revendor("svelte", tmp_path)
+    assert json.loads(golden_path.read_text(encoding="utf-8")) == mod.filterbar_golden()
+    # a wrapper whose bar differs is refused and nothing changes
+    golden_path.write_text(json.dumps({"bar": {"component": "FilterBar", "filters": []}, "dataModel": {}}), encoding="utf-8")
+    before = _snapshot(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        mod.revendor("svelte", tmp_path)
+    assert exc_info.value.code == 1
+    assert _snapshot(tmp_path) == before

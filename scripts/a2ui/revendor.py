@@ -50,6 +50,24 @@ def filterbar_golden() -> dict[str, Any]:
     return next(c for c in components if c.get("component") == "FilterBar")
 
 
+def _read_json(path: Path) -> Any:
+    """Parsed JSON of ``path``, or ``None`` when absent or unparsable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _is_golden_wrapper(doc: Any) -> bool:
+    """True for svelte's ``{bar, dataModel}`` wrapper form of the shared FilterBar golden."""
+    return isinstance(doc, dict) and set(doc) == {"bar", "dataModel"}
+
+
+def _golden_bar(doc: Any) -> Any:
+    """The FilterBar component of an existing svelte golden: the wrapper's ``bar``, or the bare component itself."""
+    return doc["bar"] if _is_golden_wrapper(doc) else doc
+
+
 BEGIN = "<!-- BEGIN ai-parrot parrot-catalog -->"
 END = "<!-- END ai-parrot parrot-catalog -->"
 PHASE1_FEATURES = frozenset({"cross-filter"})
@@ -153,7 +171,7 @@ def revendor(target: str, root: Path, subdir: str | None = None) -> None:
                 existing_golden = json.loads(golden_path.read_text(encoding="utf-8"))
             except ValueError:
                 existing_golden = None
-            if existing_golden != filterbar_golden():
+            if _golden_bar(existing_golden) != filterbar_golden():
                 print(
                     f"revendor: {golden_path} differs from ai-parrot's filterbar_derived golden (guide_examples.py); "
                     "nothing was written",
@@ -189,7 +207,8 @@ def revendor(target: str, root: Path, subdir: str | None = None) -> None:
         shared.write_bytes((fixtures_dir / "valid" / f"{SHARED_GOLDEN[0]}.json").read_bytes())
         golden_path = root / SVELTE_FILTERBAR_GOLDEN[1]
         golden_path.parent.mkdir(parents=True, exist_ok=True)
-        golden_path.write_text(json.dumps(filterbar_golden(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        if not _is_golden_wrapper(_read_json(golden_path)):  # a verified {bar, dataModel} wrapper is svelte's; keep it
+            golden_path.write_text(json.dumps(filterbar_golden(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     source_md = schema_dir / "SOURCE.md"
     existing = source_md.read_text(encoding="utf-8") if source_md.is_file() else None
     source_md.write_text(merge_source_md(existing, _source_block(schema_dir, vendored)), encoding="utf-8")
