@@ -154,7 +154,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -164,8 +164,9 @@
       "parallelism_notes": "Depends on TASK-6147 for guide_examples.py and the artifact; also shares models/outputs.py with TASK-6146 and _conformance.py with TASK-6144 (transitive).",
       "assigned_to": null,
       "started_at": "2026-12-05T20:22:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6148-map-bubble-size-and-colour.md"
+      "completed_at": "2026-12-05T20:35:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6148-map-bubble-size-and-colour.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6149",
