@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-973 — AgentTalk stream failure contract — typed errors and turns that outlive the client
 **Spec**: `sdd/specs/agenttalk-stream-failure-contract.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6107
@@ -226,8 +226,8 @@ for both modes — the streaming half lives in the stream file under the suffixe
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: should_switch_on guard + contrastive re-raise; tests in the three files pass.
 
 **Deviations from spec**: none
