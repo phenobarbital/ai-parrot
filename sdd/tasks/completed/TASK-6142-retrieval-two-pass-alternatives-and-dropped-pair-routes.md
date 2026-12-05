@@ -424,3 +424,22 @@ When you pick up this task:
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 270.1s · Tokens: n/a |
+
+### Review fixes after closure (final feature review)
+
+The delivery followed the blueprint; the defects came from spec R-R3 as written.
+
+- Lexical retrieval raised `ValidationError` when routes ran through each other's ends and every accepted
+  candidate was removed; a dropped ambiguity could also be reported `ready`.
+- A rung narrowed by `max_context_chars` could show a non-offered path as join paths (AC12).
+- ruff B905 on the `zip()` call.
+
+Fix: new helper `_withhold_routes`, applied to the first rung that fits the table cap and again to each pass-2
+rung; `ambiguous` is taken from the pairs accepted in pass 1.
+
+**Deviations (spec owner to confirm):** R-R3 says to remove *every* interior candidate per round; the code removes
+only the lowest-ranked one, then looks again. R-R2 derives `ambiguous` from `bool(pair_ends)`. The task allowed two
+new helpers; this adds a third.
+
+Verification: new regression cases failed before the fix; the five Validation Contract files then gave 159 passed
+and ruff was clean on both retrieval files. No model feedback recorded (spec defect, execution already closed).
