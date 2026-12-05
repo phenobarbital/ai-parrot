@@ -478,4 +478,22 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             },
         ),
     },
+    # FEAT-977 D6 - full-width section banner followed by a KPI (fixture-only; ungated).
+    "section_banner": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["banner", "revenue"]},
+                {
+                    "id": "banner",
+                    "component": "InfoCard",
+                    "variant": "banner",
+                    "title": "Actuals as of October 2026",
+                },
+                {"id": "revenue", "component": "KPICard", "label": "Revenue", "value": {"path": "/revenue"}, "format": "currency"},
+            ],
+            {"revenue": 5458085},
+        ),
+    },
 }
