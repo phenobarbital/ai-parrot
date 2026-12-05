@@ -180,7 +180,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -189,7 +189,7 @@
       "parallel": false,
       "parallelism_notes": "writes the `ledger_issues`/`claim_actor` frontmatter keys and calls `write-index --max-severity/--kind` added by TASK-6039 (scripts/brief_meta.py); exclusive: check_asset_sync.py --write regenerates _assets/",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-05T00:10:43Z",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6043-brief-default-launch.md"
     },
