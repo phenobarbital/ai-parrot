@@ -104,7 +104,7 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [],
@@ -112,8 +112,9 @@
       "parallelism_notes": "no dependency: only task editing the demo and test_graph_navigator.py",
       "assigned_to": null,
       "started_at": "2026-12-05T21:30:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6156-navigator-demo-exact-structured-verification.md"
+      "completed_at": "2026-12-05T21:41:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6156-navigator-demo-exact-structured-verification.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6157",
