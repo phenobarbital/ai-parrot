@@ -46,7 +46,7 @@ def test_artifact_validates_and_carries_the_version():
     schema = load_spec("catalog_definition")
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls(schema, registry=schema_registry()).validate(document)
-    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.2.0"
+    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.3.0"
 
 
 def test_lock_is_consistent_with_the_artifact():
@@ -55,12 +55,13 @@ def test_lock_is_consistent_with_the_artifact():
     assert lock == {"version": PARROT_CATALOG_VERSION, "schema_sha256": schema_sha256(document)}
 
 
-def test_closed_gate_artifact_offers_no_interactions():
+def test_open_gate_artifact_offers_exactly_the_phase1_interactions():
     document = json.loads(ARTIFACT.read_text(encoding="utf-8"))
-    assert not {"setFilter", "select", "openOverlay", "drillInto", "selectTab", "back", "clear"} & set(document["functions"])
-    for name in ("Chart", "DataTable", "KPICard", "Map"):
-        assert "interactions" not in document["components"][name].get("properties", {})
-    assert "aggregate" not in document["components"]["KPICard"]["properties"]
+    assert {"setFilter", "clear"} <= set(document["functions"])
+    assert not {"select", "openOverlay", "drillInto", "selectTab", "back"} & set(document["functions"])
+    for name in ("Chart", "DataTable", "KPICard"):
+        assert "interactions" in document["components"][name].get("properties", {})
+    assert "aggregate" in document["components"]["KPICard"]["properties"]
 
 
 def test_hash_ignores_the_title_only():
@@ -83,7 +84,7 @@ def test_version_bump_tied_to_schema_hash(repo: Path):
     base = _commit(repo, "baseline pair")
     _write_pair(repo, version=PARROT_CATALOG_VERSION, mutate="!")
     assert _run(repo, base) == 1
-    _write_pair(repo, version="1.2.1", mutate="!")
+    _write_pair(repo, version="1.3.1", mutate="!")
     assert _run(repo, base) == 0
 
 

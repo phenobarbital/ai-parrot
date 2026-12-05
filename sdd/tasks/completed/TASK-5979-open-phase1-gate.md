@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-950 — A2UI catalog — System A variants and the interaction vocabulary, authorable by an agent
 **Spec**: `sdd/specs/a2ui-catalog-system-a-interactions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-5974, TASK-5975, TASK-5976, TASK-5977, TASK-5978
@@ -168,8 +168,16 @@ def test_phase1_gate_open():
 
 *(Agent fills this in when done)*
 
-**Completed by**: 
-**Date**: 
-**Notes**: 
+**Completed by**: sdd-worker (Claude Sonnet 5.5), operator brief gate-5979
+**Date**: 2026-12-05
+**Notes**:
+- Preconditions: svelte FEAT-1075 M1-M10 merged, navigator-svelte PR #2477, merge `48028ce6025adb32fa813ac50245c4b72a90b37c`; TASK-5994 closed there. Renderer evidence per the operator brief: vitest a2ui 86 files / 1134 tests (212 files / 3349 tests on the merged tree); Playwright `a2ui-interactions.spec.ts` 13/13 in 3 consecutive runs plus 73 browser tests after the merge with dev; files `fieldsync/artifacts/workers/gate-readiness-5994-*`. I cited these and did not re-run them.
+- AC18: waived (Juan, 5 Dec 2026), see `sdd/state/FEAT-950/ac18-waiver.md` (commit `95f1abe1a3`). `measure_first_shot.py` was not run.
+- `ENABLED_FEATURES = frozenset({"cross-filter", "filterbar-v2"})` (union with FEAT-967); `PARROT_CATALOG_VERSION` 1.2.0 -> 1.3.0. Artifact and lock regenerated with `export --write`. `revendor.py --render-fixtures` changed nothing in the repo fixtures. `check_catalog_version.py --base-commit origin/dev` (9564ea7a9b): "schema changed, version bumped 1.2.0 -> 1.3.0".
+- Revendor proved on scratch `git archive` copies of `origin/dev` (navigator-svelte, navigator-report-builder `--subdir reportbuilder/schemas/a2ui_catalog/`); both succeeded and wrote `version.lock`; svelte got `interactions-agent-authored.json`. Nothing was written to the real checkouts.
+- Tests: the task's four validation files plus `catalog/` and `conformance/` give 473 passed, 3 xfailed. Closed-state tests now set `ENABLED_FEATURES = frozenset()` explicitly. Beyond the files listed, I changed assertion and setup lines only in `test_conformance_aggregate.py`, `test_conformance_interactions.py`, `test_conformance_props.py` and `test_filterbar_gate.py`, as the operator brief allowed. `test_closed_gate_artifact_offers_no_interactions` became `test_open_gate_artifact_offers_exactly_the_phase1_interactions`.
+- 10 tests in a2ui `recipes/adapters/linked/test_lazy_imports` fail identically on the `origin/dev` baseline, so they predate this task and are not caused by it.
+- Prompt-diff check: only the interaction vocabulary changed in the artifact.
+- Nothing pushed; no PR.
 
 **Deviations from spec**: none

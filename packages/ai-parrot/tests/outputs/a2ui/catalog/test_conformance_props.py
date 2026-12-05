@@ -129,7 +129,12 @@ def test_aggregate_unknown_while_gate_closed_and_known_when_open(phase1):
     assert _strip([c])[1] == []
 
 
-def test_aggregate_stripped_when_gate_closed():
+def test_aggregate_stripped_when_gate_closed(monkeypatch):
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset())  # explicit closed state
     c = _comp(id="k", component="KPICard", label="a", value=1, aggregate={"source": "t", "column": "c", "fn": "sum"})
     out, warns = _strip([c])
     assert "aggregate" not in out[0].model_extra and warns[0]["code"] == "UNKNOWN_PROP"

@@ -68,7 +68,8 @@ def test_phase1_has_no_deferred_examples(phase1):
         assert (name in g) == (example["requires"] <= {"cross-filter"}), name
 
 
-def test_enabled_argument_overrides_global():
+def test_enabled_argument_overrides_global(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state
     g = build_guide(frozenset({"cross-filter"}))
     assert "setFilter" in g and "setFilter" not in build_guide()
 

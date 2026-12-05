@@ -64,6 +64,11 @@ def test_partial_update_without_snapshot_skips_absent_source(phase1):
     assert _check([_kpi(GOOD)], is_update=True, existing_components=existing) == []
 
 
-def test_aggregate_is_unknown_prop_while_gate_closed():
+def test_aggregate_is_unknown_prop_while_gate_closed(monkeypatch):
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset())  # explicit closed state
     issues = _check([_kpi(GOOD), TABLE])
     assert [i["code"] for i in issues] == ["UNKNOWN_PROP"] and issues[0]["severity"] == "soft"
