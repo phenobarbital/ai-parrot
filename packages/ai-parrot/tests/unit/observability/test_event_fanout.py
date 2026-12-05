@@ -11,8 +11,10 @@ import pytest
 
 from parrot.core.events.lifecycle.events import (
     AfterClientCallEvent,
+    AfterInvokeEvent,
     BeforeInvokeEvent,
     ClientCallFailedEvent,
+    InvokeFailedEvent,
 )
 from parrot.observability import bootstrap, fanout
 from parrot.observability.fanout import redact_usage_event
@@ -74,6 +76,21 @@ def test_redaction_drops_error_message() -> None:
     """Sensitive failure text is never included in bus payloads."""
     payload = redact_usage_event(ClientCallFailedEvent(trace_context=None, error_message="secret prompt", tenant="t1"))
     assert payload is not None and "error_message" not in payload and payload["tenant"] == "t1"
+
+
+def test_fanout_drops_invoke_content() -> None:
+    """FEAT-971 AC7/AC9: no question/response on the bus; turn_id kept."""
+    payload = redact_usage_event(AfterInvokeEvent(trace_context=None, question="q", response="r", turn_id="t"))
+    assert payload is not None
+    assert "question" not in payload and "response" not in payload
+    assert payload["turn_id"] == "t"
+
+
+def test_exporters_drop_failed_question() -> None:
+    """FEAT-971 AC15 (fan-out half): InvokeFailedEvent question dropped, turn_id kept."""
+    payload = redact_usage_event(InvokeFailedEvent(trace_context=None, question="q", turn_id="t"))
+    assert payload is not None
+    assert "question" not in payload and payload["turn_id"] == "t"
 
 
 def test_other_events_are_skipped() -> None:

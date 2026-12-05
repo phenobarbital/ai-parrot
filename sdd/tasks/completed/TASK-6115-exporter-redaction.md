@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-971 — AfterInvokeEvent carries the turn's question and response
 **Spec**: `sdd/specs/afterinvoke-event-response.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6114
@@ -220,8 +220,8 @@ See the blueprint blocks (five tests).
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: Denylist union + class-scoped ledger filter; 5 tests.
 
 **Deviations from spec**: none

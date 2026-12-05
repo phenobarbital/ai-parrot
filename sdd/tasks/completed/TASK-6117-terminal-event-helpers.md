@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-971 — AfterInvokeEvent carries the turn's question and response
 **Spec**: `sdd/specs/afterinvoke-event-response.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6114
@@ -273,8 +273,8 @@ See the blueprint block for `test_invoke_event_content.py`.
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-04
+**Notes**: Module-level helpers + 4 tests. Dispatch is concurrent in EventRegistry, so test gates both subscribers.
 
 **Deviations from spec**: none

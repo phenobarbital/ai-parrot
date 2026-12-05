@@ -21,11 +21,12 @@ from parrot.core.events.lifecycle.events import (
     ClientCallFailedEvent,
     InvokeFailedEvent,
 )
+from parrot.core.events.lifecycle.events.invoke import INVOKE_CONTENT_FIELDS
 from parrot.observability.cost import ensure_shared_cost_calculator
 
 logger = logging.getLogger(__name__)
 
-FORWARD_DENYLIST: frozenset[str] = frozenset({"error_message"})
+FORWARD_DENYLIST: frozenset[str] = frozenset({"error_message"}) | INVOKE_CONTENT_FIELDS  # FEAT-971
 FORWARDED_EVENTS: tuple[type, ...] = (
     AfterInvokeEvent,
     InvokeFailedEvent,
