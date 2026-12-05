@@ -252,12 +252,28 @@ async def test_hidden_support_never_leaks(store: SchemaStore) -> None:
     use_only_column = next(column for column in described.columns if column.ref.path == ("tenant_key",))
     assert use_only_column.comment is None
     assert use_only_column.default is None
+    assert (use_only_column.project, use_only_column.use) == (False, True)
+    projectable = next(column for column in described.columns if column.ref.path == ("id",))
+    assert (projectable.project, projectable.use) == (True, True)
     with pytest.raises(GraphError) as forbidden:
         await retriever.describe(hidden.node_id, access)
     unknown = _table("unknown").node_id
     with pytest.raises(GraphError) as missing:
         await retriever.describe(unknown, access)
     assert (forbidden.value.code, forbidden.value.message) == (missing.value.code, missing.value.message)
+
+
+async def test_published_facts_carry_no_caller_rights(store: SchemaStore) -> None:
+    """Caller rights exist only in filtered views; the stored snapshot keeps None."""
+    table = _table("public_orders", columns=("id", "tenant_key"))
+    await _publish(store, _snapshot((table,)))
+    retriever = GraphRetriever(store, _limits())
+
+    described = await retriever.describe(table.node_id, _access((table,)))
+    stored = await store.read_graph("warehouse")
+
+    assert all((column.project, column.use) == (True, True) for column in described.columns)
+    assert all((column.project, column.use) == (None, None) for column in stored.tables[0].columns)
 
 
 async def test_ambiguous_connection_and_paths(store: SchemaStore) -> None:

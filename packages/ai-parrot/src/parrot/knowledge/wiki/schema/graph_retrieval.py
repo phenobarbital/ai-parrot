@@ -506,7 +506,8 @@ def _filter_table(
     # Ordinals are renumbered so that gaps do not reveal how many columns are hidden.
     columns = tuple(
         column.model_copy(
-            update={"ordinal": ordinal} | ({} if grants[column.ref].project else {"comment": None, "default": None})
+            update={"ordinal": ordinal, "project": grants[column.ref].project, "use": grants[column.ref].use}
+            | ({} if grants[column.ref].project else {"comment": None, "default": None})
         )
         for ordinal, column in enumerate(visible, start=1)
     )

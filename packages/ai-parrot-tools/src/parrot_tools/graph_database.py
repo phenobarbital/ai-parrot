@@ -39,7 +39,12 @@ class GraphDatabaseToolkit(AbstractToolkit):
         return await self._runtime.context(request)
 
     async def describe_table(self, table_id: str) -> TableNode:
-        """Describe the columns visible to the subject without sampling rows."""
+        """Describe the columns visible to the subject without sampling rows.
+
+        Each column carries the subject's rights: ``project`` true means it may be returned in the SELECT list;
+        ``use`` true means it may appear in WHERE, JOIN ON, GROUP BY and ORDER BY. Never select a column whose
+        ``project`` is false, even when ``use`` is true.
+        """
         return await self._runtime.describe(table_id)
 
     async def plan_join(self, connection_id: str, table_ids: list[str], question: str = "") -> GraphContext:
