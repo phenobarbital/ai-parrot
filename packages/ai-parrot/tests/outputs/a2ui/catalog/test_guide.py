@@ -29,7 +29,8 @@ def test_guide_budget_in_every_phase(phase1):
     assert len(build_guide(frozenset())) <= GUIDE_MAX_CHARS
 
 
-def test_closed_gate_has_no_interaction_section():
+def test_closed_gate_has_no_interaction_section(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state (production opens filterbar-v2)
     g = build_guide()
     assert not any(name in g for name in ALL_REACTIONS)
     assert "`interactions`" not in g and DIAGNOSTIC_TITLE not in g and "`aggregate`" not in g

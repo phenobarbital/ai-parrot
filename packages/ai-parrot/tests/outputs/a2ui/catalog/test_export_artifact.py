@@ -46,7 +46,7 @@ def test_artifact_validates_and_carries_the_version():
     schema = load_spec("catalog_definition")
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls(schema, registry=schema_registry()).validate(document)
-    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.1.0"
+    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.2.0"
 
 
 def test_lock_is_consistent_with_the_artifact():
@@ -83,7 +83,7 @@ def test_version_bump_tied_to_schema_hash(repo: Path):
     base = _commit(repo, "baseline pair")
     _write_pair(repo, version=PARROT_CATALOG_VERSION, mutate="!")
     assert _run(repo, base) == 1
-    _write_pair(repo, version="1.1.1", mutate="!")
+    _write_pair(repo, version="1.2.1", mutate="!")
     assert _run(repo, base) == 0
 
 

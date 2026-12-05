@@ -34,7 +34,7 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
 }
 
 # The gate starts CLOSED (R3-4); Module 8 (TASK-5979) opens it with {"cross-filter"}.
-ENABLED_FEATURES: frozenset[str] = frozenset()
+ENABLED_FEATURES: frozenset[str] = frozenset({"filterbar-v2"})
 
 MAX_OVERLAY_DEPTH: Final[int] = 4
 MAX_ACTIONS_PER_EVENT: Final[int] = 3

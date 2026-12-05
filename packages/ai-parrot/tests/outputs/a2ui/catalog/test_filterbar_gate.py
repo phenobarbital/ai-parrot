@@ -42,8 +42,8 @@ def _item_validator() -> jsonschema.Draft202012Validator:
 
 
 def test_filterbar_release_default():
-    """Production default: the gate is closed until TASK-6098 (the only assertion TASK-6098 flips)."""
-    assert "filterbar-v2" not in ix.ENABLED_FEATURES
+    """Production default: the gate is open since TASK-6098."""
+    assert "filterbar-v2" in ix.ENABLED_FEATURES
 
 
 def test_closed_contract(filterbar_v2_disabled):

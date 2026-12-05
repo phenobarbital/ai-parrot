@@ -493,6 +493,11 @@
         "TableColumn": {
           "description": "Per-column contract for a structured table output.\n\nCarries the minimum information a frontend grid library needs to\nrender a column correctly: the key name, its storage type, a human\nlabel, and an optional display-format hint.\n\nAttributes:\n    name: Column key \u2014 must match a key in every data row dict.\n    type: Storage type vocabulary: ``string`` | ``integer`` | ``number`` |\n        ``boolean`` | ``date`` | ``datetime`` | ``time`` | ``duration`` | ``any``.\n    title: Human-readable column label (defaults to ``name`` as-is; the\n        renderer may refine it via a narrow LLM pass).\n    format: Optional display hint for ambiguous columns:\n        ``currency`` | ``percent`` | ``email`` | ``uri`` | ``enum`` |\n        ``id`` | ``code``.\n        This is a *hint* for the frontend \u2014 it does NOT change the base\n        storage type.",
           "properties": {
+            "dateFormat": {
+              "description": "Date display/search recipe built from YYYY, YY, M, MM, D, DD, MMM, e.g. M/D/YYYY.",
+              "pattern": "^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$",
+              "type": "string"
+            },
             "format": {
               "anyOf": [
                 {
@@ -765,11 +770,472 @@
     },
     "FilterBar": {
       "properties": {
+        "cascade": {
+          "type": "boolean"
+        },
+        "collapsible": {
+          "type": "boolean"
+        },
         "filters": {
           "items": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "not": {
+                    "required": [
+                      "control"
+                    ]
+                  }
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "control"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "optionsFrom"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "boundsFrom"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "sort"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "default"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "counts"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "value"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "id"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "columns"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "formats"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "placeholder"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "targets"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "properties": {
+                    "param": {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "from"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "to"
+                            ]
+                          }
+                        ]
+                      },
+                      "required": [
+                        "source",
+                        "name"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "column",
+                    "options"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "control": {
+                      "enum": [
+                        "chips",
+                        "select",
+                        "checkboxes"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "control"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "value"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "boundsFrom"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "id"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "columns"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "formats"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "placeholder"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "targets"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "oneOf": [
+                    {
+                      "required": [
+                        "options"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "optionsFrom"
+                      ]
+                    }
+                  ],
+                  "properties": {
+                    "default": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "param": {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "from"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "to"
+                            ]
+                          }
+                        ]
+                      },
+                      "required": [
+                        "source",
+                        "name"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "column"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "control": {
+                      "enum": [
+                        "toggle"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "control"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "options"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "optionsFrom"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "multiple"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "properties": {
+                    "default": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "column",
+                    "value"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "control": {
+                      "enum": [
+                        "dateRange"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "control"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "options"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "optionsFrom"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "properties": {
+                    "default": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                          "type": "string"
+                        },
+                        "to": {
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "param": {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "name"
+                            ]
+                          }
+                        ]
+                      },
+                      "required": [
+                        "source",
+                        "from",
+                        "to"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "column"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "control": {
+                      "enum": [
+                        "search"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "control"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "column"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "options"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "optionsFrom"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "required": [
+                    "id",
+                    "columns"
+                  ]
+                }
+              }
+            ],
             "properties": {
+              "boundsFrom": {
+                "additionalProperties": false,
+                "description": "Derive from a row-complete source: `source` is a bare key, /data/<id> or /<key>/rows; {} infers it.",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
               "column": {
                 "description": "The data-model column this filter applies to.",
+                "type": "string"
+              },
+              "columns": {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "control": {
+                "enum": [
+                  "chips",
+                  "select",
+                  "checkboxes",
+                  "toggle",
+                  "dateRange",
+                  "search"
+                ],
+                "type": "string"
+              },
+              "counts": {
+                "type": "boolean"
+              },
+              "default": {},
+              "formats": {
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "date": {
+                          "description": "Date display/search recipe built from YYYY, YY, M, MM, D, DD, MMM, e.g. M/D/YYYY.",
+                          "pattern": "^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "date"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "display": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "format": {
+                              "type": "string"
+                            },
+                            "ratioInUnitRange": {
+                              "type": "boolean"
+                            },
+                            "type": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "display"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              "id": {
                 "type": "string"
               },
               "label": {
@@ -796,30 +1262,78 @@
                 },
                 "type": "array"
               },
-              "param": {
+              "optionsFrom": {
                 "additionalProperties": false,
-                "description": "Linked surfaces only: re-fetch data source `source` with QuerySource parameter `name` set to the selected value, instead of filtering rows locally.",
+                "description": "Derive from a row-complete source: `source` is a bare key, /data/<id> or /<key>/rows; {} infers it.",
                 "properties": {
-                  "name": {
+                  "column": {
                     "type": "string"
                   },
                   "source": {
                     "type": "string"
                   }
                 },
+                "type": "object"
+              },
+              "param": {
+                "additionalProperties": false,
+                "description": "Linked surfaces only: re-fetch data source `source`. Set filters give `name` (the selected value); a dateRange gives `from` and `to` (QuerySource parameter names), never `name`.",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
                 "required": [
-                  "source",
-                  "name"
+                  "source"
                 ],
                 "type": "object"
+              },
+              "placeholder": {
+                "type": "string"
+              },
+              "sort": {
+                "enum": [
+                  "auto",
+                  "alpha",
+                  "numeric",
+                  "chronological",
+                  "count",
+                  "none"
+                ],
+                "type": "string"
+              },
+              "targets": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "value": {
+                "type": "string"
               }
             },
             "required": [
-              "column",
-              "label",
-              "options"
+              "label"
             ],
             "type": "object"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "boolean"
+        },
+        "targets": {
+          "items": {
+            "type": "string"
           },
           "type": "array"
         },
@@ -2224,7 +2738,7 @@
       "unevaluatedProperties": false
     }
   },
-  "instructions": "Parrot catalog guide.\n\nRule zero: use only the props and reactions listed here. Unknown interaction vocabulary makes the surface invalid (you redo it); unknown cosmetic props are silently dropped.\n\nVariants:\n- KPICard: one headline number. `sub` for the count behind it (<= 80 chars); `thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` only for a fixed colour, never both; `tag` for provisional metrics.\n- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= 2 columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.\n- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card frame. The `default` report preset has header 'plain', so the hero eyebrow is hidden there.\n- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.\n- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; 'split' for status proportions; 'ranked' for top-N.\n- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.\n\nCanonical examples (createSurface documents):\nnested_grouped_table: {\"version\":\"v1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"catalogId\":\"https://parrot.dev/catalogs/v1\",\"components\":[{\"id\":\"root\",\"component\":\"DataTable\",\"variant\":\"grouped\",\"style\":\"ledger\",\"title\":\"Revenue by territory\",\"columns\":[{\"name\":\"region\",\"type\":\"string\",\"title\":\"Region\"},{\"name\":\"state\",\"type\":\"string\",\"title\":\"State\"},{\"name\":\"revenue\",\"type\":\"number\",\"title\":\"Revenue\",\"format\":\"currency\"},{\"name\":\"attainment\",\"type\":\"number\",\"title\":\"Attainment\",\"format\":\"percent\"}],\"groupBy\":[\"region\",\"state\"],\"measures\":[{\"field\":\"revenue\",\"aggregate\":\"sum\",\"label\":\"Revenue\"},{\"field\":\"attainment\",\"aggregate\":\"avg\",\"label\":\"Attainment\"}],\"formats\":{\"attainment\":{\"kind\":\"threshold\",\"thresholds\":{\"goodAt\":0.9,\"warnAt\":0.75,\"direction\":\"higher\"}}},\"data\":{\"path\":\"/territory\"}}],\"dataModel\":{\"territory\":[{\"region\":\"South\",\"state\":\"TX\",\"revenue\":1200,\"attainment\":0.92},{\"region\":\"South\",\"state\":\"FL\",\"revenue\":800,\"attainment\":0.71},{\"region\":\"West\",\"state\":\"CA\",\"revenue\":1500,\"attainment\":0.88}]}}}\nChart: Use Chart to visualize numeric series over a categorical/temporal axis. Set `type` (bar/line/area/scatter/pie/donut/radar/horizontalBar/gauge/funnel/waterfall/heatmap/treemap), `x` (label column) and `y` (one or more value columns). A COMBINATION is `seriesTypes`, one mark per y column ('bar'|'line'|'area', null = the chart's own type), with `seriesAxes` ('left'|'right') when the series do not share a scale \u2014 a rate against a count needs the second axis or it sits flat on the floor. Optional styling: `stacked`, `splitSeries` (one chart per y series), `trendline`, `showLegend`, `xAxisMode` ('category'/'time'), `palette` (hex colours), `colorBySign` with `negativeColor`/`positiveColor`, `xAxisLabel`/`yAxisLabel` (and `yAxisLabels` [left, right] once a combination gives the chart two scales), `layout` ('full'/'half' width hint), `mapName` (required when type='map'), `title`/`description`, and `dataVariable` (the DataFrame variable name backing the chart). Bind the row data with `data: {\"path\": \"/pointer\"}` into the data model \u2014 never inline large arrays. System A props: `centerText` ({value: 'total'|text <= 16, caption <= 32}; donut only, ignored by every other type and variant), `endLabels` (horizontalBar: true|'value'|'value-pct'), `rank` (first bar in the accent colour), `thresholds` ({goodAt, warnAt, direction}), `variant` ('half' gauge only | 'split' segmented bar | 'ranked' top-N list) and `limit` (>= 1, with ranked).  Display-only.\nDataTable: Use DataTable to present tabular rows. Declare `columns` (each with `name` and optional `type`/`title`/`format`). Bind rows with `data: {\"path\": \"/pointer\"}`. Set `totalRows`/`truncated` when the row set is capped. Optional `style` (default/striped/bordered/compact/comparison/`ledger` navy-header ledger table), `title`. Report variants: `variant` grouped (with `groupBy` column names outermost first and `measures` [{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes {goodAt, warnAt, direction}). Display-only.\nFilterBar: Use FilterBar to declare a bar of filters over this surface's data model. Provide `filters`: a list of `{column, label, options, multiple?}` \u2014 `column` is the data-model column the filter applies to, `options` is the list of `{label, value}` choices. Optional `title`. Display-only. On linked surfaces a filter may add `param: {source, name}` to re-fetch that data source with the selected value.\nHtmlDocument: HtmlDocument is tool-only and display-only: it is NEVER LLM-authored. Deterministic tool builders (build_html_document) emit it to wrap a trusted, already-rendered HTML document (e.g. the Jinja render_template lane) as an opaque A2UI surface. Provide `title` and exactly one of `html` (inline, < 50 KB) or `srcUrl` (signed artifact URL); optional `theme`.\nInfoCard: Use InfoCard to group a titled block of content. Provide `title` and any of `subtitle`, `body`, `image`, `badge`, `footer`. Page header: `variant`='hero' renders a frameless header block (exactly one hero per page, first); add `eyebrow` (short uppercase line above the title, <= 48 chars), `asOf` (ISO-8601 'data as of' stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). Display-only.\nInfographic: Use Infographic for a visual, section-structured summary. Provide `title`, optional `subtitle`/`theme`, and ordered `sections`. Each section has a `heading`, optional `text`, and a `components` list nesting other catalog components (KPICard, Chart, InfoCard, ...). Sections render in the order given (as Tabs when there is more than one). Consecutive nested components whose `properties.layout` is `\"half\"` render side-by-side in pairs (FEAT-527). Display-only.\nKPICard: Use KPICard to highlight a single headline metric. Provide `label` and `value`; optionally `unit`, `delta`, `trend` (up/down/flat), `icon`, `color`, `comparisonPeriod` (e.g. 'vs Q2'), `higherIsBetter` (false when up is bad news, e.g. missed visits; null when the metric has no good direction at all, e.g. hours worked, and must not be judged) and `format` (percent/currency/number \u2014 send a ratio as 0.683 with format='percent', never as the string '68.3%'). For an interactive card, optionally add `periods` (preset -> {value, previous, delta, deltaAbs, trend, label, from, to}), `series` ([{date, value}] daily), `defaultPeriod` and `seriesNote`: every figure must be computed by you, the renderer only selects one. Optional System A props: `sub` (secondary line, <= 80 chars), `tone` (good/warn/bad/hl/neutral; wins over `thresholds`), `thresholds` ({goodAt, warnAt, direction}: 'higher' for rates, 'lower' for cost/defects; `value` must be numeric), `tag` (pill, <= 24 chars) and `target` (number). Display-only.\nMap: Use Map for geospatial data. Declare `layers`, each a full MapLayer: `layer` (source id), `columns` (name/type/title/format), optional `tooltipTemplate` (str.format_map template over feature properties), `labelField` (marker label property key), `dataShape` ('geojson'/'rows'), `totalCount`/`capped` (true count vs. truncation), `geodesic` (path type) and `markerColor`. Optional `viewport` (bbox/center/zoom), `query` (echoed spatial filter: point/radius/unit), `baseLayer`, `title`, `description`. Bind features with `data: {\"path\": \"/pointer\"}` (per-layer geo features); `datasets` is input-only and never appears on the wire. On static surfaces the map degrades to a titled layer summary. Display-only.\nMermaidDiagram: MermaidDiagram shows a diagram written in Mermaid syntax: sequence, class, ER, state, flowchart, gantt, pie, user journey, mindmap, gitGraph, timeline, quadrant, requirement, C4 and the other Mermaid diagram types. Put the complete Mermaid text in `source` (one statement per line, the diagram keyword on the first line, under 32 KB). Set `diagramType` to the detected type (flowchart, sequence, class, state, er, journey, gantt, pie, quadrant, requirement, gitGraph, c4, mindmap, timeline, \u2026) and always give `accessibleDescription` (one sentence saying what the diagram shows). Optional `title`, `caption`, and a `theme` hint (default, neutral, dark, forest, base). NEVER write `%%{init: \u2026}%%` directives, `click`/`link`/`callback` statements, `javascript:` URLs or HTML tags \u2014 the envelope is rejected. For a workflow, state machine or dependency graph that renderers should lay out and style from typed data, prefer the viz-core `Graph` component instead; use MermaidDiagram when the diagram type has no typed component.\nReport: Use Report for a narrative, section-structured document. Provide `title`, optional `metadata`/`summary`, and ordered `sections` (each with a `heading`, `text`, and optionally embedded `components` such as DataTable/Chart). Sections render in the order given (as Tabs when there is more than one). Display-only.\nTimeline: Use Timeline to present a chronological sequence of `events`, each with a `title` and optional `timestamp`/`description`. Events render in the order given (they are never re-sorted). Display-only.",
+  "instructions": "Parrot catalog guide.\n\nRule zero: use only the props and reactions listed here. Unknown interaction vocabulary makes the surface invalid (you redo it); unknown cosmetic props are silently dropped.\n\nVariants:\n- KPICard: one headline number. `sub` for the count behind it (<= 80 chars); `thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` only for a fixed colour, never both; `tag` for provisional metrics.\n- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= 2 columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.\n- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card frame. The `default` report preset has header 'plain', so the hero eyebrow is hidden there.\n- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.\n- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; 'split' for status proportions; 'ranked' for top-N.\n- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.\n- FilterBar: `control` chips/select/checkboxes/toggle/dateRange/search; `optionsFrom` names a row-complete source (never a chart's rows); one dateRange per bar; search `formats` and column `dateFormat` take M/D/YYYY; `param` stays for re-query.\n\nCanonical examples (createSurface documents):\nnested_grouped_table: {\"version\":\"v1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"catalogId\":\"https://parrot.dev/catalogs/v1\",\"components\":[{\"id\":\"root\",\"component\":\"DataTable\",\"variant\":\"grouped\",\"style\":\"ledger\",\"title\":\"Revenue by territory\",\"columns\":[{\"name\":\"region\",\"type\":\"string\",\"title\":\"Region\"},{\"name\":\"state\",\"type\":\"string\",\"title\":\"State\"},{\"name\":\"revenue\",\"type\":\"number\",\"title\":\"Revenue\",\"format\":\"currency\"},{\"name\":\"attainment\",\"type\":\"number\",\"title\":\"Attainment\",\"format\":\"percent\"}],\"groupBy\":[\"region\",\"state\"],\"measures\":[{\"field\":\"revenue\",\"aggregate\":\"sum\",\"label\":\"Revenue\"},{\"field\":\"attainment\",\"aggregate\":\"avg\",\"label\":\"Attainment\"}],\"formats\":{\"attainment\":{\"kind\":\"threshold\",\"thresholds\":{\"goodAt\":0.9,\"warnAt\":0.75,\"direction\":\"higher\"}}},\"data\":{\"path\":\"/territory\"}}],\"dataModel\":{\"territory\":[{\"region\":\"South\",\"state\":\"TX\",\"revenue\":1200,\"attainment\":0.92},{\"region\":\"South\",\"state\":\"FL\",\"revenue\":800,\"attainment\":0.71},{\"region\":\"West\",\"state\":\"CA\",\"revenue\":1500,\"attainment\":0.88}]}}}\nfilterbar_derived (dataModel omitted): {\"version\":\"v1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"catalogId\":\"https://parrot.dev/catalogs/v1\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"fb\",\"terms_table\"]},{\"id\":\"fb\",\"component\":\"FilterBar\",\"cascade\":true,\"filters\":[{\"control\":\"select\",\"column\":\"region\",\"label\":\"Region\",\"optionsFrom\":{\"source\":\"visits\"}},{\"control\":\"select\",\"column\":\"fiscal_month\",\"label\":\"Fiscal month\",\"optionsFrom\":{\"source\":\"visits\"},\"sort\":\"chronological\",\"default\":[\"last\"],\"multiple\":false},{\"control\":\"checkboxes\",\"column\":\"gtw\",\"label\":\"GTW\",\"options\":[{\"label\":\"Yes\",\"value\":\"Yes\"},{\"label\":\"No\",\"value\":\"No\"}]},{\"control\":\"toggle\",\"column\":\"status\",\"label\":\"Active only\",\"value\":\"Active\"},{\"control\":\"dateRange\",\"column\":\"termination_date\",\"label\":\"Termination date\",\"boundsFrom\":{\"source\":\"visits\"}},{\"control\":\"search\",\"id\":\"terms\",\"columns\":[\"employee\",\"market\",\"reason\",\"termination_date\"],\"label\":\"Search\",\"targets\":[\"terms_table\"],\"formats\":{\"termination_date\":{\"date\":\"M/D/YYYY\"}}}]},{\"id\":\"terms_table\",\"component\":\"DataTable\",\"columns\":[{\"name\":\"employee\"},{\"name\":\"market\"},{\"name\":\"reason\"},{\"name\":\"termination_date\",\"type\":\"date\",\"dateFormat\":\"M/D/YYYY\"}],\"data\":{\"path\":\"/data/visits\"}}]}}\nChart: Use Chart to visualize numeric series over a categorical/temporal axis. Set `type` (bar/line/area/scatter/pie/donut/radar/horizontalBar/gauge/funnel/waterfall/heatmap/treemap), `x` (label column) and `y` (one or more value columns). A COMBINATION is `seriesTypes`, one mark per y column ('bar'|'line'|'area', null = the chart's own type), with `seriesAxes` ('left'|'right') when the series do not share a scale \u2014 a rate against a count needs the second axis or it sits flat on the floor. Optional styling: `stacked`, `splitSeries` (one chart per y series), `trendline`, `showLegend`, `xAxisMode` ('category'/'time'), `palette` (hex colours), `colorBySign` with `negativeColor`/`positiveColor`, `xAxisLabel`/`yAxisLabel` (and `yAxisLabels` [left, right] once a combination gives the chart two scales), `layout` ('full'/'half' width hint), `mapName` (required when type='map'), `title`/`description`, and `dataVariable` (the DataFrame variable name backing the chart). Bind the row data with `data: {\"path\": \"/pointer\"}` into the data model \u2014 never inline large arrays. System A props: `centerText` ({value: 'total'|text <= 16, caption <= 32}; donut only, ignored by every other type and variant), `endLabels` (horizontalBar: true|'value'|'value-pct'), `rank` (first bar in the accent colour), `thresholds` ({goodAt, warnAt, direction}), `variant` ('half' gauge only | 'split' segmented bar | 'ranked' top-N list) and `limit` (>= 1, with ranked).  Display-only.\nDataTable: Use DataTable to present tabular rows. Declare `columns` (each with `name` and optional `type`/`title`/`format`). Bind rows with `data: {\"path\": \"/pointer\"}`. Set `totalRows`/`truncated` when the row set is capped. Optional `style` (default/striped/bordered/compact/comparison/`ledger` navy-header ledger table), `title`. Report variants: `variant` grouped (with `groupBy` column names outermost first and `measures` [{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes {goodAt, warnAt, direction}). A column may set `dateFormat` (an M/D/YYYY-style recipe) for how its dates display and are searched. Display-only.\nFilterBar: Use FilterBar to declare a bar of filters over this surface's data model. Provide `filters`: a list of `{column, label, options, multiple?}` \u2014 `column` is the data-model column the filter applies to, `options` is the list of `{label, value}` choices. Optional `title`. Display-only. On linked surfaces a filter may add `param: {source, name}` to re-fetch that data source with the selected value. Typed controls: set `control` to chips, select, checkboxes, toggle, dateRange or search. A set control (chips, select, checkboxes) gives `column` and exactly one of `options` (literal list) or `optionsFrom` (derive the list from a row-complete data source, never a chart's rows; `{}` infers it). A toggle gives `column` and `value`. One dateRange per bar: `column`, `boundsFrom`, and `param` {source, from, to} to re-fetch. A search gives `id` and `columns`, optional `placeholder` and `formats` (column -> {date} or {display}). Bar props: `cascade`, `collapsible`, `targets` (component ids), `summary`.\nHtmlDocument: HtmlDocument is tool-only and display-only: it is NEVER LLM-authored. Deterministic tool builders (build_html_document) emit it to wrap a trusted, already-rendered HTML document (e.g. the Jinja render_template lane) as an opaque A2UI surface. Provide `title` and exactly one of `html` (inline, < 50 KB) or `srcUrl` (signed artifact URL); optional `theme`.\nInfoCard: Use InfoCard to group a titled block of content. Provide `title` and any of `subtitle`, `body`, `image`, `badge`, `footer`. Page header: `variant`='hero' renders a frameless header block (exactly one hero per page, first); add `eyebrow` (short uppercase line above the title, <= 48 chars), `asOf` (ISO-8601 'data as of' stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). Display-only.\nInfographic: Use Infographic for a visual, section-structured summary. Provide `title`, optional `subtitle`/`theme`, and ordered `sections`. Each section has a `heading`, optional `text`, and a `components` list nesting other catalog components (KPICard, Chart, InfoCard, ...). Sections render in the order given (as Tabs when there is more than one). Consecutive nested components whose `properties.layout` is `\"half\"` render side-by-side in pairs (FEAT-527). Display-only.\nKPICard: Use KPICard to highlight a single headline metric. Provide `label` and `value`; optionally `unit`, `delta`, `trend` (up/down/flat), `icon`, `color`, `comparisonPeriod` (e.g. 'vs Q2'), `higherIsBetter` (false when up is bad news, e.g. missed visits; null when the metric has no good direction at all, e.g. hours worked, and must not be judged) and `format` (percent/currency/number \u2014 send a ratio as 0.683 with format='percent', never as the string '68.3%'). For an interactive card, optionally add `periods` (preset -> {value, previous, delta, deltaAbs, trend, label, from, to}), `series` ([{date, value}] daily), `defaultPeriod` and `seriesNote`: every figure must be computed by you, the renderer only selects one. Optional System A props: `sub` (secondary line, <= 80 chars), `tone` (good/warn/bad/hl/neutral; wins over `thresholds`), `thresholds` ({goodAt, warnAt, direction}: 'higher' for rates, 'lower' for cost/defects; `value` must be numeric), `tag` (pill, <= 24 chars) and `target` (number). Display-only.\nMap: Use Map for geospatial data. Declare `layers`, each a full MapLayer: `layer` (source id), `columns` (name/type/title/format), optional `tooltipTemplate` (str.format_map template over feature properties), `labelField` (marker label property key), `dataShape` ('geojson'/'rows'), `totalCount`/`capped` (true count vs. truncation), `geodesic` (path type) and `markerColor`. Optional `viewport` (bbox/center/zoom), `query` (echoed spatial filter: point/radius/unit), `baseLayer`, `title`, `description`. Bind features with `data: {\"path\": \"/pointer\"}` (per-layer geo features); `datasets` is input-only and never appears on the wire. On static surfaces the map degrades to a titled layer summary. Map takes no `interactions` in this version. Display-only.\nMermaidDiagram: MermaidDiagram shows a diagram written in Mermaid syntax: sequence, class, ER, state, flowchart, gantt, pie, user journey, mindmap, gitGraph, timeline, quadrant, requirement, C4 and the other Mermaid diagram types. Put the complete Mermaid text in `source` (one statement per line, the diagram keyword on the first line, under 32 KB). Set `diagramType` to the detected type (flowchart, sequence, class, state, er, journey, gantt, pie, quadrant, requirement, gitGraph, c4, mindmap, timeline, \u2026) and always give `accessibleDescription` (one sentence saying what the diagram shows). Optional `title`, `caption`, and a `theme` hint (default, neutral, dark, forest, base). NEVER write `%%{init: \u2026}%%` directives, `click`/`link`/`callback` statements, `javascript:` URLs or HTML tags \u2014 the envelope is rejected. For a workflow, state machine or dependency graph that renderers should lay out and style from typed data, prefer the viz-core `Graph` component instead; use MermaidDiagram when the diagram type has no typed component.\nReport: Use Report for a narrative, section-structured document. Provide `title`, optional `metadata`/`summary`, and ordered `sections` (each with a `heading`, `text`, and optionally embedded `components` such as DataTable/Chart). Sections render in the order given (as Tabs when there is more than one). Display-only.\nTimeline: Use Timeline to present a chronological sequence of `events`, each with a `title` and optional `timestamp`/`description`. Events render in the order given (they are never re-sorted). Display-only.",
   "protocolVersion": "1.0",
-  "title": "parrot-catalog@1.1.0"
+  "title": "parrot-catalog@1.2.0"
 }

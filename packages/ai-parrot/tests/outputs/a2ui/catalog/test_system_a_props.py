@@ -159,7 +159,7 @@ def test_chart_and_map_interaction_prose_follows_the_gate(phase1):
 _GATED_NAMES = ("interactions", "pointClick", "blankClick", "rowClick", "kpiClick", "aggregate", "setFilter", "clear")
 
 
-def test_closed_gate_instructions_and_artifact_name_no_interaction_vocabulary():
+def test_closed_gate_instructions_and_artifact_name_no_interaction_vocabulary(monkeypatch):
     """AC15: with the gate closed nothing in INSTRUCTIONS or the exported artifact names the vocabulary."""
     import re
 
@@ -167,6 +167,7 @@ def test_closed_gate_instructions_and_artifact_name_no_interaction_vocabulary():
     from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
     from parrot.outputs.a2ui.catalog.export import export_catalog_definition
 
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state (production opens filterbar-v2)
     assert ix.ENABLED_FEATURES == frozenset()
     texts = {
         "catalog_instructions": catalog_instructions(catalog_ids=[DEFAULT_CATALOG_ID]),

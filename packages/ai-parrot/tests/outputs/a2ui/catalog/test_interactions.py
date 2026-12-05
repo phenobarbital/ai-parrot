@@ -21,7 +21,7 @@ def test_all_seven_registered():
 
 
 def test_gate_starts_closed():
-    assert ix.ENABLED_FEATURES == frozenset() and ix.shipped_reactions() == frozenset()
+    assert ix.ENABLED_FEATURES == frozenset({"filterbar-v2"}) and ix.shipped_reactions() == frozenset()
 
 
 def test_phase_functions_flip(phase1, monkeypatch):
@@ -104,7 +104,7 @@ def test_fixture_restores_state(enable_all_features):
 def test_state_restored_after_fixtures():
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
-    assert ix.ENABLED_FEATURES == frozenset()
+    assert ix.ENABLED_FEATURES == frozenset({"filterbar-v2"})
     assert "drill" not in CHART_SCHEMA["properties"]
 
 
