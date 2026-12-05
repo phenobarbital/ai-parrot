@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from ..memory import ConversationTurn
 from ..models import AIMessage, CompletionUsage, StructuredOutputConfig
 from ..core.exceptions import BudgetExhausted
+from ..exceptions import find_public_error
 from ..models.outputs import OutputMode
 from ..outputs.a2ui.emission import _wrap_create_surface, finalize_a2ui_response  # FEAT-273 (TASK-1738), FEAT-611 M5
 from ..utils.helpers import RequestContext, _current_ctx
@@ -2819,6 +2820,14 @@ class BaseBot(AbstractBot):
                             await asyncio.shield(_save_stream_turn("stream cancelled by the caller"))
                         raise
                     except Exception as exc:
+                        if find_public_error(exc) is not None:
+                            # FEAT-973 M6: a public error leaves ask_stream (no fallback AIMessage);
+                            # the partial turn is still saved once, exactly as the fallback path would.
+                            if (
+                                use_conversation_history and memory or self._publishes_turns(user_id, session_id)
+                            ) and full_response:
+                                await _save_stream_turn(str(exc))
+                            raise
                         # Capture so the partial text already yielded to the caller
                         # is preserved as a fallback AIMessage instead of being lost.
                         stream_error = exc
