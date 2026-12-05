@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6066, TASK-6067
@@ -120,3 +120,27 @@ the feature worktree. Run the Validation Commands with every `packages/*/src` of
 
 ## Completion Note
 
+
+- Task: TASK-6106
+- Feature: antigravity-agent-sdd-coder
+- Implementation SHA: b8c396a9244413c853260aca78bc82f412bdfbdc
+- Closed by: `/sdd-fix fixgroup:802536e65d8b` (actor `agent:sdd-fix:a4dd1580`), built in a baseline tree at
+  56cc885856 and fast-forwarded into the feature worktree
+- Resolves: `issue:496382454e40`, `issue:4f6d3d00b051` (both stay claimed; `/sdd-done FEAT-966` closes them)
+
+Validation:
+- `test_google_antigravity_dispatcher.py`: 27 passed. Mutation check: against the original source, 8 of the 10 new
+  tests fail. The other two hold on both, as intended: the behavioral no-duplicate-usage check and the cancellation guard.
+- Whole FEAT-966 test contract plus `packages/ai-parrot-client-google/tests/unit/`: 915 passed, 1 failed. The
+  failure, `test_client_lifecycle_contract.py::test_every_async_method_ensures_its_client_first`, flags
+  `client.py::_run_invoke_tool_loop`, a file neither this task nor FEAT-966 changes: pre-existing.
+- `ruff check` and `black -l 120 --check` clean on the three files.
+
+Notes:
+- Issue 4f6d3d00b051's listing-shape item is handled by detection rather than adaptation. A listing with no file
+  under `project/` is now refused as `incomplete_listing` and quotes its first paths, and the first ignored paths
+  are logged on every run. The real shape will show up in TASK-6072's live run if it differs.
+- A run that delivered `final_output` and then raised is reported as `terminal="salvaged"` with the error class,
+  and carries the failure's usage.
+- The client now leaves `exc.usage` on any failure raised after a billed round, not only on the iteration-limit
+  error, which covers cancellation and provider errors in a later round too.
