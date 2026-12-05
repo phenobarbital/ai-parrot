@@ -57,6 +57,8 @@ CHART_INSTRUCTIONS = (
     "every other type and variant), `endLabels` (horizontalBar: true|'value'|'value-pct'), `rank` "
     "(first bar in the accent colour), `thresholds` ({goodAt, warnAt, direction}), `variant` "
     "('half' gauge only | 'split' segmented bar | 'ranked' top-N list) and `limit` (>= 1, with ranked). "
+    "Number display: `valueFormat` (number/currency/percent), `notation` (full|compact: $5.46M, $193.9K) and "
+    "`signDisplay` (auto|always: +$30.8K). "
     "⟦cross-filter|`interactions` takes `pointClick` and `blankClick`; they are emitted only by bar, horizontalBar, "
     "line, area, pie, donut and scatter with no `variant` (never gauge, funnel, waterfall, heatmap, "
     "treemap, radar, map) and `type` must be a literal. With `stacked` pointClick fires for the clicked "

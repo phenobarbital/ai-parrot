@@ -158,6 +158,19 @@ KPICARD_SCHEMA: dict[str, Any] = {
                 "static canvas; a linked A2uiCanvas ignores it (the lane recomputes)."
             ),
         },
+        "notation": {
+            "type": "string",
+            "enum": ["full", "compact"],
+            "description": (
+                "Default full. compact: >= 1M -> 2 decimals + M ($5.46M), >= 1K -> 1 decimal + K ($193.9K); "
+                "percent never compacted."
+            ),
+        },
+        "signDisplay": {
+            "type": "string",
+            "enum": ["auto", "always"],
+            "description": "Default auto. always: positives carry '+' (+$110.6K), for variances.",
+        },
         "interactions": interactions_schema("KPICard", enabled_only=False),
     },
     "required": ["label", "value"],
@@ -171,7 +184,8 @@ KPICARD_INSTRUCTIONS = (
     "news, e.g. missed visits; null when the metric has no good direction at "
     "all, e.g. hours worked, and must not be judged) "
     "and `format` (percent/currency/number — "
-    "send a ratio as 0.683 with format='percent', never as the string '68.3%'). "
+    "send a ratio as 0.683 with format='percent', never as the string '68.3%'), "
+    "`notation` (full|compact: $5.46M / $193.9K) and `signDisplay` (auto|always: +$110.6K for variances). "
     "For an interactive card, optionally add `periods` (preset -> {value, previous, "
     "delta, deltaAbs, trend, label, from, to}), `series` ([{date, value}] daily), "
     "`defaultPeriod` and `seriesNote`: every figure must be computed by you, the "

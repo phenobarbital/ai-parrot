@@ -65,7 +65,7 @@ def test_all_flags_name_all_seven_and_four_levels(enable_all_features):
 def test_phase1_has_no_deferred_examples(phase1):
     g = build_guide()
     for name, example in EXAMPLES.items():
-        assert (name in g) == (example["requires"] <= {"cross-filter"}), name
+        assert (name in g) == (example["requires"] <= {"cross-filter"} and example.get("guide", True)), name
 
 
 def test_enabled_argument_overrides_global(monkeypatch):
@@ -117,10 +117,10 @@ def test_deferred_examples_fail_while_gate_closed():
 def test_prose_names_each_prop_per_component():
     _prose_names_each_prop_per_component(
         {
-            "KPICard": ["sub", "tone", "thresholds", "tag", "target"],
+            "KPICard": ["sub", "tone", "thresholds", "tag", "target", "notation", "signDisplay"],
             "InfoCard": ["variant", "eyebrow", "asOf", "asOfLabel"],
             "DataTable": ["variant", "groupBy", "measures", "pivot", "formats", "title"],
-            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit"],
+            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit", "valueFormat", "notation", "signDisplay"],
         }
     )
 

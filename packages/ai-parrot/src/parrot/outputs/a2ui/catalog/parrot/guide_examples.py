@@ -398,4 +398,48 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             {"margin": _RATIO_ROWS},
         ),
     },
+    # FEAT-977 D4 - compact notation and signed variance (fixture-only; ungated).
+    "compact_notation": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["revenue", "variance", "trend"]},
+                {
+                    "id": "revenue",
+                    "component": "KPICard",
+                    "label": "Revenue",
+                    "value": 5458085,
+                    "format": "currency",
+                    "notation": "compact",
+                },
+                {
+                    "id": "variance",
+                    "component": "KPICard",
+                    "label": "Variance",
+                    "value": 110619,
+                    "format": "currency",
+                    "notation": "compact",
+                    "signDisplay": "always",
+                },
+                {
+                    "id": "trend",
+                    "component": "Chart",
+                    "type": "line",
+                    "x": "month",
+                    "y": ["revenue"],
+                    "valueFormat": "currency",
+                    "notation": "compact",
+                    "data": {"path": "/trend"},
+                },
+            ],
+            {
+                "trend": [
+                    {"month": "2026-01", "revenue": 1200000},
+                    {"month": "2026-02", "revenue": 1500000},
+                    {"month": "2026-03", "revenue": 1800000},
+                ]
+            },
+        ),
+    },
 }

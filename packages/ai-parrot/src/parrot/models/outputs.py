@@ -541,6 +541,20 @@ class StructuredChartConfig(BaseModel):
         ),
     )
     limit: Optional[int] = Field(default=None, ge=1, description="Top-N for the `ranked` variant.")
+    value_format: Optional[Literal["number", "currency", "percent"]] = Field(
+        default=None,
+        alias="valueFormat",
+        description="Meaning of the y values for axis, tooltip and labels; percent values are ratios (0.05 = 5%).",
+    )
+    notation: Optional[Literal["full", "compact"]] = Field(
+        default=None,
+        description="Default full. compact: >= 1M -> 2 decimals + M, >= 1K -> 1 decimal + K; percent never compacted.",
+    )
+    sign_display: Optional[Literal["auto", "always"]] = Field(
+        default=None,
+        alias="signDisplay",
+        description="Default auto. always: positive values carry '+', for variance charts.",
+    )
 
     @field_validator("data", mode="before")
     @classmethod
