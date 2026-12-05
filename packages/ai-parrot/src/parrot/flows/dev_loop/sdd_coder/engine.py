@@ -4179,8 +4179,12 @@ class SddCoderEngine:
             except Exception:  # noqa: BLE001 -- settlement must never raise
                 self.logger.warning("failed to release pool reservation for attempt_uid=%s", attempt_uid, exc_info=True)
 
+        # The dispatcher may have delivered "completed" telemetry before the cancel landed (post-dispatch
+        # awaits are inside the same try), and `record()` prefers telemetry -- force the cancelled outcome.
         record = collector.record().model_copy(
             update={
+                "error_class": "CancelledError",
+                "terminal": "failed",
                 "development_output": None,
                 "assessment_id": assessment.assessment_id if assessment is not None else "",
             }

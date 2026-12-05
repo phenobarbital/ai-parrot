@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from parrot.flows.dev_loop.models import DevelopmentOutput
+from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
@@ -22,6 +23,7 @@ class FakeDispatcher:
     `behaviour` per instance:
       - "ok": writes the task's listed file in `cwd`, commits, returns a DevelopmentOutput.
       - "cancelled": reports usage, then raises asyncio.CancelledError (mid-dispatch cancellation).
+      - "cancelled_late": delivers "completed" terminal telemetry, then raises asyncio.CancelledError.
       - "fail": raises RuntimeError.
       - "block": awaits an injected asyncio.Event before returning ok.
       - "extra": also writes an unlisted file (for fidelity-violation coverage elsewhere).
@@ -50,6 +52,9 @@ class FakeDispatcher:
             await self.gate.wait()
         if self.behaviour == "cancelled":
             # issue:41f79fb1ad56: cancelled mid-dispatch, after usage was already reported.
+            raise asyncio.CancelledError()
+        if self.behaviour == "cancelled_late":
+            session_host.on_attempt_telemetry(AttemptTelemetry(terminal="completed", error_class=""))
             raise asyncio.CancelledError()
         if self.behaviour == "fail":
             raise RuntimeError("boom")
@@ -1832,3 +1837,28 @@ async def test_job_cancel_mid_dispatch_releases_pool_reservation(git_sandbox_fea
     assert engine._executions[execution_id].resolve_admission(record.attempt_uid) is None
     assert len(sink.rows) == 1
     assert sink.rows[0].attempt_uid == record.attempt_uid
+
+
+async def test_cancel_after_completed_telemetry_still_records_cancellation(git_sandbox_feature, noop_probe):
+    """issue:41f79fb1ad56: "completed" telemetry delivered before the cancel must not hide the cancellation."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    builder = fake_builder_factory({"nova": "cancelled_late"})
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+    sink = _RecordingSink()
+    engine._sink = sink
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    result = await engine.wait(job.job_id, 5)
+
+    task = result.tasks[0]
+    assert len(task.attempts) == 1
+    record = task.attempts[0]
+    assert record.error_class == "CancelledError"
+    assert record.terminal == "failed"
+    assert record.usage["input_tokens"] == 10
+    assert sink.rows[0].error_class == "CancelledError"
