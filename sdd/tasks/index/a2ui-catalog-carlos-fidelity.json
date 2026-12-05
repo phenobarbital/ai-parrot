@@ -70,7 +70,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -80,8 +80,9 @@
       "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py (enable_all_features) loaded by every a2ui test. Depends on TASK-6143: uses the `guide: False` key read by guide.py::_examples_section and rewrites the artifact/lock TASK-6143 regenerated.",
       "assigned_to": null,
       "started_at": "2026-12-05T20:22:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6144-ratio-measure-gate.md"
+      "completed_at": "2026-12-05T20:26:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6144-ratio-measure-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6145",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
 **Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6143
@@ -211,3 +211,5 @@ def _check_measures(comp: dict[str, Any], findings: list[_Finding]) -> None:
 Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6144 a2ui-catalog-carlos-fidelity verified`.
 
 ## Completion Note
+
+Done. Anchors matched the contract. Gate stays closed (ENABLED_FEATURES unchanged). Note: the exported artifact/lock did not change — export renders the offered (closed-gate) schema, so ratio is hidden there; `export --check` is clean. Tests: test_ratio_measure (new) + test_guide + test_export_artifact + test_conformance_props + test_catalog_parity pass. Mutations (gate check, dangling-operand check, offered_schema narrowing) each turned tests red; restored.
