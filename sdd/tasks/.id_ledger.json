@@ -1,6 +1,6 @@
 {
   "next_task_id": 6121,
-  "next_feature_id": 975,
-  "updated_at": "2026-12-05T02:23:58+00:00",
-  "updated_by": "afterinvoke-event-response"
+  "next_feature_id": 976,
+  "updated_at": "2026-12-05T03:15:33+00:00",
+  "updated_by": "agent-persist-turn-flag"
 }
