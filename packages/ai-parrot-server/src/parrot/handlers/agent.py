@@ -1177,9 +1177,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
 
         final_kwargs = method_params | remaining_kwargs
-        if "authorized_identity" in final_kwargs:
-            final_kwargs.pop("authorized_identity")
-            self.logger.warning("Ignoring client-supplied 'authorized_identity' for method %s (FEAT-975)", method_name)
+        # Server-only kwargs (FEAT-975): body keys AND multipart attachment fields are stripped here.
+        for server_only in ("authorized_identity", "persist_turn"):
+            if server_only in final_kwargs:
+                final_kwargs.pop(server_only)
+                self.logger.warning("Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name)
         try:
             if use_background:
                 self._background_ready.set_result(

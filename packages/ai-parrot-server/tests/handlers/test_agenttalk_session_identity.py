@@ -203,8 +203,8 @@ class _Part:
 
 
 async def _record_method(sink: list):
-    async def record(authorized_identity: Any = "DEFAULT", **kwargs: Any) -> dict:
-        sink.append({"authorized_identity": authorized_identity, **kwargs})
+    async def record(authorized_identity: Any = "DEFAULT", persist_turn: Any = "DEFAULT", **kwargs: Any) -> dict:
+        sink.append({"authorized_identity": authorized_identity, "persist_turn": persist_turn, **kwargs})
         return {"ok": True}
 
     return record
@@ -234,24 +234,26 @@ async def test_dispatch_strips_authorized_identity(monkeypatch, caplog, handler_
     assert sink[-1]["x"] == 1
 
 
+@pytest.mark.parametrize("key", ["authorized_identity", "persist_turn"])
 @pytest.mark.parametrize("handler_kind", ["agenttalk", "chat"])
-async def test_dispatch_strips_authorized_identity_attachment(monkeypatch, caplog, handler_kind):
+async def test_dispatch_strips_authorized_identity_attachment(monkeypatch, caplog, handler_kind, key):
     sink: list = []
     record = await _record_method(sink)
-    attachments = {"authorized_identity": [_Part()]}
+    attachments = {key: [_Part()]}
     if handler_kind == "agenttalk":
         handler, bot = _post_handler(monkeypatch, {})
         bot.record = record
         handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q", "method_name": "record"}))
         await handler.post()
         warnings = [call.args[0] % call.args[1:] for call in handler.logger.warning.call_args_list]
-        assert any("authorized_identity" in w for w in warnings)
+        assert any(f"'{key}'" in w for w in warnings)
     else:
         handler, bot, request = _chat_handler(method_name="record")
         bot.record = record
         handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q"}))
         with caplog.at_level(logging.WARNING):
             await _unwrap(ChatHandler.post)(handler)
-        assert "Ignoring client-supplied 'authorized_identity'" in caplog.text
+        assert f"Ignoring client-supplied '{key}'" in caplog.text
     assert sink, "the method was reached"
     assert sink[-1]["authorized_identity"] == "DEFAULT"
+    assert sink[-1]["persist_turn"] == "DEFAULT"  # a named parameter: the attachment must not reach it

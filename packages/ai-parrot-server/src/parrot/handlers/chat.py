@@ -508,11 +508,12 @@ class ChatHandler(SafeUploadMixin, BaseView):
                         )
                     try:
                         method_params = {**method_params, **data}
-                        if 'authorized_identity' in method_params:
-                            method_params.pop('authorized_identity')
-                            self.logger.warning(
-                                "Ignoring client-supplied 'authorized_identity' for method %s (FEAT-975)", method_name
-                            )
+                        for server_only in ('authorized_identity', 'persist_turn'):
+                            if server_only in method_params:
+                                method_params.pop(server_only)
+                                self.logger.warning(
+                                    "Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name
+                                )
                         response = await method(
                             **method_params
                         )

@@ -125,7 +125,10 @@ else raises `TypeError` before any PDP lookup. When given and an evaluator is in
   `tenant_id`, `groups`/`programs` from `metadata`, `roles` from the `UserSession`;
 - the tenant pair comes from `metadata["org_id"]` / `["client_id"]` (both or neither, `int`) and is
   passed to `check_access`; with no pair, the pair navigator-auth resolves for the request applies
-  (trusted tenant headers, else `(1, 1)`). `0` is a valid tenant id and is kept;
+  (trusted tenant headers, else `(1, 1)`). `0` is a valid tenant id and is kept. **Caller risk:**
+  when `ABAC_TENANT_TRUST_HEADERS` is on, an identity without its own pair lets the client pick
+  the evaluated tenant through `X-Org-Id` / `X-Client-Id`; hosts that authorize on the server
+  side should always put `org_id` / `client_id` in the identity's `metadata`;
 - the user's cached decisions are invalidated right before the check (`invalidate_cache(username)`):
   navigator-auth's cache key has no roles, so a revoked role would otherwise be served from cache;
 - groups/programs/roles are validated first (`identity_eval_context`): a `str` where a collection is
