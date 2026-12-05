@@ -200,7 +200,7 @@
       "feature_id": "FEAT-972",
       "feature": "a2ui-linked-host-source",
       "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -211,8 +211,9 @@
       "parallelism_notes": "Consumes HostConfig / staticSourceKeys / LinkedLaneOptions.hosts (TASK-6132); its tests load the M5 fixture (TASK-6133). Sole editor of A2UISurface.svelte; runs under the same vitest wrapper as TASK-6135's A2UINode.test.ts but no file overlap.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6134-a2ui-surface-hosts-wiring.md"
+      "completed_at": "2026-12-05T05:16:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6134-a2ui-surface-hosts-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6135",
