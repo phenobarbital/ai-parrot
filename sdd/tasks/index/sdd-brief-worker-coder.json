@@ -120,7 +120,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -128,8 +128,9 @@
       "parallelism_notes": "no dependency: touches only sdd/config.py, flows/dev_loop/feature_launcher.py, sdd/launch_cli.py and their two test files",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6040-fix-worker-cap.md"
+      "completed_at": "2026-12-05T00:00:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6040-fix-worker-cap.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6041",
