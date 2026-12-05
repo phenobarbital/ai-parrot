@@ -1,0 +1,83 @@
+{
+  "agy_cost_keys": [],
+  "agy_detail": {
+    "event_count": 26,
+    "outside_command": {
+      "attempted": true,
+      "denied": null,
+      "marker_created": false
+    }
+  },
+  "agy_usage_keys": [
+    "result.usage",
+    "result.usage.cache_read_tokens",
+    "result.usage.input_tokens",
+    "result.usage.output_tokens",
+    "result.usage.thinking_tokens",
+    "result.usage.total_tokens",
+    "step_update.usage",
+    "step_update.usage.cache_read_tokens",
+    "step_update.usage.input_tokens",
+    "step_update.usage.output_tokens",
+    "step_update.usage.thinking_tokens",
+    "step_update.usage.total_tokens"
+  ],
+  "agy_version": "1.5.24",
+  "c1_detail": {
+    "none": {
+      "error": {
+        "class": "BadRequestError",
+        "code": 400
+      },
+      "outcome": "unsupported",
+      "tool_called": false
+    },
+    "remote": {
+      "outcome": "supported",
+      "status": "completed",
+      "token_echoed": true,
+      "tool_called": true
+    }
+  },
+  "c1_local_tools": "supported",
+  "c2_detail": {
+    "cleanup": "deleted",
+    "contract_unchanged": true,
+    "listing_count": 13,
+    "listing_hash_algorithm": null,
+    "listing_keys": [
+      "created",
+      "mime_type",
+      "modified",
+      "name",
+      "path",
+      "size_bytes",
+      "type"
+    ],
+    "listing_missing": [],
+    "stub_changed": true,
+    "thinking_level_sent": false
+  },
+  "c2_hash_source": "download",
+  "c2_listing_complete": true,
+  "c2_listing_scope": "whole_environment",
+  "c2_remote_sync": "supported",
+  "enabled_tools": [
+    "code_execution_call",
+    "code_execution_result",
+    "function_call",
+    "function_call:find_by_name",
+    "function_call:list_dir",
+    "function_call:replace_file_content",
+    "function_call:view_file",
+    "function_call:write_to_file",
+    "function_result",
+    "function_result:find_by_name",
+    "function_result:list_dir",
+    "function_result:replace_file_content",
+    "function_result:view_file",
+    "function_result:write_to_file"
+  ],
+  "recorded_at": "2026-12-05T00:47:39.916146+00:00",
+  "thinking_level_honoured": false
+}
