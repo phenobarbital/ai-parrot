@@ -56,3 +56,4 @@ def test_hand_off_launches_worker_by_default() -> None:
     assert "[--inline]" in text
     assert "--max-severity <severity> --kind <kind>" in text
     assert "claim_actor: agent:sdd-brief" in text
+    assert "full `issue:<12 hex>` form" in text

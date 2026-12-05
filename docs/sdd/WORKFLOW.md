@@ -136,7 +136,7 @@ through the **Fast lane** (worktree `fix-<id>-<slug>` off `origin/dev`). `ledger
 
 **Delegated by default (FEAT-965).** `/sdd-fix` and `/sdd-brief` plan and hand off: they write the brief (or spec
 and tasks), run `parrot sdd launch worker <KEY|FEAT-ID> --tmux --detach` and stop. The issues stay claimed, and
-`/sdd-done <KEY|FEAT-ID>` closes them after the merge. Only a Fast-lane group of `lint` issues, or a run with
+`/sdd-done <KEY|FEAT-ID>` closes them (a brief's issues only after the merge). Only a Fast-lane group of `lint` issues, or a run with
 `--inline`, is built in the invoking session: always `gh pr create --base dev`, worktree reaped after the PR.
 `fix_max_workers` in `sdd/config.json` (default 3) caps the workers one run leaves running. Details:
 `wiki/sdd-tooling/sdd/delegated-fix-lane.md`.

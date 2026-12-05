@@ -12,8 +12,8 @@ session that invoked it. That session is the expensive thinking model, it runs o
 stays busy until the fix is done.
 
 Now both commands stop at the plan. They write the brief, start a detached `sdd-worker` for it and end. The worker
-builds the fix in its sandbox through its `sdd-coder` seats, and `/sdd-done` closes the ledger issues once the fix
-has merged. The invoking session only researches, claims and hands off.
+builds the fix in its sandbox through its `sdd-coder` seats, and `/sdd-done` closes the ledger issues: a
+brief's issues only once the fix has merged. The invoking session only researches, claims and hands off.
 
 ## How it works
 
@@ -52,6 +52,9 @@ parrot sdd launch workers --json     # {"live": [...], "cap": 3, "available": 2}
 When `available` is `0` it claims nothing more and reports the remaining groups as `not started (worker cap)`. The
 next run picks them up. Inline groups use no slot.
 
+The cap is best-effort. The count is a snapshot of the live tmux sessions, so two `/sdd-fix` runs started at the
+same time, or a worker launched by hand in between, can take the total above the cap.
+
 ## Review profile
 
 The per-brief index records `review_profile`, and the worker reads it instead of deciding for itself.
@@ -69,7 +72,7 @@ The orchestrator is Sonnet in both profiles. The profile changes the review dept
 A delegated issue stays claimed for the whole hand-off. `/sdd-fix` reports it as
 `handed off to /sdd-done <KEY|FEAT-ID> (tmux: <session>)` and never closes it.
 
-`/sdd-done <KEY>` closes it in two parts:
+For a brief (the delegated Fast lane and `/sdd-brief`), `/sdd-done <KEY>` closes it in two parts:
 
 1. Before any push it runs `parrot sdd closeout resolve-issues … --dry-run` over the per-brief index, with the
    brief's `claim_actor`. This checks the two keys for every issue the brief's tasks cite, while the diff against
@@ -77,6 +80,9 @@ A delegated issue stays claimed for the whole hand-off. `/sdd-fix` reports it as
 2. After a confirmed merge it closes each kept id with
    `wikitoolkit ledger close <id> … --resolved-by commit:<merge-sha> --actor <claim_actor>`. When it only opens a
    PR, it prints one such command per id and closes nothing.
+
+A delegated SDD-lane feature is different: `/sdd-done <FEAT-ID>` closes the issues its verified tasks resolve
+during its own closeout, before it pushes, as it did before FEAT-965.
 
 A brief without `claim_actor` (written before FEAT-965) closes with `agent:sdd-brief`, as before.
 

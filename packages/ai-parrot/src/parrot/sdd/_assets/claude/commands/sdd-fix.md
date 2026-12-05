@@ -114,7 +114,8 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
      `/sdd-done` finds the issue to close. If implementation does not finish in this session, hand the claim off (step 7).
      Unless `--inline`, after `/sdd-task` launch `parrot sdd launch worker FEAT-<NNN> --tmux --detach` instead of
      implementing here; the hand-off rule of step 7 applies.
-6. **Close** — a delegated issue is never closed here: `/sdd-done` closes it after the worker's fix merges. For the rest,
+6. **Close** — a delegated issue is never closed here: `/sdd-done` closes it (a brief's issues only after a confirmed
+   merge; an SDD-lane feature's issues from its verified tasks). For the rest,
    two keys, fail-closed: an issue closes only if the implementing agent asserts its id as resolved AND at least one of
    its `files` appears in `git diff --name-only <base>...HEAD`. Then `wikitoolkit ledger close <issue-id> --reason "<what changed>"
    --actor <ACTOR> --resolved-by commit:<sha>` (fast, the implementing commit on the pushed PR branch)

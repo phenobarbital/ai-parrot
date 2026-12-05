@@ -146,7 +146,8 @@ upstream; do not add one until step 11.
 Inside `<wt>`, render `sdd/briefs/<slug>.brief.md` from
 `sdd/templates/brief.md`, including `ledger_issue` in its frontmatter for a
 ledger source. For a ledger source also write `ledger_issues: [<id>]` and `claim_actor: agent:sdd-brief` (the actor of the
-step 4 claim). Pass the issue's severity and kind to the index writer —
+step 4 claim). Write every ledger id in its full `issue:<12 hex>` form, as `wikitoolkit ledger show` prints it, even
+when the source was given as a bare hex id: `/sdd-done` finds the issues to close by that form. Pass the issue's severity and kind to the index writer —
 `parrot sdd brief write-index <brief.md> --tasks <tasks.json> --worktree-root <wt> --max-severity <severity> --kind <kind>` —
 so it records the worker's review profile; omit both flags for any other source. Materialize one task file for every fix chunk from
 `sdd/templates/task.md` at:
