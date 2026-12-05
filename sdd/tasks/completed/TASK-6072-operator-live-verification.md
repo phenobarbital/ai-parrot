@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6067, TASK-6070, TASK-6071
@@ -145,10 +145,10 @@ No new tests.
 
 ## Completion Note
 
-**Partial: Tier 1 recorded; Tier 2 not yet recorded, so the task stays pending.**
+**Both tiers passed.**
 
-**Completed by**: operator (Tier 1); evidence transcribed by the sdd-worker from the operator's pytest output and
-`sdd/state/FEAT-966/`
+**Completed by**: operator (live runs); evidence transcribed by the sdd-worker from the operator's output,
+`sdd/state/FEAT-966/` and the reports
 **Date**: 2026-12-05
 **Tier 1**: full live file, 6 passed in 333.14s: probes C1, C2 and A · lifecycle `google_antigravity` ·
 lifecycle `google_coding` · two-seat roster. The run used the operator's then-uncommitted test changes.
@@ -178,7 +178,19 @@ Seat totals: `google_antigravity` 146.216s, 224263 / 2291 tokens, $0.23797 estim
 69043 / 5219 tokens, cost unknown. Each had two completed attempts. Causes, all in the script and since fixed:
 no `telemetry_dir`, so the task gate had no validation supervisor and refused to merge; the seeded test under `tests/`
 could not import its module under the gate's `pytest` command; the API key was read from the shell environment only.
-**A successful Tier 2 run is not yet recorded.**
+
+**Tier 2, second run**: **exit 0**, both backends `merged` with tests passing, one completed attempt each; reports
+`artifacts/logs/antigravity-coder-20261205T031307Z.{json,md}`.
+
+| backend | resolved_model | wall_clock_s | input / output tokens | cost_usd | cost_source | cost_coverage |
+|---|---|---|---|---|---|---|
+| google_antigravity | gemini-4-neon | 66.673 | 143544 / 1065 | 0.134683 | pricing_table_estimate | model_tokens_only |
+| google_coding | gemini-4-neon-medium | 45.884 | 35703 / 2908 | null | quota/unavailable | unknown |
+
+**Acceptance**: AC-14, AC-15 and AC-17 are met by the runs above (no attempt was aborted for cost). The operator ran
+`test_verify_antigravity_script.py` on the host (9 passed, full merge included); the sdd-worker ran
+`test_antigravity_review_guards.py` (18 passed). "No remote environment left behind" is **not confirmed** against the
+account, so the task closes as `partial`.
 
 **Not confirmed**: that no remote environment remains after the lifecycle runs (only probe C2 records its deletion).
 

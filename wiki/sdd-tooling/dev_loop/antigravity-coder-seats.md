@@ -17,7 +17,7 @@ Two `parrot-sdd-coder` roster backends run Google Antigravity as a task coder (F
 Both are development-only: Antigravity is barred from reviewer roles (`JudgeBackend`, `CLAUDE.md`).
 
 The live end-to-end runs are an operator step. On 2026-12-05 the Tier 1 live suite passed for both seats and for a
-two-seat roster. The Tier 2 script run is not recorded yet.
+two-seat roster, and the Tier 2 script merged both backends.
 
 ## Public API
 
