@@ -187,3 +187,34 @@ class TestWebhookSubscriber:
         assert len(received) == 1
         payload = json.loads(received[0]["body"])
         assert payload["event_class"] == "BeforeInvokeEvent"
+
+
+@pytest.mark.asyncio
+async def test_exported_webhook_redacts_invoke_content(stub_server: tuple) -> None:
+    """FEAT-971 AC27: the exported subscriber posts invoke content as null, keeps turn_id and identity."""
+    from parrot.core.events.lifecycle import WebhookSubscriber as Exported
+    from parrot.core.events.lifecycle.subscribers import WebhookSubscriber as FromSubscribers
+    from parrot.core.events.lifecycle.events import BeforeInvokeEvent, InvokeFailedEvent
+
+    assert Exported is FromSubscribers
+    server, received = stub_server
+    secret = "s"
+    sub = Exported(url=str(server.make_url("/hook")), secret=secret)
+    reg = EventRegistry(forward_to_global=False)
+    reg.add_provider(sub)
+    after = AfterInvokeEvent(trace_context=TraceContext.new_root(), question="q", response="r", turn_id="t")
+    failed = InvokeFailedEvent(trace_context=TraceContext.new_root(), question="q", turn_id="t")
+    before = BeforeInvokeEvent(trace_context=TraceContext.new_root(), question="q")
+    for evt in (after, failed, before):
+        await reg.emit(evt)
+    await sub.aclose()
+    bodies = {json.loads(r["body"])["event_class"]: json.loads(r["body"]) for r in received}
+    assert bodies["AfterInvokeEvent"]["question"] is None and bodies["AfterInvokeEvent"]["response"] is None
+    assert bodies["AfterInvokeEvent"]["turn_id"] == "t"
+    assert bodies["AfterInvokeEvent"]["event_id"] == after.event_id
+    assert bodies["InvokeFailedEvent"]["question"] is None and bodies["InvokeFailedEvent"]["turn_id"] == "t"
+    assert bodies["InvokeFailedEvent"]["event_id"] == failed.event_id
+    assert bodies["BeforeInvokeEvent"]["question"] == "q"
+    for r in received:
+        expected = "sha256=" + hmac.new(secret.encode(), r["body"], hashlib.sha256).hexdigest()
+        assert r["signature"] == expected
