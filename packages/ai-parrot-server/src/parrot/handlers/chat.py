@@ -457,6 +457,11 @@ class ChatHandler(SafeUploadMixin, BaseView):
             self.logger.warning(
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, 'name', chatbot)
             )
+        if 'persist_turn' in data:
+            data.pop('persist_turn')
+            self.logger.warning(
+                "Ignoring client-supplied 'persist_turn' for chatbot %s (FEAT-975)", getattr(chatbot, 'name', chatbot)
+            )
         tenant = await resolve_request_tenant(app, self.request)
         sanitize_search_params(data)
         try:

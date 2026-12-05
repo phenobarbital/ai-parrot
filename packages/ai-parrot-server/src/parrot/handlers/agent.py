@@ -2492,6 +2492,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
+        if "persist_turn" in data:
+            data.pop("persist_turn")
+            self.logger.warning("Ignoring client-supplied 'persist_turn' for agent %s (FEAT-975)", agent_name)
         explicit_context = data.get("dataset_context") is not None
         try:
             dataset_context = await self._resolve_dataset_context(agent, data, request_session)
