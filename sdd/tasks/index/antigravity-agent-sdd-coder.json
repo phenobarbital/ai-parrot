@@ -406,6 +406,27 @@
       "completed_at": "2026-12-05T01:28:07+00:00",
       "file": "sdd/tasks/completed/TASK-6073-documentation-antigravity-seats.md",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-6106",
+      "slug": "antigravity-review-fixes",
+      "title": "Antigravity seat review fixes — usage on failure, salvaged final_output, remote_sync prompt and listing, telemetry",
+      "feature_id": "FEAT-966",
+      "feature": "antigravity-agent-sdd-coder",
+      "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
+      "status": "in-progress",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6066",
+        "TASK-6067"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Ledger review fixes (issue:496382454e40, issue:4f6d3d00b051) filed by /sdd-fix; modifies dispatchers/google_antigravity.py and gemini4_runtime.py after TASK-6066/6067.",
+      "assigned_to": "agent:sdd-fix:a4dd1580",
+      "started_at": "2026-12-05T02:15:04+00:00",
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6106-antigravity-review-fixes.md"
     }
   ]
 }
