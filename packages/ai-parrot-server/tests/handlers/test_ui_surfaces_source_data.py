@@ -184,3 +184,26 @@ async def test_conditions_in_body_are_ignored():
 
     assert response.status == 200
     assert service.fetch_source.call_args.kwargs["params"] == {"window": "30d"}
+
+
+@pytest.mark.parametrize("key", ["host", "view"])
+async def test_source_data_static_key_404(key, monkeypatch):
+    """FEAT-972: a host key and a view over it answer 404 with no authorization call (real service)."""
+    from parrot.outputs.a2ui.linked.service import LinkedSurfaceService
+
+    from .test_ui_surfaces_linked_handler import _host_pin_envelope, _RecordingGuard
+
+    guard = _RecordingGuard()
+    record = _make_record(envelope=_host_pin_envelope())
+    app = _app(_store(record), LinkedSurfaceService(guard=guard))
+    handler = _handler(
+        app,
+        match_info={"surface_id": "surface-1", "key": key},
+        path=f"/api/v1/ui/surfaces/surface-1/sources/{key}/data",
+        json_body={},
+    )
+
+    response = await _post(handler)
+
+    assert response.status == 404
+    assert guard.calls == []

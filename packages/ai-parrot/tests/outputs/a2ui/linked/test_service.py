@@ -406,3 +406,28 @@ async def test_fetch_source_static_is_404_without_authorization(owner, linked_so
     outcome = await LinkedSurfaceService(guard=guard).fetch_source(envelope, key, params={}, pctx=owner)
     assert (outcome.error_status, outcome.error_code) == (404, "source_not_found")
     assert guard.calls == [] and calls == []
+
+
+def test_every_persistence_call_passes_recipe_backed() -> None:
+    """FEAT-972 fence: every production ``validate_for_persistence(`` call passes ``recipe_backed=``."""
+    import ast
+    from pathlib import Path
+
+    packages = next(p for p in Path(__file__).resolve().parents if p.name == "packages")
+    calls = bad = 0
+    for path in packages.glob("*/src/**/*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "validate_for_persistence" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            if name != "validate_for_persistence":
+                continue
+            calls += 1
+            if not any(kw.arg == "recipe_backed" for kw in node.keywords):
+                bad += 1
+    assert calls >= 3, "the AST walk found fewer than the three known persistence call sites"
+    assert bad == 0, f"{bad} validate_for_persistence call(s) without recipe_backed="
