@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-05T21:27:50+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T21:50:39+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -83,7 +83,7 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -94,8 +94,9 @@
       "parallelism_notes": "after TASK-6154 (graph_models.py) and TASK-6153 (test_graph_runtime.py); only task editing store.py, graph_service.py and graph_migration.py",
       "assigned_to": null,
       "started_at": "2026-12-05T21:30:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6155-connection-declares-legacy-origin.md"
+      "completed_at": "2026-12-05T21:50:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6155-connection-declares-legacy-origin.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6156",
