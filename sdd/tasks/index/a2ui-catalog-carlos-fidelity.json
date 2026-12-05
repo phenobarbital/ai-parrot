@@ -196,7 +196,7 @@
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -206,8 +206,9 @@
       "parallelism_notes": "Depends on TASK-6149: both modify _interactions.py (ENABLED_FEATURES / offered_schema) and test_guide.py. Operator readiness: navigator-svelte PR #2479 merged before launch.",
       "assigned_to": null,
       "started_at": "2026-12-05T20:41:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6150-open-nested-grouping.md"
+      "completed_at": "2026-12-05T20:44:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6150-open-nested-grouping.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6151",
