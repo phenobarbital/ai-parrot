@@ -139,6 +139,8 @@ id, backend, or provider key appears in Python or in either the
 |---|---|---|---|---|
 | `qwen` | mcp | `nova` | `qwen.qwen3-coder-480b-a35b-instruct` | — |
 | `gemini` | mcp | `google-compat` | `gemini-3.5-flash` | — |
+| `antigravity` | mcp | `google_antigravity` | `gemini-4-neon` | — |
+| `agy` | mcp | `google_coding` | `gemini-4-neon-high` | — |
 | `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | `gpt-5.3-codex` |
 | `haiku` | native | — | `haiku` | — |
 
@@ -402,6 +404,11 @@ retry on another seat) and again at the merge boundary (`fidelity_violation`, al
 native tasks and re-merges).
 
 ## Telemetry
+
+Every attempt also records `cost_usd` (`total_cost_usd` in the journal), `cost_source` and `cost_coverage`, and
+the per-seat summary aggregates them; an unknown cost stays empty, never zero, and a `partial` total is not the billed
+total. See [Antigravity coder seats](antigravity-coder-seats.md) for the vocabulary, the aggregation rules and the
+`google_antigravity` (`GEMINI_API_KEY` or `GOOGLE_API_KEY`) and `google_coding` (official `agy` login) credentials.
 
 > **A coding attempt's cumulative token budget is measured in MILLIONS.** A
 > 60-turn attempt whose history grows to ~148k tokens consumes ~4.7M cumulative
