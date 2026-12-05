@@ -45,7 +45,7 @@
       "feature_id": "FEAT-978",
       "feature": "schema-graph-runtime-fixes",
       "spec": "sdd/specs/schema-graph-runtime-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -53,8 +53,9 @@
       "parallelism_notes": "no dependency: only task editing graph_runtime.py and graph_adapters.py; first of two tasks editing test_graph_runtime.py (TASK-6155 waits)",
       "assigned_to": null,
       "started_at": "2026-12-05T21:30:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6153-graph-sql-subset-table-modifiers-and-cte-scope.md"
+      "completed_at": "2026-12-05T21:40:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6153-graph-sql-subset-table-modifiers-and-cte-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6154",
