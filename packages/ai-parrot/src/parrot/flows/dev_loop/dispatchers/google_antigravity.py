@@ -92,33 +92,40 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         error_class = ""
         with usage_attribution(run_id, node_id):
             try:
-                if profile.bridge_mode == "local_tools":
-                    raise DispatchExecutionError("local_tools bridge is not available for Google Antigravity yet")
                 if not getattr(brief, "task_file", ""):
                     raise DispatchExecutionError("Google Antigravity requires a task-scoped brief with task_file")
                 client = self._create_client(profile, run_id=run_id)
                 resolved_model = self._resolve_model(profile, client)
-                task_file = Path(cwd, brief.task_file)
-                writable = parse_task_files(task_file.read_text(encoding="utf-8"))
-                read_only = [brief.task_file, brief.research.spec_path]
                 messages = self._initial_messages(profile, brief, output_model, cwd=cwd)
                 system_instruction = "\n".join(
                     str(item["content"]) for item in messages if item.get("role") == "system"
                 )
                 prompt = "\n".join(str(item["content"]) for item in messages if item.get("role") == "user")
-                prompt += (
-                    "\n\nThe project is under project/, scratch work is under scratch/, and you must finish with "
-                    "the JSON object for the requested output model."
-                )
-                message = await self._run_remote_sync(
-                    client,
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    profile=profile,
-                    cwd=cwd,
-                    writable=writable,
-                    read_only=read_only,
-                )
+                if profile.bridge_mode == "local_tools":
+                    message = await self._run_local_tools(
+                        client,
+                        prompt=prompt,
+                        profile=profile,
+                        cwd=cwd,
+                        output_model=output_model,
+                    )
+                else:
+                    task_file = Path(cwd, brief.task_file)
+                    writable = parse_task_files(task_file.read_text(encoding="utf-8"))
+                    read_only = [brief.task_file, brief.research.spec_path]
+                    prompt += (
+                        "\n\nThe project is under project/, scratch work is under scratch/, and you must finish with "
+                        "the JSON object for the requested output model."
+                    )
+                    message = await self._run_remote_sync(
+                        client,
+                        prompt=prompt,
+                        system_instruction=system_instruction,
+                        profile=profile,
+                        cwd=cwd,
+                        writable=writable,
+                        read_only=read_only,
+                    )
                 result = self._validate_text_output(str(getattr(message, "content", message)), output_model)
                 await self._publish_event(
                     stream_key,
@@ -209,6 +216,57 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                     )
                 except Exception:  # noqa: BLE001 - cleanup must never mask the dispatch result
                     self.logger.warning("Google Antigravity environment cleanup failed", exc_info=True)
+
+    async def _run_local_tools(
+        self,
+        client: Any,
+        *,
+        prompt: str,
+        profile: GoogleAntigravityDispatchProfile,
+        cwd: str,
+        output_model: Type[BaseModel],
+    ) -> Any:
+        """Run the managed agent in the foreground with cwd-confined local tool adapters."""
+        from parrot.clients.google.models import ManagedAgent  # noqa: PLC0415 - provider import is lazy
+        from parrot.tools.manager import ToolDefinition
+
+        final_output: Optional[BaseModel] = None
+
+        def make_adapter(schema: Dict[str, Any]) -> Any:
+            function = schema["function"]
+            tool_name = function["name"]
+
+            async def adapter(**tool_args: Any) -> Any:
+                nonlocal final_output
+                if tool_name == "final_output":
+                    final_output = self._validate_final_tool(tool_args, output_model)
+                    return final_output.model_dump(mode="json")
+                return await self._run_tool(
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                    cwd=cwd,
+                    profile=profile,
+                )
+
+            return ToolDefinition(
+                name=tool_name,
+                description=function["description"],
+                input_schema=function["parameters"],
+                function=adapter,
+            )
+
+        adapters = [make_adapter(schema) for schema in self._tool_schemas(output_model)]
+        message = await client.run_managed_agent(
+            prompt,
+            agent=ManagedAgent.ANTIGRAVITY,
+            model=LLMFactory.parse_llm_string(profile.llm)[1] or None,
+            tools=adapters,
+            background=False,
+            timeout=profile.timeout_seconds,
+        )
+        if final_output is not None:
+            message.content = final_output.model_dump_json()
+        return message
 
     async def _remote_manifest(
         self,
