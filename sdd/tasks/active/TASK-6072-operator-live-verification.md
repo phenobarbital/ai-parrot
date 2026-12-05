@@ -162,16 +162,21 @@ Rows from `sdd/state/FEAT-966/live-rows.json` (rows 1-2 single-seat lifecycles, 
 | google_antigravity | completed | 65.362 | 153831 / 1206 | 0.135685 | pricing_table_estimate | model_tokens_only |
 | google_coding | completed | 50.449 | 37441 / 2386 | null | quota/unavailable | unknown |
 
-**Known defect in these rows**: both `google_coding` rows have a JSON-schema fragment as `resolved_model`. The
-`AgyUsageCodec` fix and its unit test are on the branch; the file was last modified while the run was in progress, and
-no live row produced with the fix has been recorded.
+**Defect in these rows, fixed**: both `google_coding` rows have a JSON-schema fragment as `resolved_model`. A later
+operator run of the `google_coding` lifecycle passed (57.63s) with the `AgyUsageCodec` fix, and the rows in
+`artifacts/logs/feat966-live/live-rows.json` read `gemini-4-neon-medium`.
 
 **Probe verdict** (`probe-verdict.json`): `local_tools` supported with a remote environment · `remote_sync` supported,
 listing complete, environment deleted · `agy` 1.5.24: the out-of-checkout command was blocked by the sandbox, not by a
 hook denial · `thinking_level` not sent. The captured listing replayed offline through
 `GoogleAntigravityDispatcher._remote_manifest` (fake downloads) selects the expected files and skips 4 cache files.
 
-**Tier 2**: not recorded (no report found under the worktree's `artifacts/logs/`).
+**Tier 2, first run**: exit 1, both backends `failed`; reports `artifacts/logs/antigravity-coder-20261205T030344Z.{json,md}`.
+Seat totals: `google_antigravity` 146.216s, 224263 / 2291 tokens, $0.23797 estimate; `google_coding` 95.251s,
+69043 / 5219 tokens, cost unknown. Each had two completed attempts. Causes, all in the script and since fixed:
+no `telemetry_dir`, so the task gate had no validation supervisor and refused to merge; the seeded test under `tests/`
+could not import its module under the gate's `pytest` command; the API key was read from the shell environment only.
+**A successful Tier 2 run is not yet recorded.**
 
 **Not confirmed**: that no remote environment remains after the lifecycle runs (only probe C2 records its deletion).
 
