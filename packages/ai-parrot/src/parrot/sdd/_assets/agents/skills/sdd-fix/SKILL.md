@@ -28,6 +28,7 @@ $sdd-fix fixgroup:<12 lowercase hex>  # non-interactive: that exact whole open g
 $sdd-fix --top N                  # non-interactive: first N groups
 $sdd-fix ... --kind K --severity S --lane fast|sdd   # --lane fast is REFUSED (exit 1) for critical or vulnerability groups
                                   # a fixgroup: target is never combined with --kind/--severity/--top/--lane
+$sdd-fix ... --inline             # build every selected group in this session (pre-FEAT-965 behaviour)
 
 ## Steps
 1. **Plan** — `wikitoolkit ledger plan-fix --json` (for the picker, issue-id and `--top` forms, pass
@@ -41,7 +42,8 @@ $sdd-fix ... --kind K --severity S --lane fast|sdd   # --lane fast is REFUSED (e
    cached, earlier or filtered one. A group target is not an issue ID: never pass it through `normalize_issue_id()`,
    and never match it by prefix, slug, `suggested_slug` or feature ID.
    Schema (exact keys — do not guess): top level `planner_version`, `generated_at`, `total_open`, `groups`, `filters`;
-   each group `group_id`, `issues`, `files`, `max_severity`, `lane`, `lane_reason`, `suggested_slug`, `parents`;
+   each group `group_id`, `issues`, `files`, `max_severity`, `lane`, `lane_reason`, `suggested_slug`, `parents`,
+   `execution`, `execution_reason`;
    each issue `issue_id` (NOT `id`), `title`, `kind`, `severity`, `discovered_from`, `about`, `files`.
    Stdout may start with a navconfig banner, so parse from the first `{`. Use these snippets instead of ad-hoc ones:
    `plan = json.loads(raw[raw.index("{"):])`, then for an issue target
@@ -52,7 +54,7 @@ $sdd-fix ... --kind K --severity S --lane fast|sdd   # --lane fast is REFUSED (e
    matches = [g for g in plan["groups"] if g["group_id"] == target]
    ```
 
-   Require a successful exit and `planner_version == "1"` before selecting or claiming anything.
+   Require a successful exit and `planner_version == "2"` before selecting or claiming anything.
    Reject missing/unsupported versions or malformed output; never re-implement ordering, grouping or lane rules.
    For a group target, the plan is also malformed when `groups` is not a list or a group lacks a string `group_id` or
    a non-empty `issues` list: stop with an error before evaluating the selection expression.
@@ -79,12 +81,26 @@ $sdd-fix ... --kind K --severity S --lane fast|sdd   # --lane fast is REFUSED (e
    **Scope is fixed at claim time**: the issues this session claimed are its whole scope. Never widen it afterwards (a group
    sibling, a QA follow-up, "fix the whole group?") — and never offer to — without first claiming each added issue with the
    same actor; one whose claim fails belongs to another session and is dropped, never fixed or closed here.
+   **Worker cap (FEAT-965)**: before claiming a group whose `execution` is `delegated` (and no `--inline`), run
+   `parrot sdd launch workers --json`. When `available` is `0`, claim nothing more and list every remaining group
+   as `not started (worker cap)`; the next run picks them up. Inline groups use no slot.
 4. **Prime** — `wikitoolkit ledger context <group.files…> --max-tokens 3000` (full repo-relative paths from the plan, never basenames).
 5. **Route** by `group.lane`:
    - NEVER switch the main checkout's branch and never require it to be clean; every lane
      works inside a worktree provisioned by `parrot sdd worktree ensure`.
      If execution cannot proceed, release successful claims in step 7.
    - **Fast lane** (`lane == "fast"`): one worktree and one PR per group.
+     When `group.execution == "inline"` or `--inline` was given, build the fix in this session as below.
+     Otherwise delegate: provision the same `fix-<issue-short-id>-<suggested_slug>` worktree with the `ensure`
+     command below and, inside it, write a one-task brief by following `$sdd-brief` steps 5–11 in no-interview,
+     light-research mode (KEY = `<issue-short-id>`, slug = `<suggested_slug>`, step 4 skipped: the issues are
+     already claimed). Brief frontmatter: `ledger_issue` = the first claimed issue, `ledger_issues` = every claimed
+     issue of the group, `claim_actor` = this session's `<ACTOR>`. The task carries one
+     `` **Discovered-from**: `issue:<id>` `` line per claimed issue. Pass `--max-severity <group.max_severity>` and
+     one `--kind <kind>` per issue kind to `parrot sdd brief write-index`. If the research floor is not met, write
+     no brief and unclaim the group's issues with that reason (step 7). Once the brief is committed and pushed,
+     run `parrot sdd launch worker <issue-short-id> --tmux --detach`. Edit no source, open no PR, close nothing:
+     the hand-off rule of step 7 applies. The rest of this bullet is the inline path.
      `parrot sdd worktree ensure --json --slug <suggested_slug> --brief-key <issue-short-id> --base-branch <base_branch>`
      plans `fix-<issue-short-id>-<suggested_slug>` off `origin/<base_branch>` and returns `<wt>`;
      `--base-branch <base_branch>` is what selects the `fix-` prefix. Edit inside `<wt>`, then test from `<wt>`:
@@ -107,7 +123,10 @@ $sdd-fix ... --kind K --severity S --lane fast|sdd   # --lane fast is REFUSED (e
      Task creation alone is not resolution: implement and validate the task in that worktree before step 6.
      Every task filed for an issue MUST carry `` **Discovered-from**: `issue:<id>` `` — that link is how
      `$sdd-done` finds the issue to close. If implementation does not finish in this session, hand the claim off (step 7).
-6. **Close** — two keys, fail-closed: an issue closes only if the implementing agent asserts its id as resolved AND at least one of
+     Unless `--inline`, after `$sdd-task` launch `parrot sdd launch worker FEAT-<NNN> --tmux --detach` instead of
+     implementing here; the hand-off rule of step 7 applies.
+6. **Close** — a delegated issue is never closed here: `$sdd-done` closes it after the worker's fix merges. For the rest,
+   two keys, fail-closed: an issue closes only if the implementing agent asserts its id as resolved AND at least one of
    its `files` appears in `git diff --name-only <base>...HEAD`. Then `wikitoolkit ledger close <issue-id> --reason "<what changed>"
    --actor <ACTOR> --resolved-by commit:<sha>` (fast, the implementing commit on the pushed PR branch)
    or `--resolved-by task:TASK-<NNN>` (SDD, a completed and validated task).
@@ -122,6 +141,13 @@ $sdd-fix ... --kind K --severity S --lane fast|sdd   # --lane fast is REFUSED (e
    **SDD-lane hand-off**: an issue whose `Discovered-from` task is filed in the feature's per-spec index but not yet
    implemented STAYS claimed and is reported as `handed off to $sdd-done <FEAT-ID>`, which closes it by the same two
    keys once the task is verified. Release it instead when no filed task cites it.
+   **Delegated hand-off (FEAT-965)**: an issue of a group handed to a detached worker STAYS claimed and is reported as
+   `handed off to $sdd-done <KEY|FEAT-ID> (tmux: <session>)`, together with the recovery command for a worker that
+   dies: `wikitoolkit ledger unclaim <issue-id> --reason "<why>" --actor <ACTOR>`. Never release the claim across the
+   hand-off. **Launch failure**: when `tmux` is not installed, say so and build that group inline in this session;
+   on any other launch failure keep the brief (or the filed tasks) and the claim, print the exact
+   `parrot sdd launch worker … --tmux --detach` command for the owner to run, and report `launch pending`. Never
+   retry the launch in a loop and never start a second worker for the same key.
    **Fast-lane failure**: when tests, commit, push or `gh pr create` fails, KEEP the worktree,
    report its path, and unclaim every issue claimed for that group. Never reap a tree whose
    work is not on origin, and never force-push to rescue a rejected push.
@@ -133,3 +159,5 @@ Per group processed:
 - Issues closed with their resolved_by evidence
 - Issues released with reason
 - Issues handed off to `$sdd-done <FEAT-ID>` (SDD lane)
+- Delegated groups: tmux session, `tmux attach -t <session>`, `$sdd-done <KEY|FEAT-ID>`
+- Groups not started (worker cap)

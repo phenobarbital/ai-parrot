@@ -317,7 +317,7 @@ def test_group_selection_guards(relative: str) -> None:
         "never pass it through `normalize_issue_id()`",
         ISSUE_SELECTOR,
         "```python\n",
-        'Require a successful exit and `planner_version == "1"` before selecting or claiming anything.',
+        'Require a successful exit and `planner_version == "2"` before selecting or claiming anything.',
         "stop with an error before evaluating the selection expression",
         "2. **Select**",
         "check `len(matches)` before selecting anything",
