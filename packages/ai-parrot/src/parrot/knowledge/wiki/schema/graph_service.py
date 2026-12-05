@@ -24,8 +24,12 @@ from parrot.knowledge.wiki.schema.graph_models import (
     SamplePolicy,
     TableNode,
     decode_table_id,
+    encode_column_id,
 )
 from parrot.knowledge.wiki.schema.store import SchemaStore
+
+
+_MAX_AUTHOR_CHARS = 64
 
 
 class DatabaseGraphService:
@@ -109,15 +113,16 @@ class DatabaseGraphService:
         """Publish one revision carrying a human description and/or category annotation.
 
         Host-only. Validates that the table exists in the published snapshot, that every category id
-        exists in the snapshot categories or the taxonomy, that the description is a non-empty single
-        paragraph of at most _MAX_DESCRIPTION_CHARS, and that every support ref names a table or column
-        of the same partition (default: the table id plus all of its column ids). At least one of
-        description/category_ids is required.
+        exists in the snapshot categories or the taxonomy, that the author is 1–64 printable characters after
+        stripping, that the description is a non-empty single paragraph (no blank line) of at most
+        _MAX_DESCRIPTION_CHARS, and that every support ref names a table or column of the same partition (default:
+        the table id plus all of its column ids). At least one of description/category_ids is required.
 
         Args:
             connection_id: Configured connection whose published graph is annotated.
             table_id: Canonical table node id inside that partition.
-            author: Host-side author label recorded in the human evidence detail.
+            author: Host-side author label (stripped, 1–64 printable characters) recorded in the human evidence
+                detail.
             description: New human description, or None to leave the description unchanged.
             category_ids: Categories to mark as human-assigned, or None to leave categories unchanged.
             support_refs: Table/column ids the description depends on; defaults to the whole table.
@@ -138,13 +143,18 @@ class DatabaseGraphService:
         table = next((item for item in previous.tables if item.node_id == table_id), None)
         if table is None:
             raise GraphError("invalid_request", "The table is not in the published graph.")
+        author_label = author.strip()
+        if not author_label or len(author_label) > _MAX_AUTHOR_CHARS or not author_label.isprintable():
+            raise GraphError("invalid_request", "The author is invalid.")
         if description is None and not category_ids:
             raise GraphError("invalid_request", "A description or category annotation is required.")
 
         normalized_description = None
         if description is not None:
+            # A blank line separates paragraphs; the contract accepts exactly one paragraph.
+            multi_paragraph = any(not line.strip() for line in description.strip().splitlines())
             normalized_description = " ".join(description.split())
-            if not normalized_description or len(normalized_description) > _MAX_DESCRIPTION_CHARS:
+            if not normalized_description or multi_paragraph or len(normalized_description) > _MAX_DESCRIPTION_CHARS:
                 raise GraphError("invalid_request", "The description is invalid.")
 
         taxonomy_categories = {category.category_id: category for category in self.enricher.taxonomy.categories}
@@ -166,7 +176,7 @@ class DatabaseGraphService:
         evidence = Evidence(
             kind="human",
             source_refs=tuple(sorted(refs)),
-            detail=f"host annotation by {author}",
+            detail=f"host annotation by {author_label}",
         )
         updated_categories = (
             tuple(sorted(set(table.category_ids) | set(category_ids)))

@@ -1032,10 +1032,32 @@ async def test_annotate_table_rejects_invalid_input(store: SchemaStore) -> None:
         {"table_id": table.node_id, "description": "x" * 241},
         {"table_id": table.node_id, "description": "Known description.", "support_refs": (foreign.node_id,)},
         {"table_id": table.node_id, "description": "Known description.", "support_refs": ()},
+        {"table_id": table.node_id, "description": "First paragraph.\n\nSecond paragraph."},
+        {"table_id": table.node_id, "description": "Known description.", "author": ""},
+        {"table_id": table.node_id, "description": "Known description.", "author": "   "},
+        {"table_id": table.node_id, "description": "Known description.", "author": "a" * 65},
+        {"table_id": table.node_id, "description": "Known description.", "author": "oper\nator"},
     )
     for request in invalid:
         with pytest.raises(GraphError) as caught:
-            await service.annotate_table("warehouse", author="operator", **request)
+            await service.annotate_table("warehouse", **{"author": "operator", **request})
         assert caught.value.code == "invalid_request"
         assert "Known description." not in str(caught.value)
         assert (await store.read_graph("warehouse")).revision == 1
+
+
+async def test_annotate_table_collapses_one_paragraph_and_strips_author(store: SchemaStore) -> None:
+    """Single line breaks inside one paragraph collapse, and the recorded author is stripped."""
+    table = _table("orders", ("id", "customer_id"))
+    await _publish(store, _snapshot((table,)))
+    enricher = _Enricher()
+    enricher.taxonomy = SimpleNamespace(version="taxonomy-v1", categories=())
+    service = DatabaseGraphService(store, (_connection(),), _limits(), enricher)  # type: ignore[arg-type]
+
+    await service.annotate_table(
+        "warehouse", table.node_id, author="  operator  ", description="Host maintained\norders."
+    )
+
+    annotated = await store.read_graph("warehouse")
+    assert annotated.tables[0].description == "Host maintained orders."
+    assert annotated.tables[0].description_evidence[0].detail == "host annotation by operator"
