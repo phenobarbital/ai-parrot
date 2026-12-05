@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-972 — Host-served linked data source for A2UI surfaces
 **Spec**: `sdd/specs/a2ui-linked-host-source.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6130, TASK-6134, TASK-6135
@@ -153,10 +153,8 @@ No automated tests (docs-only); `parrot sdd techwiki check` is the gate.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; parrot-sdd-coder unavailable)
+**Date**: 2026-12-05
+**Notes**: Linked-surfaces page: host_endpoint row + section (fields, host/endpoint rules, wire table, static-on-pin table, recipe-backed refusal, editable:false, compatibility, version bump). Renderer guide: KPICard row, new §8b before §9 (unnumbered-safe, anchors kept), Chart.y deferral bullet in §9. 'parrot sdd techwiki check' needs --spec: with sdd/specs/a2ui-linked-host-source.spec.md -> 'Docs: required — ok'. contract envelopes test passes (11).
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

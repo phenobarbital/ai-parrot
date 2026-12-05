@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-05T04:57:17+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T05:29:35+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -243,7 +243,7 @@
       "feature_id": "FEAT-972",
       "feature": "a2ui-linked-host-source",
       "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -255,8 +255,9 @@
       "parallelism_notes": "Docs-only, last wave: documents merged behaviour of every code task (TASK-6130, TASK-6134, TASK-6135 cover the rest transitively). Sole editor of the two wiki pages.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6136-host-source-documentation.md"
+      "completed_at": "2026-12-05T05:29:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6136-host-source-documentation.md",
+      "verification": "verified"
     }
   ]
 }
