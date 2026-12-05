@@ -201,7 +201,7 @@
       "feature_id": "FEAT-965",
       "feature": "sdd-brief-worker-coder",
       "spec": "sdd/specs/sdd-brief-worker-coder.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -213,8 +213,9 @@
       "parallelism_notes": "reads plan v2 `execution` from TASK-6038 (ledger/fix_planner.py) and edits the same test_fix_group_selection_docs.py; mini-brief keys and write-index flags from TASK-6039 (scripts/brief_meta.py); `parrot sdd launch workers --json` from TASK-6040 (sdd/launch_cli.py); exclusive: check_asset_sync.py --write regenerates _assets/",
       "assigned_to": null,
       "started_at": "2026-12-05T00:11:34Z",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6044-fix-delegated-dispatch.md"
+      "completed_at": "2026-12-05T00:12:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6044-fix-delegated-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6045",

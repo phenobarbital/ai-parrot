@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6038, TASK-6039, TASK-6040
@@ -230,4 +230,11 @@ See the blueprint test block.
 
 ## Completion Note
 
-NOT DONE (sdd-worker run, 2026-12-04). Needs a host session: `.claude/commands/` is read-only in the worker sandbox. Not dispatched; it also depends on TASK-6040.
+Done from a host session (2026-12-05), commit d12a50bcee.
+
+- The three twins share one body again (agy identical, Codex with the `$sdd-` prefix); they now require `planner_version == "2"` and read `execution` / `execution_reason`.
+- Step 3 has the worker-cap gate (`parrot sdd launch workers --json`, `not started (worker cap)`).
+- Step 5: a Fast-lane group builds inline only when `execution == "inline"` or `--inline`; otherwise a one-task mini-brief plus `parrot sdd launch worker <issue-short-id> --tmux --detach`. The SDD lane launches `parrot sdd launch worker FEAT-<NNN> --tmux --detach` after `/sdd-task`.
+- Steps 6–7: delegated issues are never closed here; they stay claimed and are reported as handed off, with the unclaim recovery command and the launch-failure rules.
+- Step 6 wording: the blueprint asked for a sentence prepended before "two keys"; it is folded into the opening of the step so the pinned `two keys` token and the step label stay intact.
+- Validation: 97 passed across the four listed test files; `check_asset_sync.py --check` exits 0.
