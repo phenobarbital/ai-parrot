@@ -1,4 +1,4 @@
-# TASK-6151: Release `parrot-catalog@1.4.0` and prove the re-vendor (M8)
+# TASK-6151: Release `parrot-catalog@1.5.0` and prove the re-vendor (M8)
 
 **Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
 **Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
@@ -14,7 +14,7 @@ Paths: `CAT` = `packages/ai-parrot/src/parrot/outputs/a2ui/catalog`, `T` = `pack
 
 ## Context
 
-Spec M8 and D9: one 1.4.0 release. TASK-6143 bumped the version and every schema task refreshed the artifact; this task
+Spec M8 and D9: one 1.5.0 release. TASK-6143 bumped the version and every schema task refreshed the artifact; this task
 proves the whole set is consistent and that the two renderer repos can take it.
 
 ## Scope
@@ -28,7 +28,7 @@ proves the whole set is consistent and that the two renderer repos can take it.
   `--target report-builder --path <scratch> --subdir reportbuilder/schemas/a2ui_catalog`. Record in the Completion Note:
   the files it wrote, that every example (fixture-only included) landed in `valid/` with its `requires`, and that no
   `invalid` entry of `expected.json` changed.
-- A regression test in `T/catalog/test_export_artifact.py`: the artifact has the 1.4.0 vocabulary (DataTable measure
+- A regression test in `T/catalog/test_export_artifact.py`: the artifact has the 1.5.0 vocabulary (DataTable measure
   `ratio`, KPICard `notation`, Chart `valueFormat`/`pointLabels`, InfoCard `banner`, `$defs.MapLayer.sizeField`,
   DataTable `formats` `indicator`). Mutation: remove one of them from the schema → red.
 
@@ -39,7 +39,7 @@ navigator-svelte and report-builder).
 
 | File | Action | Description |
 |---|---|---|
-| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` | MODIFY | 1.4.0 vocabulary test |
+| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` | MODIFY | 1.5.0 vocabulary test |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -81,14 +81,14 @@ navigator-svelte and report-builder).
 
 ### `T/catalog/test_export_artifact.py` (MODIFY)
 ```python
-def test_artifact_carries_the_1_4_0_vocabulary():
+def test_artifact_carries_the_1_5_0_vocabulary():
     document = json.loads(ARTIFACT.read_text(encoding="utf-8"))
     # FILL IN: locate each component schema inside `document` (follow how the existing tests read it) and assert the
     # six facts listed in Scope — bounded by: read the artifact, never the Python constants.
 ```
 
 ## Acceptance Criteria
-- [ ] `export --check` and `check_catalog_version.py` exit 0; title `parrot-catalog@1.4.0`.
+- [ ] `export --check` and `check_catalog_version.py` exit 0; title `parrot-catalog@1.5.0`.
 - [ ] Scratch re-vendor for svelte and report-builder succeeds; Completion Note lists the written files.
 
 ## Validation Commands

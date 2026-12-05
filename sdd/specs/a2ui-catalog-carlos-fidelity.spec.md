@@ -15,7 +15,9 @@ docs:
 **Date**: 2026-12-05
 **Author**: Claude (Juan asked to advance the Carlos-pilot items that need ai-parrot)
 **Status**: approved for implementation (Juan confirmed D1–D8 and the §8 answers on 2026-12-05)
-**Target version**: `parrot-catalog@1.4.0` (`PARROT_CATALOG_VERSION` is `1.3.0` today)
+**Target version**: `parrot-catalog@1.5.0`. FEAT-972 (ai-parrot PR #2288, catalog `1.4.0`, also edits `kpicard.py` and the
+artifact) lands first: **implementation starts only after #2288 merges**, and every `kpicard.py`/artifact anchor below is
+re-verified then.
 **Counterparts**:
 - navigator-svelte: renderer support for each new prop, landing **before** this repo exports it;
 - report-builder: re-vendor afterwards.
@@ -90,8 +92,8 @@ and FEAT-1082 (renderer-only), the remaining differences need vocabulary the cat
     `_conformance.py:503-506` stops rejecting it for `grouped` when the gate is open; pivot and server-paged stay rejected.
     Event contract: `/$event/row` holds only the group columns down to the clicked level for a group row, and the
     whole row for a leaf row, so `{"path": "/$event/row/region"}` works on both.
-  - It is the last ai-parrot task, so if the renderer side slips, 1.4.0 ships without it and the gate stays closed.
-- **D9 — One release.** Everything ships as `parrot-catalog@1.4.0`: every prop is additive with today's behaviour as
+  - It is the last ai-parrot task, so if the renderer side slips, 1.5.0 ships without it and the gate stays closed.
+- **D9 — One release.** Everything ships as `parrot-catalog@1.5.0`: every prop is additive with today's behaviour as
   default, and each bump costs two re-vendor PRs. Gates stay closed until their renderer counterpart is merged.
 - **Out of this feature**:
   - key-value list, status-dot row, KPI progress segment (new components; separate spec);
@@ -111,7 +113,7 @@ All changes follow the existing catalog mechanics:
   non-grouped variant) and D7 (`sizeField` not numeric).
 - Gate (D1/D2): add `"nested-grouping"` to `ENABLED_FEATURES` (`CAT/parrot/_interactions.py:37`). It is add-only, like
   FEAT-967.
-- Version: bump `PARROT_CATALOG_VERSION` (`CAT/base.py:56`) to `1.4.0`, then regenerate the artifact and the lock with
+- Version: bump `PARROT_CATALOG_VERSION` (`CAT/base.py:56`) to `1.5.0`, then regenerate the artifact and the lock with
   `python -m parrot.outputs.a2ui.catalog.export --write CAT/parrot/spec/parrot_catalog.json` (`CAT/export.py:381-411`).
   `scripts/a2ui/check_catalog_version.py` enforces the strictly greater semver.
 - Guide examples (`CAT/parrot/guide_examples.py`) gain one example per item. `revendor.py` ships them to the renderers as
@@ -128,7 +130,7 @@ All changes follow the existing catalog mechanics:
 | M5 | `InfoCard.variant: "banner"` (D6) (`infocard.py:30`) | ungated (fallback = default card) | `A2uiInfoCard` banner style |
 | M6 | Map `sizeField`, `colorField` (D7) (`MODELS` next to `marker_color` `:798`) | ungated (fallback = fixed markers) | map layer bubbles + legend |
 | M7 | ▲▼ `formats` kind `indicator`; grouped `rowClick` (D8, `_conformance.py:503-506`) | gate `grouped-interactions` | rich-table leaf glyph; group-row `setFilter` with the level's keys |
-| M8 | Version 1.4.0, artifact and lock, guide, fixtures, `expected.json`; re-vendor proof (`revendor.py` on scratch trees) | — | re-vendor PRs in svelte and report-builder |
+| M8 | Version 1.5.0, artifact and lock, guide, fixtures, `expected.json`; re-vendor proof (`revendor.py` on scratch trees) | — | re-vendor PRs in svelte and report-builder |
 
 M1–M7 are independent in code; M7 is scheduled last among them. M8 runs last. The gates `ratio-subtotals` and
 `grouped-interactions` are **declared closed** by M2/M7; opening each one is a one-line follow-up once its renderer
@@ -145,7 +147,7 @@ counterpart is merged (FEAT-950 TASK-5994 pattern), not part of these tasks.
   is closed, or a ratio on a non-grouped variant drops that measure with the existing soft `INVALID_PROP_VALUE` (the
   `formats.threshold` pattern), not a new code.
 - M8:
-  - `T/catalog/test_export_artifact.py:49` and `:170-:173` are updated to 1.4.0;
+  - `T/catalog/test_export_artifact.py:49` and `:170-:173` are updated to 1.5.0;
   - `check_catalog_version.py` passes;
   - `export --check` is clean.
 - Mutation-check every new assertion.
@@ -153,7 +155,7 @@ counterpart is merged (FEAT-950 TASK-5994 pattern), not part of these tasks.
   examples are **fixture-only**: an `EXAMPLES` entry may carry `"guide": False`; it is validated by the tests and written
   by `revendor.py`, but `_examples_section` never prints it.
 - **Artifact freshness.** `test_committed_artifact_is_fresh` fails as soon as a schema changes, so the first task bumps
-  `PARROT_CATALOG_VERSION` to `1.4.0` and every schema-changing task re-runs `export --write`; M8 proves the re-vendor.
+  `PARROT_CATALOG_VERSION` to `1.5.0` and every schema-changing task re-runs `export --write`; M8 proves the re-vendor.
 
 ### Validation Contract
 
@@ -181,12 +183,12 @@ markers: none
 - [ ] M3 notation: `compact` documented with the fixed M/K rule; no threshold prop.
 - [ ] M2 and M7 gated (`ratio-subtotals`, `grouped-interactions`), closed until the renderer lands.
 - [ ] Each module exports only after its renderer counterpart is merged in navigator-svelte.
-- [ ] `parrot-catalog@1.4.0` exported, lock regenerated, version guard passes.
+- [ ] `parrot-catalog@1.5.0` exported, lock regenerated, version guard passes.
 - [ ] Re-vendor proven on scratch copies of navigator-svelte and report-builder.
 - [ ] No existing valid fixture becomes invalid.
 
 ## 6. Codebase Contract (verified on `origin/dev` `b8268ba095`)
-- `CAT/base.py:56` `PARROT_CATALOG_VERSION = "1.3.0"`.
+- `CAT/base.py:56` `PARROT_CATALOG_VERSION = "1.3.0"` on dev today; `"1.4.0"` once #2288 merges.
 - `CAT/parrot/_interactions.py`:
   - `ENABLED_FEATURES` (:37) = `{"cross-filter", "filterbar-v2"}`;
   - `FEATURE_REACTIONS` (:30-36);
@@ -239,7 +241,7 @@ markers: none
 1. D3 ratio subtotal: **gated** behind `ratio-subtotals`.
 2. D4 compact: **no threshold**; fixed M (2 decimals) / K (1 decimal) / whole rule, opt-in per component.
 3. M7 ▲▼ and grouped `rowClick`: **in this release** (D8), gated behind `grouped-interactions`, last task.
-4. Release: **one `1.4.0`** (D9).
+4. Release: **one `1.5.0`** (D9).
 
 ## Design Compliance
 N/A for fieldsync rules R2/R3/R5 (no endpoint, no `app.py`). R1: reuses the catalog's own `derive_schema`, gate and
@@ -253,3 +255,4 @@ and real fixtures, no doubles.
   and epson_dash-0), M7 in scope as D8 behind `grouped-interactions`, one 1.4.0 (D9).
 - 0.3 (2026-12-05): task-time findings: guide budget (fixture-only examples), version bump first, ratio findings reuse
   `INVALID_PROP_VALUE`, grouped `rowClick` event contract.
+- 0.4 (2026-12-05): target `1.5.0`, because FEAT-972 (#2288) takes `1.4.0`; implementation waits for #2288.

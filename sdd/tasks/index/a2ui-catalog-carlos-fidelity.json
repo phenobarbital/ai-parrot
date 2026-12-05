@@ -46,8 +46,8 @@
   "tasks": [
     {
       "id": "TASK-6143",
-      "slug": "fixture-only-examples-and-version-1-4-0",
-      "title": "Fixture-only guide examples and catalog version 1.4.0",
+      "slug": "fixture-only-examples-and-version-1-5-0",
+      "title": "Fixture-only guide examples and catalog version 1.5.0",
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
@@ -60,7 +60,7 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6143-fixture-only-examples-and-version-1-4-0.md"
+      "file": "sdd/tasks/active/TASK-6143-fixture-only-examples-and-version-1-5-0.md"
     },
     {
       "id": "TASK-6144",
@@ -204,8 +204,8 @@
     },
     {
       "id": "TASK-6151",
-      "slug": "release-1-4-0-and-revendor-proof",
-      "title": "Release parrot-catalog 1.4.0 and prove the re-vendor (M8)",
+      "slug": "release-1-5-0-and-revendor-proof",
+      "title": "Release parrot-catalog 1.5.0 and prove the re-vendor (M8)",
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
@@ -220,12 +220,12 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6151-release-1-4-0-and-revendor-proof.md"
+      "file": "sdd/tasks/active/TASK-6151-release-1-5-0-and-revendor-proof.md"
     },
     {
       "id": "TASK-6152",
       "slug": "documentation-system-a-and-interactions",
-      "title": "Documentation: wiki a2ui-system-a-and-interactions 1.4.0 section",
+      "title": "Documentation: wiki a2ui-system-a-and-interactions 1.5.0 section",
       "feature_id": "FEAT-977",
       "feature": "a2ui-catalog-carlos-fidelity",
       "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",

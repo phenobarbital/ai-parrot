@@ -13,11 +13,11 @@
 ## Context
 
 The spec's `docs.policy` is `required` with page `wiki/outputs/a2ui-system-a-and-interactions.md` (FEAT-801). The page
-already documents FEAT-950; this task adds the 1.4.0 vocabulary.
+already documents FEAT-950; this task adds the 1.5.0 vocabulary.
 
 ## Scope
 
-- Add a section "Catalog 1.4.0 (FEAT-977, Carlos fidelity)" covering, briefly, with one JSON snippet each:
+- Add a section "Catalog 1.5.0 (FEAT-977, Carlos fidelity)" covering, briefly, with one JSON snippet each:
   `nested-grouping` open (4 levels); ratio measures and the closed `ratio-subtotals` gate; `notation`/`signDisplay`
   with the fixed compact rule (M 2 decimals, K 1 decimal, below whole; percent never compacted) and Chart `valueFormat`;
   `pointLabels`/`seriesStyles`/`colorBy`; `InfoCard` `banner`; Map `sizeField`/`colorField`; `formats.indicator` and
@@ -33,7 +33,7 @@ already documents FEAT-950; this task adds the 1.4.0 vocabulary.
 
 | File | Action | Description |
 |---|---|---|
-| `wiki/outputs/a2ui-system-a-and-interactions.md` | MODIFY | 1.4.0 section |
+| `wiki/outputs/a2ui-system-a-and-interactions.md` | MODIFY | 1.5.0 section |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -50,7 +50,7 @@ already documents FEAT-950; this task adds the 1.4.0 vocabulary.
 ```
 
 ### Does NOT Exist
-- ~~a separate 1.4.0 page~~ — extend the existing one (docs.pages lists only it).
+- ~~a separate 1.5.0 page~~ — extend the existing one (docs.pages lists only it).
 
 ## Complexity Contract
 
