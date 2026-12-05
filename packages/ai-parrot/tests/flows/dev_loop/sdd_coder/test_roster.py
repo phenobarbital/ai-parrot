@@ -68,6 +68,30 @@ async def test_probe_codex_requires_binary():
     assert not res[0].available and "not found" in res[0].reason
 
 
+async def test_roster_key_rule_google_antigravity():
+    probe = RosterProbe(config_getter=lambda k, fallback=None: None, which=lambda b: None)
+    seat = RosterSeat(label="ag", backend="google_antigravity", model="gemini-4-carbon")
+
+    result = (await probe.probe(RosterConfig(seats=[seat])))[0]
+
+    assert not result.available
+    assert "GEMINI_API_KEY" in result.reason
+    assert "GOOGLE_API_KEY" in result.reason
+
+
+async def test_roster_refuses_snap_agy(tmp_path):
+    wrapper = tmp_path / "agy"
+    wrapper.write_text('#!/bin/sh\nexec snap run agy "$@"\n', encoding="utf-8")
+    probe = RosterProbe(config_getter=lambda k, fallback=None: "x", which=lambda b: str(wrapper))
+    seat = RosterSeat(label="agy", backend="google_coding", model="auto")
+
+    result = (await probe.probe(RosterConfig(seats=[seat])))[0]
+
+    assert not result.available
+    assert "snap" in result.reason
+    assert "curl -fsSL https://antigravity.google/cli/install.sh | bash" in result.reason
+
+
 async def test_probe_native_always_available():
     probe = RosterProbe(config_getter=lambda k, fallback=None: None, which=lambda b: None)
     res = await probe.probe(RosterConfig(seats=[RosterSeat(label="h", kind="native")]))

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -271,10 +271,15 @@ Ten tests in the CREATE block (spec §4 M5 rows plus protected path, symlink bas
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6064
+- Feature: antigravity-agent-sdd-coder
+- Implementation SHA: e40a9cbb564af7626e041bbc20f8b6b589fbb3ff
+- Closed at (UTC): 2026-12-04T20:49:48+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 236.1s · Tokens: 156519 |

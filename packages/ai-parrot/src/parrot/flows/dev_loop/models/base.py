@@ -427,7 +427,17 @@ class ResearchOutput(BaseModel):
 # ─────────────────────────────────────────────────────────────────────
 
 DevAgentBackend = Literal[
-    "claude-code", "codex", "gemini", "nvidia", "grok", "zai", "moonshot", "google_coding", "nova", "google-compat"
+    "claude-code",
+    "codex",
+    "gemini",
+    "nvidia",
+    "grok",
+    "zai",
+    "moonshot",
+    "google_coding",
+    "google_antigravity",
+    "nova",
+    "google-compat",
 ]
 
 

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6059, TASK-6062
@@ -156,14 +156,47 @@ No new tests. `test_agy_codec_fixture_1_5_24` stops skipping once the fixture la
 
 ## Completion Note
 
-*(Operator fills this in when done)*
+**Completed by**: operator (Jesus Lara) · SDD bookkeeping by sdd-worker
+**Date**: 2026-12-05
+**Verdict**: c1_local_tools=supported · c2_remote_sync=supported · c2_listing_complete=true ·
+c2_listing_scope=whole_environment · c2_hash_source=download · thinking_level_honoured=false · agy_cost_keys=[]
 
-**Completed by**: <operator>
-**Date**: YYYY-MM-DD
-**Verdict**: c1_local_tools=… · c2_remote_sync=… · c2_listing_complete=… · c2_listing_scope=… · c2_hash_source=… ·
-thinking_level_honoured=… · agy_usage_keys=… · agy_cost_keys=…
-**Q1 answer**:
-**Q2 answer**:
-**`agy models` output**:
+**First run**: `agy` 1.5.24. C2 and A passed; C1 failed because `environment=None` is refused
+(400 "Missing required field 'environment'") and the probe counted that as `error`. With `environment="remote"`
+the local function tool was called (`supported`).
+**C2**: c2_remote_sync=supported · c2_listing_complete=true · c2_listing_scope=whole_environment ·
+c2_hash_source=download · cleanup=deleted · thinking_level_honoured=false (no level was sent, issue:53717a3f4761)
+**Q1 answer**: the managed agent calls client-side function tools with `environment="remote"` (tool called and its
+token echoed); `environment=None` is refused. TASK-6067 is built.
+**C1 re-run**: passed with the probe revisions the operator made from the Gemini documentation. The C2 and A
+verdict values come from the first run, before those revisions.
+**Q2 answer**: `agy` reports no cost key. Usage is under `result.usage` and `step_update.usage` with input_tokens,
+output_tokens, thinking_tokens, cache_read_tokens, total_tokens.
+**Hook check (A)**: the outside marker was not created, but the stream does not show a denial (`denied=null`).
+**Fixture**: moved to `fixtures/`; every free-text value is `<redacted>`.
+**`agy models` output** (pasted by the operator):
+
+```
+gemini-4-neon-high             Gemini 4 Neon (High)
+gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)
+gemini-4-neon-medium           Gemini 4 Neon (Medium)
+gemini-4-neon-low              Gemini 4 Neon (Low)
+gemini-4-carbon-medium         Gemini 4 Carbon (Medium)
+gemini-4-carbon-high           Gemini 4 Carbon (High)
+gemini-4-carbon-low            Gemini 4 Carbon (Low)
+gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)
+gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)
+gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)
+gemini-pro-orchestrator-neon   Orchestrator (Neon)
+gemini-pro-orchestrator        Orchestrator (Carbon)
+gemini-pro-orchestrator-argon  Orchestrator (Argon)
+claude-opus-5-5-low            Claude Opus 5.5 (Low)
+claude-opus-5-5-medium         Claude Opus 5.5 (Medium)
+claude-opus-5-5-high           Claude Opus 5.5 (High)
+claude-sonnet-5-5-low          Claude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium       Claude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high         Claude Sonnet 5.5 (High)
+```
 
 **Deviations from spec**: none

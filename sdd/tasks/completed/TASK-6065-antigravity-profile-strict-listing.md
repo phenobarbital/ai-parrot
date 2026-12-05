@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -219,10 +219,17 @@ async def test_list_environment_files_strict(monkeypatch) -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6065
+- Feature: antigravity-agent-sdd-coder
+- Implementation SHA: 2f42bfecdbf382873967a04a6ff9bb85a9e94864
+- Closed at (UTC): 2026-12-04T21:11:24+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 211.3s · Tokens: n/a |
+
+Post-close code review fix c28bd580d6: strict listing also raises on a repeated page token or a missing file list (coder-feedback:dfb5a326f23b2a9741dafc26).

@@ -1080,3 +1080,22 @@ async def test_execution_busy_names_what_is_still_in_flight(git_sandbox_feature,
             "kind": "native_reservation",
         }
     ]
+
+
+async def test_engine_merge_forwards_execution_id_after_forget_task_state(git_sandbox_feature, noop_probe):
+    """`merge(..., execution_id=...)` still passes execution_id to `_task_tier_gate` after `_forget_task_state`."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-0000-0000-000000000073"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+    await _write_and_commit(Path(prep.worktree_path), "pkg/t1.py", "# t1\n", "implement TASK-0001")
+
+    # Simulate `_run_task`'s finally pruning `_branch_attempts` before an idempotent or re-merge `coder_merge`.
+    engine._forget_task_state("TASK-0001", execution_id)
+    assert engine._execution_for(prep.branch) is None
+
+    merged = await engine.merge("demo", str(worktree), "TASK-0001", execution_id)
+    assert merged.outcome == "merged", merged.diagnostics
+    await engine.end_execution(execution_id)

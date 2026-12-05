@@ -782,7 +782,7 @@ class Gemini4RuntimeMixin:
                 replay=replay,
                 stop_requested=stop_requested,
             )
-        raise InvokeError(f"Gemini {label} exceeded {max_rounds} iterations")
+        raise self._status_error(f"Gemini {label} exceeded {max_rounds} iterations", call.usage)
 
     # ------------------------------------------------------------------ messages
 
@@ -916,10 +916,44 @@ class Gemini4RuntimeMixin:
             await self._finish_call(trace, call, started)
             raise
         except BaseException as exc:
+            self._attach_failure_usage(call, exc)
             await self._emit_failed_call_safe(trace, self.client_name, call.model, started, exc)
             raise
         else:
             await self._finish_call(trace, call, started)
+
+    def _attach_failure_usage(self, call: Gemini4Call, exc: BaseException) -> None:
+        """Leave the tokens a failed call already consumed on ``exc.usage``, priced like a completed call.
+
+        An error raised with this call's usage (``_status_error``) keeps it. Any other error raised after a billed
+        round, such as a cancellation or a provider error in a later round, gets it here, so a caller can still
+        report what the failed call cost. An error that carries some other usage (a nested call's) is left alone.
+
+        Args:
+            call: The failed call, with the usage accumulated over its rounds.
+            exc: The exception leaving the call.
+        """
+        usage = getattr(exc, "usage", None)
+        if usage is None:
+            if not (call.usage.prompt_tokens or call.usage.completion_tokens):
+                return
+            try:
+                exc.usage = call.usage
+            except (AttributeError, TypeError):  # an exception type that refuses new attributes
+                return
+            usage = call.usage
+        if usage is not call.usage or usage.estimated_cost is not None:
+            return
+        if not (usage.prompt_tokens or usage.completion_tokens):
+            return
+        usage.estimated_cost = self._compute_call_cost(
+            self.client_name,
+            call.model,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            cached_input_tokens=usage.cache_read_tokens,
+            cache_creation_tokens=usage.cache_creation_tokens,
+        )
 
     async def _finish_call(self, trace: Any, call: Gemini4Call, started: float) -> None:
         """Emit the success event and copy the computed cost onto the usage records."""
@@ -1178,7 +1212,7 @@ class Gemini4RuntimeMixin:
             if not function_calls or not payload.get("tools") or state.status == "incomplete":
                 break
             if tool_round >= max_rounds:
-                raise InvokeError(f"Gemini tool loop exceeded {max_rounds} iterations")
+                raise self._status_error(f"Gemini tool loop exceeded {max_rounds} iterations", call.usage)
             if state.interaction_id is None and payload.get("store"):
                 raise InvokeError("Gemini tool call did not provide an interaction id")
             round_steps = self._stream_replay_steps(state, function_calls) if not payload.get("store") else []

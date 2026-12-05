@@ -408,6 +408,22 @@ class AttemptTelemetryCollector:
             terminal = "failed"
             error_class = self.error_class
 
+        _cost, _source, _coverage = usage.get("total_cost_usd"), None, None
+        if self.telemetry is not None:
+            telemetry_cost = getattr(self.telemetry, "total_cost_usd", None)
+            _source = getattr(self.telemetry, "cost_source", None)
+            _coverage = getattr(self.telemetry, "cost_coverage", None)
+            if telemetry_cost is not None:
+                _cost = telemetry_cost
+            elif _cost is not None:
+                _source, _coverage = "provider", "unknown"
+        elif _cost is not None:
+            _source, _coverage = "provider", "unknown"
+        if _cost is not None:
+            usage["total_cost_usd"] = _cost
+        usage["cost_source"] = _source or "unavailable"
+        usage["cost_coverage"] = _coverage or "unknown"
+
         return AttemptRecord(
             attempt=self.attempt,
             seat_label=self.seat.label,
@@ -3231,6 +3247,7 @@ class SddCoderEngine:
         branch: str,
         path: str,
         lock_timeout_s: Optional[float] = None,
+        execution_id: Optional[str] = None,
     ) -> TaskResult:
         """extract+commit declared work -> fidelity (committed diff only) -> locked merge.
 
@@ -3328,6 +3345,7 @@ class SddCoderEngine:
                 diagnostics="BannedImport: " + "; ".join(violations),
                 lint=lint_report,
             )
+        resolved_execution_id = self._execution_for(branch) or execution_id
         verdict = await self._task_tier_gate(
             ctx,
             task,
@@ -3335,7 +3353,7 @@ class SddCoderEngine:
             branch=branch,
             diff_base=diff_base,
             attempt_uid=self._attempt_uid_for(task.task_id, branch),
-            execution_id=self._execution_for(branch),
+            execution_id=resolved_execution_id,
         )
         if verdict.status != "passed":
             self._record_validation_red(task.task_id, branch, render_for_prompt(verdict))
@@ -3396,7 +3414,7 @@ class SddCoderEngine:
                 if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,255}", evidence)
             )
         )
-        review_execution_id = self._execution_for(branch)
+        review_execution_id = resolved_execution_id
         if review_execution_id is not None and passed_check_ids:
             if len(self._review_checks) >= 1024:
                 # Bounded: only recent attempts are ever reviewed, so drop the oldest entry.
@@ -3451,7 +3469,13 @@ class SddCoderEngine:
             task_id=task_id, task_file=task_ref.file, title=task_ref.title, seat_label="", native=True
         )
         result = await self._consolidate(
-            ctx, manager, planned, branch=branch, path=path, lock_timeout_s=MERGE_LOCK_TIMEOUT_S
+            ctx,
+            manager,
+            planned,
+            branch=branch,
+            path=path,
+            lock_timeout_s=MERGE_LOCK_TIMEOUT_S,
+            execution_id=execution_id,
         )
         # The orchestrator calls `merge()` only after the native `Agent` returned, so
         # whatever the outcome the sub-worktree is no longer in use and `cleanup()` may
@@ -3715,7 +3739,12 @@ class SddCoderEngine:
         """FEAT-783 M7: the one place an attempt's SDD attribution is built (never inferred from cwd)."""
         backend = (seat.backend or "").lower()
         # RosterSeat.backend spells the Claude SDK seat "claude-code".
-        dispatch_kind = "sdk" if backend in ("claude", "claude-code") else "cli" if backend == "codex" else "in-process"
+        if backend in ("claude", "claude-code", "google_antigravity"):
+            dispatch_kind = "sdk"
+        elif backend in ("codex", "google_coding", "gemini"):
+            dispatch_kind = "cli"
+        else:
+            dispatch_kind = "in-process"
         return UsageAttribution(
             feat_id=ctx.feature_id,
             task_id=task.task_id,

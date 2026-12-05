@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6066
@@ -259,10 +259,10 @@ def test_effort_applies_thinking_level() -> None: ...         # FILL IN: seat ef
 
 ## Acceptance Criteria
 
-- [ ] AC-3: `google_antigravity` accepted by `DevAgentBackend`, `build_dispatcher`, `RosterProbe`, `catalog`; rejected by `JudgeBackend`
-- [ ] AC-5: a snap `agy` seat is unavailable with the official install command; the probe never raises
-- [ ] AC-18 (part): roster/strong-model `effort` reaches `profile.thinking_level`
-- [ ] AC-8 still holds (`test_provider_import_is_lazy`); `ruff check` clean
+- [x] AC-3: `google_antigravity` accepted by `DevAgentBackend`, `build_dispatcher`, `RosterProbe`, `catalog`; rejected by `JudgeBackend`
+- [x] AC-5: a snap `agy` seat is unavailable with the official install command; the probe never raises
+- [x] AC-18 (part): roster/strong-model `effort` reaches `profile.thinking_level`
+- [x] AC-8 still holds (`test_provider_import_is_lazy`); `ruff check` clean
 
 ---
 
@@ -296,10 +296,28 @@ Seven tests (spec §4 M8 rows plus the catalog entry check).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: gpt-5.6-sol coder seat; closed and later evaluated by the sdd-worker
+**Date**: 2026-12-05
+**Notes**: first closed as `forced` (history below), upgraded to `verified` after an evaluation at `ad6454823b`:
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- AC-3: `google_antigravity` is in `DevAgentBackend`, `build_dispatcher`, the roster key rule and the catalog;
+  `JudgeBackend` is unchanged (`claude-code`, `codex`, `mantle`).
+- AC-5: a snap `agy` seat is marked unavailable with the official install command, and any error in the check is
+  caught (offline tests).
+- AC-18 (part): seat and strong-model effort reach `profile.thinking_level`. Since TASK-6121 the level is forwarded to
+  the API, and the TASK-6122 live re-run shows the API rejects it with a 400, so a `google_antigravity` seat with an
+  `effort` fails each dispatch.
+- AC-8: importing `parrot.flows.dev_loop.dispatchers` does not import `parrot.clients.google`.
+- Validation Commands: 222 passed; `ruff check` clean on the 11 files. The coder commit `a17b7b2fcc` touched exactly
+  the declared files; `4e8976306d` and `924107b283` stayed within them.
+- Live: the `google_antigravity` seat merged in the Tier 1 and Tier 2 runs (model `gemini-4-neon`); the declared default
+  `gemini-4-carbon` has not run live.
 
 **Deviations from spec**: none
+
+**Closing history**: closed with `task close … forced`, not `task finalize`: its reviews were recorded after TASK-6067's fix commit, so no
+commit satisfied both the review-ancestry and the file check. Evidence: coder merge fidelity passed (no unexpected
+files), validation `43f0150a:wave-6067-6068:merge-fix` green (69 passed), review `coder-review:096213ef1d1e6ef2768ffcf9`.
+Follow-up 924107b283 updates the default-mode assertion that TASK-6067 changed.
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 396.3s · Tokens: n/a
+
