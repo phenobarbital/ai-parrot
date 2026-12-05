@@ -1,8 +1,17 @@
 // FEAT-598 (TASK-3794): fetchSource URL rule (v2 QS by default, v3 MultiQS only for is_multiquery, v1 tenant),
 // 404 → SourceUnavailable, 204 → [], refresh boolean, querylimit (AC4/AC10/AC17).
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FrameSelectionError, fetchSource, fetchSourceData, SourceUnavailable } from './fetch';
-import type { LinkedDataSource } from './types';
+import {
+  FrameSelectionError,
+  fetchHostSource,
+  fetchSource,
+  fetchSourceData,
+  HostEndpointRejected,
+  SourceUnavailable,
+} from './fetch';
+import type { HostDataSource, LinkedDataSource } from './types';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -202,5 +211,99 @@ describe('fetchSourceData', () => {
     expect(
       await fetchSourceData(makeSource(), 'sales', {}, { surfaceBaseUrl: '', surfaceId: 's1', headers: {} }),
     ).toEqual([]);
+  });
+});
+
+describe('fetchHostSource', () => {
+  const HOST_REJECT = (
+    JSON.parse(
+      readFileSync(
+        resolve(process.cwd(), '../../ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/host_endpoints.json'),
+        'utf8',
+      ),
+    ) as { reject: string[] }
+  ).reject;
+  const hostSource = (endpoint: unknown = '/reports/42/sources/sales/data'): HostDataSource =>
+    ({ kind: 'host_endpoint', name: 'entity:sales', endpoint, target: '/sales/rows' }) as HostDataSource;
+  const BASE = 'https://trusted.example/api';
+
+  it('encoded traversal never reaches fetch', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const headers = vi.fn(() => ({ Authorization: 'Bearer t' }));
+    for (const endpoint of ['/.%2e%2fadmin', '/%2e%2e/admin', '/a%2f..%2fadmin', '/%252e%252e/admin']) {
+      await expect(fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers })).rejects.toBeInstanceOf(
+        HostEndpointRejected,
+      );
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
+  });
+
+  it('rejects when a URL parser normalises the pathname away from base + endpoint', async () => {
+    const RealURL = URL;
+    class NormalisingURL extends RealURL {
+      get pathname(): string {
+        return super.pathname.replace(/\/api\//, '/');
+      }
+    }
+    vi.stubGlobal('URL', NormalisingURL);
+    try {
+      const spy = vi.spyOn(globalThis, 'fetch');
+      const headers = vi.fn(() => ({}));
+      await expect(fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers })).rejects.toBeInstanceOf(
+        HostEndpointRejected,
+      );
+      expect(spy).not.toHaveBeenCalled();
+      expect(headers).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('host endpoint rejected in the browser', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const headers = vi.fn(() => ({ Authorization: 'Bearer t' }));
+    for (const endpoint of [...HOST_REJECT, '.attacker.example/collect', '@evil.example/x', 7, null]) {
+      await expect(fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers })).rejects.toBeInstanceOf(
+        HostEndpointRejected,
+      );
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
+  });
+
+  it('host final URL origin checked', async () => {
+    const res = new Response(JSON.stringify({ rows: [{ a: 1 }] }));
+    Object.defineProperty(res, 'url', { value: 'https://evil.example/x' });
+    const json = vi.spyOn(res, 'json');
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(res);
+    await expect(
+      fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => ({}) }),
+    ).rejects.toBeInstanceOf(HostEndpointRejected);
+    expect(json).not.toHaveBeenCalled();
+    const [url, init] = spy.mock.calls[0] as [URL, RequestInit];
+    expect(url.href).toBe('https://trusted.example/api/reports/42/sources/sales/data');
+    expect(init.redirect).toBe('error');
+  });
+
+  it('fetchHostSource posts params only', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ rows: [{ a: 1 }] })));
+    const rows = await fetchHostSource(hostSource(), { region: 'EU' }, { baseUrl: `${BASE}/`, headers: () => ({ Authorization: 'Bearer t' }) });
+    expect(rows).toEqual([{ a: 1 }]);
+    const [url, init] = spy.mock.calls[0] as [URL, RequestInit];
+    expect(url.href).toBe('https://trusted.example/api/reports/42/sources/sales/data');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer t' });
+    expect(JSON.parse(init.body as string)).toEqual({ params: { region: 'EU' } });
+    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => ({}), refresh: true });
+    expect(JSON.parse((spy.mock.calls[1] as [URL, RequestInit])[1].body as string)).toEqual({ params: {}, refresh: true });
+  });
+
+  it('fetchHostSource 204 and 404', async () => {
+    const opts = { baseUrl: BASE, headers: () => ({}) };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(await fetchHostSource(hostSource(), {}, opts)).toEqual([]);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('', { status: 404 }));
+    await expect(fetchHostSource(hostSource(), {}, opts)).rejects.toBeInstanceOf(SourceUnavailable);
   });
 });

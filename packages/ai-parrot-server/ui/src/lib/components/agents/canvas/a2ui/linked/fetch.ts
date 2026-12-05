@@ -1,6 +1,7 @@
 /** fetchSource — one linked source against QuerySource (FEAT-598, spec M11 skeleton, AC4/AC10/AC17). */
 import { postQuery, queryUrl, QuerySourceHttpError } from '$lib/api/querysource';
-import type { LinkedDataSource, Row } from './types';
+import { isSafeHostEndpoint } from './types';
+import type { HostDataSource, LinkedDataSource, Row } from './types';
 
 /** Raised for every QuerySource 404 — the UI says "unavailable", NEVER "denied" (spec §7 risks). */
 export class SourceUnavailable extends Error {
@@ -111,6 +112,53 @@ export async function fetchSourceData(
     }
     throw new Error(`source '${key}' data request failed (${res.status})${code ? `: ${code}` : ''}`);
   }
+  const body = (await res.json()) as { rows?: unknown };
+  return Array.isArray(body?.rows) ? (body.rows as Row[]) : [];
+}
+
+/** Raised before any request when the endpoint or the resolved URL fails the G3 checks (FEAT-972). */
+export class HostEndpointRejected extends Error {
+  constructor(public readonly endpoint: unknown) {
+    super('host endpoint rejected');
+    this.name = 'HostEndpointRejected';
+  }
+}
+
+/**
+ * Fetch one host-served source (FEAT-972): POST `{params}` to the configured host base URL + `src.endpoint`.
+ * The descriptor is untrusted, so — in this order and BEFORE `headers()` is called — the endpoint must pass the
+ * allow-list, the URL is built with the URL parser, and its origin and exact pathname must equal base + endpoint.
+ * The request never follows a redirect and a response from another origin is not read. 404 is "unavailable".
+ */
+export async function fetchHostSource(
+  src: HostDataSource,
+  params: Record<string, unknown>,
+  opts: { baseUrl: string; headers: () => HeadersInit; refresh?: boolean },
+): Promise<Row[]> {
+  if (!isSafeHostEndpoint(src.endpoint)) throw new HostEndpointRejected(src.endpoint);
+  let base: URL;
+  let url: URL;
+  const expected = (basePath: string) => basePath.replace(/\/$/, '') + src.endpoint;
+  try {
+    base = new URL(opts.baseUrl);
+    url = new URL(expected(base.pathname), base.origin);
+  } catch {
+    throw new HostEndpointRejected(src.endpoint);
+  }
+  if (url.origin !== base.origin || url.pathname !== expected(base.pathname)) {
+    throw new HostEndpointRejected(src.endpoint);
+  }
+  const headers = opts.headers();
+  const res = await fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/json', ...(headers as Record<string, string>) },
+    body: JSON.stringify(opts.refresh ? { params, refresh: true } : { params }),
+  });
+  if (res.url && new URL(res.url).origin !== base.origin) throw new HostEndpointRejected(src.endpoint);
+  if (res.status === 404) throw new SourceUnavailable(src.name);
+  if (res.status === 204) return [];
+  if (!res.ok) throw new Error(`host source '${src.name}' request failed (${res.status})`);
   const body = (await res.json()) as { rows?: unknown };
   return Array.isArray(body?.rows) ? (body.rows as Row[]) : [];
 }
