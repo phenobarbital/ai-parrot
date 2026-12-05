@@ -60,7 +60,7 @@
       "feature_id": "FEAT-971",
       "feature": "afterinvoke-event-response",
       "spec": "sdd/specs/afterinvoke-event-response.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -70,8 +70,9 @@
       "parallelism_notes": "Edits fanout.py, ledger.py and their two test files only — disjoint from TASK-6116 (webhook/subscribers __init__) and TASK-6117 (bots/base.py), so it runs in the same wave as both. Depends on TASK-6114 for the INVOKE_CONTENT_* constants it imports.",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6115-exporter-redaction.md"
+      "completed_at": "2026-12-05T02:35:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6115-exporter-redaction.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6116",
