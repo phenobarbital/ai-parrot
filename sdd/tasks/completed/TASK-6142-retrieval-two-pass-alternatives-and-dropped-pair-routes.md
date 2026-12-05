@@ -443,3 +443,15 @@ new helpers; this adds a third.
 
 Verification: new regression cases failed before the fix; the five Validation Contract files then gave 159 passed
 and ruff was clean on both retrieval files. No model feedback recorded (spec defect, execution already closed).
+
+## Follow-up fixes (user request: "fix all issues first")
+
+- Ledger f913f73cd7d5, 63bd58030ad7, 0b767bedf175, 35e34bf4817f, d5a53b360171, caece79632b8: addressed.
+- An independent code-reviewer pass over the first follow-up found a character-budget regression to `empty`,
+  claims in spec rev 0.3 that were too strong, and a stale Decisions entry. Fixed afterwards; those later fixes
+  were not reviewed again. Its codex cross-check could not run, so there is no external second opinion.
+- Verification: the five Validation Contract files, 164 passed; ruff and black clean on the changed files;
+  randomized graphs with varied budgets showed no shown non-offered route and no non-empty context without the
+  best-ranked table.
+- Not verified: the spec decision audit is stale after the Decisions edit; it could not be regenerated in the
+  sandbox (`wikitoolkit build` needs the main checkout's read-only wiki).

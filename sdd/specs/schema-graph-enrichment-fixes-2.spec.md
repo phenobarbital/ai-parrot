@@ -99,7 +99,8 @@ docs:
 - **G4** A column-truncated table view never reports generated prose as stored prose.
 - **G5** An ambiguous join pair whose alternative paths exceed the table cap is narrowed (two paths, then none)
   after the request's tables and unambiguous joins are placed, and stays `needs_clarification`; unambiguous paths
-  of the request survive, and a larger cap never loses the best-ranked candidate (rev 0.3).
+  of the request survive unless G7 or a budget forces them out, and a non-empty context always holds the
+  best-ranked candidate (rev 0.3).
 - **G7** A context never shows, as resolved joins, a complete shortest route of an ambiguous pair of ranked
   candidates unless it offers that route (rev 0.3).
 - **G6** The service uses one enrichment-currency check and only public names from `graph_enrichment`.
@@ -134,7 +135,7 @@ Three files change; no model, store or public signature changes except two renam
 - `graph_enrichment.py`: proposals match only current taxonomy and model-created categories; a re-asserted
   model category drops stale support; a proposals-only reply parses but does not answer; public
   `MAX_DESCRIPTION_CHARS`, `snapshot_digest`, `snapshot_enrichment_current`; prompt wording.
-- `graph_retrieval.py`: `_with_columns` clears `description_evidence`; `_build_context` narrows alternatives
+- `graph_retrieval.py`: `_with_columns` clears `description_evidence`; retrieval narrows alternatives
   before the table-cap decision and derives `needs_clarification` from accepted ambiguous pairs.
 
 ### Component Diagram
@@ -142,7 +143,7 @@ Three files change; no model, store or public signature changes except two renam
 ```
 annotate_table ──► (validation) ──► SchemaStore.publish_graph
 _refresh ──► snapshot_enrichment_current ──► GraphEnricher.enrich ──► _apply_llm_output ──► _accept_proposals
-GraphRetriever.retrieve ──► _build_context (cap narrowing) ──► _pack_context ──► _fit_context ──► _with_columns
+GraphRetriever.retrieve ──► _build_context ──► _pack_alternatives (cap narrowing) ──► _pack_context ──► _fit_context ──► _with_columns
 ```
 
 ### Integration Points
@@ -151,7 +152,7 @@ GraphRetriever.retrieve ──► _build_context (cap narrowing) ──► _pack
 |---|---|---|
 | `DatabaseGraphService` (`graph_service.py:31`) | modify | import fix, `annotate_table` validation, currency helper |
 | `graph_enrichment` module (`graph_enrichment.py`) | modify | proposal matching, stale support, parsing, public names, prompt line |
-| `GraphRetriever` (`graph_retrieval.py:75`) | modify | `_build_context` cap narrowing; `_with_columns` |
+| `GraphRetriever` (`graph_retrieval.py:75`) | modify | `_build_context`/`_pack_alternatives` cap narrowing; `_with_columns` |
 
 ### Data Models
 
@@ -187,7 +188,7 @@ def snapshot_enrichment_current(snapshot: GraphSnapshot, taxonomy: Taxonomy, mod
 |---|---|---|---|---|---|
 | M1: service annotation path and public imports | R2 | `encode_column_id` — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_models.py:668`; `_enrichment_current` — verified: `graph_enrichment.py:484` | G1, G6, AC1–AC3, AC9 | one import, two validation clauses, one call-site swap | ~30 |
 | M2: enrichment category rules, parsing, public names | R2 | `_is_llm_category` — verified: `graph_enrichment.py:448`; `_llm_evidence` — verified: `graph_enrichment.py:473`; `_comment_evidence` — verified: `graph_enrichment.py:436`; `_answers` — verified: `graph_enrichment.py:431` | G2, G3, G6, AC4–AC6, AC9, AC10 | matching-set split, stale-ref refresh, parse condition, renames, one helper | ~70 |
-| M3: retrieval truncation and table-cap narrowing | R2 | `_alternative_budgets` ladder — verified: `graph_retrieval.py:317`; `_OMITTED_CLARIFICATION` — verified: `graph_retrieval.py:41` | G4, G5, AC7, AC8 | one field in `_with_columns`, narrowing loop in `_build_context` | ~35 |
+| M3: retrieval truncation and table-cap narrowing | R2 | `_alternative_budgets` ladder — verified: `graph_retrieval.py:317`; `_OMITTED_CLARIFICATION` — verified: `graph_retrieval.py:41` | G4, G5, AC7, AC8 | one field in `_with_columns`, narrowing loop in `_pack_alternatives` | ~35 |
 
 Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single change 0 · new 0 · deferred 1 · est. new LOC ~135
 
@@ -200,7 +201,7 @@ Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|---|
 | M1 | yes | rules R-S1…R-S3 below; `_MAX_AUTHOR_CHARS = 64` | — |
 | M2 | yes | rules R-E1…R-E4 below and §2 New Public Interfaces | — |
-| M3 | yes | rules R-R1, R-R2 below | — |
+| M3 | yes | rules R-R1, R-R2, R-R3 below | — |
 
 ### Module 1: Service (`graph_service.py`)
 
@@ -287,19 +288,23 @@ Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single cha
   fewer than two candidates are accepted; else stop accepting and mark the context truncated). *Pass 2* collects the
   alternative groups of every ambiguous pair whose two ends were accepted, ordered by the acceptance index of the
   later end, then of the earlier end. The rungs of `_alternative_budgets(groups)` (all → two per pair → fewer whole
-  pairs → none) are tried in order. Each rung first withholds its own routes (R-R3); it is skipped when `selected`
-  plus the tables of its paths exceeds the cap, and the remaining rungs go through `_pack_context` (the first that
-  fits the character budget wins). The none rung always fits the table cap. A context whose offered rung is not the
-  full `groups`, or from which R-R3 withheld anything, is truncated. A request stays `needs_clarification` when pass
-  1 accepted an ambiguous pair, even if R-R3 later removes one of its ends, or when R-R3 withheld anything
-  (rev 0.3); with no offered path the clarification is `_OMITTED_CLARIFICATION`. A larger cap never loses the
-  best-ranked candidate (rev 0.3); it can still trade lower-ranked candidates or joins for a withheld route.
+  pairs → none) are tried in order. Each rung withholds its own routes (R-R3) starting from the pass-1 result; it is
+  skipped when `selected` plus the tables of its paths exceeds the cap, and the remaining rungs go through
+  `_pack_context` (the first that fits the budgets wins). The none rung always fits the table cap. When no rung fits
+  the column or character budget, a lexical request with more than two accepted candidates drops the worst-ranked one
+  with the joins that end on it and tries the ladder again; otherwise the context is empty (rev 0.3). Trimming for
+  the character budget never deletes the best-ranked table. A context whose offered rung is not the full `groups`, or
+  from which anything was withheld or dropped, is truncated. A request stays `needs_clarification` when pass 1
+  accepted an ambiguous pair, even if one of its ends is later removed, or when R-R3 withheld anything (rev 0.3);
+  with no offered path the clarification is `_OMITTED_CLARIFICATION`. A non-empty context therefore always holds the
+  best-ranked candidate. A larger cap can still give `empty` where a smaller one did not, when pass 1 meets a linked
+  second candidate that no longer fits alone, and it can trade lower-ranked candidates or joins for a withheld route.
 - **R-R3 A withheld route is never shown as resolved (rev 0.2, `e64ab8f3b335`; revised rev 0.3).** The pairs
   judged are the ambiguous pairs within the cap, plus every pair of ranked candidates whose two tables the pass-1
-  join paths touch, so a pair with an end that is only a bridge table counts too. A *shown route* is a shortest path
+  join paths touch (including candidates beyond the cap), so a pair with an end that is only a bridge table counts too. A *shown route* is a shortest path
   of a judged pair that the rung does not offer and that lies entirely within the relations of the kept join paths;
-  it is searched in those relations, so routes beyond the four offerable ones count. The rule is applied after the
-  first rung that fits the table cap and again on every pass-2 rung. While a shown route exists: for a lexical
+  it is searched in those relations, so routes beyond the four offerable ones count. The rule is applied on every
+  pass-2 rung, always to the pass-1 result, so a wider rung never decides what a narrower one drops. While a shown route exists: for a lexical
   request, remove the worst-ranked accepted candidate on any shown route (pair ends included), one per round,
   together with every join path that has it as a node; the best-ranked accepted candidate is never removed. When no
   candidate can be removed, or the request is explicit (its requested tables are never removed), withhold every join
@@ -337,6 +342,9 @@ Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single cha
 | `test_no_route_is_shown_when_the_character_budget_narrows_alternatives` | M3 (rev 0.3) | explicit and lexical, a sweep of `max_context_chars`: no non-offered route among the join paths |
 | `test_larger_cap_never_trades_the_top_candidate_for_a_withheld_route` | M3 (rev 0.3) | caps 2 and 3 keep the best-ranked table and its join; cap 3 is `needs_clarification`, truncated |
 | `test_route_ending_on_a_bridge_table_is_not_shown` | M3 (rev 0.3) | a pair with an unaccepted end that is only bridged through: its routes are not shown unless offered |
+| `test_character_budget_drops_worst_candidates_instead_of_emptying` | M3 (rev 0.3) | no rung fits the character budget: worst-ranked candidates give way, the best-ranked table stays, `needs_clarification`, truncated |
+| `test_column_budget_drops_the_worst_candidate_instead_of_emptying` | M3 (rev 0.3) | a third candidate whose join needs too many key columns is dropped; the better join stays |
+| `test_character_budget_never_deletes_the_best_ranked_table` | M3 (rev 0.3) | sweep of `max_context_chars`: every non-empty context holds the best-ranked table |
 
 ### Integration Tests
 
@@ -379,7 +387,7 @@ markers: none
 - [ ] AC5: When a table asserts again a model-created category whose support names a removed table or column, the published record cites only references present in the snapshot, and a record with comment provenance keeps a `comment` item (rev 0.2).
 - [ ] AC6: A reply carrying only `new_categories` leaves its table `enrichment_pending` with no repair call and no `llm_failed`.
 - [ ] AC7: A column-truncated table view returns its generated description with empty `description_evidence`.
-- [ ] AC8: An ambiguous pair whose alternative paths exceed `max_context_tables` returns `needs_clarification` (narrowed to two paths, or to none with the omitted-options clarification), never `empty`, and unambiguous paths of the same request are kept, at every cap that fits the request's tables (rev 0.2: alternatives are fitted after the tables and unambiguous joins).
+- [ ] AC8: An ambiguous pair whose alternative paths exceed `max_context_tables` returns `needs_clarification` (narrowed to two paths, or to none with the omitted-options clarification), never `empty`, and unambiguous paths of the same request are kept unless AC12 withholds them, at every cap that fits the request's tables and unambiguous joins (rev 0.2: alternatives are fitted after the tables and unambiguous joins; rev 0.3: exceptions stated).
 - [ ] AC9: The enrichment prompt asks for proposals by their label's normalized id; `_PROMPT_VERSION` stays `enrichment-v3`.
 - [ ] AC10: `MAX_DESCRIPTION_CHARS`, `snapshot_digest` and `snapshot_enrichment_current` are public in `graph_enrichment`, and no reference to the old private names remains in the repository.
 - [ ] AC11: All Validation Contract tests pass; `ruff check` is clean on changed files.
@@ -585,7 +593,7 @@ entries:
       - Offer a single path of the pair (presents one option as a choice).
       - Fit each candidate's alternatives as it is accepted (an earlier pair's bridges crowd out later joins; a larger cap could return an empty context).
   - id: dropped-pair-route-is-withheld
-    statement: A context never lists, as join paths, every relation of an alternative path of an ambiguous pair that it does not offer; a lexical candidate on such a path is not accepted and an explicit request withholds the join paths that would complete it.
+    statement: A context never lists, as join paths, every relation of a shortest path of an ambiguous pair of ranked candidates that it does not offer; a lexical request removes the worst-ranked accepted candidate on such a path, never the best-ranked one, and otherwise withholds the join paths that would complete it, as an explicit request always does.
     relation: constrains
     about: [knowledge-wiki]
     targets:
@@ -595,6 +603,7 @@ entries:
     rationale: Two unambiguous joins through a bridge table formed one complete route of a narrowed pair and read as the resolved join, with no second option shown.
     rejected_alternatives:
       - Offer the route as a free alternative (a single listed option invites the model to pick it).
+      - Remove every candidate inside a route (could empty the context or drop the best-ranked table).
 ```
 
 ## Consequences
@@ -804,4 +813,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-05 | Claude (`/sdd-fix fixgroup:8fab5a91763d`) | Initial spec from the seven open issues of the group |
 | 0.2 | 2026-12-05 | Claude (`/sdd-fix --top 3`, `agent:sdd-fix:c2e484d1`) | Fold the five review follow-ups: R-R2 two passes, R-R3, R-E1 limit, R-E2 comment marker, R-E5; AC4/AC5/AC8 revised, AC12/AC13 added; TASK-6141, TASK-6142 |
-| 0.3 | 2026-12-05 | Claude (`sdd-worker`, final review and its follow-ups) | R-R2/R-R3, G5, G7 and AC12 revised: worst-ranked candidate gives way, bridged pairs and routes beyond the offerable four are judged, withholding keeps the request ambiguous; four tests added |
+| 0.3 | 2026-12-05 | Claude (`sdd-worker`, final review and its follow-ups) | R-R2/R-R3, G5, G7 and AC12 revised: worst-ranked candidate gives way, bridged pairs and routes beyond the offerable four are judged, every rung withholds from the pass-1 result, budgets drop worst-ranked candidates and keep the best-ranked table, AC8 exceptions stated; seven tests listed |
