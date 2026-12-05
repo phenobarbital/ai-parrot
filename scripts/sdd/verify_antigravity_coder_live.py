@@ -28,7 +28,17 @@ FEATURE_SLUG = "antigravity-coder-live"
 TASK_ID = "TASK-9661"
 AGY_MODEL_DEFAULT = "gemini-4-neon-medium"
 ANTIGRAVITY_MODEL_DEFAULT = "gemini-4-neon"
-PRICING_TABLE = Path(__file__).resolve().parents[2] / "packages" / "ai-parrot" / "src" / "parrot" / "observability" / "cost" / "pricing" / "google.json"
+PRICING_TABLE = (
+    Path(__file__).resolve().parents[2]
+    / "packages"
+    / "ai-parrot"
+    / "src"
+    / "parrot"
+    / "observability"
+    / "cost"
+    / "pricing"
+    / "google.json"
+)
 ESTIMATE_LABEL = "estimate (model tokens only; excludes tool usage)"
 PARTIAL_LABEL = "partial — not the billed total"
 
@@ -248,7 +258,8 @@ def _attempt_projections(repo: Path) -> list[Dict[str, Any]]:
                     provider_output_tokens=usage.get("output_tokens"),
                     execution_id=attempt.get("execution_id", ""),
                     total_cost_usd=usage.get("total_cost_usd"),
-                    cost_source=usage.get("cost_source") or ("provider" if usage.get("total_cost_usd") is not None else "unavailable"),
+                    cost_source=usage.get("cost_source")
+                    or ("provider" if usage.get("total_cost_usd") is not None else "unavailable"),
                     cost_coverage=usage.get("cost_coverage") or "unknown",
                 )
                 rows.append(measurement_projection(row))
@@ -277,8 +288,14 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
         async with stdio_client(parameters) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()
-                await _call_tool(session, "coder_begin_execution", {"feature": FEATURE_ID, "worktree": str(repo), "execution_id": execution_id})
-                plan = await _call_tool(session, "coder_plan", {"feature": FEATURE_ID, "worktree": str(repo), "execution_id": execution_id})
+                await _call_tool(
+                    session,
+                    "coder_begin_execution",
+                    {"feature": FEATURE_ID, "worktree": str(repo), "execution_id": execution_id},
+                )
+                plan = await _call_tool(
+                    session, "coder_plan", {"feature": FEATURE_ID, "worktree": str(repo), "execution_id": execution_id}
+                )
                 task_ids = list(plan.get("pending") or task_ids)
                 run = await _call_tool(
                     session,
@@ -293,7 +310,12 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
                     merge = await _call_tool(
                         session,
                         "coder_merge",
-                        {"feature": FEATURE_ID, "worktree": str(repo), "task_id": task_id, "execution_id": execution_id},
+                        {
+                            "feature": FEATURE_ID,
+                            "worktree": str(repo),
+                            "task_id": task_id,
+                            "execution_id": execution_id,
+                        },
                     )
                     merged = merged and merge.get("outcome") == "merged" if merged else merge.get("outcome") == "merged"
                 completed = subprocess.run(
@@ -318,19 +340,23 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
         outcome = "merged" if merged and tests_passed else "failed"
 
     attempts = _attempt_projections(repo)
-    measurement = dict(attempts[-1]) if attempts else {
-        "wall_clock_s": None,
-        "input_tokens": None,
-        "output_tokens": None,
-        "cost_usd": None,
-        "cost_source": "unavailable",
-        "cost_coverage": "unknown",
-        "backend": backend,
-        "configured_model": None,
-        "resolved_model": None,
-        "turns": None,
-        "outcome": outcome,
-    }
+    measurement = (
+        dict(attempts[-1])
+        if attempts
+        else {
+            "wall_clock_s": None,
+            "input_tokens": None,
+            "output_tokens": None,
+            "cost_usd": None,
+            "cost_source": "unavailable",
+            "cost_coverage": "unknown",
+            "backend": backend,
+            "configured_model": None,
+            "resolved_model": None,
+            "turns": None,
+            "outcome": outcome,
+        }
+    )
     measurement.update({"backend": backend, "outcome": outcome, "tests_passed": tests_passed, "attempts": attempts})
     return measurement
 
@@ -350,7 +376,9 @@ def _pricing_sha256() -> Optional[str]:
 def _coverage_label(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
     """Return the explicit partial-total label when a report is incomplete."""
     coverages = [row.get("cost_coverage") for row in rows]
-    if any(value == "partial" for value in coverages) or (any(row.get("cost_usd") is not None for row in rows) and any(value in (None, "unknown") for value in coverages)):
+    if any(value == "partial" for value in coverages) or (
+        any(row.get("cost_usd") is not None for row in rows) and any(value in (None, "unknown") for value in coverages)
+    ):
         return PARTIAL_LABEL
     return None
 
