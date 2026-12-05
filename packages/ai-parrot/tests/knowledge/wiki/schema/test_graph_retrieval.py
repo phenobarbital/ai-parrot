@@ -935,3 +935,64 @@ async def test_explicit_bridge_of_a_dropped_pair_shows_no_route(store: SchemaSto
     assert result.alternatives == ()
     assert not {"alpha-left", "left-omega"} & {relation.relation_id for relation in result.relations}
     assert (result.status, result.truncated) == ("needs_clarification", True)
+
+
+def _interlocked(*, isolated: bool = False) -> tuple[list[TableNode], GraphSnapshot]:
+    """Return two ambiguous pairs whose routes run through each other's ends, optionally with a lone table."""
+    first = _table("ta", columns=("id", "b_id", "c_id", "d_id"), description="kappa lambda sigma theta")
+    second = _table("tb", columns=("id", "e_id"), description="kappa lambda sigma")
+    third = _table("tc", columns=("id", "e_id"), description="none")
+    fourth = _table("td", columns=("id", "e_id"), description="kappa")
+    fifth = _table("te", description="kappa lambda")
+    tables = [first, second, third, fourth, fifth]
+    relations = (
+        _relation("a-b", first, second, source_column=1),
+        _relation("a-c", first, third, source_column=2),
+        _relation("a-d", first, fourth, source_column=3),
+        _relation("b-e", second, fifth, source_column=1),
+        _relation("c-e", third, fifth, source_column=1),
+        _relation("d-e", fourth, fifth, source_column=1),
+    )
+    if isolated:
+        tables.append(_table("tf", columns=("id", "c0", "c1", "c2", "c3", "c4", "c5"), description="kappa"))
+    return tables, _snapshot(tuple(tables), relations)
+
+
+@pytest.mark.parametrize(("cap", "isolated"), [(3, False), (4, False), (5, False), (5, True)])
+async def test_interlocked_dropped_pairs_keep_a_table_and_stay_ambiguous(
+    store: SchemaStore, cap: int, isolated: bool
+) -> None:
+    """Withholding routes never empties the accepted candidates or turns a dropped ambiguity into ready."""
+    _tables, snapshot = _interlocked(isolated=isolated)
+    await _publish(store, snapshot)
+
+    result = await GraphRetriever(store, _limits(max_context_tables=cap)).retrieve(
+        RetrievalRequest(question="kappa lambda sigma theta", connection_id="warehouse"), _access(snapshot.tables)
+    )
+
+    assert result.status == "needs_clarification"
+    assert "ta" in {table.ref.table for table in result.tables}
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_no_route_is_shown_when_the_character_budget_narrows_alternatives(
+    store: SchemaStore, explicit: bool
+) -> None:
+    """A rung rejected by the character budget never leaves one of its paths behind as resolved joins."""
+    tables, snapshot = _bridged()
+    await _publish(store, snapshot)
+    alpha, left, _right, omega = tables
+    request = (
+        RetrievalRequest(question="", connection_id="warehouse", table_ids=(alpha.node_id, omega.node_id, left.node_id))
+        if explicit
+        else RetrievalRequest(question="alpha omega zz_left", connection_id="warehouse")
+    )
+
+    for max_context_chars in range(2_000, 12_000, 100):
+        result = await GraphRetriever(store, _limits(max_context_chars=max_context_chars)).retrieve(
+            request, _access(snapshot.tables)
+        )
+        shown = {relation_id for path in result.join_paths for relation_id in path}
+        for route in (("alpha-left", "left-omega"), ("alpha-right", "right-omega")):
+            offered = any(set(path) == set(route) for path in result.alternatives)
+            assert offered or not set(route) <= shown, (max_context_chars, result.join_paths)

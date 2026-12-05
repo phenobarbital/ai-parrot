@@ -187,6 +187,8 @@ class GraphRetriever:
             join_paths.extend(linking)
 
         pairs = _accepted_pairs(ambiguous, accepted)
+        # The request stays ambiguous even when withholding routes removes a pair's ends (FEAT-976 AC8).
+        had_pairs = bool(pairs)
         groups = [ambiguous[pair] for pair in pairs]
         # The none rung always fits: `selected` already fits the cap.
         first = next(
@@ -194,48 +196,37 @@ class GraphRetriever:
             for offered in _alternative_budgets(groups)
             if len(selected | _path_tables(view, node_ids_by_ref, [path for group in offered for path in group])) <= cap
         )
-        # A route of a pair the chosen rung does not offer must never read as resolved joins (FEAT-976 R-R3).
-        offered_paths = {path for group in first for path in group}
-        while True:
-            join_relations = {relation_id for path in join_paths for relation_id in path.relation_ids}
-            shown = [
-                (pair, path)
-                for pair, group in zip(pairs, groups)
-                for path in group
-                if path not in offered_paths and set(path) <= join_relations
-            ]
-            if not shown:
-                break
-            truncated = True
-            interior = {
-                node for pair, path in shown for node in _path_tables(view, node_ids_by_ref, [path]) - set(pair)
-            }
-            removed = set() if explicit else {node for node in accepted if node in interior}
-            if removed:
-                accepted = [node for node in accepted if node not in removed]
-                join_paths = [path for path in join_paths if not set(path.node_ids) & removed]
-            else:
-                used = {relation_id for _pair, path in shown for relation_id in path}
-                join_paths = [path for path in join_paths if not set(path.relation_ids) & used]
-            selected = set(accepted).union(*(path.node_ids for path in join_paths))
-            pairs = _accepted_pairs(ambiguous, accepted)
-            groups = [ambiguous[pair] for pair in pairs]
+        accepted, kept = _withhold_routes(
+            view, node_ids_by_ref, ambiguous, accepted, join_paths, first, explicit=explicit
+        )
+        truncated = truncated or kept != join_paths
+        join_paths = kept
+        pairs = _accepted_pairs(ambiguous, accepted)
+        groups = [ambiguous[pair] for pair in pairs]
 
         # Pass 2: the alternatives of every accepted pair take the tables that are left (FEAT-976 R-R2).
-        pair_ends = {node_id for pair in pairs for node_id in pair}
         for offered in _alternative_budgets(groups):
-            offered_tables = _path_tables(view, node_ids_by_ref, [path for group in offered for path in group])
+            # The character budget may narrow further than the table cap did: each rung withholds its own routes.
+            rung_accepted, rung_paths = _withhold_routes(
+                view, node_ids_by_ref, ambiguous, accepted, join_paths, offered, explicit=explicit
+            )
+            rung_pairs = _accepted_pairs(ambiguous, rung_accepted)
+            # `offered` is a prefix of `pairs`; a pair that lost an end offers nothing.
+            rung_offered = [group for pair, group in zip(pairs, offered, strict=False) if pair in rung_pairs]
+            selected = set(rung_accepted).union(*(path.node_ids for path in rung_paths))
+            offered_tables = _path_tables(view, node_ids_by_ref, [path for group in rung_offered for path in group])
             if len(selected | offered_tables) > cap:
                 continue
+            pair_ends = {node_id for pair in rung_pairs for node_id in pair}
             context = self._pack_context(
                 view,
-                accepted,
-                join_paths,
-                offered,
+                rung_accepted,
+                rung_paths,
+                rung_offered,
                 pair_ends,
-                ambiguous=bool(pair_ends),
+                ambiguous=had_pairs,
                 explicit=explicit,
-                truncated=truncated or offered != groups,
+                truncated=truncated or offered != groups or rung_paths != join_paths,
             )
             if context is not None:
                 return context
@@ -378,6 +369,53 @@ def _accepted_pairs(
         (pair for pair in ambiguous if set(pair) <= chosen),
         key=lambda pair: (accepted.index(pair[1]), accepted.index(pair[0])),
     )
+
+
+def _withhold_routes(
+    view: _View,
+    node_ids_by_ref: dict[TableRef, str],
+    ambiguous: dict[tuple[str, str], tuple[tuple[str, ...], ...]],
+    accepted: list[str],
+    join_paths: list[_Path],
+    offered: list[tuple[tuple[str, ...], ...]],
+    *,
+    explicit: bool,
+) -> tuple[list[str], list[_Path]]:
+    """Drop what would show a non-offered alternative path as resolved joins (FEAT-976 R-R3).
+
+    Args:
+        view: The caller's filtered view.
+        node_ids_by_ref: Node id of each visible table, by table reference.
+        ambiguous: Alternative paths of each ambiguous candidate pair.
+        accepted: Accepted candidates, in acceptance order.
+        join_paths: Unambiguous join paths between accepted candidates.
+        offered: Alternative path groups the context is going to offer.
+        explicit: Whether the tables were requested; requested tables are never removed.
+
+    Returns:
+        The remaining candidates and join paths; the inputs are not modified.
+    """
+    offered_paths = {path for group in offered for path in group}
+    while True:
+        join_relations = {relation_id for path in join_paths for relation_id in path.relation_ids}
+        shown = [
+            (pair, path)
+            for pair in _accepted_pairs(ambiguous, accepted)
+            for path in ambiguous[pair]
+            if path not in offered_paths and set(path) <= join_relations
+        ]
+        if not shown:
+            return accepted, join_paths
+        interior = {node for pair, path in shown for node in _path_tables(view, node_ids_by_ref, [path]) - set(pair)}
+        inner = [] if explicit else [node for node in accepted if node in interior]
+        if inner:
+            # One per round, lowest-ranked first: routes through each other's ends must not empty the context.
+            removed = inner[-1]
+            accepted = [node for node in accepted if node != removed]
+            join_paths = [path for path in join_paths if removed not in path.node_ids]
+        else:
+            used = {relation_id for _pair, path in shown for relation_id in path}
+            join_paths = [path for path in join_paths if not set(path.relation_ids) & used]
 
 
 def _alternative_budgets(
