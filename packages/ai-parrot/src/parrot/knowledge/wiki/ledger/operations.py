@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 class LedgerOpenInput(BaseModel):
     title: str = Field(..., description="One-line issue title")
     body: str = Field(..., description="What is wrong, where (file + symbol), why it matters, suggested fix")
-    kind: IssueKind = Field(default="bug", description="Issue kind: bug|tech_debt|feature_gap|vulnerability")
+    kind: IssueKind = Field(default="bug", description="Issue kind: bug|tech_debt|feature_gap|vulnerability|lint")
     severity: IssueSeverity = Field(default="minor", description="Issue severity: critical|major|minor|low")
     discovered_from: str = Field(
         ..., min_length=1, description="Source: spec:<FEAT-ID>, task:<TASK-ID> or review:<TASK-ID>"
@@ -40,7 +40,7 @@ class LedgerOpenInput(BaseModel):
 
 class LedgerReadyInput(BaseModel):
     kind: IssueKind | None = Field(
-        default=None, description="Filter by issue kind: bug|tech_debt|feature_gap|vulnerability"
+        default=None, description="Filter by issue kind: bug|tech_debt|feature_gap|vulnerability|lint"
     )
 
 

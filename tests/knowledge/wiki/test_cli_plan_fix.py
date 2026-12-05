@@ -84,6 +84,16 @@ def test_cli_plan_fix_json_matches_fixplan_schema(runner, mock_service):
             assert parent.open is False
 
 
+def test_plan_fix_json_carries_execution(runner, mock_service):
+    """AC2: every group in `plan-fix --json` carries execution metadata and plan version 2."""
+    with patch(_FROM_ROOT, return_value=mock_service):
+        result = runner.invoke(ledger, ["plan-fix", "--json"])
+    assert result.exit_code == 0, result.output
+    plan = json.loads(result.output)
+    assert plan["planner_version"] == "2"
+    assert all("execution" in group and "execution_reason" in group for group in plan["groups"])
+
+
 def test_cli_plan_fix_busy_falls_back_to_snapshot(runner, mock_service, tmp_path):
     snapshot_rows = [
         {

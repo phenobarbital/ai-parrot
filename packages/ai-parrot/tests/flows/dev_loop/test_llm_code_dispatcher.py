@@ -589,6 +589,23 @@ def test_write_file_rejects_path_escaping_cwd(monkeypatch, tmp_path):
         )
 
 
+@pytest.mark.parametrize("path", [".claude/agents/sdd-worker.md", "alias/sdd-brief.md"])
+def test_file_tools_refuse_agent_configuration(monkeypatch, tmp_path, path):
+    """A delegated coder cannot write agent definitions or commands, even through a symlink (issue:5c75ea61aceb)."""
+    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
+    (tmp_path / ".claude" / "commands").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(tmp_path / ".claude" / "commands")
+    profile = LLMCodeDispatchProfile()
+
+    with pytest.raises(ValueError, match="host-applied agent configuration"):
+        dispatcher._tool_write_file(str(tmp_path), {"path": path, "content": "x"}, profile)
+    with pytest.raises(ValueError, match="host-applied agent configuration"):
+        dispatcher._tool_edit_file(str(tmp_path), {"path": path, "old_string": "a", "new_string": "b"}, profile)
+    with pytest.raises(ValueError, match="host-applied agent configuration"):
+        dispatcher._validate_patch_paths(str(tmp_path), f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+x\n")
+    assert not (tmp_path / path).exists()
+
+
 def test_budget_marks_are_descending_and_deduplicated():
     assert LLMCodeDispatcher._budget_marks(60) == [15, 6]
     # A tiny budget collapses to a single warning instead of two on one turn.

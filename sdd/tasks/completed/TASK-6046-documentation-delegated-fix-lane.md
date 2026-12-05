@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-965 — /sdd-brief and /sdd-fix build through sdd-worker + sdd-coder seats
 **Spec**: `sdd/specs/sdd-brief-worker-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6042, TASK-6043, TASK-6044, TASK-6045
@@ -180,4 +180,11 @@ See the blueprint test block.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Done from a host session (2026-12-05), commit da4c933c2c.
+
+- New page `wiki/sdd-tooling/sdd/delegated-fix-lane.md` (purpose, how it works, review profile, hand-off and closing, escapes and fallbacks). It follows the five sections of the task blueprint, not the generic techwiki template headings; `parrot sdd techwiki check` accepts it.
+- `ledger-fix-groups.md`: `planner_version` is now `"2"`; a paragraph explains `execution` / `execution_reason` and the `lint` kind.
+- `docs/sdd/WORKFLOW.md`: the fix-lane section says delegation is the default and points at the wiki page; the `/sdd-brief` and `/sdd-fix` command rows mention `--inline`.
+- `sdd/WORKFLOW.md`: it has no fix-lane prose, only the command table, so only the `/sdd-fix` row changed; `_assets/sdd/WORKFLOW.md` regenerated.
+- The page also notes that coder seats cannot change agent, command, skill, hook or settings files. That comes from commit 34371acbf3 on this branch, not from TASK-6037…6045.
+- Validation: 33 passed in the two listed test files; techwiki check prints `Docs: required — ok`; `check_asset_sync.py --check` exits 0.

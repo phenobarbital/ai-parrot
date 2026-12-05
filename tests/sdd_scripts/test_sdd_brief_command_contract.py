@@ -43,3 +43,17 @@ def test_never_reserves_ids() -> None:
 def test_never_hand_rolls_worktree() -> None:
     """The procedure delegates worktree creation to the shared CLI."""
     assert "git worktree add" not in _text()
+
+
+def test_hand_off_launches_worker_by_default() -> None:
+    """AC10: step 12 launches the detached worker unless --inline; failure keeps the brief."""
+    text = _text()
+    hand_off = text[text.index("### 12. Hand Off") : text.index("## Output")]
+    assert "parrot sdd launch worker <KEY> --tmux --detach" in hand_off
+    assert "--inline" in hand_off
+    assert "launch pending" in hand_off
+    assert "keep the brief and any ledger claim" in hand_off
+    assert "[--inline]" in text
+    assert "--max-severity <severity> --kind <kind>" in text
+    assert "claim_actor: agent:sdd-brief" in text
+    assert "full `issue:<12 hex>` form" in text

@@ -10,6 +10,7 @@ from typing import List
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.procs import SPAWN_FAILED_RC, run_bounded
+from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
 
 #: Wall-clock cap for the banned-import ruff pass.
 RUFF_TIMEOUT_S: float = 120.0
@@ -36,6 +37,7 @@ class FidelityReport(BaseModel):
     changed: List[str] = Field(default_factory=list)
     unexpected: List[str] = Field(default_factory=list)
     sdd_touched: List[str] = Field(default_factory=list)
+    host_protected: List[str] = Field(default_factory=list)
 
 
 def parse_task_files(task_md: str) -> List[str]:
@@ -66,22 +68,25 @@ def parse_task_files(task_md: str) -> List[str]:
 
 
 def check_fidelity(expected: List[str], changed: List[str]) -> FidelityReport:
-    """ok ⇔ changed ⊆ expected, and no changed `sdd/` path is undeclared or protected.
+    """ok ⇔ changed ⊆ expected, and no changed `sdd/` path is undeclared or protected, and no agent configuration.
 
     A path under `sdd/` that the task itself declares (e.g. `sdd/WORKFLOW.md`,
     `sdd/templates/*.md`) is a normal deliverable (FEAT-597 AC4). Paths under
     `PROTECTED_SDD_PREFIXES` are orchestrator-owned state and fail even when
-    declared (AC5).
+    declared (AC5). The same holds for host-applied agent configuration under
+    `.claude/` (`is_protected_agent_config`): declaring it never lets a coder change it.
     """
     exp = set(expected)
     unexpected = [p for p in changed if p not in exp]
     sdd_touched = [p for p in changed if p.startswith("sdd/") and (p not in exp or is_protected_sdd_path(p))]
+    host_protected = [p for p in changed if is_protected_agent_config(p)]
     return FidelityReport(
-        ok=not unexpected and not sdd_touched,
+        ok=not unexpected and not sdd_touched and not host_protected,
         expected=list(expected),
         changed=list(changed),
         unexpected=unexpected,
         sdd_touched=sdd_touched,
+        host_protected=host_protected,
     )
 
 
