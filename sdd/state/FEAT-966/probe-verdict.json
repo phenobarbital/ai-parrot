@@ -68,7 +68,7 @@
         "type": "FILE"
       },
       {
-        "path": "project/__pycache__/stub.cpython-312.pyc.139478349840176",
+        "path": "project/__pycache__/stub.cpython-312.pyc.139470983249712",
         "size_bytes": null,
         "type": "FILE"
       },
@@ -78,7 +78,7 @@
         "type": "FILE"
       },
       {
-        "path": "project/__pycache__/test_stub.cpython-312.pyc.139478349837488",
+        "path": "project/__pycache__/test_stub.cpython-312.pyc.139470983247024",
         "size_bytes": null,
         "type": "FILE"
       },
@@ -127,7 +127,11 @@
     "marker_downloaded": true,
     "marker_has_done": true,
     "stub_changed": true,
-    "thinking_level_sent": false
+    "thinking_level_rejected": {
+      "class": "BadRequestError",
+      "code": 400
+    },
+    "thinking_level_sent": true
   },
   "c2_hash_source": "download",
   "c2_listing_complete": true,
@@ -147,6 +151,6 @@
     "function_result:view_file",
     "function_result:write_to_file"
   ],
-  "recorded_at": "2026-12-05T02:35:00.445073+00:00",
+  "recorded_at": "2026-12-05T03:53:19.705482+00:00",
   "thinking_level_honoured": false
 }
