@@ -422,3 +422,220 @@ async def test_stream_client_error_emits_after_invoke_fallback(make_bot: Any) ->
     assert [type(e) for e in terminals] == [AfterInvokeEvent]
     assert terminals[0].response == "partial"
     assert terminals[0].turn_id == str(final.turn_id)
+
+
+# ---------------------------------------------------------------------------
+# TASK-6119 — failure-path bot tests
+# ---------------------------------------------------------------------------
+
+
+async def _drain() -> None:
+    """Let retained terminal dispatches finish."""
+    if _TERMINAL_DISPATCHES:
+        await asyncio.gather(*list(_TERMINAL_DISPATCHES))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["ask", "conversation", "ask_stream"])
+async def test_invoke_failed_carries_question_and_turn_id(make_bot: Any, method: str) -> None:
+    """Failure: full question and the bot's turn id on InvokeFailedEvent, no AfterInvokeEvent."""
+    bot = make_bot()
+    await bot.configure()
+    events = _record(bot)
+
+    async def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("late boom")
+
+    if method == "ask_stream":
+        bot._run_output_pipeline = boom  # client-loop errors are absorbed; a later step must fail
+    else:
+        async def failing_ask(prompt: str, **kwargs: Any) -> Any:
+            raise RuntimeError("late boom")
+
+        bot._llm.ask = failing_ask
+    question = "why " * 300
+    with pytest.raises(RuntimeError, match="late boom"):
+        await _run(bot, method, question, turn_id="T-9")
+    terminals = _terminals(events)
+    assert [type(e) for e in terminals] == [InvokeFailedEvent]
+    assert terminals[0].question == question
+    assert terminals[0].turn_id == "T-9"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["ask", "ask_stream"])
+async def test_invoke_cancelled_carries_question(make_bot: Any, method: str) -> None:
+    """Cancellation: one InvokeFailedEvent(CancelledError) with question and turn id."""
+    bot = make_bot()
+    await bot.configure()
+    events = _record(bot)
+    gate = asyncio.Event()
+
+    if method == "ask":
+        async def hang(prompt: str, **kwargs: Any) -> Any:
+            await gate.wait()
+
+        bot._llm.ask = hang
+    else:
+        async def hang_stream(prompt: str, **kwargs: Any):
+            yield "first"
+            await gate.wait()
+
+        bot._llm.ask_stream = hang_stream
+
+    task = asyncio.ensure_future(_run(bot, method, "cancel me", turn_id="T-c"))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await _drain()
+    terminals = _terminals(events)
+    assert [type(e) for e in terminals] == [InvokeFailedEvent]
+    assert terminals[0].error_type == "CancelledError"
+    assert terminals[0].question == "cancel me" and terminals[0].turn_id == "T-c"
+
+
+@pytest.mark.asyncio
+async def test_stream_aclose_emits_failed_once(make_bot: Any) -> None:
+    """Closing the stream mid-turn emits one InvokeFailedEvent(GeneratorExit); a close after the end adds none."""
+    bot = make_bot()
+    await bot.configure()
+    events = _record(bot)
+
+    async def two_chunks(prompt: str, **kwargs: Any):
+        yield "one "
+        yield "two "
+        yield _msg(input=prompt)
+
+    bot._llm.ask_stream = two_chunks
+    stream = bot.ask_stream("q", turn_id="T-g", **_CONV_KWARGS)
+    assert await stream.__anext__() == "one "
+    await stream.aclose()
+    terminals = _terminals(events)
+    assert [type(e) for e in terminals] == [InvokeFailedEvent]
+    assert terminals[0].error_type == "GeneratorExit"
+    assert terminals[0].error_message == "Closed by caller"
+    assert terminals[0].question == "q" and terminals[0].turn_id == "T-g"
+
+    events.clear()
+    stream = bot.ask_stream("q2", **_CONV_KWARGS)
+    last = None
+    async for item in stream:
+        last = item
+        if isinstance(item, AIMessage):
+            break
+    assert isinstance(last, AIMessage)
+    await stream.aclose()
+    assert [type(e) for e in _terminals(events)] == [AfterInvokeEvent]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consume", ["exhaust", "aclose"])
+async def test_stream_input_block_emits_no_invoke_event(make_bot: Any, consume: str) -> None:
+    """A blocked INPUT guardrail emits neither Before, After nor Failed."""
+    bot = make_bot()
+    await bot.configure()
+    events = _record(bot)
+
+    class _Blocked:
+        blocked = True
+        content = ""
+        flag_reports: dict = {}
+
+    async def blocked(*args: Any, **kwargs: Any) -> Any:
+        return _Blocked()
+
+    bot._run_input_pipeline = blocked
+    stream = bot.ask_stream("q", **_CONV_KWARGS)
+    if consume == "exhaust":
+        chunks = [c async for c in stream]
+        assert chunks and "security concerns" in chunks[0]
+    else:
+        await stream.__anext__()
+        await stream.aclose()
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["ask", "ask_stream"])
+async def test_invoke_failed_before_turn_id_is_none(make_bot: Any, method: str) -> None:
+    """A failure before the turn id is assigned reports turn_id=None and the original error."""
+    bot = make_bot()
+    await bot.configure()
+    events = _record(bot)
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("early boom")
+
+    bot._bind_call_tenant = boom
+    with pytest.raises(ValueError, match="early boom"):
+        await _run(bot, method, "q")
+    terminals = _terminals(events)
+    assert [type(e) for e in terminals] == [InvokeFailedEvent]
+    assert terminals[0].turn_id is None and terminals[0].question == "q"
+
+
+@pytest.mark.asyncio
+async def test_terminal_dispatch_survives_cancellation(make_bot: Any) -> None:
+    """A cancelled caller still delivers its terminal event to every subscriber, once."""
+    bot = make_bot()
+    await bot.configure()
+    gate = asyncio.Event()
+    received: list = []
+
+    async def blocker(event: Any) -> None:
+        await gate.wait()
+
+    async def recorder(event: Any) -> None:
+        await gate.wait()
+        received.append(event)
+
+    for cls in (AfterInvokeEvent, InvokeFailedEvent):
+        bot.events.subscribe(cls, blocker)
+        bot.events.subscribe(cls, recorder)
+
+    task = asyncio.ensure_future(_run(bot, "ask", "q"))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    gate.set()
+    await _drain()
+    assert [type(e) for e in received] == [AfterInvokeEvent]
+
+    # A second cancellation inside a failure handler cannot truncate the Failed dispatch either.
+    gate.clear()
+    received.clear()
+
+    async def failing_ask(prompt: str, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    bot._llm.ask = failing_ask
+    task = asyncio.ensure_future(_run(bot, "ask", "q"))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    gate.set()
+    await _drain()
+    assert [type(e) for e in received] == [InvokeFailedEvent]
+
+
+@pytest.mark.asyncio
+async def test_exporters_drop_failed_question_end_to_end(make_bot: Any) -> None:
+    """A real InvokeFailedEvent from the bot loses its question in the fan-out payload."""
+    from parrot.observability.fanout import redact_usage_event
+
+    bot = make_bot()
+    await bot.configure()
+    events = _record(bot)
+
+    async def failing_ask(prompt: str, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    bot._llm.ask = failing_ask
+    with pytest.raises(RuntimeError):
+        await _run(bot, "ask", "secret question", turn_id="T-x")
+    failed = _terminals(events)[0]
+    payload = redact_usage_event(failed)
+    assert payload is not None and "question" not in payload and payload["turn_id"] == "T-x"

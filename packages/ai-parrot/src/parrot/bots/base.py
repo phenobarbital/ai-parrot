@@ -666,6 +666,7 @@ class BaseBot(AbstractBot):
         routing_decision = kwargs.pop("routing_decision", None)
         routing_trace = kwargs.pop("routing_trace", None)
 
+        _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         try:
             # FEAT-538: bracket the whole turn. Inert (returns None) when
@@ -922,6 +923,7 @@ class BaseBot(AbstractBot):
                 await self._llm.close()
             # FEAT-971: the turn is final (guardrails ran, turn persisted, LLM closed) — emit on success.
             _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
+            _invoke_terminal = True  # success commit point
             await _emit_terminal(
                 self.events,
                 AfterInvokeEvent(
@@ -943,41 +945,51 @@ class BaseBot(AbstractBot):
             self.logger.info("Conversation task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_conv,
-                    agent_name=self.name,
-                    method="conversation",
-                    duration_ms=_conv_duration_ms,
-                    error_type="CancelledError",
-                    error_message="Cancelled",
-                    source_type="agent",
-                    source_name=self.name,
-                    tenant=current_tenant.get(),
-                    user_id=current_user_id.get(),
-                    session_id=current_session_id.get(),
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_conv,
+                        agent_name=self.name,
+                        method="conversation",
+                        duration_ms=_conv_duration_ms,
+                        error_type="CancelledError",
+                        error_message="Cancelled",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             raise
         except Exception as e:
             self.logger.error(f"Error in conversation: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_conv,
-                    agent_name=self.name,
-                    method="conversation",
-                    duration_ms=_conv_duration_ms,
-                    error_type=type(e).__name__,
-                    error_message=str(e),
-                    source_type="agent",
-                    source_name=self.name,
-                    tenant=current_tenant.get(),
-                    user_id=current_user_id.get(),
-                    session_id=current_session_id.get(),
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_conv,
+                        agent_name=self.name,
+                        method="conversation",
+                        duration_ms=_conv_duration_ms,
+                        error_type=type(e).__name__,
+                        error_message=str(e),
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             raise
         finally:
             self._exit_task_turn(_task_turn)
@@ -1641,6 +1653,8 @@ class BaseBot(AbstractBot):
         # replace the real exception with a misleading one.
         _trace_ctx = trace_context or TraceContext.new_root()
         _ask_started_ms = time.perf_counter()
+        _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
+        turn_id = None  # FEAT-971: assigned inside the try; the failure handlers read it
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         try:
             if ctx is None:
@@ -2330,6 +2344,7 @@ class BaseBot(AbstractBot):
             # have exited and the turn is final.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
             _usage = getattr(response, "usage", None)
+            _invoke_terminal = True  # success commit point
             await _emit_terminal(
                 self.events,
                 AfterInvokeEvent(
@@ -2353,21 +2368,26 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx,
-                    agent_name=self.name,
-                    method="ask",
-                    duration_ms=_ask_duration_ms,
-                    error_type="CancelledError",
-                    error_message="Cancelled",
-                    source_type="agent",
-                    source_name=self.name,
-                    tenant=current_tenant.get(),
-                    user_id=current_user_id.get(),
-                    session_id=current_session_id.get(),
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx,
+                        agent_name=self.name,
+                        method="ask",
+                        duration_ms=_ask_duration_ms,
+                        error_type="CancelledError",
+                        error_message="Cancelled",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             self.status = AgentStatus.FAILED
             self._trigger_event(self.EVENT_TASK_FAILED, agent_name=self.name, error="Cancelled", session_id=session_id)
             raise
@@ -2375,21 +2395,26 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx,
-                    agent_name=self.name,
-                    method="ask",
-                    duration_ms=_ask_duration_ms,
-                    error_type=type(e).__name__,
-                    error_message=str(e),
-                    source_type="agent",
-                    source_name=self.name,
-                    tenant=current_tenant.get(),
-                    user_id=current_user_id.get(),
-                    session_id=current_session_id.get(),
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx,
+                        agent_name=self.name,
+                        method="ask",
+                        duration_ms=_ask_duration_ms,
+                        error_type=type(e).__name__,
+                        error_message=str(e),
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             self.status = AgentStatus.FAILED
             self._trigger_event(self.EVENT_TASK_FAILED, agent_name=self.name, error=str(e), session_id=session_id)
             raise
@@ -2527,6 +2552,12 @@ class BaseBot(AbstractBot):
         from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_scope
 
         _skill_scope = enter_active_skill_scope()
+        # FEAT-971: bound BEFORE the try because every failure handler reads them.
+        _invoke_terminal = False  # one terminal invoke event per turn
+        _invoke_open = False  # True once BeforeInvokeEvent was emitted
+        _turn_id = None
+        _trace_ctx_stream = trace_context or TraceContext.new_root()
+        _stream_started_ms = time.perf_counter()
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         try:
             if ctx is None:
@@ -2581,22 +2612,7 @@ class BaseBot(AbstractBot):
             # FEAT-752 rev 0.3: stream trailer — compute chips after the final envelope (handler opt-in).
             _defer_suggestions = bool(kwargs.pop("defer_suggestions", False))
 
-            # FEAT-176: resolve trace context and emit BeforeInvokeEvent.
-            _trace_ctx_stream = trace_context or TraceContext.new_root()
             self._current_trace_context = _trace_ctx_stream
-            _stream_started_ms = time.perf_counter()
-            await self.events.emit(
-                BeforeInvokeEvent(
-                    trace_context=_trace_ctx_stream,
-                    agent_name=self.name,
-                    method="ask_stream",
-                    question=question[:512],
-                    user_id=user_id,
-                    session_id=session_id,
-                    source_type="agent",
-                    source_name=self.name,
-                )
-            )
 
             # SECURITY (FEAT-396): run the unified INPUT guardrail pipeline
             # (prompt-injection detection + legacy PromptPipeline
@@ -2615,6 +2631,22 @@ class BaseBot(AbstractBot):
                 )
                 return
             prompt_for_llm = _input_outcome.content
+
+            # FEAT-176: emit BeforeInvokeEvent (FEAT-971: after the INPUT guardrail, as `ask` does, so a
+            # blocked request emits no invoke event).
+            await self.events.emit(
+                BeforeInvokeEvent(
+                    trace_context=_trace_ctx_stream,
+                    agent_name=self.name,
+                    method="ask_stream",
+                    question=question[:512],
+                    user_id=user_id,
+                    session_id=session_id,
+                    source_type="agent",
+                    source_name=self.name,
+                )
+            )
+            _invoke_open = True
 
             default_max_tokens = self._llm_kwargs.get("max_tokens", None)
             max_tokens = kwargs.get("max_tokens", default_max_tokens)
@@ -3030,6 +3062,7 @@ class BaseBot(AbstractBot):
             # FEAT-176/FEAT-971: emit AfterInvokeEvent on success once the LLM context and budget scope have
             # exited and the turn is final; the final envelope is yielded after it.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
+            _invoke_terminal = True  # success commit point
             await _emit_terminal(
                 self.events,
                 AfterInvokeEvent(
@@ -3051,41 +3084,75 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask stream task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_stream,
-                    agent_name=self.name,
-                    method="ask_stream",
-                    duration_ms=_stream_duration_ms,
-                    error_type="CancelledError",
-                    error_message="Cancelled",
-                    source_type="agent",
-                    source_name=self.name,
-                    tenant=current_tenant.get(),
-                    user_id=current_user_id.get(),
-                    session_id=current_session_id.get(),
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_stream,
+                        agent_name=self.name,
+                        method="ask_stream",
+                        duration_ms=_stream_duration_ms,
+                        error_type="CancelledError",
+                        error_message="Cancelled",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=_turn_id,
+                    ),
                 )
-            )
+            raise
+        except GeneratorExit:
+            # FEAT-971: the consumer closed the stream mid-turn. Must not yield; re-raised unchanged.
+            if _invoke_open and not _invoke_terminal:
+                _invoke_terminal = True
+                _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_stream,
+                        agent_name=self.name,
+                        method="ask_stream",
+                        duration_ms=_stream_duration_ms,
+                        error_type="GeneratorExit",
+                        error_message="Closed by caller",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=_turn_id,
+                    ),
+                )
             raise
         except Exception as e:
             self.logger.error(f"Error in ask_stream: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_stream,
-                    agent_name=self.name,
-                    method="ask_stream",
-                    duration_ms=_stream_duration_ms,
-                    error_type=type(e).__name__,
-                    error_message=str(e),
-                    source_type="agent",
-                    source_name=self.name,
-                    tenant=current_tenant.get(),
-                    user_id=current_user_id.get(),
-                    session_id=current_session_id.get(),
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_stream,
+                        agent_name=self.name,
+                        method="ask_stream",
+                        duration_ms=_stream_duration_ms,
+                        error_type=type(e).__name__,
+                        error_message=str(e),
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=_turn_id,
+                    ),
                 )
-            )
             raise
         finally:
             if _memory_tool_capture_token is not None:
