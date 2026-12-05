@@ -7,7 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from parrot.knowledge.wiki.schema.graph_enrichment import GraphEnricher, build_communities, infer_relations
+from parrot.knowledge.wiki.schema.graph_enrichment import (
+    GraphEnricher,
+    build_communities,
+    infer_relations,
+    snapshot_enrichment_current,
+)
 from parrot.knowledge.wiki.schema.graph_models import (
     CategoryRecord,
     ColumnFact,
@@ -753,3 +758,32 @@ async def test_reply_with_only_new_categories_is_unanswered_without_repair() -> 
     assert result.tables[0].enrichment_state == "enrichment_pending"
     assert result.failed_objects["enrichment"] == "incomplete_response"
     assert "fulfilment" not in {category.category_id for category in result.categories}
+
+
+@pytest.mark.asyncio
+async def test_snapshot_enrichment_current_checks_taxonomy_model_and_prompt_version() -> None:
+    """The shared currency rule tracks the taxonomy version, model, and prompt version."""
+    orders = _table("orders", (("id", "integer"),))
+    enriched = await GraphEnricher(_taxonomy(), _limits(), _Client(), "test-model").enrich(_snapshot((orders,)), None)
+    other_taxonomy = Taxonomy(version="tax-2", categories=())
+    stale_evidence = enriched.tables[0].description_evidence[0].model_copy(update={"detail": "prompt=enrichment-v2"})
+    stale_prompt = enriched.model_copy(
+        update={"tables": (enriched.tables[0].model_copy(update={"description_evidence": (stale_evidence,)}),)}
+    )
+
+    assert snapshot_enrichment_current(enriched, _taxonomy(), "test-model")
+    assert not snapshot_enrichment_current(enriched, other_taxonomy, "test-model")
+    assert not snapshot_enrichment_current(enriched, _taxonomy(), "other-model")
+    assert not snapshot_enrichment_current(_snapshot(()), other_taxonomy, "test-model")
+    assert not snapshot_enrichment_current(stale_prompt, _taxonomy(), "test-model")
+
+
+@pytest.mark.asyncio
+async def test_prompt_asks_for_proposals_by_normalized_id() -> None:
+    """The prompt tells the model to reference proposals by the normalized id of their label."""
+    orders = _table("orders", (("id", "integer"),))
+    client = _Client()
+
+    await GraphEnricher(_taxonomy(), _limits(), client, "test-model").enrich(_snapshot((orders,)), None)
+
+    assert "by its label's normalized id" in client.calls[0]["prompt"]
