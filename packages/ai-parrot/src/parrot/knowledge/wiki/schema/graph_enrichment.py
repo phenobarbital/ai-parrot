@@ -631,7 +631,28 @@ def _apply_llm_output(
     *,
     model: str | None,
 ) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]:
-    """Apply replies and return accepted proposals and refreshed model categories."""
+    """Apply validated replies and return updated tables and category records.
+
+    Each target is updated only from its own validated reply from ``_answers`` with model evidence from
+    ``_llm_evidence`` plus ``_comment_evidence`` when its prompt showed a table comment. A target without a
+    validated reply stays ``enrichment_pending``; human descriptions and categories are never replaced.
+    Proposals are accepted per reply through ``_accept_proposals``, capped at ``_MAX_NEW_CATEGORIES`` per run.
+    A model category asserted by an answering target whose evidence cites a removed table or column is refreshed
+    once by the first asserting target: stale references are pruned, the target's model evidence is used only when
+    nothing remains, and comment provenance is retained with a marker on the target when needed.
+
+    Args:
+        tables: Current snapshot tables.
+        targets: Tables selected for enrichment.
+        replies: Validated replies and their prompt digests by target table id.
+        taxonomy: Current category taxonomy.
+        samples: Optional samples available to description cleaning.
+        existing: Category records from the current snapshot.
+        model: Model that produced the replies.
+
+    Returns:
+        Updated tables and accepted proposals followed by refreshed records.
+    """
     proposed: list[CategoryRecord] = []
     mappings: dict[str, dict[str, str]] = {}
     for table in targets:
@@ -698,7 +719,16 @@ def _apply_llm_output(
                 continue
             pruned = _pruned_support(record.evidence, current_refs)
             if pruned != record.evidence:
-                refreshed[category_id] = record.model_copy(update={"evidence": pruned or model_evidence})
+                evidence = pruned or model_evidence
+                # Text written from a commented prompt stays comment-derived (FEAT-976 R-E2 comment marker).
+                if any(item.kind == "comment" for item in record.evidence) and all(
+                    item.kind != "comment" for item in evidence
+                ):
+                    marker = Evidence(
+                        kind="comment", source_refs=(table.node_id,), detail="record text from a commented prompt"
+                    )
+                    evidence = (*evidence, marker)
+                refreshed[category_id] = record.model_copy(update={"evidence": evidence})
         category_evidence = {}
         for category_id in category_ids:
             current = table.category_evidence.get(category_id, ())
@@ -735,7 +765,29 @@ def _accept_proposals(
     extra_evidence: tuple[Evidence, ...],
     capacity: int,
 ) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]:
-    """Validate, deduplicate, and cap the categories one reply proposes."""
+    """Validate, deduplicate, and cap the categories one reply proposes.
+
+    A proposal maps to a current taxonomy category or a model-created category when its normalized id, label, or
+    alias matches. Otherwise, it is created within ``capacity`` with LLM evidence on ``source_refs`` plus
+    ``extra_evidence``. A proposal matching a category the taxonomy removed is dropped while that category's record
+    remains in ``existing``. Once no table references the removed record, ``_merge_categories`` removes it from the
+    snapshot, and a later proposal with the same label creates a model category; this is the accepted FEAT-976 AC4
+    limit.
+
+    Args:
+        output: Validated output from one enrichment reply.
+        taxonomy: Current category taxonomy.
+        existing: Category records in the snapshot and accepted earlier in this run.
+        model: Model that produced the reply.
+        prompt_digest: Digest of the prompt that produced the reply.
+        samples: Optional samples available to description cleaning.
+        source_refs: Current source references supporting a new category.
+        extra_evidence: Additional evidence, such as a comment marker.
+        capacity: Remaining number of new categories allowed in this run.
+
+    Returns:
+        Mapping from normalized proposal ids to category ids and accepted records.
+    """
     # Only current taxonomy and model-created categories may absorb a proposal (FEAT-976 R-E1).
     records = {category.category_id: category for category in existing if _is_llm_category(category, taxonomy)}
     records.update({category.category_id: category for category in taxonomy.categories})
