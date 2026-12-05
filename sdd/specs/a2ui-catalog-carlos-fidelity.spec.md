@@ -167,6 +167,13 @@ tests:
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_validation_v1.py
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py
+- packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_notation_props.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_chart_styling_props.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_infocard_banner.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_bubbles.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_grouped_interactions.py
 markers: none
 
 ## 5. Acceptance Criteria

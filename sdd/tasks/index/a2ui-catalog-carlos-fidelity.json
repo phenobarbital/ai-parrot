@@ -1,0 +1,246 @@
+{
+  "feature": "a2ui-catalog-carlos-fidelity",
+  "feature_id": "FEAT-977",
+  "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-05T20:12:16+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_system_a_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_validation_v1.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_notation_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_chart_styling_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_infocard_banner.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_bubbles.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_grouped_interactions.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:86beff7c51cec0f925671b6dfbdd18aab8865c312a60ba5e267595d6e4cd6149"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6143",
+      "slug": "fixture-only-examples-and-version-1-4-0",
+      "title": "Fixture-only guide examples and catalog version 1.4.0",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: first task; creates the `guide: False` filter in guide.py and bumps PARROT_CATALOG_VERSION that every later task's export --write relies on.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6143-fixture-only-examples-and-version-1-4-0.md"
+    },
+    {
+      "id": "TASK-6144",
+      "slug": "ratio-measure-gate",
+      "title": "Ratio measure behind the ratio-subtotals gate (M2)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6143"
+      ],
+      "parallel": false,
+      "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py (enable_all_features) loaded by every a2ui test. Depends on TASK-6143: uses the `guide: False` key read by guide.py::_examples_section and rewrites the artifact/lock TASK-6143 regenerated.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6144-ratio-measure-gate.md"
+    },
+    {
+      "id": "TASK-6145",
+      "slug": "kpi-and-chart-notation",
+      "title": "KPI and Chart notation: notation, signDisplay, Chart valueFormat (M3)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6144"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6144: both modify guide_examples.py, parrot_catalog.json and version.lock (serialize the shared generated artifact).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6145-kpi-and-chart-notation.md"
+    },
+    {
+      "id": "TASK-6146",
+      "slug": "chart-styling-props",
+      "title": "Chart styling: pointLabels, seriesStyles, colorBy (M4)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6145"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6145: inserts after the StructuredChartConfig.sign_display field TASK-6145 creates (models/outputs.py), and shares chart.py and the artifact.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6146-chart-styling-props.md"
+    },
+    {
+      "id": "TASK-6147",
+      "slug": "infocard-banner-variant",
+      "title": "InfoCard.variant banner (M5)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6146"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6146: both modify guide_examples.py and regenerate parrot_catalog.json/version.lock; no code dependency.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6147-infocard-banner-variant.md"
+    },
+    {
+      "id": "TASK-6148",
+      "slug": "map-bubble-size-and-colour",
+      "title": "Map layer sizeField and colorField (M6)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6147"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6147 for guide_examples.py and the artifact; also shares models/outputs.py with TASK-6146 and _conformance.py with TASK-6144 (transitive).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6148-map-bubble-size-and-colour.md"
+    },
+    {
+      "id": "TASK-6149",
+      "slug": "grouped-indicator-and-rowclick",
+      "title": "Indicator format and grouped rowClick behind grouped-interactions (M7)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6148"
+      ],
+      "parallel": false,
+      "parallelism_notes": "EXCLUSIVE: edits tests/outputs/a2ui/conftest.py. Depends on TASK-6148 for _conformance.py/guide_examples.py/artifact; places GROUPED_INTERACTIONS next to RATIO_SUBTOTALS from TASK-6144 (_interactions.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6149-grouped-indicator-and-rowclick.md"
+    },
+    {
+      "id": "TASK-6150",
+      "slug": "open-nested-grouping",
+      "title": "Open the nested-grouping gate (M1)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6149"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6149: both modify _interactions.py (ENABLED_FEATURES / offered_schema) and test_guide.py. Operator readiness: navigator-svelte PR #2479 merged before launch.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6150-open-nested-grouping.md"
+    },
+    {
+      "id": "TASK-6151",
+      "slug": "release-1-4-0-and-revendor-proof",
+      "title": "Release parrot-catalog 1.4.0 and prove the re-vendor (M8)",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6150"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6150: checks the final artifact after every schema task (6143-6150) landed; edits only test_export_artifact.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6151-release-1-4-0-and-revendor-proof.md"
+    },
+    {
+      "id": "TASK-6152",
+      "slug": "documentation-system-a-and-interactions",
+      "title": "Documentation: wiki a2ui-system-a-and-interactions 1.4.0 section",
+      "feature_id": "FEAT-977",
+      "feature": "a2ui-catalog-carlos-fidelity",
+      "spec": "sdd/specs/a2ui-catalog-carlos-fidelity.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6150"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6150: documents RATIO_SUBTOTALS, GROUPED_INTERACTIONS, ChartSeriesStyle, MapLayer fields created by TASK-6144..6150; edits only the wiki page, parallel with TASK-6151.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6152-documentation-system-a-and-interactions.md"
+    }
+  ]
+}
