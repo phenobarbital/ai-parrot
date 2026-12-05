@@ -1,7 +1,7 @@
 ---
 type: feature
 base_branch: dev
-projects: [ai-parrot, ai-parrot-server]
+projects: [ai-parrot, ai-parrot-server, ai-parrot-tools]
 tags: [a2ui, linked-surfaces, data-sources, renderer]
 e2e:
   policy: none
@@ -92,7 +92,7 @@ host source refreshes a KPI's rows, its arrow and its "vs …" label stay frozen
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:7a0612a865833eca1d24b2cdf4c49dac76f95f8c6f194b88e3f2f680788000ec evaluation_digest=sha256:30b430ac23a6900aed8dec8b224ba0909819bc9b5ec814c296ed4091e8bdbd9b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:835da4eecdf9b09c904a20508251fae39b109a0ef9f84639ce5de7ab03e20bb9 evaluation_digest=sha256:77c18aaa28593738b70921f5824ec99c15b8d0d1a2fa9d3ae4a58f38708de958 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
@@ -182,7 +182,12 @@ the lane computes, once at creation, the set `snapshotOnly` = that source plus e
 depends on it, directly or transitively (`from`, `join.with`, `union.sources`; TS twin of the Python
 rule). Every key in `snapshotOnly` reports `status: 'snapshot'` with its descriptor's `snapshot_at`,
 keeps its rows, is never scheduled, ignores `setParam`/`refreshSource`, and is never computed — so a
-derived child never reads a missing `frames[parent]` (the failure today's python-transform branch at
+derived child never reads a missing `frames[parent]`. **Cascades from executable parents skip it
+too**: a derived view can be in `snapshotOnly` while also descending from a slug (e.g. `d` with
+`from: a` and a `join` with unconfigured host `b`). `derivedDependents()` (`index.ts:166`, skip test at
+`:172`) excludes every `snapshotOnly` key, so `runSource` neither recomputes it nor marks it `error`
+when `a` fails (`:235-237`), and `refreshAll`'s derived loop (`:402-410`) skips it before checking the
+parent frame (the failure today's python-transform branch at
 `index.ts:265` would hit if a child existed). A source outside `snapshotOnly` that only *reads* the
 rows of a snapshot-only one cannot exist: reading is depending.
 
@@ -217,11 +222,17 @@ slug sources keep today's rule.
 **KPICard `trend` and `comparisonPeriod`** (G7). The catalog schema becomes
 
 ```python
-"trend": {"anyOf": [{"type": "string", "enum": ["up", "down", "flat"]},
-                    {"type": "object", "required": ["path"]}], "description": "…, or a binding to one."},
-"comparisonPeriod": {"anyOf": [{"type": "string"}, {"type": "object", "required": ["path"]}],
-                     "description": "…, or a binding to one."},
+_PATH_BINDING = {"type": "object", "required": ["path"], "additionalProperties": False,
+                 "properties": {"path": {"type": "string"}}}
+"trend": {"anyOf": [{"type": "string", "enum": ["up", "down", "flat"]}, _PATH_BINDING],
+          "description": "…, or a binding to one."},
+"comparisonPeriod": {"anyOf": [{"type": "string"}, _PATH_BINDING], "description": "…, or a binding to one."},
 ```
+
+The binding branch is exactly `{"path": <string>}` — the only shape both consumers treat as a
+binding (`isBinding` needs a string `path`, `a2ui-binding.ts:13`; the bake pass needs
+`set(value) == {"path"}`, `baking.py:81`). Malformed objects are refused by the published schema but
+by no runtime validator; they degrade safely (dropped, never rendered as text) — §8 Q9.
 
 Effects, each verified against the code: `component_model("KPICard")` stops rejecting a binding
 (`_python_type` maps a type-less `anyOf` to `Any`, `catalog/_model.py:87`; today it raises
@@ -232,8 +243,9 @@ not stringify a binding that reached it unbaked (today `str(trend or "")` at `kp
 print the dict, and `parrot_comparison_period` would carry it to `kpi_comparison_html`). The bundled
 renderer already resolves every prop shallowly (`resolveProps`, `a2ui-binding.ts:67`); it narrows the
 resolved values (`trend` ∈ up/down/flat, `comparisonPeriod` a string) instead of casting them. The
-catalog artifact (`parrot_catalog.json` + `version.lock`) is regenerated and its version bumped
-(minor: additive), then re-vendored by consumers.
+catalog version constant `PARROT_CATALOG_VERSION` (`catalog/base.py:56`) is bumped (minor: additive),
+the artifact pair (`parrot_catalog.json` + `version.lock`) is regenerated from it, and consumers
+re-vendor.
 
 ### Component Diagram
 
@@ -263,6 +275,9 @@ embedding app ── hosts={id: {baseUrl, headers}} ──► <A2UISurface> ─�
 | `LinkedSurfaceService.fetch_source` | modified | a static key answers 404 before authorization |
 | `execute_sources` | modified | refuses host sources |
 | `UISurfacesHandler` pin (`ui_surfaces.py:590`) | modified | passes `recipe_backed=req.recipe_name is not None` |
+| `InfographicAuthoringMixin` publish (`bots/mixins/infographic_authoring.py:544`) | modified | passes `recipe_backed=recipe_name is not None` |
+| `PublishSurfaceTool` fallback (`parrot_tools/ui_surfaces.py:247`) | modified | passes `recipe_backed=recipe_name is not None` |
+| `PARROT_CATALOG_VERSION` (`catalog/base.py:56`) | modified | minor bump; source of the artifact title and lock |
 | `contract/schema.json`, `ui/schemas/LinkedSources.json`, generated TS types | regenerated | from the models |
 | renderer lane (`linked/index.ts`, `fetch.ts`, `types.ts`) | modified | host fetch, scheduling, `setParam`, dependent refresh, snapshot-only subgraph |
 | `A2UISurface.svelte` | modified | `hosts` prop forwarded to the lane; server-refresh merge skips static keys |
@@ -327,14 +342,14 @@ export type HostConfig = { baseUrl: string; headers: () => HeadersInit }        
 |---|---|---|---|---|---|
 | M1: Model and schema | R7 | `ParamSpec`, `RefreshPolicy`, `TransformSpec`, `is_valid_pointer` checks of `LinkedDataSource` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py:207`; union — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py:281`; schema writer — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/schema.py:21`. Nothing describes a host-served source: Does NOT Exist `HostDataSource` (query: `grep -rn "host_endpoint\|HostDataSource" packages/*/src`) | G1, G3, G6, AC1–AC4, AC20 | 1 model, 4 validators, regenerated schema | ~60 |
 | M2: Envelope validation | R6 | `_validate_linked_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:624` (derived skip at `:727`, manifest check at `:738`); `_validate_filter_params` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:538` (locked check at `:587`) | G1, AC5, AC6, AC28, AC29 | the derived `continue` narrowed to the conditions check only (manifest check kept for hosts); one `editable` rule for host params in the FilterBar checks | ~15 |
-| M3: Python lanes keep static | R7 | `validate_for_persistence` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:127`; `ensure_snapshot` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:154`; `refresh` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:187`; `fetch_source` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:250` (kind check at `:266`); `dependencies_of` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:116`; `execute_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:318`; issue codes — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:96`; pin call — verified: `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:590`; recipe refresh replaces the envelope — verified: `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:663`, `:702`. No helper splits sources by executability: Does NOT Exist `static_source_keys` (query: `grep -rn "static_source_keys" packages/*/src`) | G4, AC7, AC8, AC21, AC22, AC26, AC27 | two constants, one helper, one guard, four filtered call sites, one keyword + one handler argument | ~75 |
-| M4: Renderer lane | R7 | `fetchSourceData` pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/fetch.ts:90`; `execute` branch — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/index.ts:262`; scheduling — verified: `index.ts:364`; `setParam` — verified: `index.ts:376`, `:381`; dependent refresh — verified: `index.ts:343`; `dependenciesOf` twin — verified: `index.ts:84`; type guards — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts:50`. Nothing fetches from a host: Does NOT Exist `fetchHostSource` (query: `grep -rn "fetchHostSource\|isHostEndpoint\|staticSourceKeys" packages/ai-parrot-server/ui/src`) | G2, G3, G5, G6, AC9–AC14, AC23–AC25, AC30 | 1 fetch function with origin checks, 2 guards, 1 helper, 1 option, snapshot-only set, 4 lane edits | ~130 |
+| M3: Python lanes keep static | R7 | `validate_for_persistence` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:127`; `ensure_snapshot` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:154`; `refresh` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:187`; `fetch_source` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py:250` (kind check at `:266`); `dependencies_of` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:116`; `execute_sources` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py:318`; issue codes — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:96`; pin call — verified: `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:590`; recipe refresh replaces the envelope — verified: `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:663`, `:702`; other persistence callers — verified: `packages/ai-parrot/src/parrot/bots/mixins/infographic_authoring.py:544` (stores `recipe_name` at `:557`), `packages/ai-parrot-tools/src/parrot_tools/ui_surfaces.py:247` (`:260`). No helper splits sources by executability: Does NOT Exist `static_source_keys` (query: `grep -rn "static_source_keys" packages/*/src`) | G4, AC7, AC8, AC21, AC22, AC26, AC27 | two constants, one helper, one guard, four filtered call sites, one keyword + three caller arguments (handler, mixin, tool) | ~80 |
+| M4: Renderer lane | R7 | `fetchSourceData` pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/fetch.ts:90`; `execute` branch — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/index.ts:262`; scheduling — verified: `index.ts:364`; `setParam` — verified: `index.ts:376`, `:381`; dependent refresh — verified: `index.ts:343`; `dependenciesOf` twin — verified: `index.ts:84`; type guards — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts:50`. Nothing fetches from a host: Does NOT Exist `fetchHostSource` (query: `grep -rn "fetchHostSource\|isHostEndpoint\|staticSourceKeys" packages/ai-parrot-server/ui/src`) | G2, G3, G5, G6, AC9–AC14, AC23–AC25, AC30 | 1 fetch function with origin checks, 2 guards, 1 helper, 1 option, snapshot-only set, 5 lane edits (incl. `derivedDependents`) | ~133 |
 | M5: Contract fixture | R6 | envelope fixtures — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes`; TS fixture loading pattern — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/dsl.test.ts:7` | AC15 | one fixture file | ~0 |
 | M6: Documentation | R6 | both pages exist (`wiki/outputs/a2ui-linked-surfaces.md:45`, `wiki/server/frontend/a2ui-dashboard-widget-renderer-guide.md:494`) | §10 | three sections, one table row | ~0 |
 | M7: Surface wiring | R6 | `A2UISurface.svelte` props — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UISurface.svelte:39`; lane options — verified: `A2UISurface.svelte:147`; server-refresh merge — verified: `A2UISurface.svelte:211` | G2, G4, AC31, AC32 | one optional prop forwarded; one merge filter | ~15 |
-| M8: KPICard bindable `trend` / `comparisonPeriod` | R6 | `KPICARD_SCHEMA` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py:27`, `:30`; `lower()` fallback — verified: `kpicard.py:281`, `:301`; `anyOf` → `Any` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_model.py:87`; enum check reads `anyOf` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:149`; renderer resolves every prop — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/a2ui-binding.ts:67`, KPICard branch `A2UINode.svelte:220`, `:222`; artifact writer — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py:380` | G7, AC33–AC35 | two schema entries widened, two guards in `lower()`, two narrowings in the renderer, regenerated artifact | ~20 |
+| M8: KPICard bindable `trend` / `comparisonPeriod` | R6 | `KPICARD_SCHEMA` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py:27`, `:30`; `lower()` fallback — verified: `kpicard.py:281`, `:301`; `anyOf` → `Any` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_model.py:87`; enum check reads `anyOf` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:149`; renderer resolves every prop — verified: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/a2ui-binding.ts:67`, KPICard branch `A2UINode.svelte:220`, `:222`; artifact writer — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py:380`, lock from the constant at `:376`; version constant — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:56`; binding shapes consumers accept — verified: `a2ui-binding.ts:13`, `baking.py:81` | G7, AC33–AC35 | one private binding schema, two schema entries widened, two guards in `lower()`, two narrowings in the renderer, version constant bumped, regenerated artifact | ~24 |
 
-Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 5 · new 3 · deferred 3 · est. new LOC ~315
+Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 5 · new 3 · deferred 3 · est. new LOC ~324
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -353,7 +368,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M5: Contract fixture | yes | Fixture content follows the §2 example | — |
 | M6: Documentation | yes | Pages and required content fixed in §10 | — |
 | M7: Surface wiring | no | — | It is the trust boundary for `hosts` (who may supply credentials) and touches reactive Svelte state (`baseDataModel`) |
-| M8: KPICard bindable props | yes | Exact schema entries, `lower()` guards and renderer narrowing fixed in §2 and the skeleton; regenerate the artifact with the export CLI | — |
+| M8: KPICard bindable props | yes | Exact schema entries (`_PATH_BINDING`), `lower()` guards, renderer narrowing, the version-bump order (constant → export CLI → test line 49) fixed in §2 and the skeleton | — |
 
 ### Module 1: Model and schema
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/linked/models.py`,
@@ -448,9 +463,20 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     (`code=HOST_SOURCE_RECIPE_BACKED`) before any authorization. The recipe refresh lane
     (`ui_surfaces.py:663`→`:702`) replaces the stored envelope with the runner's output and never
     reaches this service, so refusing at pin is what keeps G4 true (§8 Q4).
-  - `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:590`: pass
-    `recipe_backed=req.recipe_name is not None`. No other handler change; the existing
-    `CatalogValidationError` → 422 mapping (lines 598-601) answers it.
+  - **Every production caller passes the flag** — there are three persistence paths that store a
+    `recipe_name`, not one (Codex round 2):
+    - `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py:590` (pin handler):
+      `recipe_backed=req.recipe_name is not None`; the existing `CatalogValidationError` → 422 mapping
+      (lines 599-601) answers it.
+    - `packages/ai-parrot/src/parrot/bots/mixins/infographic_authoring.py:544` (`InfographicAuthoringMixin`
+      publish path, which stores `recipe_name` at `:557`): `recipe_backed=recipe_name is not None`.
+    - `packages/ai-parrot-tools/src/parrot_tools/ui_surfaces.py:247` (`PublishSurfaceTool` fallback,
+      which stores `recipe_name` at `:260`): `recipe_backed=recipe_name is not None`.
+    In both non-HTTP paths the raised `CatalogValidationError` propagates before `UISurfaceRecord` is
+    built, so nothing is written. The keyword keeps its `False` default so the ~24 existing test calls
+    stay unmodified (AC16); a fence test (`test_every_persistence_call_passes_recipe_backed`) parses
+    `packages/*/src` with `ast` and fails on any `validate_for_persistence(` call without
+    `recipe_backed=`, so a fourth path cannot silently reopen the hole.
 
 ### Module 4: Renderer lane
 - **Path**: `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts`,
@@ -500,6 +526,9 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     forceRefresh || undefined})` then applies `transform.ops` / `transform.ref` exactly as the slug
     branch does. The derived `else` is reached only by derived sources. `isQuerySlug` stays false for a
     host source.
+  - **`derivedDependents()`** (`:166`, skip condition `:172`): also `continue` for a key in
+    `snapshotOnly`. This one exclusion covers both consumers — the recompute loop and the error
+    propagation in `runSource` (`:235-237`) — for cascades that start at an executable source.
   - **`start()`** (`:364`): schedule every non-derived source not in `snapshotOnly` (slug or host);
     report `snapshot` once for each key in `snapshotOnly`.
   - **`setParam()`** (`:376`, `:381`): a host source is accepted; for it the name must be an own key
@@ -507,7 +536,8 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     ignored with a warning. Slug behaviour unchanged.
   - **`refreshSource()`** (`:343`): re-run every affected non-derived dependent not in `snapshotOnly`
     (was: query-slug only); a key in `snapshotOnly` is a no-op.
-  - **`refreshAll()`** (`:397`): skips keys in `snapshotOnly`; otherwise unchanged.
+  - **`refreshAll()`** (`:397`): skips keys in `snapshotOnly` in both loops — in the derived loop
+    (`:402-410`) before the missing-parent check that would report `error`; otherwise unchanged.
   - No other lane is ever tried for a host source (no QuerySource, no `/sources/{key}/data`).
 
 ### Module 5: Contract fixture
@@ -537,37 +567,55 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 8: KPICard bindable `trend` and `comparisonPeriod`
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py`,
+  `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` (`PARROT_CATALOG_VERSION`, line 56 only),
   `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` (regenerated),
   `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` (regenerated),
+  `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` (line 49),
   `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UINode.svelte`
 - **Responsibility**: navigator-report-builder FEAT-37 Q5 — a KPI's arrow and comparison label follow
   its rows. Independent of M1–M7 (it serves host-fed KPIs but touches no linked code).
-- **Depends on**: nothing in this spec.
+- **Depends on**: M3 for file order only (both edit `catalog/base.py`, disjoint lines 56 vs. after 96).
 - **Interface Skeleton**:
   ```python
   # kpicard.py — KPICARD_SCHEMA (lines 27, 30-33)
-  "trend": {"anyOf": [{"type": "string", "enum": ["up", "down", "flat"]},
-                      {"type": "object", "required": ["path"]}],
+  _PATH_BINDING = {"type": "object", "required": ["path"], "additionalProperties": False,
+                   "properties": {"path": {"type": "string"}}}   # module-private, kpicard.py only
+  "trend": {"anyOf": [{"type": "string", "enum": ["up", "down", "flat"]}, _PATH_BINDING],
             "description": "Direction the value moved: 'up' | 'down' | 'flat', or a binding to one."},
-  "comparisonPeriod": {"anyOf": [{"type": "string"}, {"type": "object", "required": ["path"]}],
+  "comparisonPeriod": {"anyOf": [{"type": "string"}, _PATH_BINDING],
                        "description": "Optional label for the baseline period the delta compares against (FEAT-527), or a binding to one."},
+  # Exactly the shape both consumers recognise: the browser's isBinding needs a string `path`
+  # (a2ui-binding.ts:13) and the bake pass needs `set(value) == {"path"}` (baking.py:81).
   # defaultPeriod description (line 88): "(not a binding, like `trend`)" → "(not a binding)".
   # KPICARD_INSTRUCTIONS (line 155): add that `trend` and `comparisonPeriod` may be {"path"} bindings.
   # lower(): a trend that is not a str is treated as absent for the Text fallback (line 281: never
   #   str(dict)) and for parrot_trend / parrot_sentiment; a comparisonPeriod that is not a str is not
   #   emitted as parrot_comparison_period (line 301). Baked envelopes are unaffected (bake resolves first).
+  # Malformed bindings ({"path": 123}, {"path": "/x", "extra": 1}): the published schema rejects them
+  #   (it is what producers and vendored validators read), but no runtime validator applies the anyOf —
+  #   component_model maps it to Any (_model.py:87) and validate_envelope does no JSON-Schema type check
+  #   (verified: comparisonPeriod=5 validates today). Effective behaviour is a safe degrade, pinned by
+  #   tests: bake passes such a dict through untouched (not a path expr), lower() drops it (not a str),
+  #   the browser's resolveBinding passes it through and A2UINode's narrowing drops it. No new
+  #   validator (§8 Q9).
   ```
   ```svelte
   <!-- A2UINode.svelte KPICard branch (lines 220, 222): narrow instead of cast -->
   trend={['up','down','flat'].includes(resolved.trend as string) ? (resolved.trend as 'up'|'down'|'flat') : undefined}
   comparison_period={typeof resolved.comparisonPeriod === 'string' ? resolved.comparisonPeriod : undefined}
   ```
-  Regenerate with `python -m parrot.outputs.a2ui.catalog.export --write
-  packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` after bumping the
-  catalog version one minor step from whatever `version.lock` holds on `dev` at implementation time
-  (`1.1.0` → `1.2.0` today; `scripts/a2ui/check_catalog_version.py` refuses a changed hash without a
-  greater version). Consumers (navigator-svelte, navigator-report-builder) re-vendor with
-  `scripts/a2ui/revendor.py` after release.
+  **Version bump, in this order.** The version is not read from `version.lock`: it is the constant
+  `PARROT_CATALOG_VERSION` (`catalog/base.py:56`), which the exporter writes into both the artifact
+  title and the lock (`export.py:376`). So M8 (1) bumps that constant one minor step from whatever
+  `dev` holds at implementation time (`"1.1.0"` → `"1.2.0"` today); (2) runs
+  `python -m parrot.outputs.a2ui.catalog.export --write
+  packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json`, never hand-editing
+  the pair; (3) changes `test_export_artifact.py:49` from
+  `== f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.1.0"` to the first equality only
+  — the literal would fail on any bump, and the baseline comparison is the guard's job
+  (`scripts/a2ui/check_catalog_version.py`, exercised by `test_version_bump_tied_to_schema_hash`). The
+  bootstrap fixtures at `:147`/`:156`/`:190` use an explicit `"1.1.0"` and stay as they are. Consumers
+  (navigator-svelte, navigator-report-builder) re-vendor with `scripts/a2ui/revendor.py` after release.
 
 ---
 
@@ -594,6 +642,9 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_persistence_requires_snapshot_for_static` | M3 | a host source (or a view over it) without a snapshot raises `HOST_SOURCE_SNAPSHOT_REQUIRED`; with snapshots it passes |
 | `test_persistence_never_authorizes_static` | M3 | the guard is called for the slug source only |
 | `test_persistence_recipe_backed_host_rejected` | M3 | `recipe_backed=True` with a host source raises `HOST_SOURCE_RECIPE_BACKED` before any guard call; `recipe_backed=True` without one behaves as today |
+| `test_every_persistence_call_passes_recipe_backed` (`test_service.py`) | M3 | `ast` scan of `packages/*/src`: every `validate_for_persistence(` call passes `recipe_backed=`; mutation-checked by deleting the keyword from one of the three callers (goes RED) |
+| `test_mixin_recipe_backed_host_source_not_stored` (`tests/bots/test_publish_surface_mixin_linked.py`) | M3 | `InfographicAuthoringMixin` publish with `recipe_name` and a host source raises `CatalogValidationError` (`HOST_SOURCE_RECIPE_BACKED`); the store's save is never called |
+| `test_tool_recipe_backed_host_source_not_stored` (`parrot_tools` `tests/test_publish_surface_tool_linked.py`) | M3 | `PublishSurfaceTool` fallback with `recipe_name` and a host source: same error, no store write |
 | `test_ensure_snapshot_skips_static` | M3 | static rows and `snapshot_at` are byte-identical after the call; the slug source is executed |
 | `test_refresh_keeps_static_and_warns` | M3 | static rows untouched, one `static` warning each; a surface with only static sources returns no error status |
 | `test_fetch_source_static_is_404_without_authorization` | M3 | parametrized: the host key, a derived child, a slug that `join`s the host directly, a slug that `union`s a view over it (transitive) → 404 `source_not_found`, zero `authorize_source` calls, zero QuerySource calls |
@@ -605,6 +656,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `fetchHostSource 204 and 404` (vitest) | M4 | 204 → `[]`; 404 → `SourceUnavailable` |
 | `host source without its host configured stays on snapshot` (vitest) | M4 | no `hosts`, a `host` id missing from it (including `constructor`, `__proto__`), or a non-https base URL: no fetch; status `snapshot` |
 | `snapshot-only subgraph` (vitest) | M4 | unconfigured host `b` → derived `c` → derived `d`, and slug `e` joining `b`, all with snapshots: no fetch, every key reports `snapshot` with its own `snapshot_at`, rows unchanged, no `error`, `refreshSource`/`setParam` on any of them is a no-op |
+| `snapshot-only cascade from an executable parent` (vitest) | M4 | slug `a`, unconfigured host `b`, derived `d` with `from: a` and a `join` with `b` (snapshots present): make `a`'s fetch fail → `d` keeps its rows and `snapshot_at` and stays `snapshot` (no `error` update); make `a` succeed → `d` is not recomputed; `refreshAll()` with `a` failing → `d` still `snapshot` |
 | `host id selects the base URL` (vitest) | M4 | two sources with different `host` ids hit their own base URL and headers; no `host` uses `default` |
 | `host source applies ops and feeds a derived view` (vitest) | M4 | rows after `transform.ops`; a derived child recomputes |
 | `host source never calls QuerySource` (vitest) | M4 | the QuerySource fetch stub is not called for a host source, with or without `opts.hosts` |
@@ -616,11 +668,14 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `hosts prop reaches the lane` (vitest, `A2UISurface.linked.test.ts`) | M7 | `<A2UISurface hosts={…}>` with the fixture envelope makes one POST to the configured base URL with that host's headers; without `hosts`, no request and a `snapshot` notice |
 | `server refresh keeps live host rows` (vitest, `A2UISurface.linked.test.ts`) | M7 | after the lane loaded live rows for host `b` and derived `c`, a `/refresh` response carrying older rows for `b`, `c` and fresh rows for slug `a` updates `a` only; `b`/`c` rows and their status timestamps are unchanged |
 | `test_kpicard_trend_and_comparison_period_accept_binding` | M8 | `component_model("KPICard")` validates `trend: {"path": …}` and `comparisonPeriod: {"path": …}` (today: `literal_error` / `string_type`); literals still validate |
+| `test_kpicard_binding_schema_is_path_string_only` | M8 | with `jsonschema` against `KPICARD_SCHEMA["properties"][prop]`: `{"path": "/k/t"}` valid; `{"path": 123}`, `{"path": "/k/t", "extra": 1}`, `{"call": "x"}`, `{}` invalid — for both props |
+| `test_kpicard_malformed_binding_degrades` | M8 | `bake_envelope` + `lower()` with `trend: {"path": 123}` / `comparisonPeriod: {"path": "/x", "extra": 1}`: no exception, no Text containing the dict, no `parrot_trend` / `parrot_comparison_period` emitted |
 | `test_kpicard_trend_literal_still_enum_checked` | M8 | `validate_envelope` still reports `INVALID_PROP_VALUE` for `trend: "sideways"`; no finding for a bound `trend` |
 | `test_kpicard_lower_never_stringifies_binding` | M8 | `lower()` with unbaked bound `trend` / `comparisonPeriod`: no Text whose text contains `'path'`, no `parrot_trend` / `parrot_comparison_period` dict; with literals the golden is unchanged |
 | `test_kpicard_bound_props_bake_then_lower` | M8 | `bake_envelope` + `lower()` with `trend` / `comparisonPeriod` bound to `/k/…` yield the same tree as the literal values |
-| `test_committed_artifact_is_fresh` (existing) + `test_version_bump_tied_to_schema_hash` (existing) | M8 | regenerated `parrot_catalog.json` / `version.lock` match the schema; the version is greater than the base's |
-| `KPICard bound trend and comparisonPeriod` (vitest, `A2UINode.test.ts`) | M8 | bindings resolve to the arrow and the "vs …" label; changing `dataModel` changes both; a resolved `trend` of `"sideways"` or a non-string `comparisonPeriod` renders neither |
+| `test_committed_artifact_is_fresh`, `test_lock_is_consistent_with_the_artifact`, `test_version_bump_tied_to_schema_hash` (existing) | M8 | the regenerated pair matches the schema and `PARROT_CATALOG_VERSION` |
+| `test_artifact_validates_and_carries_the_version` (existing, line 49 edited) | M8 | title equals `f"parrot-catalog@{PARROT_CATALOG_VERSION}"`; the hard-coded `"parrot-catalog@1.1.0"` comparison is removed (the guard owns the baseline comparison) |
+| `KPICard bound trend and comparisonPeriod` (vitest, `A2UINode.test.ts`) | M8 | bindings resolve to the arrow and the "vs …" label; changing `dataModel` changes both; a resolved `trend` of `"sideways"` or a non-string `comparisonPeriod` renders neither; a malformed binding `{"path": 123}` renders neither |
 
 ### Integration Tests
 
@@ -642,6 +697,8 @@ tests:
 - packages/ai-parrot/tests/outputs/a2ui/linked/test_executor.py
 - packages/ai-parrot/tests/outputs/a2ui/test_components_card_kpicard_timeline_form.py
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py
+- packages/ai-parrot/tests/bots/test_publish_surface_mixin_linked.py
+- packages/ai-parrot-tools/tests/test_publish_surface_tool_linked.py
 - packages/ai-parrot-server/tests/handlers/test_ui_surfaces_linked_handler.py
 - packages/ai-parrot-server/tests/handlers/test_ui_surfaces_source_data.py
 - packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_runtime.py
@@ -714,31 +771,40 @@ markers: none
       `redirect: 'error'` and does not read a response whose final URL has another origin.
 - [ ] **AC26** — `/sources/{key}/data` for any static key (host, derived from it, or a slug that joins
       or unions one, at any depth) answers 404 `source_not_found` with no authorization call.
-- [ ] **AC27** — Pinning an envelope that has a host source together with `recipe_name` answers 422
-      `HOST_SOURCE_RECIPE_BACKED` and stores nothing.
+- [ ] **AC27** — Persisting an envelope that has a host source together with `recipe_name` is refused
+      with `HOST_SOURCE_RECIPE_BACKED` and stores nothing, on all three persistence paths (HTTP pin →
+      422, `InfographicAuthoringMixin`, `PublishSurfaceTool`); a fence test fails on any production
+      `validate_for_persistence(` call without `recipe_backed=`.
 - [ ] **AC28** — A host source's `transform.ref` is checked against the manifest (`TRANSFORM_REF_UNKNOWN`);
       only the conditions check is skipped for it.
 - [ ] **AC29** — A FilterBar `param` (and, after FEAT-967, a `dateRange` `from`/`to`) naming a host
       source's `editable: false` parameter is `FILTER_PARAM_UNDECLARED`; slug sources are unchanged.
 - [ ] **AC30** — An unconfigured host source and its transitive dependents are never scheduled,
-      fetched or computed, and `setParam` / `refreshSource` on them make no request.
+      fetched or computed, and `setParam` / `refreshSource` on them make no request; a cascade that
+      starts at an executable source (success, failure, or `refreshAll`) never recomputes them and never
+      reports them as `error`.
 - [ ] **AC31** — `A2UISurface` accepts an optional `hosts` prop, forwards it to `createLinkedLane`,
       and takes it from no other place (envelope, `config`).
 - [ ] **AC32** — A server `/refresh` response never overwrites the rows of a static key in the
       visible data model; slug keys are merged as today.
-- [ ] **AC33** — KPICard `trend` and `comparisonPeriod` accept a `{"path": …}` binding in the catalog
-      schema and in `component_model("KPICard")`; a literal `trend` outside up/down/flat is still
-      reported (`INVALID_PROP_VALUE`).
+- [ ] **AC33** — KPICard `trend` and `comparisonPeriod` accept exactly `{"path": <string>}` in the
+      catalog schema (no other keys, no non-string path) and are not rejected by
+      `component_model("KPICard")`; a literal `trend` outside up/down/flat is still reported
+      (`INVALID_PROP_VALUE`); a malformed binding degrades (never rendered, never raises).
 - [ ] **AC34** — The bundled renderer resolves bound `trend` / `comparisonPeriod` and re-renders them
       when the data model changes; `lower()` never emits a binding dict as text or as
       `parrot_trend` / `parrot_comparison_period`.
-- [ ] **AC35** — `parrot_catalog.json` and `version.lock` are regenerated with the export CLI and the
-      version is strictly greater than `dev`'s; `scripts/a2ui/check_catalog_version.py` passes.
+- [ ] **AC35** — `PARROT_CATALOG_VERSION` (`catalog/base.py:56`) is bumped to a version strictly
+      greater than `dev`'s; `parrot_catalog.json` and `version.lock` are regenerated from it with the
+      export CLI; `test_export_artifact.py:49` no longer pins `1.1.0`;
+      `scripts/a2ui/check_catalog_version.py` passes.
 - [ ] **AC19** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies (the §3 Necessity Ladder holds); the only files outside `linked/`
       are `A2UISurface.svelte`, `A2UINode.svelte`, `kpicard.py`, the catalog artifact pair,
-      `catalog/__init__.py`, `catalog/base.py`, `ui_surfaces.py` (one argument) and the new
-      `host-types.test-d.ts` + its wrapper.
+      `catalog/__init__.py`, `catalog/base.py` (constants + version), `ui_surfaces.py` (handler, one
+      argument), `bots/mixins/infographic_authoring.py` (one argument),
+      `parrot_tools/ui_surfaces.py` (one argument), `test_export_artifact.py` (line 49) and the new
+      `host-types.test-d.ts` + its wrapper. `examples/a2ui/static/linked.js` is NOT modified (§8 Q10).
 
 ---
 
@@ -790,6 +856,7 @@ def export_json_schema() -> dict[str, Any]:                                # lin
 def write_json_schema(path: Path | None = None) -> Path:                   # line 31
 
 # packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py
+PARROT_CATALOG_VERSION: Final[str] = "1.1.0"                             # line 56 — export.py:376 writes it into title + lock
 DATA_SOURCES_NOT_ALLOWED_FOR_LLM = "DATA_SOURCES_NOT_ALLOWED_FOR_LLM"      # line 92
 DATA_SOURCE_INVALID = "DATA_SOURCE_INVALID"                                # line 96
 TRANSFORM_REF_UNKNOWN = "TRANSFORM_REF_UNKNOWN"                            # line 99
@@ -838,6 +905,17 @@ class KPICardComponent:                                                    # lin
 #   text=_as_text(delta) if delta is not None else str(trend or ""),      # line 281
 #   if props.get("comparisonPeriod") is not None:                          # line 301
 
+# packages/ai-parrot/src/parrot/bots/mixins/infographic_authoring.py
+#   if linked: … await service.validate_for_persistence(envelope_model, owner_pctx=owner_pctx)   # line 544
+#   UISurfaceRecord(…, recipe_name=recipe_name, …)                       # line 557
+
+# packages/ai-parrot-tools/src/parrot_tools/ui_surfaces.py  (PublishSurfaceTool)
+#   if has_data_sources(envelope_model): … await service.validate_for_persistence(envelope_model, owner_pctx=owner_pctx)   # line 247
+#   UISurfaceRecord(…, recipe_name=recipe_name, …)                       # line 260
+
+# packages/ai-parrot/src/parrot/outputs/a2ui/baking.py
+def _is_path_expr(value) -> bool:  # set(value) == {"path"}              # line 81-83
+
 # packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py
 def main(argv: Sequence[str] | None = None) -> int:                        # line 380  (--write PATH / --check PATH)
 ```
@@ -856,6 +934,8 @@ export interface LinkedLaneOptions {                                       // li
   surface?: { baseUrl: string; surfaceId?: string; shareToken?: string; headers: () => HeadersInit };   // line 57
 export function dependenciesOf(source: LinkedSource): string[]             // line 84
 export function createLinkedLane(sources, opts): LinkedLane                // line 156
+//   derivedDependents(key): skip `if (affected.has(d) || failed.has(d) || !isDerived(sources[d])) continue;`   // line 166, 172
+//   runSource: !ready → onUpdate(error) for every derived dependent      // line 235-237
 //   execute: if (isQuerySlug(src)) {                                      // line 262 ; else-branch is the derived case
 //            python branch without surfaceId returns true with NO frame   // line 265-268
 //            derived: frames[src.from] === undefined → TransformError      // line 295-296
@@ -881,7 +961,8 @@ export function resolveProps(props, dataModel): Record<string, unknown>   // lin
 |---|---|---|---|
 | `HostDataSource` | `LinkedSource` union | union member | `linked/models.py:281` |
 | static filter | `validate_for_persistence`, `ensure_snapshot`, `refresh`, `fetch_source` | `static_source_keys` | `linked/service.py:127`, `:154`, `:187`, `:250` |
-| recipe refusal | pin handler | `recipe_backed=` keyword | `handlers/ui_surfaces.py:590` |
+| recipe refusal | pin handler, authoring mixin, publish tool | `recipe_backed=` keyword | `handlers/ui_surfaces.py:590`, `bots/mixins/infographic_authoring.py:544`, `parrot_tools/ui_surfaces.py:247` |
+| snapshot-only exclusion | `derivedDependents` (recompute + error propagation) | skip condition | `linked/index.ts:172`, `:235-237` |
 | host refusal | `execute_sources` | early raise | `linked/executor.py:318` |
 | `fetchHostSource` | renderer `execute` | new branch before the derived `else` | `linked/index.ts:262` |
 | host scheduling / params / dependents | `start`, `setParam`, `refreshSource` | widened kind checks | `linked/index.ts:364`, `:376`, `:381`, `:343` |
@@ -894,7 +975,7 @@ export function resolveProps(props, dataModel): Record<string, unknown>   // lin
 - ~~`HostDataSource`~~, ~~`host_endpoint`~~, ~~`HOST_SOURCE_SNAPSHOT_REQUIRED`~~, ~~`HOST_SOURCE_RECIPE_BACKED`~~,
   ~~`static_source_keys`~~, ~~`recipe_backed`~~, ~~`fetchHostSource`~~, ~~`HostEndpointRejected`~~,
   ~~`isHostEndpoint`~~, ~~`isSafeHostEndpoint`~~, ~~`staticSourceKeys`~~, ~~`HostConfig`~~,
-  ~~`LinkedLaneOptions.hosts`~~, ~~`A2UISurface` prop `hosts`~~ — added by this feature
+  ~~`LinkedLaneOptions.hosts`~~, ~~`A2UISurface` prop `hosts`~~, ~~`_PATH_BINDING`~~ (private, `kpicard.py`) — added by this feature
   (query: `grep -rn "host_endpoint\|HostDataSource\|static_source_keys\|HOST_SOURCE_\|fetchHostSource\|isSafeHostEndpoint\|staticSourceKeys\|HostConfig" packages/*/src packages/ai-parrot-server/ui/src` → 0 hits at `789b14d6a9`).
 - ~~a `lane`, `endpoint` or `url` field on `LinkedDataSource`~~ — it has none; the only routing field is `tenant`.
 - ~~a source kind for a dataset, an entity, SQL or a URL~~ — only `query_slug` and `derived` exist today.
@@ -909,6 +990,13 @@ export function resolveProps(props, dataModel): Record<string, unknown>   // lin
 - ~~a binding schema constant for "path only"~~ — `_DYNAMIC_STRING` (`catalog/parrot/_interactions.py:113`) also admits `{"call"}` and a bare string; M8 writes its two `anyOf`s inline rather than reuse it.
 - The else-branch of `execute` in `index.ts` assumes every non-slug source is derived; it must not be
   reached by a host source.
+- ~~a catalog version read from `version.lock`~~ — the lock is an output; the source of truth is
+  `PARROT_CATALOG_VERSION` (`catalog/base.py:56`).
+- ~~JSON-Schema type validation of component props in `validate_envelope`~~ — it does not run one
+  (`KPICard.comparisonPeriod = 5` validates today); `anyOf` shapes are enforced only by the published
+  schema and by consumers' degrade paths.
+- ~~unknown-kind handling in `examples/a2ui/static/linked.js`~~ — its `else` branch assumes `derived`
+  (`:303-306`).
 
 ### Edit Sites (Blueprint Anchors)
 
@@ -933,6 +1021,11 @@ Verified against: `789b14d6a9` (`grep -cF` on each verbatim anchor).
 | `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py` | MODIFY | `def dependencies_of(src: LinkedSource) -> list[str]:` | `executor.py:116` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py` | MODIFY | `async def execute_sources(` | `executor.py:318` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/ui_surfaces.py` | MODIFY | `                await service.validate_for_persistence(envelope, owner_pctx=owner_pctx)` | `ui_surfaces.py:590` | 1 |
+| `packages/ai-parrot/src/parrot/bots/mixins/infographic_authoring.py` | MODIFY | `            await service.validate_for_persistence(envelope_model, owner_pctx=owner_pctx)` | `infographic_authoring.py:544` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/ui_surfaces.py` | MODIFY | `            await service.validate_for_persistence(envelope_model, owner_pctx=owner_pctx)` | `parrot_tools/ui_surfaces.py:247` | 1 |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY (M8) | `PARROT_CATALOG_VERSION: Final[str] = "1.1.0"` | `base.py:56` | 1 |
+| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` | MODIFY (M8) | `    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.1.0"` | `test_export_artifact.py:49` | 1 |
+| `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/index.ts` | MODIFY | `        if (affected.has(d) \|\| failed.has(d) \|\| !isDerived(sources[d])) continue;` | `index.ts:172` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/types.ts` | MODIFY | `export function isDerived(src: LinkedSource): src is DerivedDataSource {` | `types.ts:55` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/fetch.ts` | MODIFY | `export async function fetchSourceData(` | `fetch.ts:90` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/index.ts` | MODIFY | `  surface?: { baseUrl: string; surfaceId?: string; shareToken?: string; headers: () => HeadersInit };` | `index.ts:57` | 1 |
@@ -951,7 +1044,7 @@ Verified against: `789b14d6a9` (`grep -cF` on each verbatim anchor).
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py` | MODIFY | `                    text=_as_text(delta) if delta is not None else str(trend or ""),` | `kpicard.py:281` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py` | MODIFY | `        if props.get("comparisonPeriod") is not None:` | `kpicard.py:301` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` | MODIFY (regenerated) | — | — | — |
-| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` | MODIFY (regenerated) | `"version": "1.1.0"` | `version.lock:3` | 1 |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` | MODIFY (regenerated from `PARROT_CATALOG_VERSION`, never by hand) | `"version": "1.1.0"` | `version.lock:3` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UINode.svelte` | MODIFY | `		trend={resolved.trend as 'up' \| 'down' \| 'flat' \| undefined}` | `A2UINode.svelte:220` | 1 |
 | `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/A2UINode.svelte` | MODIFY | `		comparison_period={resolved.comparisonPeriod as string \| undefined}` | `A2UINode.svelte:222` | 1 |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json` | CREATE | — | — | — |
@@ -990,8 +1083,14 @@ Test files are extended in place (see §4 Test Data); `/sdd-task` picks their an
   relaxation of the `endpoint` rule is a security change.
 - **`hosts` is a trust boundary.** Whoever renders `A2UISurface` with `hosts` decides where the
   viewer's credentials go. Nothing in the envelope, the URL or `config` may populate it.
-- **Other renderers.** navigator-svelte and any external renderer must implement the lane to show
-  live host data; until then a host source shows its snapshot. The contract fixture is their reference.
+- **Other renderers — no automatic degradation (compatibility limitation).** A renderer that predates
+  this kind is NOT guaranteed to show the snapshot. The in-repo example lane treats every non-slug
+  source as derived (`examples/a2ui/static/linked.js:303-306`): a host source reads
+  `frames[src.from]` (undefined) and reports an error when it is refreshed or a sibling needs its
+  frame; navigator-svelte and external renderers are unknown until they implement the lane. So a
+  producer (navigator-report-builder) emits `host_endpoint` sources only to renderers it knows
+  implement this spec (the bundled `A2UISurface` after release, its own renderer); the example lane is
+  not changed by this feature (§8 Q10). The contract fixture is the reference for implementers.
 - **Server lanes that assume two kinds.** `_assert_sources_allowed` and `_run_source` read slug
   fields on every non-derived source. They must only ever receive the non-static subset; do not add
   host branches there.
@@ -1012,8 +1111,9 @@ Test files are extended in place (see §4 Test Data); `/sdd-task` picks their an
   to something other than up/down/flat renders no arrow in the bundled UI and raises nothing at
   validation time (bindings are not resolved by validation).
 - **Catalog version.** Any change to `KPICARD_SCHEMA` changes the artifact hash; the trusted-baseline
-  guard (`scripts/a2ui/check_catalog_version.py`) fails unless the version in `version.lock` and the
-  artifact title is bumped. Rebase onto `dev` before bumping: another feature may have bumped it.
+  guard (`scripts/a2ui/check_catalog_version.py`) fails unless `PARROT_CATALOG_VERSION`
+  (`catalog/base.py:56`) is bumped and the pair regenerated. Rebase onto `dev` before bumping: another
+  feature may have bumped it.
 - **`user_objects.py` uses another `kind` vocabulary** (dataset descriptors), unrelated to this union.
 - **Vendored copies.** navigator-report-builder vendors `LinkedSources.json` and the catalog artifact;
   it re-vendors both after this feature is released (`scripts/a2ui/revendor.py`).
@@ -1054,10 +1154,14 @@ entries:
 
 - **Isolation**: one feature worktree for this spec.
 - **Module dependency graph**: M2 → M1; M3 → M1; M4 → M1 (generated types); M5 → M1, M2;
-  M7 → M4; M6 → M1–M5, M7, M8; M8 → nothing. M2, M3, M4 and M8 can run concurrently after M1
-  (M8 even before it).
-- **Shared files**: none between modules. `A2UISurface.svelte` (M7) and `A2UINode.svelte` (M8) are
-  different files; `catalog/__init__.py` is M2 only; `kpicard.py` and the catalog artifact are M8 only.
+  M7 → M4; M6 → M1–M5, M7, M8; M8 → M3 (file order only). M2, M3 and M4 can run concurrently after M1;
+  M8 runs after M3 (shared `catalog/base.py`, see below).
+- **Shared files**: one — `catalog/base.py`. M3 adds `HOST_SOURCE_SNAPSHOT_REQUIRED` /
+  `HOST_SOURCE_RECIPE_BACKED` after line 96; M8 changes only `PARROT_CATALOG_VERSION` at line 56.
+  Disjoint hunks, but the M3 and M8 tasks must run sequentially in the feature worktree (M3 first,
+  then M8 rebases), never as parallel sub-worktrees. Everything else is single-owner:
+  `A2UISurface.svelte` (M7) and `A2UINode.svelte` (M8) are different files; `catalog/__init__.py` is
+  M2 only; `kpicard.py`, `test_export_artifact.py` and the catalog artifact are M8 only.
 - **Exclusive resources**: the generated linked schema and TS type files are written only by M1; the
   catalog artifact pair (`parrot_catalog.json`, `version.lock`) only by M8.
 - **Cross-feature dependencies — FEAT-972 is implemented after FEAT-967 merges into `dev`.**
@@ -1081,7 +1185,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:7a0612a865833eca1d24b2cdf4c49dac76f95f8c6f194b88e3f2f680788000ec evaluation_digest=sha256:30b430ac23a6900aed8dec8b224ba0909819bc9b5ec814c296ed4091e8bdbd9b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:835da4eecdf9b09c904a20508251fae39b109a0ef9f84639ce5de7ab03e20bb9 evaluation_digest=sha256:77c18aaa28593738b70921f5824ec99c15b8d0d1a2fa9d3ae4a58f38708de958 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1129,10 +1233,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:30b430ac23a6900aed8dec8b224ba0909819bc9b5ec814c296ed4091e8bdbd9b",
+  "evaluation_digest": "sha256:77c18aaa28593738b70921f5824ec99c15b8d0d1a2fa9d3ae4a58f38708de958",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:7a0612a865833eca1d24b2cdf4c49dac76f95f8c6f194b88e3f2f680788000ec",
+  "input_digest": "sha256:835da4eecdf9b09c904a20508251fae39b109a0ef9f84639ce5de7ab03e20bb9",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1181,6 +1285,18 @@ Coverage:
   origin check (applied in this revision) because a data POST has no legitimate reason to redirect and
   a followed redirect is the remaining path for credentials to leave the configured origin; a host
   that needs to move its endpoint changes its own `baseUrl`. — *Owner: Juan / Jesus Lara*
+- [ ] **Q9** — Should a malformed KPICard binding (`{"path": 123}`, extra keys) be rejected at
+  validation time? Recommended: no new validator — publish the exact `{"path": <string>}` schema and
+  rely on the safe degrade (bake passes it through, `lower()` and `A2UINode` drop it; pinned by tests)
+  (applied in this revision) because `validate_envelope` type-checks no prop today (a literal
+  `comparisonPeriod: 5` passes), so a KPICard-only check would be an inconsistent one-off; a general
+  schema-type pass for catalog props is its own feature. — *Owner: Juan / Jesus Lara*
+- [ ] **Q10** — Should this feature make `examples/a2ui/static/linked.js` (and, by extension, other
+  pre-existing renderers) degrade a host source to its snapshot? Recommended: no — state it as a
+  compatibility limitation and require producers to emit host sources only to renderers that implement
+  this spec (applied in this revision) because the example is a demo lane outside the product, the
+  external renderers are not in this repository, and a generic unknown-kind guard there would be a
+  second implementation of the snapshot-only rule to keep in sync. — *Owner: Juan / Jesus Lara*
 
 ---
 
@@ -1203,8 +1319,22 @@ Coverage:
 | 9 | Server refresh overwrites live host rows with stale snapshots (major) | CONFIRM | `serverRefresh` merges the whole returned `dataModel` (`A2UISurface.svelte:211`) and the server returns static snapshots untouched by design | §1 G4; §2 "Server refresh never overwrites live host rows"; M7; §4 `server refresh keeps live host rows`; AC32 |
 | 10 | AC15 has no real TS compatibility check (minor) | CONFIRM | The wrapper runs `vitest run` only (`tests/ui/_vitest.py:19`), no typecheck is configured (`vitest.config.ts:37`), and `ui/package.json` has no `tsc`/`svelte-check` script | §4 fixture-driven vitest + `host-types.test-d.ts` via `--typecheck.only` and a new wrapper; Validation Contract; AC15 |
 
-Summary: **10** confirmed · **0** rejected · **0** escalated (five confirmed fixes carry a behaviour
-choice, applied with a recommendation and listed as §8 Q4–Q8).
+Summary (round 1): **10** confirmed · **0** rejected · **0** escalated (five confirmed fixes carry a
+behaviour choice, applied with a recommendation and listed as §8 Q4–Q8).
+
+> Model: Codex review round 2, 2026-12-04 · against `dev` `dcc7ce65e0` (rev 0.3), verdict NO APROBABLE
+> (0 blocker, 3 major, 2 minor) · each finding re-verified against the code by Claude.
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+| R2-1 | Recipe rejection only covers the HTTP handler; the authoring mixin and the publish tool also persist `recipe_name` (major) | CONFIRM | `InfographicAuthoringMixin` calls `validate_for_persistence` at `infographic_authoring.py:544` and stores `recipe_name` at `:557`; `PublishSurfaceTool` at `parrot_tools/ui_surfaces.py:247` / `:260`; with the `False` default both would persist the forbidden pair | M3 (three callers + `ast` fence test), §2 integration table, §4 mixin/tool/fence tests, Validation Contract, AC27, AC19, §6 Edit Sites; frontmatter `projects` gains `ai-parrot-tools`; Q4 decision unchanged |
+| R2-2 | Snapshot-only subgraph not protected from cascades that start at an executable parent (major) | CONFIRM | `runSource` marks every `derivedDependents(key)` as `error` when `key` fails (`index.ts:235-237`) without calling `execute`; a derived `d` with `from: a` (slug) and `join` with an unconfigured host is in both sets; `refreshAll`'s derived loop (`:402-410`) has the same path | §2 snapshot-only paragraph, M4 (`derivedDependents` exclusion + `refreshAll` both loops), §4 mixed-dependency vitest, AC30, §6 Edit Site `index.ts:172` |
+| R2-3 | Catalog version bump not implementable: version is a constant in `base.py`, and a test pins `1.1.0` (major) | CONFIRM | `PARROT_CATALOG_VERSION = "1.1.0"` at `catalog/base.py:56`, written into title + lock by `export.py:376`; `test_export_artifact.py:49` asserts the literal `"parrot-catalog@1.1.0"`; rev 0.3 gave `base.py` only to M3 and declared no shared files | M8 path + bump order, Worktree Strategy (shared `base.py`, M3 → M8 sequential), §4 test rows, AC35, §6 Edit Sites `base.py:56`, `test_export_artifact.py:49`, Does NOT Exist, §7 |
+| R2-4 | Binding branch `{"type":"object","required":["path"]}` admits shapes consumers read differently (minor) | CONFIRM | Browser `isBinding` needs a string `path` (`a2ui-binding.ts:13`); bake needs `set(value) == {"path"}` (`baking.py:83`); `component_model` maps the `anyOf` to `Any` (`_model.py:87`) and `validate_envelope` type-checks no prop | §2 schema (`_PATH_BINDING` with `additionalProperties: false`, `path: string`), M8 skeleton, §4 schema + degrade negative tests, AC33, §8 Q9 |
+| R2-5 | Automatic snapshot degradation in other renderers is not guaranteed (minor) | CONFIRM | The example lane treats any non-slug as derived and reads `frames[src.from]` (`examples/a2ui/static/linked.js:303-306`) | §7 "Other renderers" rewritten as a compatibility limitation, AC19 (example not modified), Does NOT Exist, §8 Q10 |
+
+Summary (round 2): **5** confirmed · **0** rejected · **0** escalated (two carry a behaviour choice,
+applied with a recommendation as §8 Q9–Q10; Q4–Q8 unchanged).
 
 ---
 
@@ -1238,3 +1368,4 @@ choice, applied with a recommendation and listed as §8 Q4–Q8).
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
 | 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: pin as static snapshot (422 without rows), overrides only, several hosts by identifier |
 | 0.3 | 2026-12-04 | Juan (Claude) | Codex review findings addressed + KPICard trend/comparisonPeriod bindable for RB FEAT-37 Q5 |
+| 0.4 | 2026-12-04 | Juan (Claude) | Codex round-2 findings addressed: recipe refusal on all three persistence paths, snapshot-only exclusion from executable cascades, catalog version bump via `PARROT_CATALOG_VERSION`, exact path-binding schema, renderer compatibility limitation; Q9–Q10 added |

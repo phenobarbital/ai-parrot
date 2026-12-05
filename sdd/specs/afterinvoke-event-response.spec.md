@@ -44,15 +44,20 @@ code, which is exactly the coupling the observability events exist to remove.
   invocation that emitted `BeforeInvokeEvent`). Deterministic slash-command replies are not LLM
   invocations and stay event-free (Non-Goals, Q3).
 - **G2** — An in-process subscriber can write a complete turn log from `AfterInvokeEvent` alone.
-  `AfterInvokeEvent` is emitted only once the turn is final: after the OUTPUT guardrails ran and the
-  turn was persisted, so `response` is the text after redaction/blocking, never an earlier copy, and
-  a turn whose finalization fails emits `InvokeFailedEvent` only (exactly one terminal event per turn).
+  `AfterInvokeEvent` is emitted only once the turn is final — after the guardrails ran, the turn was
+  persisted, and every step whose failure propagates to the caller (`conversation`'s LLM close,
+  `ask_stream`'s inline suggestions) has completed — and its `response` is the same text the turn
+  persisted: in `ask`/`conversation` the answer after the OUTPUT guardrails; in `ask_stream` the
+  streamed text, which passed the OUTPUT_STREAM guardrails and is what FEAT-886 stores (Q8). Each LLM
+  invocation emits exactly one terminal event, enforced by a per-method terminal flag; `turn_id` on
+  the event is the bot's turn id, the one persisted, whatever id the client produced.
 - **G3** — Nothing that leaves the process today starts carrying conversation content: the usage
   fan-out to the event bus and the autonomous ledger keep publishing and storing exactly what they
   do now, plus the turn id. In particular the ledger keeps storing `BeforeInvokeEvent.question`
   (512 characters) as it does today (Q7); the new redaction applies to `AfterInvokeEvent` and
   `InvokeFailedEvent` only.
-- **G4** — The extraction this feature adds never fails a turn.
+- **G4** — The extraction this feature adds never fails a turn and never copies structured output:
+  a message with non-string `output` and no text answer yields `response=None`.
 - **G5** — `InvokeFailedEvent` carries the full question and the turn id, so a subscriber can log a
   failed, cancelled or caller-closed turn with its prompt. "Failed" means an exception propagated
   out of the method (or the stream was closed early, Q6); a streamed turn whose LLM error is absorbed
@@ -63,8 +68,16 @@ code, which is exactly the coupling the observability events exist to remove.
 - Structured `data` of the turn on the event. `data` is what the turn produces (rows, a result
   object); it is not a record of the operation, no exporter wants it, and every event field must be
   strict JSON.
-- Changing `BeforeInvokeEvent`. Its `question` stays cut to 512 characters; the full question is on
-  `AfterInvokeEvent`.
+- Changing `BeforeInvokeEvent`'s fields. Its `question` stays cut to 512 characters; the full
+  question is on `AfterInvokeEvent`. (Its emission point in `ask_stream` does move after the INPUT
+  guardrail, to match `ask` — Q9.)
+- Lifecycle events for an INPUT-guardrail-blocked request (`ask` `base.py:1637`, `ask_stream`
+  `base.py:2524`). The LLM is never called; `ask` already returns before `BeforeInvokeEvent`, and
+  `ask_stream` is aligned to do the same (Q9).
+- Changing what `ask_stream` persists. FEAT-886 made the streamed text authoritative for history
+  (`base.py:2739`–`:2741`); this feature reads it, it does not re-run OUTPUT before the save (Q8).
+- Fixing the clients that ignore a forwarded `turn_id` (`OpenAIBaseClient.ask_stream` mints its own,
+  `openai_base.py:1298`). The bot stamps its own id on the final message instead (M2).
 - A `response` on `InvokeFailedEvent`. A failed turn has none.
 - An opt-in or opt-out switch per agent. The fields are always present.
 - OpenTelemetry attributes for the new fields. The attribute builders pick fields by name and do not
@@ -86,7 +99,7 @@ code, which is exactly the coupling the observability events exist to remove.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:40ed8e5286f9e2cea1bf5862313a29bc13ee1ed128ea1322ff3ecff6eff4e078 evaluation_digest=sha256:b305522ea54d51d4fbfe729c1e16285178fbd0eb9bd33738ca19cba3b230cf14 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:02f1a07db0b60fa6c59df36325fcbe1a876f11d5ef8b5c995492317dbcd40b26 evaluation_digest=sha256:c83727ac1b35448411130dfabdc862320353b7a1b15a2b0105f6e40de7754f9e rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
@@ -99,8 +112,8 @@ No eligible decisions govern subsystems: auth, bots, clients, config, flows, kno
 | Field | Value |
 |---|---|
 | `question` | the `question` argument of the invocation, complete (`str(question)`; independent of the message) |
-| `response` | the persisted answer text: the method's `_stored_turn_text(...)` result (the plain answer with the OUTPUT guardrail verdict applied) when the method computes one and it is a non-empty string; else `message.response` when it is a non-empty string; else `message.to_text` (Q5) |
-| `turn_id` | `str(message.turn_id)` when the message has one |
+| `response` | the persisted answer text (Q5, Q8): `None` when the message carries structured output (`output` not a `str`) and no non-empty `message.response`; otherwise the method's persisted text when it is a non-empty string — `_stored_turn_text(...)` in `ask`/`conversation` (plain answer with the OUTPUT verdict applied), `full_response` in `ask_stream` (the streamed text stored by `_save_stream_turn`); else `message.response` when a non-empty string; else `message.output` when a non-empty string; else `None`. `message.to_text` is **never** used: it stringifies dicts and DataFrames (`responses.py:263`–`:280`) that the OUTPUT pipeline skips (`abstract.py:3783`). |
+| `turn_id` | `str(message.turn_id)`; every method stamps its own turn id on the final message before the event (`conversation` `base.py:774`, `ask` `base.py:1996`, `ask_stream` new — see Turn id) |
 
 The three emission sites in `BaseBot` (`conversation`, `ask`, `ask_stream`) fill them through one
 module-level helper that never raises: any failure to read the message yields `None` for that field.
@@ -109,14 +122,29 @@ module-level helper that never raises: any failure to read the message yields `N
 guardrail pipeline and after `_persist_finalized_turn` — so `response` is never a pre-redaction copy
 and a finalization failure cannot be preceded by a success event:
 
-- `ask` and `ask_stream` already emit after `_run_output_pipeline` (`base.py:2161` → `:2248`;
-  `base.py:2909` → `:2927`); only the fields are added.
+- `ask` already emits last, after `_run_output_pipeline`, persistence and suggestions
+  (`base.py:2161` → `:2248`); only the fields are added.
 - `conversation` emits today at `base.py:823`, **before** `get_response` (`base.py:838`), which writes
   the markdown wrapper and runs the OUTPUT guardrails (`abstract.py:5614`, pipeline at
-  `abstract.py:3750`), and before `_persist_finalized_turn` (which re-raises to the caller). The
-  emission moves to just before `return final` (`base.py:858`); the stored text is hoisted into a
-  local so the event and the persisted turn use the same string. `duration_ms` then includes
-  finalization, as it already does in `ask`.
+  `abstract.py:3750`), before `_persist_finalized_turn` (which re-raises to the caller), and before
+  the `finally: await self._llm.close()` (`base.py:859`–`:860`), whose failure reaches the outer
+  `except Exception` (`base.py:882`). The emission moves **after** that inner `try/finally`: the
+  `return final` at `base.py:858` is removed and, after `base.py:860`, the method emits
+  `AfterInvokeEvent` and returns `final`. The stored text is hoisted into a local so the event and the
+  persisted turn use the same string. `duration_ms` then includes finalization, as in `ask`.
+- `ask_stream` emits today at `base.py:2927`, before the inline `await _attach` of
+  `_attach_suggestions` (`base.py:2941`–`:2948`), which can be cancelled (its `try` at `abstract.py:5483` catches
+  `Exception` at `:5506`, not `CancelledError`). The emission moves after that block, immediately before
+  `yield ai_message` (`base.py:2949`). With `defer_suggestions` the task is only created, so nothing
+  awaited remains between the event and the yield.
+
+**Turn id.** `ask_stream` forwards `_turn_id` to the client (`base.py:2697`), but
+`OpenAIBaseClient.ask_stream` ignores it and mints its own UUID (`openai_base.py:1298`, put on its
+final message at `:1576`), while the stream is persisted under `_turn_id` (`base.py:2726`).
+`ask_stream` therefore sets `ai_message.turn_id = _turn_id` once the final message is settled
+(before `if _budget_scope is not None and not ai_message.metadata.get("token_budget"):`,
+`base.py:2887`), as `ask` (`base.py:1996`) and `conversation` (`base.py:774`) already do. The final
+stream envelope then carries the bot's turn id (the behaviour the comment at `base.py:2691` intended).
 
 `question` and `response` are conversation content. They are named in one constant,
 `INVOKE_CONTENT_FIELDS`, and the two places that serialize whole events drop them:
@@ -138,10 +166,18 @@ the turn when the failure happened after it was assigned, else `None`. The same 
 `question` is dropped by both exporters, `turn_id` is kept.
 
 **Terminal-event rule.** Each LLM invocation emits exactly one of `AfterInvokeEvent` /
-`InvokeFailedEvent`:
+`InvokeFailedEvent`. Each of the three methods binds `_invoke_terminal = False` before its `try`,
+sets it to `True` immediately before the `AfterInvokeEvent` emit call, and every failure handler
+(`CancelledError`, `GeneratorExit`, `Exception`) emits `InvokeFailedEvent` only while
+`_invoke_terminal` is `False`; the exception always propagates unchanged. Combined with the late
+emission points above, a failure after success (a raised `finally`, a cancelled suggestion step, a
+close at the final yield) cannot add a second terminal event:
 
 - an exception that propagates out of the method → `InvokeFailedEvent`;
 - `asyncio.CancelledError` → `InvokeFailedEvent(error_type="CancelledError")` (existing);
+- an INPUT-guardrail block → no invoke event at all (no `BeforeInvokeEvent`; `ask` already, and
+  `ask_stream` once its `BeforeInvokeEvent` moves after the INPUT block at `base.py:2524`–`:2529`,
+  Q9);
 - `ask_stream` closed by the caller (`aclose()` → `GeneratorExit`) after `BeforeInvokeEvent` and
   before `AfterInvokeEvent` → `InvokeFailedEvent(error_type="GeneratorExit",
   error_message="Closed by caller")`, then `GeneratorExit` is re-raised unchanged. Today it emits
@@ -220,12 +256,12 @@ INVOKE_CONTENT_EVENTS: tuple[type, ...] = (AfterInvokeEvent, InvokeFailedEvent) 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: Event fields | R6 | `AfterInvokeEvent` — verified: `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py:34` | G1, AC1 | three dataclass fields, two constants (`INVOKE_CONTENT_FIELDS`, `INVOKE_CONTENT_EVENTS`) | ~10 |
-| M2: Emission | R7 | the three emission sites — verified: `packages/ai-parrot/src/parrot/bots/base.py:823`, `packages/ai-parrot/src/parrot/bots/base.py:2248`, `packages/ai-parrot/src/parrot/bots/base.py:2927`; the persisted answer text — verified: `_stored_turn_text` `packages/ai-parrot/src/parrot/bots/abstract.py:3910` (called at `base.py:856`, `base.py:2169`); `AIMessage.to_text` — verified: `packages/ai-parrot/src/parrot/models/responses.py:263`. Nothing extracts turn content for an event: Does NOT Exist `_invoke_content` (query: `grep -n "_invoke_content" packages/ai-parrot/src/parrot/bots/base.py`) | G1, G2, G4, AC2–AC6, AC16–AC17 | 1 module-level function, 3 call sites, the `conversation` emission moved after `get_response`/`_persist_finalized_turn` with its stored text hoisted to a local | ~32 |
+| M2: Emission | R7 | the three emission sites — verified: `packages/ai-parrot/src/parrot/bots/base.py:823`, `packages/ai-parrot/src/parrot/bots/base.py:2248`, `packages/ai-parrot/src/parrot/bots/base.py:2927`; the persisted answer text — verified: `_stored_turn_text` `packages/ai-parrot/src/parrot/bots/abstract.py:3910` (called at `base.py:856`, `base.py:2169`); `AIMessage.output`/`.response` — verified: `packages/ai-parrot/src/parrot/models/responses.py:94`–`:100` (`to_text` at `:263` deliberately not used). Nothing extracts turn content for an event: Does NOT Exist `_invoke_content` (query: `grep -n "_invoke_content" packages/ai-parrot/src/parrot/bots/base.py`) | G1, G2, G4, AC2–AC6, AC16–AC17, AC21–AC22 | 1 module-level function (structured-output gate, no `to_text`), 3 call sites, the `conversation` emission moved after the inner `try/finally` (`_llm.close()`) with its stored text hoisted to a local, the `ask_stream` emission moved after inline suggestions, `ai_message.turn_id = _turn_id` stamp | ~40 |
 | M3: Exporter redaction | R6 | `FORWARD_DENYLIST` — verified: `packages/ai-parrot/src/parrot/observability/fanout.py:28`; `LedgerEvent.from_lifecycle` — verified: `packages/ai-parrot-server/src/parrot/autonomous/ledger.py:139` | G3, AC7–AC9, AC20 | one denylist union, one class-scoped dict filter | ~8 |
 | M4: Documentation | R6 | `wiki/architecture/10-observability.md` exists | §10 | one section | ~0 |
-| M5: Failed-turn fields | R6 | `InvokeFailedEvent` — verified: `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py:61`; its six emissions — verified: `packages/ai-parrot/src/parrot/bots/base.py:867`, `packages/ai-parrot/src/parrot/bots/base.py:887`, `packages/ai-parrot/src/parrot/bots/base.py:2269`, `packages/ai-parrot/src/parrot/bots/base.py:2291`, `packages/ai-parrot/src/parrot/bots/base.py:2956`, `packages/ai-parrot/src/parrot/bots/base.py:2976`; `ask_stream` early bindings — verified: `try:` `base.py:2443`, `_trace_ctx_stream` `base.py:2497`, `_stream_started_ms` `base.py:2499`; inner close handler — verified: `base.py:2814` | G5, AC13–AC15, AC18–AC19 | two dataclass fields, two keyword arguments at six sites, one local initialised per method, `ask_stream` trace/clock bound before its `try`, one `except GeneratorExit` emission guarded by an open-invocation flag | ~45 |
+| M5: Failed-turn fields | R6 | `InvokeFailedEvent` — verified: `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py:61`; its six emissions — verified: `packages/ai-parrot/src/parrot/bots/base.py:867`, `packages/ai-parrot/src/parrot/bots/base.py:887`, `packages/ai-parrot/src/parrot/bots/base.py:2269`, `packages/ai-parrot/src/parrot/bots/base.py:2291`, `packages/ai-parrot/src/parrot/bots/base.py:2956`, `packages/ai-parrot/src/parrot/bots/base.py:2976`; `ask_stream` early bindings — verified: `try:` `base.py:2443`, `_trace_ctx_stream` `base.py:2497`, `_stream_started_ms` `base.py:2499`; inner close handler — verified: `base.py:2814` | G5, AC13–AC15, AC18–AC19, AC23–AC24 | two dataclass fields, two keyword arguments at six sites, one local initialised per method, `ask_stream` trace/clock bound before its `try`, one `except GeneratorExit` emission guarded by an open-invocation flag, a `_invoke_terminal` flag in all three methods guarding every failure emission, `ask_stream`'s `BeforeInvokeEvent` block moved after the INPUT guardrail | ~60 |
 
-Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 1 · deferred 1 · est. new LOC ~95
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 1 · deferred 1 · est. new LOC ~118
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -263,22 +299,31 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """Return the ``question``, ``response`` and ``turn_id`` fields for ``AfterInvokeEvent`` (FEAT-971).
 
       ``question`` is ``str(question)`` when ``question`` is not None, else None — it never depends
-      on ``message``. ``response`` is ``text`` when it is a non-empty string (the persisted answer
-      from ``_stored_turn_text``), else ``message.response`` when it is a non-empty string, else
-      ``message.to_text``. ``turn_id`` is ``str(message.turn_id)`` when set. Any attribute that is
-      missing or raises yields None for that field; ``message=None`` yields ``response=None`` and
+      on ``message``. ``response`` is None when ``message.output`` is not a ``str`` and
+      ``message.response`` is not a non-empty ``str`` (structured output without a text answer —
+      never stringified); otherwise ``text`` when it is a non-empty string (the persisted answer),
+      else ``message.response`` when a non-empty string, else ``message.output`` when a non-empty
+      string, else None. ``message.to_text`` is never read. ``turn_id`` is ``str(message.turn_id)``
+      when set. Any attribute that is missing or raises yields None for that field;
+      ``message=None`` yields ``response=text`` (if a non-empty string, else None) and
       ``turn_id=None`` and keeps ``question``. Never raises.
       """
   ```
   Call sites:
   - `ask` (`base.py:2248`): `**_invoke_content(question, response, _stored_text)` — `_stored_text`
     already exists (`base.py:2169`).
-  - `ask_stream` (`base.py:2927`): `**_invoke_content(question, ai_message)`.
+  - `ask_stream`: the emission block (`base.py:2924`–`:2938`) moves to immediately before
+    `yield ai_message` (`base.py:2949`), after the `_attach_suggestions` block (`base.py:2941`–`:2948`),
+    and passes `**_invoke_content(question, ai_message, full_response)` — the text `_save_stream_turn`
+    persists (`assistant_response=full_response`, `base.py:2729`). Before `if _budget_scope is not None and not ai_message.metadata.get(
+    "token_budget"):` (`base.py:2887`) add `ai_message.turn_id = _turn_id`.
   - `conversation`: the whole emission block (`_conv_duration_ms = …` + `await self.events.emit(
-    AfterInvokeEvent(…))`, `base.py:820`–`:834`) moves to just before `return final` (`base.py:858`).
-    The inline `assistant_text=await self._stored_turn_text(final, _plain_answer),` (`base.py:856`)
-    becomes a local `_stored_text` computed before `_persist_finalized_turn` and passed both to it and
-    to `**_invoke_content(question, final, _stored_text)`.
+    AfterInvokeEvent(…))`, `base.py:820`–`:834`) moves after the inner `try/finally` whose `finally`
+    closes the LLM (`base.py:859`–`:860`); `return final` (`base.py:858`) moves with it, after the
+    emission, at the `try`-body indentation of `base.py:737`. The inline
+    `assistant_text=await self._stored_turn_text(final, _plain_answer),` (`base.py:856`) becomes a
+    local `_stored_text` computed before `_persist_finalized_turn` and passed both to it and to
+    `**_invoke_content(question, final, _stored_text)`.
   The existing reads of `response.to_text` outside the helper (`base.py:837`, `base.py:1971`) are not
   touched; their failure modes are unchanged (AC6 is scoped to the helper).
 
@@ -319,11 +364,20 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     `_stream_started_ms = time.perf_counter()`; the two existing assignments at `base.py:2497`/`:2499`
     are removed (the `self._current_trace_context = _trace_ctx_stream` line at `base.py:2498` stays
     where it is). Mirrors `ask` (`base.py:1562`–`:1565`).
-  - **`ask_stream` caller close.** A local `_invoke_open = False` is bound before the `try`, set to
-    `True` right after the `BeforeInvokeEvent` emission (`await self.events.emit(` at `base.py:2500`) and back to `False`
-    immediately before the `AfterInvokeEvent` emission (`base.py:2927`). A new handler
+  - **Terminal flag (all three methods).** Bind `_invoke_terminal = False` before each method's
+    `try` (`conversation` `base.py:597`, `ask` `:1565`, `ask_stream` `:2443`); set it `True`
+    immediately before the `AfterInvokeEvent` emit call; wrap each of the six existing
+    `InvokeFailedEvent` emissions (and the new `GeneratorExit` one) in `if not _invoke_terminal:`.
+    The `raise` (and `ask`'s `self.status`/`_trigger_event` lines) stay unconditional.
+  - **`ask_stream` `BeforeInvokeEvent` after INPUT.** The block `# FEAT-176: resolve trace context
+    and emit BeforeInvokeEvent.` … `)` (`base.py:2496`–`:2511`, minus the two bindings hoisted before
+    the `try`) moves after `prompt_for_llm = _input_outcome.content` (`base.py:2529`), the order `ask`
+    uses (INPUT at `base.py:1629`–`:1654`, then `BeforeInvokeEvent` at `:1658`–`:1670`). An INPUT-blocked stream then yields its notice and returns with no
+    invoke event (Q9).
+  - **`ask_stream` caller close.** A local `_invoke_open = False` is bound before the `try` and set to
+    `True` right after the (moved) `BeforeInvokeEvent` emission. A new handler
     `except GeneratorExit:` placed between the outer `except asyncio.CancelledError:` (`base.py:2951`)
-    and `except Exception as e:` (`base.py:2971`) emits, only when `_invoke_open` is `True`,
+    and `except Exception as e:` (`base.py:2971`) emits, only when `_invoke_open and not _invoke_terminal`,
     `InvokeFailedEvent(method="ask_stream", error_type="GeneratorExit", error_message="Closed by
     caller", question=…, turn_id=_turn_id, …)` and then re-raises. It must not `yield`. The inner
     handler at `base.py:2814` (partial-turn save) is unchanged and still runs first. A close at the
@@ -341,8 +395,14 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_after_invoke_carries_question_and_response_stream` | M2 | same through `ask_stream` |
 | `test_after_invoke_carries_question_and_response_conversation` | M2 | same through `conversation` |
 | `test_after_invoke_question_is_not_truncated` | M2 | a 2 000-character question arrives whole on `AfterInvokeEvent` (and `BeforeInvokeEvent.question` is still 512) |
-| `test_invoke_content_never_raises` | M2 | a message whose `response` and `to_text` raise yields `response=None`; `_invoke_content("q", None)` yields `{"question": "q", "response": None, "turn_id": None}`; `_invoke_content(None, None)` yields three `None` values; a non-empty `text` wins over `message.response` |
-| `test_after_invoke_response_is_post_guardrail` | M2 | parametrized over `ask`, `ask_stream`, `conversation`, with an OUTPUT guardrail stub that (a) TRANSFORMs a secret into `[REDACTED]` and (b) BLOCKs: the event's `response` contains the redacted text / the blocked notice, never the original secret, and equals the text the turn persisted (`assistant_text` passed to `_persist_finalized_turn`) |
+| `test_invoke_content_never_raises` | M2 | a message whose `response` and `output` attribute reads raise yields `response=None`; `_invoke_content("q", None)` yields `{"question": "q", "response": None, "turn_id": None}`; `_invoke_content(None, None)` yields three `None` values; a non-empty `text` wins over `message.response` |
+| `test_after_invoke_response_is_post_guardrail` | M2 | parametrized over `ask` and `conversation`, with an OUTPUT guardrail stub that (a) TRANSFORMs a secret into `[REDACTED]` and (b) BLOCKs: the event's `response` contains the redacted text / the blocked notice, never the original secret, and equals the `assistant_text` passed to `_persist_finalized_turn` |
+| `test_stream_event_response_equals_persisted_turn` | M2 | `ask_stream` with history enabled and a final-stage OUTPUT TRANSFORM stub: capture the `ConversationTurn` passed to `_persist_turn_unit`; `event.response == turn.assistant_response == "".join(text chunks)`; the final envelope may carry the transformed text (pins Q8) |
+| `test_structured_output_never_on_event` | M2 | helper: `AIMessage(output={"secret": "s3cr3t"}, response=None)` and a DataFrame `output` yield `response=None`; end-to-end through `ask` and `conversation` (client returns that message, an OUTPUT guardrail configured): `"s3cr3t"` appears in no field of `AfterInvokeEvent.to_dict()` |
+| `test_stream_turn_id_is_bot_turn_id` | M2 | `ask_stream(turn_id="T-1")` with a stub client whose final `AIMessage` carries a different UUID: the yielded final message, the persisted `ConversationTurn.turn_id` and `AfterInvokeEvent.turn_id` all equal `"T-1"` |
+| `test_conversation_llm_close_failure_emits_only_failed` | M5 | `conversation` whose `_llm.close()` raises: exactly one terminal event, `InvokeFailedEvent`; the exception propagates |
+| `test_stream_cancel_during_suggestions_emits_only_failed` | M5 | `ask_stream` with inline suggestions whose engine awaits until the consuming task is cancelled: exactly one terminal event, `InvokeFailedEvent(error_type="CancelledError")`, no `AfterInvokeEvent` |
+| `test_stream_input_block_emits_no_invoke_event` | M5 | `ask_stream` with an INPUT guardrail that BLOCKs: (a) consumed to exhaustion and (b) `aclose()`d while suspended at the notice — neither emits `BeforeInvokeEvent`, `AfterInvokeEvent` nor `InvokeFailedEvent` (pins Q9) |
 | `test_conversation_finalization_failure_emits_only_failed` | M2 | `conversation` with `get_response` (or `_persist_finalized_turn`) patched to raise: exactly one terminal event, an `InvokeFailedEvent`; no `AfterInvokeEvent` |
 | `test_direct_skill_reply_emits_no_invoke_event` | M2 | parametrized over `ask`, `ask_stream`: a `/skills` direct reply (stub `_resolve_skill_turn` with `direct_response`) emits neither `BeforeInvokeEvent`, `AfterInvokeEvent` nor `InvokeFailedEvent` (pins Q3) |
 | `test_after_invoke_event_serializes` | M1 | `to_dict()` of an event with the three fields passes the strict JSON validation |
@@ -391,7 +451,7 @@ markers: none
 - [ ] **AC3** — The same holds for `ask_stream` and `conversation`.
 - [ ] **AC4** — `turn_id` on the event equals the `turn_id` of the message the caller receives.
 - [ ] **AC5** — A question longer than 512 characters is complete on `AfterInvokeEvent`.
-- [ ] **AC6** — `_invoke_content` never raises: a message whose `response`/`to_text` raise yields
+- [ ] **AC6** — `_invoke_content` never raises: a message whose `response`/`output` reads raise yields
       `response=None`, and a `None` message keeps `question`. (Pre-existing `to_text` reads outside the
       helper are out of scope.)
 - [ ] **AC7** — The event bus payload of `AfterInvokeEvent` contains neither `question` nor `response`.
@@ -406,12 +466,15 @@ markers: none
 - [ ] **AC14** — A cancelled invocation (`ask`, `ask_stream`) does the same; a failure before the id is
       assigned yields `turn_id=None` and the original exception still propagates (`ask` and `ask_stream`).
 - [ ] **AC15** — Neither exporter carries the `question` of an `InvokeFailedEvent`; both carry its `turn_id`.
-- [ ] **AC16** — `AfterInvokeEvent.response` is the text after the OUTPUT guardrails: with a TRANSFORM
-      guardrail it is the redacted text, with a BLOCK guardrail the blocked notice; never the original.
-      `conversation` emits it after `get_response` and `_persist_finalized_turn`.
+- [ ] **AC16** — `AfterInvokeEvent.response` equals the text the turn persisted. In `ask` and
+      `conversation` that is the text after the OUTPUT guardrails (TRANSFORM → redacted, BLOCK → the
+      blocked notice; never the original); `conversation` emits after `get_response`,
+      `_persist_finalized_turn` and `_llm.close()`. In `ask_stream` it is the streamed text stored by
+      `_save_stream_turn` (Q8).
 - [ ] **AC17** — Every LLM invocation emits exactly one terminal event (`AfterInvokeEvent` xor
-      `InvokeFailedEvent`); a `conversation` whose finalization raises emits only `InvokeFailedEvent`.
-      A deterministic slash-command reply emits no invoke event.
+      `InvokeFailedEvent`); a `conversation` whose finalization or LLM close raises, and an
+      `ask_stream` cancelled during inline suggestions, emit only `InvokeFailedEvent`. A deterministic
+      slash-command reply and an INPUT-blocked request emit no invoke event.
 - [ ] **AC18** — `ask_stream` closed by the caller (`aclose()`) after `BeforeInvokeEvent` and before
       `AfterInvokeEvent` emits one `InvokeFailedEvent(error_type="GeneratorExit")` with `question` and
       `turn_id`, and `GeneratorExit` still propagates; a client error absorbed into the fallback message
@@ -419,6 +482,14 @@ markers: none
 - [ ] **AC19** — An `ask_stream` failure before `BeforeInvokeEvent` emits `InvokeFailedEvent` and
       re-raises the original exception, never `UnboundLocalError`.
 - [ ] **AC20** — `LedgerEvent.from_lifecycle(BeforeInvokeEvent(question=…))` still stores `question`.
+- [ ] **AC21** — A message with structured `output` and no text `response` yields
+      `AfterInvokeEvent.response=None`; no stringified dict/DataFrame reaches the event.
+- [ ] **AC22** — In `ask_stream`, the final message, the persisted turn and `AfterInvokeEvent` all carry
+      the bot's `_turn_id` (the caller's `turn_id=` when given), even when the client minted another.
+- [ ] **AC23** — `ask_stream` emits `BeforeInvokeEvent` only after the INPUT guardrail passed; an
+      INPUT-blocked stream emits no invoke event whether it is exhausted or closed at the notice.
+- [ ] **AC24** — No `InvokeFailedEvent` is emitted after `AfterInvokeEvent` for the same invocation
+      (`_invoke_terminal` guards all failure emissions in `conversation`, `ask`, `ask_stream`).
 - [ ] **AC12** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies (the §3 Necessity Ladder holds).
 
@@ -482,6 +553,7 @@ class LifecycleEvent(ABC):
 #                 final = await self.get_response(response, return_sources, return_context)  # line 838
 #                 assistant_text=await self._stored_turn_text(final, _plain_answer),   # line 856
 #                 return final                                                          # line 858
+#                 finally: await self._llm.close()                                       # lines 859-860 (failure → except Exception at 882)
 #   ask:          _trace_ctx = …; _ask_started_ms = …; try:                             # lines 1562, 1563, 1565
 #                 turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())            # line 1593 (inside try)
 #                 if _direct_skill_reply is not None: return self._build_direct_skill_response(…)  # line 1594
@@ -496,7 +568,15 @@ class LifecycleEvent(ABC):
 #                 except (asyncio.CancelledError, GeneratorExit):  # partial save, re-raise   # line 2814
 #                 except Exception as exc: stream_error = exc      # client error absorbed   # line 2821
 #                 ai_message = AIMessage(… finish_reason="blocked"|"error"|"completed" …)   # line 2850 (fallback)
+#                 if _input_outcome.blocked: yield <notice>; return  (AFTER BeforeInvokeEvent)  # lines 2524-2528
+#                 llm_kwargs["turn_id"] = _turn_id   # forwarded, but OpenAIBaseClient ignores it  # line 2697
+#                 async def _save_stream_turn(…): ConversationTurn(turn_id=_turn_id, assistant_response=full_response)  # lines 2713, 2726, 2729
+#                   # comment 2739-2741: what is stored is what was STREAMED (FEAT-886)
+#                 await _save_stream_turn(…)       # line 2842 — BEFORE the final OUTPUT pipeline
+#                 if _budget_scope is not None and not ai_message.metadata.get("token_budget"):  # line 2887
 #                 ai_message = await self._run_output_pipeline(ai_message, method="ask_stream")  # line 2909
+#                 _attach = self._attach_suggestions(…); … ai_message = await _attach   # lines 2941-2948
+#                 yield ai_message                                                       # line 2949
 #                 except asyncio.CancelledError:   (outer; reads _stream_started_ms at 2954)     # line 2951
 #                 except Exception as e:           (outer; reads _stream_started_ms at 2974)     # line 2971
 #                 (no outer handler for GeneratorExit)
@@ -507,6 +587,16 @@ class LifecycleEvent(ABC):
 #       # TRANSFORM rewrites output; BLOCK replaces it with _OUTPUT_BLOCKED_TEXT, metadata["error"]="security_block"
 #   async def _stored_turn_text(self, response: AIMessage, plain: Optional[str], method: str = "persist") -> Optional[str]:  # line 3910
 #   async def get_response(self, response, return_sources=True, return_context=False, return_tools=False) -> AIMessage:  # line 5614
+#   async def _attach_suggestions(self, question, response, *, output_mode, user_id=None, session_id=None) -> AIMessage:  # line 5473
+#       # try at 5483 / except Exception at 5506 — a CancelledError propagates
+#
+# packages/ai-parrot/src/parrot/clients/openai_base.py
+#   async def ask_stream(self, prompt, …, **kwargs) -> AsyncIterator[str | AIMessage]:   # line 1256
+#       turn_id = str(uuid.uuid4())          # line 1298 — a forwarded turn_id kwarg is ignored
+#       … AIMessage(…, turn_id=turn_id, …)   # line 1576
+#
+# packages/ai-parrot/src/parrot/models/responses.py
+#   AIMessage.to_text: response → str output → dict["content"] → DataFrame.to_string() → str(output)   # lines 263-280
 #       # writes as_markdown(...) into response.response, then runs _run_output_pipeline(method="get_response")
 #
 # packages/ai-parrot/src/parrot/core/events/lifecycle/events/memory.py
@@ -565,7 +655,7 @@ class LedgerEvent(BaseModel):
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `789b14d6a9` (`origin/dev`, FEAT-970 merged). Counts are `grep -cF` of the anchor
+Verified against: `789b14d6a9` (`origin/dev`, FEAT-970 merged); rev 0.4 re-checked on `dcc7ce65e0` (no code change in the touched files since `789b14d6a9`). Counts are `grep -cF` of the anchor
 text (substring matches included).
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
@@ -575,14 +665,18 @@ text (substring matches included).
 | `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py` | MODIFY | `class InvokeFailedEvent(LifecycleEvent):` (append `INVOKE_CONTENT_EVENTS` after this class body, end of module) | `invoke.py:61` | 1 |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (move) | `                    # FEAT-176: emit AfterInvokeEvent on success.` … `                    )` — the `conversation` emission block, preceded by `AfterInvokeEvent(` at `base.py:823` | `base.py:820`–`:834` | `method="conversation",` 5 (1 with context) |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                        assistant_text=await self._stored_turn_text(final, _plain_answer),` | `base.py:856` | 1 |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert before) | `                    return final` | `base.py:858` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (move) | `                    return final` — removed here; re-added (12-space indent) after the `AfterInvokeEvent` emission that follows the inner `finally` | `base.py:858` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `                await self._llm.close()` (end of `conversation`'s inner `try/finally`; the moved emission block + `return final` go after it) | `base.py:860` | 1 |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                        method="ask",` preceded by `                    AfterInvokeEvent(` | `base.py:2248` | `method="ask",` 6 (1 with context) |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                            method="ask_stream",` preceded by `                        AfterInvokeEvent(` | `base.py:2927` (was 2919 before FEAT-970) | `method="ask_stream",` 6 (1 with context) |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (move) | `                    # FEAT-176: emit AfterInvokeEvent on success.` … `                    )` — the `ask_stream` emission block, preceded by `AfterInvokeEvent(` at `base.py:2927` (was 2919 before FEAT-970); moves to just before `yield ai_message` | `base.py:2924`–`:2938` | `# FEAT-176: emit AfterInvokeEvent on success.` 3 (`:820`, `:2244`, `:2924`) — the third |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert before) | `                    yield ai_message` | `base.py:2949` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert before: `ai_message.turn_id = _turn_id`) | `                    if _budget_scope is not None and not ai_message.metadata.get("token_budget"):` | `base.py:2887` | 1 |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `                InvokeFailedEvent(` (16 spaces; the 20-space form of rev 0.2 does not exist) | `base.py:867`, `:887`, `:2269`, `:2291`, `:2956`, `:2976` | 6 (all are edited) |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert before) | `        try:` preceded by `        _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early` (second occurrence, `ask_stream`) | `base.py:2443` | context line 4 (`base.py:596`, `:964`, `:1564`, `:2442`) — edit the fourth |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert before) | `        try:` preceded by `        _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early` — bind `_invoke_terminal` in `conversation`, `ask` and `ask_stream`; `ask_stream` also binds `_turn_id`, `_trace_ctx_stream`, `_stream_started_ms`, `_invoke_open` | `base.py:597`, `:1565`, `:2443` | context line 4 (`base.py:596`, `:964`, `:1564`, `:2442`) — edit the 1st, 3rd and 4th (`:964` is another method) |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (remove) | `            _trace_ctx_stream = trace_context or TraceContext.new_root()` | `base.py:2497` | 1 |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (remove) | `            _stream_started_ms = time.perf_counter()` | `base.py:2499` | 1 |
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after the emit call) | `                BeforeInvokeEvent(` inside `ask_stream` (set `_invoke_open = True` after the `await self.events.emit(…)` that starts at `base.py:2500`) | `base.py:2501` | 2 (16-space form: `:1660` in `ask`, `:2501` in `ask_stream` — edit the second; `:569` is 12-space) |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (move) | `            # FEAT-176: resolve trace context and emit BeforeInvokeEvent.` … `            )` — the `ask_stream` `BeforeInvokeEvent` block (minus the two hoisted bindings); `_invoke_open = True` goes right after its emit call | `base.py:2496`–`:2511` | 1 |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert after) | `            prompt_for_llm = _input_outcome.content` (the `ask_stream` one; the moved `BeforeInvokeEvent` block goes after it) | `base.py:2529` | 3 (`:1033`, `:1654`, `:2529`) — the third |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY (insert between) | `        except asyncio.CancelledError:` (the `ask_stream` one) and `        except Exception as e:` | `base.py:2951`, `:2971` | 4 (`:862`, `:1147`, `:2264`, `:2951` — edit after the fourth) |
 | `packages/ai-parrot/src/parrot/observability/fanout.py` | MODIFY | `FORWARD_DENYLIST: frozenset[str] = frozenset({"error_message"})` | `fanout.py:28` | 1 |
 | `packages/ai-parrot-server/src/parrot/autonomous/ledger.py` | MODIFY | `        d = evt.to_dict()` | `ledger.py:139` | 1 |
@@ -623,9 +717,20 @@ text (substring matches included).
 - **`GeneratorExit` handler.** It must only `await` (emit) and re-raise — never `yield` — or Python
   raises `RuntimeError: async generator ignored GeneratorExit`. The inner handler at `base.py:2814`
   already awaits under `GeneratorExit`, so awaiting there is an established pattern.
-- **Guardrail BLOCK in `ask_stream`.** The chunks already yielded were filtered by the streaming
-  guardrails; the event's `response` is the post-pipeline `ai_message` text (the blocked notice when
-  the final OUTPUT pipeline blocks), which can differ from the concatenated chunks the client saw.
+- **Final OUTPUT verdict in `ask_stream`.** The chunks already yielded were filtered by the
+  OUTPUT_STREAM guardrails and are what history stores (FEAT-886, `base.py:2739`–`:2741`). The event
+  carries that streamed text, not the post-pipeline envelope, so a final-stage TRANSFORM/BLOCK changes
+  the envelope but not the event (Q8). The text is the same one already in conversation history and
+  in the caller's hands; it never leaves the process (M3).
+- **Structured output.** `response` is `None` for a structured answer with no text beside it; the
+  data never travels on the event (Non-Goals). `to_text` is not used because it stringifies data the
+  OUTPUT pipeline never scanned.
+- **Stream final envelope `turn_id`.** Stamping `_turn_id` on the final `AIMessage` changes the id a
+  stream consumer sees for OpenAI-family clients from the client's random UUID to the bot's (the
+  caller's, when given) — the id the turn is persisted under. Consumers that correlated by the old
+  random id had nothing to correlate it with.
+- **`ask_stream` `BeforeInvokeEvent` ordering.** After the move, a failure inside the INPUT pipeline
+  emits `InvokeFailedEvent` without a preceding `BeforeInvokeEvent`, exactly as `ask` already does.
 
 ### External Dependencies
 
@@ -665,7 +770,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:40ed8e5286f9e2cea1bf5862313a29bc13ee1ed128ea1322ff3ecff6eff4e078 evaluation_digest=sha256:b305522ea54d51d4fbfe729c1e16285178fbd0eb9bd33738ca19cba3b230cf14 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:02f1a07db0b60fa6c59df36325fcbe1a876f11d5ef8b5c995492317dbcd40b26 evaluation_digest=sha256:c83727ac1b35448411130dfabdc862320353b7a1b15a2b0105f6e40de7754f9e rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -713,10 +818,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:b305522ea54d51d4fbfe729c1e16285178fbd0eb9bd33738ca19cba3b230cf14",
+  "evaluation_digest": "sha256:c83727ac1b35448411130dfabdc862320353b7a1b15a2b0105f6e40de7754f9e",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:40ed8e5286f9e2cea1bf5862313a29bc13ee1ed128ea1322ff3ecff6eff4e078",
+  "input_digest": "sha256:02f1a07db0b60fa6c59df36325fcbe1a876f11d5ef8b5c995492317dbcd40b26",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -752,14 +857,29 @@ Coverage:
   verdict applied (`_stored_turn_text`), or the presentation wrapper in `message.response`
   (`get_response`'s "Question/Answer/Sources" markdown in `conversation`, a formatter's wrapped string
   in `ask`)? Recommended: the persisted plain answer, falling back to `message.response` /
-  `to_text`, because the wrapper echoes the question inside the answer and the audit log should
-  equal what the conversation history stores; both are post-guardrail. — *Owner: Juan / Jesus Lara*
+  `message.output` (string only; `None` for structured output), because the wrapper echoes the
+  question inside the answer and the audit log should equal what the conversation history stores;
+  both are post-guardrail. *(rev 0.4: fallback no longer ends in `to_text` — Codex round 2, R2-2;
+  the recommendation itself is unchanged.)* — *Owner: Juan / Jesus Lara*
 - [ ] **Q6** — Today `ask_stream` closed by the caller (`aclose()` → `GeneratorExit`) emits no terminal
   event. Should it emit `InvokeFailedEvent(error_type="GeneratorExit", error_message="Closed by
   caller")`? Recommended: yes, only between `BeforeInvokeEvent` and `AfterInvokeEvent`, because
   otherwise a client disconnect leaves an invocation with a `BeforeInvokeEvent` and no terminal event
   — the audit and the quota subscriber would never close that turn, while the partial turn is
   already persisted with an error state (`base.py:2814`). — *Owner: Juan / Jesus Lara*
+- [ ] **Q8** — In `ask_stream`, what is `AfterInvokeEvent.response`: the streamed text that
+  `_save_stream_turn` persists (`full_response`, already filtered by the OUTPUT_STREAM guardrails), the
+  post-final-OUTPUT envelope text, or should persistence change to save the post-OUTPUT text (Codex
+  round 2)? Recommended: the persisted streamed text, because FEAT-886 deliberately made the streamed
+  text authoritative for history (`base.py:2739`–`:2741`), the caller already holds those chunks, the
+  audit must equal history (the Q5 principle), and changing what streams persist is a separate
+  history-contract change outside this feature. — *Owner: Juan / Jesus Lara*
+- [ ] **Q9** — An INPUT-guardrail-blocked `ask_stream` emits `BeforeInvokeEvent` and then returns with
+  no terminal event (`base.py:2500` then `:2524`). Move its `BeforeInvokeEvent` after the INPUT block
+  (no invoke event for a blocked request, like `ask`), or keep it and add a terminal event for the
+  block? Recommended: move it, because `ask` already returns before `BeforeInvokeEvent` on a block
+  (`base.py:1637` vs `:1658`), no LLM is called and no tokens are spent, and the outcome then no
+  longer depends on whether the consumer exhausts or closes the notice. — *Owner: Juan / Jesus Lara*
 - [ ] **Q7** — Should `BeforeInvokeEvent.question` (512 characters) also be removed from the
   autonomous ledger's `event_data`? Recommended: no, not in this feature, because G3 promises the
   ledger stores exactly what it does today and removing it is a compatibility change for ledger
@@ -783,7 +903,21 @@ Coverage:
 | 7 | Helper contract vs test contradict (`None` message ⇒ three `None`s vs independent `question`); AC6 overreaches given existing `to_text` reads (minor) | CONFIRM | Rev 0.2 §3 docstring vs §4 row; `response.to_text` read outside the helper at `base.py:837`, `:1971` | M2 skeleton (`_invoke_content(q, None)` keeps `question`; new `text` arg); `test_invoke_content_never_raises`; AC6 rescoped |
 | 8 | "No other lifecycle event carries content" is false: `TurnCompletedEvent` carries `turn`/`presentation` (minor) | CONFIRM | `memory.py:47`–`:68`; published to the turn bus only | Does NOT Exist (rewritten, with why `TurnCompletedEvent` does not serve the FEAT-36 M8 audit); Non-Goals; Existing Signatures |
 
-Summary: **7** confirmed · **0** rejected · **1** escalated (finding 2: gap confirmed, behaviour sent to Q3).
+Summary (round 1): **7** confirmed · **0** rejected · **1** escalated (finding 2: gap confirmed, behaviour sent to Q3).
+
+> Model: Codex review round 2, 2026-12-04 · Status: done (review of rev 0.3 on `dcc7ce65e0`, verdict
+> "NO APROBABLE", 5 findings: 1 blocker, 4 major; each re-verified against the code)
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+| R2-1 | Stream persists `full_response` before the final OUTPUT (`base.py:2842` < `:2909`), so the event (post-pipeline) ≠ history, and the test observes `_persist_finalized_turn`, which the stream never calls; fix: run OUTPUT before the save and share one text (blocker) | CONFIRM (gap) → ESCALATE (fix) | Gap true: `_save_stream_turn` (`base.py:2713`) stores `full_response` via `_persist_turn_unit`, and `base.py:2739`–`:2741` says the streamed text stays authoritative by design (FEAT-886). The proposed fix changes the history contract, so the spec instead makes the stream event carry the persisted streamed text and asks the owner (Q8) | G2; Non-Goals; §2 value table; M2 `ask_stream` call (`text=full_response`); test `test_stream_event_response_equals_persisted_turn` (captures the real `ConversationTurn`); stream removed from `test_after_invoke_response_is_post_guardrail`; AC16; §7; Q8 |
+| R2-2 | `to_text` fallback stringifies structured `output` that OUTPUT skips (`abstract.py:3783`, `responses.py:263`) (major) | CONFIRM | `to_text` returns `str(dict)` / `DataFrame.to_string()`; the pipeline returns early for structured output without text; contradicts the "no structured data" non-goal | G4; §2 value table; M2 docstring (structured gate, `to_text` never read); `test_structured_output_never_on_event`; AC21; §7 |
+| R2-3 | Success can still be followed by failure: `conversation`'s `finally: await self._llm.close()` (`base.py:859`–`:860`) and `ask_stream`'s awaited suggestions (`base.py:2941`–`:2948`; `_attach_suggestions` catches `Exception` only, `abstract.py:5506`) (major) | CONFIRM | Both run after the planned/current emission and their failure reaches the outer handlers, which emit `InvokeFailedEvent` | §2 Emission point + Terminal-event rule (`_invoke_terminal`); M2 moves (`conversation` after the inner `finally`, `ask_stream` before `yield ai_message`); M5 terminal flag; tests `test_conversation_llm_close_failure_emits_only_failed`, `test_stream_cancel_during_suggestions_emits_only_failed`; AC17, AC24; Edit Sites |
+| R2-4 | INPUT-blocked stream: `BeforeInvokeEvent` (`base.py:2500`) then notice + `return` (`:2524`–`:2528`) with no terminal; outcome depends on exhaust vs close (major) | CONFIRM | Verified; `ask` runs INPUT before `BeforeInvokeEvent` (`base.py:1629`–`:1670`). Moving the stream's emission is a behaviour change, applied as recommended and asked (Q9) | Non-Goals; §2 Terminal-event rule; M5 move; `test_stream_input_block_emits_no_invoke_event`; AC23; §7; Edit Sites; Q9 |
+| R2-5 | Stream event `turn_id` may differ from the persisted turn: `OpenAIBaseClient.ask_stream` mints its own UUID (`openai_base.py:1298`, `:1576`) despite the forwarded `_turn_id` (`base.py:2697`); persistence uses `_turn_id` (`base.py:2726`) (major) | CONFIRM | Verified: the client takes `**kwargs` and ignores `turn_id`; `ask_stream`, unlike `ask` (`base.py:1996`) and `conversation` (`:774`), never stamps the final message | G2; Non-Goals (client fix out of scope); §2 Turn id; M2 stamp `ai_message.turn_id = _turn_id`; `test_stream_turn_id_is_bot_turn_id`; AC22; §7; Edit Sites |
+
+Summary (round 2): **4** confirmed · **0** rejected · **1** escalated (R2-1: gap confirmed, fix choice sent to Q8).
+Summary (all rounds): **11** confirmed · **0** rejected · **2** escalated.
 
 ---
 
@@ -794,8 +928,9 @@ Summary: **7** confirmed · **0** rejected · **1** escalated (finding 2: gap co
   - `wiki/architecture/10-observability.md` — update: `AfterInvokeEvent` carries `question`,
     `response` and `turn_id`; they reach in-process subscribers; the usage fan-out and the autonomous
     ledger drop `question` and `response` (the ledger only for `AfterInvokeEvent`/`InvokeFailedEvent`;
-    `BeforeInvokeEvent.question` is stored as before); `response` is the post-guardrail persisted
-    answer; the terminal-event rule (exactly one of After/Failed per LLM invocation, absorbed stream
+    `BeforeInvokeEvent.question` is stored as before); `response` is the persisted answer
+    (post-OUTPUT in `ask`/`conversation`, the streamed text in `ask_stream`) and `None` for
+    structured output; `turn_id` is always the bot's persisted turn id; the terminal-event rule (exactly one of After/Failed per LLM invocation, absorbed stream
     errors are `AfterInvokeEvent`, caller close is `InvokeFailedEvent(error_type="GeneratorExit")`,
     slash-command replies emit nothing); why `TurnCompletedEvent` is not the audit event; a host that
     serializes whole events must drop the fields or accept storing them; a short example of a
@@ -812,3 +947,4 @@ Summary: **7** confirmed · **0** rejected · **1** escalated (finding 2: gap co
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
 | 0.2 | 2026-12-04 | Jesus Lara | Q1 confirmed; `InvokeFailedEvent` gains `question` and `turn_id` (M5) |
 | 0.3 | 2026-12-04 | Juan (Claude) | Codex review findings addressed: `conversation` emits after guardrails + persist (post-redaction `response`, one terminal event); direct skill replies scoped out (Q3); `ask_stream` early bindings hoisted before `try`; absorbed stream errors stay `AfterInvokeEvent` (Q4); `GeneratorExit` emits `InvokeFailedEvent` (Q6); ledger redaction scoped to After/InvokeFailed (`INVOKE_CONTENT_EVENTS`, Q7); helper contract/AC6 fixed; `TurnCompletedEvent` documented; anchors re-verified on `789b14d6a9` (FEAT-970 shift +8); est. LOC ~61 → ~95 |
+| 0.4 | 2026-12-04 | Juan (Claude) | Codex review round 2 addressed: stream event carries the persisted streamed text (Q8); `response` never stringifies structured output (no `to_text`); `conversation` emits after `_llm.close()`, `ask_stream` after inline suggestions, `_invoke_terminal` flag guards every failure emission; `ask_stream` `BeforeInvokeEvent` moved after the INPUT guardrail (Q9); `ask_stream` stamps `_turn_id` on the final message; 7 new tests, AC21–AC24; anchors re-checked on `dcc7ce65e0`; est. LOC ~95 → ~118 |
