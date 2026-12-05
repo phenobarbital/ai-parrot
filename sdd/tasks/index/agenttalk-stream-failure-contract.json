@@ -124,7 +124,7 @@
       "feature_id": "FEAT-973",
       "feature": "agenttalk-stream-failure-contract",
       "spec": "sdd/specs/agenttalk-stream-failure-contract.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -134,8 +134,9 @@
       "parallelism_notes": "Calls _public_error created by TASK-6110 and modifies the same handlers/agent.py and test_agenttalk_stream_failures.py after it.",
       "assigned_to": null,
       "started_at": "2026-12-05T02:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6111-nonstream-public-error-responses.md"
+      "completed_at": "2026-12-05T02:38:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6111-nonstream-public-error-responses.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6112",
