@@ -233,7 +233,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -246,8 +246,9 @@
       "parallelism_notes": "Emits AttemptTelemetry cost fields from TASK-6057; reads sdd/state/FEAT-966/probe-verdict.json committed by TASK-6063 (c2_hash_source, c2_listing_scope); imports build_baseline/diff_manifests/validate_remote_diff from TASK-6064; imports GoogleAntigravityDispatchProfile and list_environment_files(strict=) from TASK-6065 and extends its test file.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6066-google-antigravity-dispatcher.md"
+      "completed_at": "2026-12-05T01:03:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6066-google-antigravity-dispatcher.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6067",

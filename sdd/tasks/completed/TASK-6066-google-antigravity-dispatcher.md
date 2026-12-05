@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6057, TASK-6063, TASK-6064, TASK-6065
@@ -311,10 +311,15 @@ Eight tests in the MODIFY block (spec §4 M6 rows + applies-only-declared + loca
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6066
+- Feature: antigravity-agent-sdd-coder
+- Implementation SHA: b36492802ec00cc09e12e30a618bd00dd074f2b2
+- Closed at (UTC): 2026-12-05T01:03:04+00:00
+- Fix commits: b36492802ec00cc09e12e30a618bd00dd074f2b2
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 502.7s · Tokens: n/a |
