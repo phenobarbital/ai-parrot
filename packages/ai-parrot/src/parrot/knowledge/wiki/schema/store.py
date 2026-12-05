@@ -190,8 +190,22 @@ class SchemaStore(SQLiteWikiStore):
             await conn.execute("COMMIT")
             return snapshot
 
-    async def publish_graph(self, snapshot: GraphSnapshot, *, expected_revision: int) -> RefreshReport:
-        """Publish a graph snapshot, its legacy projections, and its revision atomically."""
+    async def publish_graph(
+        self, snapshot: GraphSnapshot, *, expected_revision: int, legacy_origin: str | None = None
+    ) -> RefreshReport:
+        """Publish a graph snapshot, its legacy projections, and its revision atomically.
+
+        Args:
+            snapshot: Complete next graph revision to publish.
+            expected_revision: Current revision expected by the caller.
+            legacy_origin: Legacy origin the connection replaces. On the first publication it defaults to the
+                connection id, is checked for unmigrated legacy pages and recorded; afterwards it must match the
+                recorded origin, and None keeps it.
+
+        Raises:
+            GraphError: If the revision conflicts, graph storage is absent, migration is required, or the legacy
+                origin configuration is invalid.
+        """
         if snapshot.revision != expected_revision + 1:
             raise GraphError(
                 "revision_conflict",
@@ -223,15 +237,23 @@ class SchemaStore(SQLiteWikiStore):
             )
             old_table_payloads = {row["node_id"]: row["payload"] for row in await cursor.fetchall()}
             if current is None:
+                origin = legacy_origin or snapshot.connection_id
                 cursor = await conn.execute(
-                    "SELECT 1 FROM pages WHERE source_id = ? LIMIT 1", (f"schema:{snapshot.connection_id}",)
+                    "SELECT 1 FROM graph_connections WHERE legacy_origin = ? LIMIT 1", (origin,)
+                )
+                if await cursor.fetchone() is not None:
+                    raise GraphError("invalid_config", "Another graph connection already owns this legacy origin.")
+                cursor = await conn.execute(
+                    "SELECT 1 FROM pages WHERE source_id = ? LIMIT 1", (f"schema:{origin}",)
                 )
                 if await cursor.fetchone() is not None:
                     raise GraphError(
                         "migration_required",
                         "Legacy schema metadata exists for this origin; run migrate_schema_graph first.",
                     )
-            old_legacy_origin = current["legacy_origin"] if current is not None else snapshot.connection_id
+            elif legacy_origin is not None and legacy_origin != current["legacy_origin"]:
+                raise GraphError("invalid_config", "The legacy origin of a published connection cannot change.")
+            old_legacy_origin = current["legacy_origin"] if current is not None else origin
             await conn.execute(
                 "INSERT INTO graph_connections "
                 "(connection_id, generation, revision, taxonomy_version, enrichment_digest, "

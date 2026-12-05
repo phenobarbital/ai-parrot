@@ -151,12 +151,18 @@ def _validate_mapping(mapping: dict[str, ConnectionSpec]) -> None:
             raise GraphError("migration_mapping_required", "Each origin needs its own nonempty connection.")
         if _ENV_NAME.fullmatch(spec.credentials_env) is None:
             raise GraphError("invalid_config", "Credentials must be given as an environment variable name.")
+        if spec.legacy_origin is not None and spec.legacy_origin != origin:
+            raise GraphError("migration_mapping_required", "A declared legacy origin must match its mapping origin.")
         connection_ids.add(spec.connection_id)
 
 
 def _mapping_digest(mapping: dict[str, ConnectionSpec]) -> str:
     """Hash only non-secret mapping metadata for restart provenance."""
-    payload = {origin: spec.model_dump(mode="json") for origin, spec in sorted(mapping.items())}
+    # An undeclared legacy_origin is omitted so mappings recorded before the field existed keep their digest.
+    payload = {
+        origin: spec.model_dump(mode="json", exclude={"legacy_origin"} if spec.legacy_origin is None else None)
+        for origin, spec in sorted(mapping.items())
+    }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

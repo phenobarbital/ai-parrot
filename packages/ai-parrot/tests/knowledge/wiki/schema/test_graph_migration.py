@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import aiosqlite
 import pytest
 
 from parrot.knowledge.wiki.schema.graph_models import ConnectionSpec, GraphError
-from parrot.knowledge.wiki.schema.graph_migration import migrate_schema_graph
+from parrot.knowledge.wiki.schema.graph_migration import _mapping_digest, migrate_schema_graph
 from parrot.knowledge.wiki.schema.models import ColumnRecord
 from parrot.knowledge.wiki.schema.store import SchemaStore
 from parrot.knowledge.wiki.store import WikiPageRecord
@@ -218,3 +219,28 @@ async def test_late_failure_and_cancellation_leave_the_catalog(tmp_path: Path, m
     assert not destination.exists()
     assert not list(tmp_path.glob(".*.partial"))
     assert await store.get_page("table:legacy/navigator.modules") == before
+
+
+async def test_mapping_rejects_a_mismatched_declared_origin(tmp_path: Path) -> None:
+    """A spec that declares another legacy origin cannot be mapped to this one."""
+    store = SchemaStore(tmp_path / "schema.db")
+    await _seed_table(store, _table_body())
+    spec = _connection().model_copy(update={"legacy_origin": "other"})
+
+    with pytest.raises(GraphError) as caught:
+        await migrate_schema_graph(store, {"legacy": spec}, backup_path=tmp_path / "backup.sqlite")
+
+    assert caught.value.code == "migration_mapping_required"
+    assert not (tmp_path / "backup.sqlite").exists()
+
+
+def test_mapping_digest_is_unchanged_without_a_declared_origin() -> None:
+    """Mappings recorded before legacy_origin existed keep their digest."""
+    spec = _connection()
+    legacy_payload = {
+        "legacy": {key: value for key, value in spec.model_dump(mode="json").items() if key != "legacy_origin"}
+    }
+    expected = hashlib.sha256(json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    assert _mapping_digest({"legacy": spec}) == expected
+    assert _mapping_digest({"legacy": spec.model_copy(update={"legacy_origin": "legacy"})}) != expected

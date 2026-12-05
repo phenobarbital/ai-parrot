@@ -47,6 +47,8 @@ class ConnectionSpec(BaseModel):
     generation: int
     billing_project: str | None = None
     location: str | None = None
+    # Legacy schema origin (`schema:<origin>` pages) this connection replaces; None means connection_id.
+    legacy_origin: str | None = Field(default=None, min_length=1)
 
 
 class GraphLimits(BaseModel):
