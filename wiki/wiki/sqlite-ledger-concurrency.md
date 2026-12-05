@@ -16,6 +16,8 @@ appends and opt-in timing diagnostics. It adds no dependency, schema migration o
 - [LedgerStore](ref:parrot.knowledge.wiki.ledger.store)
 - [LedgerLog](ref:parrot.knowledge.wiki.ledger.log)
 - [LedgerIndex](ref:parrot.knowledge.wiki.ledger.index)
+- [Timing records](ref:parrot.knowledge.wiki.timing) — `emit_timing`, `timing_outcome`, `env_opt_in`, shared by the three
+  modules above and `SQLiteWikiStore`
 
 Symbols added by FEAT-902, all in the modules above:
 - `LedgerStore.read_cursor()` returns one coherent `(byte_offset, last_event_id)` and propagates real
@@ -31,9 +33,11 @@ Symbols added by FEAT-902, all in the modules above:
   is an internal delegate to it (not public API) used by claim, close and unclaim.
 
 ## Configuration & Parameters
-No new runtime settings. The existing SQLite policy (WAL, busy timeout, writer serialization through
-`_write`) and the log's fsync-on-append durability are unchanged. Timing records are emitted only when the
-logger is enabled for DEBUG.
+The existing SQLite policy (WAL, busy timeout, writer serialization through `_write`) and the log's
+fsync-on-append durability are unchanged. The one setting is `PARROT_WIKI_SQLITE_TIMING` (`1`, `true`, `yes`
+or `on`): it turns timing records on for the process, and is read when
+[parrot.knowledge.wiki.timing](ref:parrot.knowledge.wiki.timing) is first imported. Without it the records are
+off, even when the root logger is at DEBUG (navconfig with `DEBUG=true`).
 
 ## Usage Examples
 Pass the path of an initialized ledger database to this async function.
@@ -87,10 +91,17 @@ by `read_cursor()`.
   with the log append.
 
 ## Timing and diagnostics
-At DEBUG level, `logging` records named `wiki.sqlite.timing` carry `operation`, `phase`, `duration_ms`,
-`outcome` (`success`, `error`, `cancelled`), `pid`, `db_name` and phase-specific counts (for example
-`fast_path`, `applied_events`). Phases seen in the measured run: `begin_wait`, `connection_open`,
-`connection_setup`, `sync_probe`, `log_append`, `log_fsync`, `replay` and `commit`. Phases are inclusive and
+Timing records are opt-in and come from one logger, `parrot.knowledge.wiki.timing`, at DEBUG level. Every
+connection emits two and every write transaction three more, so they are too many for routine logs. Turn
+them on with `PARROT_WIKI_SQLITE_TIMING=1`, or give that logger an explicit DEBUG level
+(`logging.getLogger("parrot.knowledge.wiki.timing").setLevel(logging.DEBUG)`, as the benchmark does). A
+handler further up must accept DEBUG to show them. Each record carries, in `extra`, `event='wiki.sqlite.timing'`,
+`operation`, `phase`, `duration_ms`, `outcome` (`success`, `error`, `cancelled`), `pid`, `db_name` (`wiki.db`,
+`ledger.db`, or `events.jsonl` for the log phases) and phase-specific counts (for example `fast_path`,
+`applied_events`). The message repeats them, for example
+`wiki.sqlite.timing ledger.sync/sync_probe 0.412ms success db=ledger.db fast_path=True`.
+Phases seen in the measured run: `begin_wait`, `connection_open`, `connection_setup`, `sync_probe`,
+`log_append`, `log_fsync`, `replay` and `commit`. Phases are inclusive and
 overlap (`connection_setup` contains `connection_open`), so they must not be summed. No ledger content is
 logged. When a read-side sync is skipped because the writer lock is busy, `LedgerService` emits a WARNING
 `wiki.ledger.stale_read` with `outcome=busy`, and the read is served from a possibly stale index.
