@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from typing import Any
 import json
 from pathlib import Path
 
@@ -28,7 +29,17 @@ BASELINE = json.loads(
 _SPEC_DIR = Path(export.__file__).resolve().parent / "parrot" / "spec"
 # Components whose schema changed after the baseline through an independent, reviewed feature
 # (never FilterBar/DataTable, which this gate owns). FEAT-972: KPICard ``trend``/``comparisonPeriod`` bindings.
-REVIEWED_MIGRATIONS: tuple[str, ...] = ("KPICard",)
+# Each entry names exactly which schema properties changed and the text inserted into the component's
+# instructions line, so any OTHER change to that component still fails this gate.
+REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
+    "KPICard": {
+        # defaultPeriod: description only ("not a binding, like `trend`" no longer true)
+        "properties": ("trend", "comparisonPeriod", "defaultPeriod"),
+        "instructions_insert": (
+            '; `trend` and `comparisonPeriod` may also be a `{"path": "/..."}` binding so they follow the data'
+        ),
+    },
+}
 
 
 def _offered(name: str) -> dict:
@@ -78,18 +89,24 @@ def test_offered_off_is_byte_identical(monkeypatch):
     # everything else must still be byte-identical to the baseline.
     live = json.loads(artifact)
     expected = json.loads(BASELINE["artifact"])
-    assert not {"FilterBar", "DataTable"} & set(REVIEWED_MIGRATIONS)
-    for name in REVIEWED_MIGRATIONS:
+    assert not {"FilterBar", "DataTable"} & REVIEWED_MIGRATIONS.keys()
+    for name, migration in REVIEWED_MIGRATIONS.items():
         assert live["components"][name] != expected["components"][name], f"{name}: stale migration entry"
-        expected["components"][name] = live["components"][name]
-    # ... and so is each migrated component's own line of the rendered instructions; all other lines stay pinned
+        patched = copy.deepcopy(expected["components"][name])
+        for prop in migration["properties"]:
+            patched["properties"][prop] = live["components"][name]["properties"][prop]
+        assert live["components"][name] == patched, f"{name}: changed beyond its declared properties"
+        expected["components"][name] = patched
+    # each migrated component's instructions line may differ only by its declared insertion
     live_lines = live["instructions"].split("\n")
     expected_lines = expected["instructions"].split("\n")
     assert len(live_lines) == len(expected_lines)
     for i, line in enumerate(expected_lines):
-        if any(line.startswith(f"{name}: ") for name in REVIEWED_MIGRATIONS):
-            assert live_lines[i].startswith(line.split(":", 1)[0] + ": ")
-            expected_lines[i] = live_lines[i]
+        for name, migration in REVIEWED_MIGRATIONS.items():
+            if line.startswith(f"{name}: ") and live_lines[i] != line:
+                insert = migration["instructions_insert"]
+                assert live_lines[i].count(insert) == 1 and live_lines[i].replace(insert, "") == line
+                expected_lines[i] = live_lines[i]
     expected["instructions"] = "\n".join(expected_lines)
     assert live == expected
     baseline_lock = json.loads(BASELINE["lock"])

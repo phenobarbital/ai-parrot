@@ -130,6 +130,20 @@ export class HostEndpointRejected extends Error {
  * allow-list, the URL is built with the URL parser, and its origin and exact pathname must equal base + endpoint.
  * The request never follows a redirect and a response from another origin is not read. 404 is "unavailable".
  */
+/** A HeadersInit as a plain record: a `Headers` instance or a pairs array would otherwise spread as `{}`
+ * (the request would silently go out unauthenticated). Plain objects keep their key casing. */
+function headerRecord(init: HeadersInit): Record<string, string> {
+  if (init instanceof Headers) {
+    const out: Record<string, string> = {};
+    init.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(init)) return Object.fromEntries(init);
+  return init as Record<string, string>;
+}
+
 export async function fetchHostSource(
   src: HostDataSource,
   params: Record<string, unknown>,
@@ -152,7 +166,7 @@ export async function fetchHostSource(
   const res = await fetch(url, {
     method: 'POST',
     redirect: 'error',
-    headers: { 'Content-Type': 'application/json', ...(headers as Record<string, string>) },
+    headers: { 'Content-Type': 'application/json', ...headerRecord(headers) },
     body: JSON.stringify(opts.refresh ? { params, refresh: true } : { params }),
   });
   if (res.url && new URL(res.url).origin !== base.origin) throw new HostEndpointRejected(src.endpoint);

@@ -286,6 +286,14 @@ describe('fetchHostSource', () => {
     expect(init.redirect).toBe('error');
   });
 
+  it('a Headers instance or pairs array still authenticates the host request', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ rows: [] })));
+    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => new Headers({ Authorization: 'Bearer h' }) });
+    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => [['Authorization', 'Bearer p']] });
+    const sent = spy.mock.calls.map((c) => new Headers((c as [URL, RequestInit])[1].headers).get('authorization'));
+    expect(sent).toEqual(['Bearer h', 'Bearer p']);
+  });
+
   it('fetchHostSource posts params only', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ rows: [{ a: 1 }] })));
     const rows = await fetchHostSource(hostSource(), { region: 'EU' }, { baseUrl: `${BASE}/`, headers: () => ({ Authorization: 'Bearer t' }) });
