@@ -69,18 +69,39 @@ docs:
    enricher (`_MAX_DESCRIPTION_CHARS`, `_PROMPT_VERSION`, `_snapshot_digest`); the prompt asks for new categories
    "by their label" while FEAT-962 R-E6 says by the label's normalized id. (The over-long prompt source line the
    issue also names was already split in FEAT-962.)
+9. **Review follow-ups (rev 0.2).** The FEAT-976 worker's final review filed five issues against this feature's
+   own branch (`discovered_from: spec:FEAT-976`), folded in by `/sdd-fix --top 3` (`agent:sdd-fix:c2e484d1`):
+   - `issue:eec3b04db7d9` (major): `_build_context` fits alternatives one candidate at a time, so bridge tables of
+     a pair accepted early crowd out a later candidate. Explicit `alpha, omega, gamma` with `alpha`–`omega` over
+     `zz_left`/`zz_right` returns `needs_clarification` at `max_context_tables=3`, `empty` at 4 and
+     `needs_clarification` at 5: AC8/G5 are only partly met.
+   - `issue:e64ab8f3b335` (major): once a pair's alternatives are dropped, a candidate on one of its paths still
+     brings its unambiguous joins. Lexical `alpha omega` (cap 3, `max_candidates_per_table=1`) returns tables
+     `alpha`, `omega`, `zz_left` with join paths `('alpha-left',)`, `('left-omega',)`: one complete route reads
+     as resolved, with no second option.
+   - `issue:28a22c7530a8` (major): R-E1's `blocked` set holds only while the removed record is in the snapshot.
+     `_merge_categories` drops an unreferenced non-taxonomy record, so after the run that drops the proposal a
+     later run re-creates the id as a model category.
+   - `issue:304ef14b0cd8` (minor): when R-E2's pruning leaves nothing and the asserting table has no comment, the
+     record keeps text written from a commented prompt but loses its `comment` evidence, so partial callers pass
+     the comment-based filter (`_comment_prompted`, `graph_retrieval.py`).
+   - `issue:4c46330f1068` (low): `_apply_llm_output`'s docstring no longer states how replies and refreshes apply.
 
 ### Goals
 
 - **G1** `annotate_table` works again and rejects invalid input — an empty `support_refs`, a multi-paragraph
   description, an invalid author — with `GraphError("invalid_request")` and nothing published.
-- **G2** Category enrichment never revives a category the taxonomy removed, and a model-created category that a
-  table asserts again carries support that exists in the snapshot.
+- **G2** Category enrichment never revives a category the taxonomy removed while that category's record is in the
+  snapshot, and a model-created category that a table asserts again carries support that exists in the snapshot
+  and keeps its comment provenance.
 - **G3** A proposals-only reply leaves its table unanswered (pending) without spending a repair call or failing
   the run.
 - **G4** A column-truncated table view never reports generated prose as stored prose.
 - **G5** An ambiguous join pair whose alternative paths exceed the table cap is narrowed (two paths, then none)
-  before the cap decision and stays `needs_clarification`; unambiguous paths of the request survive.
+  after the request's tables and unambiguous joins are placed, and stays `needs_clarification`; unambiguous paths
+  of the request survive, and a larger cap never yields a worse result (rev 0.2).
+- **G7** A context never shows, as resolved joins, a complete route of an ambiguous pair whose alternatives were
+  not all offered (rev 0.2).
 - **G6** The service uses one enrichment-currency check and only public names from `graph_enrichment`.
 
 ### Non-Goals (explicitly out of scope)
@@ -89,14 +110,16 @@ docs:
   record stays withheld (fail closed); a later assertion refreshes it.
 - A `_PROMPT_VERSION` bump for the clarified proposal instruction (see §7 *Decisions taken in this spec*).
 - Offering a single path of an ambiguous pair as a "choice". The narrowing ladder stays FEAT-962 R-J3's
-  (all → two per pair → none).
+  (all → two per pair → none); a route through accepted tables is not offered for free (rev 0.2).
+- Remembering a removed category after its record leaves the snapshot (rev 0.2, `28a22c7530a8`): no tombstone and
+  no retired-ids field on `Taxonomy`. See the AC4 limit in §7.
 - Changes to `describe_table`, the agent-facing toolkit, or `annotate_table`'s signature.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:851da8e00c937013250bb6e791deb1a1b0fa218686f715441ba14b57de791517 evaluation_digest=sha256:433cfa491d79ab30310464d4ffac86f1ff71c51735147eebb6dbf2563ea420fe rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:62ca5b3d579727e5dccb7dcd9fd378aea5fcada120b9db9bfc9027be3a550203 evaluation_digest=sha256:6debfc7114d6fb501d3a2405fad6107acff769020d06fdba799666cc987ca592 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -212,6 +235,12 @@ Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single cha
   human-assigned — form a `blocked` set. For each proposal: a `known` match maps to that id (unchanged); else a
   `blocked` match drops the proposal (no mapping, no record); else a new record is created as today. Direct
   assignments of a removed id are already filtered by `valid_category_ids` and stay so.
+  *Limit (rev 0.2, `28a22c7530a8`)*: the block holds only while the removed record is in `existing`.
+  `_merge_categories` publishes a non-taxonomy record only while a table references it, so a removed category that
+  no table keeps (no human assignment) leaves the snapshot in the run that drops it; a later proposal with the same
+  label then creates a model category (`llm` evidence, no taxonomy or human evidence). This is accepted: the curated
+  record never returns, and the new one is model provenance like any other proposal. `_accept_proposals`'
+  docstring states the limit.
 - **R-E2 A re-asserted model category drops stale support.** In `_apply_llm_output`, let `current_refs` be the
   node ids and encoded column ids (`encode_column_id`) of every table in `tables`. A reference is *stale* when it
   starts with `"table:"` or `"column:"` and is not in `current_refs`. For each target, in `targets` order, and
@@ -223,6 +252,11 @@ Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single cha
   `category_id`, `label`, `aliases` and `description` are unchanged. Refreshed records are returned after the
   new ones in `_apply_llm_output`'s second element, do not count against `_MAX_NEW_CATEGORIES`, and replace the
   existing record in `_merge_categories` (`records.update(proposed)` already runs after `existing`).
+  *Comment marker (rev 0.2, `304ef14b0cd8`)*: when the record's evidence has a `comment` item and the refreshed
+  evidence has none, append `Evidence(kind="comment", source_refs=(<asserting table node_id>,),
+  detail="record text from a commented prompt")` after the refreshed items. The label and description were written
+  from a commented prompt, so the record stays comment-prompted (hidden from partial callers) while its only
+  reference is the asserting table, which exists in the snapshot.
 - **R-E3 A proposals-only reply is unanswered, not junk.** `_parse_enrichment_response` returns the validated
   output when it has descriptions, categories or `new_categories`, and `None` only when validation fails or all
   three are empty. In `_apply_llm_output`, `_accept_proposals` runs only for a reply that answers its table
@@ -236,23 +270,40 @@ Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single cha
   "only when categories references it by its label's normalized id (lowercase letters and digits, other "
   "characters replaced by underscores)."` — split over source lines of at most 120 columns.
   `_PROMPT_VERSION` stays `"enrichment-v3"`.
+- **R-E5 Docstrings (rev 0.2, `4c46330f1068`).** `_apply_llm_output`'s docstring states that each target's own
+  validated reply is applied with model/comment provenance (an unanswered target stays `enrichment_pending`), and
+  when a model category record is refreshed (R-E2, including the comment marker). `_accept_proposals`' docstring
+  states the R-E1 limit.
 
 ### Module 3: Retrieval (`graph_retrieval.py`)
 
 - **R-R1 Truncated views carry no stored provenance.** `_with_columns` also sets `description_evidence=()`,
   matching `_filter_table` when prose is not preserved. `category_evidence` is untouched.
-- **R-R2 Narrow alternatives before the table cap.** In `_build_context`, when a candidate's nodes
-  (`{candidate}` ∪ its linking path nodes ∪ the nodes of its alternative paths) together with `selected` exceed
-  `max_context_tables` and the candidate has alternatives, retry with the candidate's alternatives narrowed by the
-  FEAT-962 R-J3 ladder: first `group[:2]` for each of its pairs, then no paths at all (both pair ends stay, as
-  accepted tables). The first rung that fits within the cap is used, and the context is marked `truncated`. Only
-  when no rung fits does the existing rule apply (empty context for an explicit request or when fewer than two
-  candidates are accepted, otherwise stop accepting candidates). `_pack_context` derives `ambiguous` from the
-  accepted ambiguous pairs (`bool(pair_ends)`) instead of `bool(groups)`, so a pair whose paths were all dropped
-  still yields `status="needs_clarification"`, with `_OMITTED_CLARIFICATION` when no path is offered.
-  `test_ambiguous_pair_over_the_table_cap_is_never_reported_ready` is renamed
-  `test_ambiguous_pair_over_the_table_cap_stays_needs_clarification` and asserts the new result (status
-  `needs_clarification`, `truncated` true, tables `alpha` and `omega`, no alternatives, `_OMITTED_CLARIFICATION`).
+- **R-R2 Place tables first, then fit alternatives (rev 0.2, `eec3b04db7d9`).** `_build_context` works in two
+  passes. *Pass 1* walks the candidates in order: a candidate's nodes are `{candidate}` ∪ the nodes of its
+  unambiguous linking paths to accepted candidates (alternative paths do not count). When they fit with `selected`
+  within `max_context_tables`, the candidate is accepted with its linking paths; otherwise the existing rule applies
+  (empty context for an explicit request, or when the candidate links to or is ambiguous with an accepted one and
+  fewer than two candidates are accepted; else stop accepting and mark the context truncated). *Pass 2* collects the
+  alternative groups of every ambiguous pair whose two ends were accepted, ordered by the acceptance index of the
+  later end, then of the earlier end. The rungs of `_alternative_budgets(groups)` (all → two per pair → fewer whole
+  pairs → none) are tried in order; a rung is skipped when `selected` plus the tables of its paths exceeds the cap,
+  and the remaining rungs go through `_pack_context` as before (the first that fits the character budget wins). The
+  none rung always fits, because `selected` fits. A context whose offered rung is not the full `groups` is
+  truncated. `_pack_context` keeps deriving `ambiguous` from `bool(pair_ends)`, so a pair whose paths were all
+  dropped stays `needs_clarification` with `_OMITTED_CLARIFICATION`. A larger cap therefore never gives a worse
+  result: pass 1 accepts the same or more candidates, and pass 2 has the same or more room.
+- **R-R3 A dropped pair's route is never shown as resolved (rev 0.2, `e64ab8f3b335`).** After the first rung that
+  fits the table cap is chosen, a *shown route* is an alternative path of an accepted ambiguous pair that this rung
+  does not offer and all of whose relation ids appear among the relation ids of the kept join paths. While a shown
+  route exists: for a lexical request, remove from `accepted` every candidate that is a table of a shown route other
+  than its pair's two ends, together with every join path that has one of those tables as a node; when no such
+  candidate exists, or the request is explicit (its requested tables are never removed), withhold every join path
+  that uses a relation id of a shown route. Each round removes a candidate or a join path, so the loop ends. Then
+  recompute `selected` (accepted candidates plus the nodes of the kept join paths) and the accepted
+  ambiguous pairs, mark the context truncated, and look again. Pass 2's rung loop then runs on the new `selected`.
+  Join paths that only share a relation with a dropped path without completing it are kept (for example `alpha-gamma`
+  when `gamma`–`omega` is also ambiguous through `alpha`).
 
 ---
 
@@ -275,6 +326,11 @@ Totals: 3 modules — reuse 3 · stdlib/platform 0 · dependency 0 · single cha
 | `test_ambiguous_pair_over_the_table_cap_stays_needs_clarification` | M3 | renamed existing test with the R-R2 expectations |
 | `test_alternatives_narrow_to_two_paths_to_fit_the_table_cap` | M3 | three 2-hop paths, `max_context_tables=4` → two alternatives offered, `needs_clarification`, `truncated` |
 | `test_unambiguous_path_survives_when_an_ambiguous_pair_exceeds_the_table_cap` | M3 | explicit `alpha, omega, gamma`; `alpha`–`omega` paths exceed the cap; `alpha`–`gamma` stays in `join_paths` |
+| `test_removed_category_returns_only_as_a_model_category_after_leaving_the_snapshot` | M2 (rev 0.2) | run 1 drops the `Legacy` proposal and `legacy` leaves the snapshot; run 2 on a new table publishes `legacy` with evidence kinds `["llm"]` only (pins the AC4 limit) |
+| `test_reasserted_comment_derived_category_keeps_a_comment_marker` | M2 (rev 0.2) | a category proposed from a commented table is asserted by an uncommented table after the first is removed: evidence kinds include `llm` and `comment`, every ref is the asserting table's, label/description unchanged |
+| `test_alternatives_fit_after_accepted_tables_at_every_cap` | M3 (rev 0.2) | parametrized `max_context_tables` 3, 4, 5 over the explicit `alpha, omega, gamma` fixture: always `needs_clarification` with `("alpha-gamma",)` in `join_paths`; 3 and 4 offer no alternatives (truncated); 5 offers the paths with all five tables |
+| `test_lexical_bridge_of_a_dropped_pair_is_not_accepted` | M3 (rev 0.2) | lexical `alpha omega`, cap 3, `max_candidates_per_table=1`: tables `alpha`, `omega`; no join paths; no alternatives; `needs_clarification`, truncated, `_OMITTED_CLARIFICATION` |
+| `test_explicit_bridge_of_a_dropped_pair_shows_no_route` | M3 (rev 0.2) | explicit `alpha, omega, zz_left`, cap 3: those three tables; no join paths; no `alpha-left`/`left-omega` in `relations`; `needs_clarification`, truncated |
 
 ### Integration Tests
 
@@ -313,14 +369,16 @@ markers: none
 - [ ] AC1: `DatabaseGraphService.annotate_table` publishes a human annotation on `dev` again (no `NameError`), and `support_refs=()` is rejected with `invalid_request` without publishing.
 - [ ] AC2: A multi-paragraph description and an empty, over-long (more than 64 characters) or non-printable author are rejected with `invalid_request`, nothing is published, and the message echoes neither value; single line breaks within one paragraph are still collapsed and the stored author is stripped.
 - [ ] AC3: `_refresh` decides enrichment currency through `snapshot_enrichment_current`, with unchanged results; `graph_service.py` imports no underscore name from `graph_enrichment`.
-- [ ] AC4: A proposal that matches a category the current taxonomy removed is dropped; the removed id is never assigned by enrichment.
-- [ ] AC5: When a table asserts again a model-created category whose support names a removed table or column, the published record cites only references present in the snapshot.
+- [ ] AC4: A proposal that matches a category the current taxonomy removed is dropped while that category's record is in the snapshot; enrichment never assigns the removed record. Once no table references it and it leaves the snapshot, a later proposal with the same label creates a model category with `llm` evidence only (accepted limit, rev 0.2).
+- [ ] AC5: When a table asserts again a model-created category whose support names a removed table or column, the published record cites only references present in the snapshot, and a record with comment provenance keeps a `comment` item (rev 0.2).
 - [ ] AC6: A reply carrying only `new_categories` leaves its table `enrichment_pending` with no repair call and no `llm_failed`.
 - [ ] AC7: A column-truncated table view returns its generated description with empty `description_evidence`.
-- [ ] AC8: An ambiguous pair whose alternative paths exceed `max_context_tables` returns `needs_clarification` (narrowed to two paths, or to none with the omitted-options clarification), never `empty`, and unambiguous paths of the same request are kept.
+- [ ] AC8: An ambiguous pair whose alternative paths exceed `max_context_tables` returns `needs_clarification` (narrowed to two paths, or to none with the omitted-options clarification), never `empty`, and unambiguous paths of the same request are kept, at every cap that fits the request's tables (rev 0.2: alternatives are fitted after the tables and unambiguous joins).
 - [ ] AC9: The enrichment prompt asks for proposals by their label's normalized id; `_PROMPT_VERSION` stays `enrichment-v3`.
 - [ ] AC10: `MAX_DESCRIPTION_CHARS`, `snapshot_digest` and `snapshot_enrichment_current` are public in `graph_enrichment`, and no reference to the old private names remains in the repository.
 - [ ] AC11: All Validation Contract tests pass; `ruff check` is clean on changed files.
+- [ ] AC12 (rev 0.2): No context lists, among its join paths, every relation of an alternative path of an ambiguous pair that it does not offer; a lexical candidate on such a path is not accepted, and an explicit request withholds the join paths that would complete it.
+- [ ] AC13 (rev 0.2): `_apply_llm_output` and `_accept_proposals` docstrings state the reply, refresh and removed-category rules.
 
 ---
 
@@ -439,6 +497,18 @@ def _with_columns(table: TableNode, columns: tuple[ColumnFact, ...]) -> TableNod
   table could expose a label and description written from another table to a caller who cannot see that table;
   pruning only references to objects that no longer exist cannot hide anything from anyone. The asserting
   table's evidence is used only when nothing remains.
+- **Two passes at the table cap (rev 0.2, `eec3b04db7d9`; user decision 2026-12-05).** Tables and unambiguous joins
+  are placed first and alternatives take what is left, with one ladder across all pairs. Rejected: re-narrowing
+  earlier groups when a later candidate does not fit (closer to rev 0.1's loop, more branches, still order-dependent).
+- **A dropped pair's route is withheld (rev 0.2, `e64ab8f3b335`; user decision 2026-12-05).** A lexical candidate
+  whose joins would complete a route of a pair whose alternatives were dropped is not accepted; an explicit request
+  keeps its requested table and withholds those joins. Rejected: offering that route as a free alternative (a single
+  listed option invites the model to pick it).
+- **AC4 is narrowed, not extended (rev 0.2, `28a22c7530a8`; user decision 2026-12-05).** No schema change: a removed
+  category is blocked while its record is in the snapshot. Rejected: a retired-ids field on `Taxonomy` (public model
+  change, and the taxonomy is part of `_cache_key`, so every cached enrichment would be invalidated once).
+- **Comment marker on refresh (rev 0.2, `304ef14b0cd8`).** Fail closed: the marker cites the asserting table, so it
+  never names a removed object, and keeps the record out of partial callers' views like any comment-prompted value.
 
 ### Known Risks / Gotchas
 
@@ -458,6 +528,7 @@ None.
 | Shortcut | Limit | When to upgrade |
 |---|---|---|
 | Stale model-category support refreshes only on re-assertion | a model category no enriched table asserts stays withheld | if withheld categories become a reported problem |
+| Removed categories are remembered only while their record is in the snapshot (rev 0.2) | a later proposal can re-create the id as a model category | if hosts need permanently retired names (add a retired-ids field to `Taxonomy`) |
 
 ---
 
@@ -468,7 +539,7 @@ schema_version: 1
 document_id: schema-graph-enrichment-fixes-2
 entries:
   - id: proposals-never-revive-removed-categories
-    statement: An LLM category proposal maps only to a current taxonomy category or a model-created category; a proposal matching a category the taxonomy removed is dropped.
+    statement: An LLM category proposal maps only to a current taxonomy category or a model-created category; a proposal matching a category the taxonomy removed is dropped while that category's record is in the snapshot, and after the record leaves the snapshot a proposal may create a model category of the same name.
     relation: constrains
     about: [knowledge-wiki]
     targets:
@@ -477,9 +548,10 @@ entries:
     supersedes: []
     rationale: FEAT-962 AC2 requires removed categories to disappear except where a human assigned them; mapping a proposal onto a removed id republished it on new tables.
     rejected_alternatives:
-      - Re-create the removed id as a new model category (the removed category would reappear under model provenance).
+      - Re-create the removed id as a new model category while its record is still in the snapshot (the removed category would reappear under model provenance).
+      - A retired-ids field on Taxonomy (public model change; invalidates every cached enrichment once).
   - id: reasserted-category-support-is-pruned
-    statement: When a table asserts again a model-created category whose support names objects no longer in the snapshot, only those stale references are removed from the record's evidence; the asserting table's evidence is used only when nothing remains.
+    statement: When a table asserts again a model-created category whose support names objects no longer in the snapshot, only those stale references are removed from the record's evidence; the asserting table's evidence is used only when nothing remains, and a record with comment provenance keeps a comment marker on the asserting table.
     relation: constrains
     about: [knowledge-wiki]
     targets:
@@ -490,7 +562,7 @@ entries:
     rejected_alternatives:
       - Replace the record's support with the asserting table's references (could expose another table's prose to partial callers).
   - id: ambiguous-pair-narrows-before-table-cap
-    statement: An ambiguous join pair whose alternative paths exceed the context table cap is narrowed to two paths and then to none before the cap decision, and the context stays needs_clarification.
+    statement: Retrieval places the requested tables and their unambiguous joins first, then fits the alternatives of every accepted ambiguous pair into the remaining table budget with one ladder across all pairs (all, two per pair, fewer pairs, none); the context stays needs_clarification.
     relation: constrains
     about: [knowledge-wiki]
     targets:
@@ -501,18 +573,32 @@ entries:
     rejected_alternatives:
       - Keep returning an empty context at the table cap (deadlocks the agent and drops unrelated joins).
       - Offer a single path of the pair (presents one option as a choice).
+      - Fit each candidate's alternatives as it is accepted (an earlier pair's bridges crowd out later joins; a larger cap could return an empty context).
+  - id: dropped-pair-route-is-withheld
+    statement: A context never lists, as join paths, every relation of an alternative path of an ambiguous pair that it does not offer; a lexical candidate on such a path is not accepted and an explicit request withholds the join paths that would complete it.
+    relation: constrains
+    about: [knowledge-wiki]
+    targets:
+      - sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever
+    contradicts: []
+    supersedes: []
+    rationale: Two unambiguous joins through a bridge table formed one complete route of a narrowed pair and read as the resolved join, with no second option shown.
+    rejected_alternatives:
+      - Offer the route as a free alternative (a single listed option invites the model to pick it).
 ```
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:851da8e00c937013250bb6e791deb1a1b0fa218686f715441ba14b57de791517 evaluation_digest=sha256:433cfa491d79ab30310464d4ffac86f1ff71c51735147eebb6dbf2563ea420fe rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:62ca5b3d579727e5dccb7dcd9fd378aea5fcada120b9db9bfc9027be3a550203 evaluation_digest=sha256:6debfc7114d6fb501d3a2405fad6107acff769020d06fdba799666cc987ca592 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
 Findings:
-- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 21 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_alternatives_over_budget_are_dropped_without_losing_other_joins, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_connection_and_paths, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_pair_over_the_table_cap_is_never_reported_ready, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_budget_and_order, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_caps_never_hide_a_join_or_an_ambiguity, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_category_assigned_only_from_hidden_columns_is_withheld, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_eligible_alternative_survives_the_path_limit_and_narrowing, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_names_cannot_be_confirmed, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_support_never_leaks, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_tables_consume_no_budget_or_ranking, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_join_support_requires_use_and_visible_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_lone_unverified_candidate_is_not_offered_as_a_choice, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_nonlexical_bridge_is_retrieved, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_falls_back_when_support_hidden_or_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_keeps_supported_prose, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_comment_derived_model_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_hidden_refs_in_category_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_prose_without_support_refs, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_two_valid_join_paths_return_alternatives, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_unambiguous_paths_survive_an_ambiguous_pair
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 1 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__
 - `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#proposals-never-revive-removed-categories@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_accept_proposals; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_accept_proposals impacts 2 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output
-- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#reasserted-category-support-is-pruned@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output impacts 22 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py#DatabaseGraphService._refresh, sym:packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py#_snapshot, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_call_budget_leaves_tables_pending_and_later_runs_finish_them, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_comment_in_prompt_marks_description_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_commented_prompt_marks_model_categories_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_each_prompt_and_its_values_cover_one_table_only, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_enrichment_is_bounded_and_idempotent, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failed_enrichment_is_retried_and_applied, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failing_tables_do_not_starve_the_others, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_decisions_survive_and_stale_ones_are_reported, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_description_and_categories_survive_structural_and_taxonomy_change, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_junk_and_truncated_responses_stay_pending, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_llm_output_records_model_and_prompt_digest, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_malformed_proposal_does_not_discard_the_response, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_new_rival_revokes_an_earlier_eligible_inference, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_own_model_categories_survive_reenrichment_and_stay_out_of_other_prompts, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_proposed_categories_are_normalized_deduplicated_and_capped, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_sales_category_and_llm_failure, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_taxonomy_version_change_recomputes_non_human_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreachable_provider_stops_the_run_early, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreferenced_llm_category_is_dropped_from_snapshot
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#reasserted-category-support-is-pruned@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output impacts 21 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py#_snapshot, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_call_budget_leaves_tables_pending_and_later_runs_finish_them, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_comment_in_prompt_marks_description_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_commented_prompt_marks_model_categories_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_each_prompt_and_its_values_cover_one_table_only, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_enrichment_is_bounded_and_idempotent, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failed_enrichment_is_retried_and_applied, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failing_tables_do_not_starve_the_others, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_decisions_survive_and_stale_ones_are_reported, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_description_and_categories_survive_structural_and_taxonomy_change, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_junk_and_truncated_responses_stay_pending, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_llm_output_records_model_and_prompt_digest, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_malformed_proposal_does_not_discard_the_response, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_new_rival_revokes_an_earlier_eligible_inference, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_own_model_categories_survive_reenrichment_and_stay_out_of_other_prompts, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_proposed_categories_are_normalized_deduplicated_and_capped, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_sales_category_and_llm_failure, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_taxonomy_version_change_recomputes_non_human_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreachable_provider_stops_the_run_early, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreferenced_llm_category_is_dropped_from_snapshot
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#dropped-pair-route-is-withheld@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever; message: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 1 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__
+- `possible-supersession` [advisory]; waived_by: not recorded; participants: adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap@1, adr:spec:schema-graph-enrichment-fixes-2#dropped-pair-route-is-withheld@1; scope: sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever; message: adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap and adr:spec:schema-graph-enrichment-fixes-2#dropped-pair-route-is-withheld share targets and about without an explicit link
 
 Diagnostics:
 - none
@@ -554,14 +640,14 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:433cfa491d79ab30310464d4ffac86f1ff71c51735147eebb6dbf2563ea420fe",
+  "evaluation_digest": "sha256:6debfc7114d6fb501d3a2405fad6107acff769020d06fdba799666cc987ca592",
   "exit_code": 0,
   "findings": [
     {
       "blocking": false,
       "fingerprint": "sha256:2f3ef386fb29027442f4229829e2c729577ee3ca259c1828f8358385b88230d1",
       "kind": "blast-radius",
-      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 21 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_alternatives_over_budget_are_dropped_without_losing_other_joins, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_connection_and_paths, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_ambiguous_pair_over_the_table_cap_is_never_reported_ready, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_budget_and_order, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_caps_never_hide_a_join_or_an_ambiguity, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_category_assigned_only_from_hidden_columns_is_withheld, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_eligible_alternative_survives_the_path_limit_and_narrowing, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_names_cannot_be_confirmed, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_support_never_leaks, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_hidden_tables_consume_no_budget_or_ranking, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_join_support_requires_use_and_visible_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_lone_unverified_candidate_is_not_offered_as_a_choice, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_nonlexical_bridge_is_retrieved, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_falls_back_when_support_hidden_or_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_keeps_supported_prose, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_comment_derived_model_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_hidden_refs_in_category_evidence, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_partial_caller_never_sees_prose_without_support_refs, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_two_valid_join_paths_return_alternatives, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py#test_unambiguous_paths_survive_an_ambiguous_pair",
+      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 1 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__",
       "participants": [
         {
           "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap",
@@ -595,7 +681,7 @@ Coverage:
       "blocking": false,
       "fingerprint": "sha256:7bdabc21bd43fdea55acd11019d18de9c2945e1d122f8ec9826a906fbbca9164",
       "kind": "blast-radius",
-      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output impacts 22 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py#DatabaseGraphService._refresh, sym:packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py#_snapshot, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_call_budget_leaves_tables_pending_and_later_runs_finish_them, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_comment_in_prompt_marks_description_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_commented_prompt_marks_model_categories_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_each_prompt_and_its_values_cover_one_table_only, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_enrichment_is_bounded_and_idempotent, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failed_enrichment_is_retried_and_applied, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failing_tables_do_not_starve_the_others, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_decisions_survive_and_stale_ones_are_reported, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_description_and_categories_survive_structural_and_taxonomy_change, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_junk_and_truncated_responses_stay_pending, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_llm_output_records_model_and_prompt_digest, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_malformed_proposal_does_not_discard_the_response, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_new_rival_revokes_an_earlier_eligible_inference, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_own_model_categories_survive_reenrichment_and_stay_out_of_other_prompts, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_proposed_categories_are_normalized_deduplicated_and_capped, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_sales_category_and_llm_failure, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_taxonomy_version_change_recomputes_non_human_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreachable_provider_stops_the_run_early, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreferenced_llm_category_is_dropped_from_snapshot",
+      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output impacts 21 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#GraphEnricher.enrich, sym:packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py#_snapshot, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_call_budget_leaves_tables_pending_and_later_runs_finish_them, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_comment_in_prompt_marks_description_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_commented_prompt_marks_model_categories_comment_derived, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_each_prompt_and_its_values_cover_one_table_only, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_enrichment_is_bounded_and_idempotent, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failed_enrichment_is_retried_and_applied, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_failing_tables_do_not_starve_the_others, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_decisions_survive_and_stale_ones_are_reported, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_human_description_and_categories_survive_structural_and_taxonomy_change, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_junk_and_truncated_responses_stay_pending, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_llm_output_records_model_and_prompt_digest, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_malformed_proposal_does_not_discard_the_response, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_new_rival_revokes_an_earlier_eligible_inference, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_own_model_categories_survive_reenrichment_and_stay_out_of_other_prompts, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_proposed_categories_are_normalized_deduplicated_and_capped, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_sales_category_and_llm_failure, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_taxonomy_version_change_recomputes_non_human_categories, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreachable_provider_stops_the_run_early, sym:packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py#test_unreferenced_llm_category_is_dropped_from_snapshot",
       "participants": [
         {
           "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#reasserted-category-support-is-pruned",
@@ -607,9 +693,47 @@ Coverage:
         "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py#_apply_llm_output"
       ],
       "waived_by": null
+    },
+    {
+      "blocking": false,
+      "fingerprint": "sha256:9eca2e0dd221ab1b50e7ca82444f4d9a8bda027f26e72036ae8085c1016168bb",
+      "kind": "blast-radius",
+      "message": "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever impacts 1 dependent(s): sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_runtime.py#GraphQueryRuntime.__init__",
+      "participants": [
+        {
+          "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#dropped-pair-route-is-withheld",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever"
+      ],
+      "waived_by": null
+    },
+    {
+      "blocking": false,
+      "fingerprint": "sha256:2e9460b765f033701b0228c21579003173025eae0e0fff99105d373c7bdb18bc",
+      "kind": "possible-supersession",
+      "message": "adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap and adr:spec:schema-graph-enrichment-fixes-2#dropped-pair-route-is-withheld share targets and about without an explicit link",
+      "participants": [
+        {
+          "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#ambiguous-pair-narrows-before-table-cap",
+          "revision": 1
+        },
+        {
+          "decision_id": "adr:spec:schema-graph-enrichment-fixes-2#dropped-pair-route-is-withheld",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py#GraphRetriever"
+      ],
+      "waived_by": null
     }
   ],
-  "input_digest": "sha256:851da8e00c937013250bb6e791deb1a1b0fa218686f715441ba14b57de791517",
+  "input_digest": "sha256:62ca5b3d579727e5dccb7dcd9fd378aea5fcada120b9db9bfc9027be3a550203",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -625,7 +749,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:25a13b50dda6e4afa1b724936df1a05491e76b4fac11f3ed3ce269850f78b93e",
+    "structural_revision": "sha256:c4310a62badf9a7b7626b6e49bbc59836d2da943d51d403a3a86697d10ecdf1e",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
   },
   "status": "pass"
@@ -639,6 +763,9 @@ Coverage:
   `c3652c8e1cec` was filed as `issue:fce3580dcceb`, claimed with the same actor and added here.
 - [x] Table-cap behavior for an ambiguous pair (`8831397e4ccf`)? — *Resolved*: narrow and stay
   `needs_clarification` (see §7 *Decisions taken in this spec*).
+- [x] Rev 0.2 review gaps (`eec3b04db7d9`, `e64ab8f3b335`, `28a22c7530a8`)? — *Resolved* by the user
+  (2026-12-05, `/sdd-fix --top 3`): fold into FEAT-976; two passes at the table cap; withhold a dropped pair's
+  route; narrow AC4 and document the limit.
 
 ---
 
@@ -666,3 +793,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-05 | Claude (`/sdd-fix fixgroup:8fab5a91763d`) | Initial spec from the seven open issues of the group |
+| 0.2 | 2026-12-05 | Claude (`/sdd-fix --top 3`, `agent:sdd-fix:c2e484d1`) | Fold the five review follow-ups: R-R2 two passes, R-R3, R-E1 limit, R-E2 comment marker, R-E5; AC4/AC5/AC8 revised, AC12/AC13 added; TASK-6141, TASK-6142 |
