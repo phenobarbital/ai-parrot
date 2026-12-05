@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, AsyncIterator
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -11,9 +13,19 @@ from parrot.exceptions import PublicAgentError
 from parrot.memory.hydration import SessionDeletedError
 from parrot.models.responses import AIMessage
 
-from .test_agenttalk_sse_stream import _Bot, _Recorder, _frames, _message, _stream, agent_module
+from ..test_agenttalk_resume_unit import _FakeAgentTalk, _make_suspended, _mock_interaction
+from .test_agenttalk_sse_stream import (
+    _Bot,
+    _Recorder,
+    _frames,
+    _message,
+    _post_handler,
+    _stream,
+    agent_module,
+)
 
 _public_error = agent_module._public_error
+AgentTalk = agent_module.AgentTalk
 
 
 class _RaisingBot:
@@ -115,3 +127,166 @@ async def test_sse_ordinary_model_error_keeps_fallback(monkeypatch):
     events = [event for event, _ in _frames(recorder)]
     assert events[-2:] == ["message", "done"]
     assert "error" not in events
+
+
+# ── M3: non-streaming paths ────────────────────────────────────────────────
+
+
+def _nonstream_handler(monkeypatch, error: BaseException):
+    handler, bot = _post_handler(monkeypatch, {"query": "hello"})
+    del handler.error  # use navigator's real BaseHandler — AC8
+    bot.ask.side_effect = error
+    return handler, bot
+
+
+async def test_nonstream_public_error(monkeypatch):
+    handler, _ = _nonstream_handler(monkeypatch, _public(409))
+    response = await handler.post()
+    assert response.status == 409
+    assert json.loads(response.body) == {
+        "message": "Document changed",
+        "code": "doc_conflict",
+        "details": {"rev": 3},
+    }
+
+
+@pytest.mark.parametrize("status", [422, 503])
+async def test_nonstream_public_error_statuses(monkeypatch, status):
+    handler, _ = _nonstream_handler(monkeypatch, _public(status))
+    assert (await handler.post()).status == status
+
+
+async def test_nonstream_public_error_wrapped(monkeypatch):
+    handler, _ = _nonstream_handler(monkeypatch, _wrapped(RuntimeError("x"), _public(409)))
+    assert (await handler.post()).status == 409
+
+
+async def test_nonstream_unexpected_error_propagates(monkeypatch):
+    err = ValueError("secret")
+    handler, _ = _nonstream_handler(monkeypatch, err)
+    with pytest.raises(ValueError) as excinfo:
+        await handler.post()
+    assert excinfo.value is err
+
+
+async def test_nonstream_typed_reply_error_wins(monkeypatch):
+    handler, _ = _nonstream_handler(monkeypatch, _wrapped(SessionDeletedError("gone"), _public(409)))
+    try:
+        response = await handler.post()
+    except Exception as exc:  # navigator raises HTTPBadRequest for the SessionDeletedError branch
+        assert b"Document changed" not in str(getattr(exc, "text", "")).encode()
+        assert getattr(exc, "status", None) != 409
+    else:
+        assert response.status != 409
+        assert b"Document changed" not in response.body
+
+
+def _method_handler(monkeypatch, method):
+    handler, bot = _post_handler(monkeypatch, {"query": "hello"})
+    del handler.error
+    bot.run_job = method
+    return handler, bot
+
+
+async def test_method_public_error(monkeypatch):
+    async def run_job():
+        raise _public(409)
+
+    handler, bot = _method_handler(monkeypatch, run_job)
+    response = await handler._execute_agent_method(bot, "run_job", {}, {}, False)
+    assert response.status == 409
+    assert json.loads(response.body)["code"] == "doc_conflict"
+
+
+async def test_method_private_error_unchanged(monkeypatch):
+    async def run_job():
+        raise ValueError("x")
+
+    handler, bot = _method_handler(monkeypatch, run_job)
+    response = await handler._execute_agent_method(bot, "run_job", {}, {}, False)
+    assert response.status == 500
+    assert json.loads(response.body) == {"error": "Error calling method run_job: x"}
+
+
+async def test_method_background_public_error_keeps_ack(monkeypatch):
+    async def run_job():
+        raise _public(409)
+
+    handler, bot = _method_handler(monkeypatch, run_job)
+    handler._background_ready = asyncio.get_running_loop().create_future()
+    later = await handler._execute_agent_method(bot, "run_job", {}, {}, True)
+    ack = handler._background_ready.result()
+    assert ack.status == 200
+    assert json.loads(ack.body) == {"message": "Request is being processed in the background."}
+    assert later.status == 409  # only logged by _finish_background_request
+
+
+class _PublicFakeAgentTalk(_FakeAgentTalk):
+    json_response = AgentTalk.json_response
+    _public_error_response = AgentTalk._public_error_response
+
+
+async def _hitl(error: BaseException) -> Any:
+    from parrot.human.models import InteractionResult, InteractionStatus
+
+    view = _PublicFakeAgentTalk()
+    view.logger = MagicMock()
+    agent = MagicMock()
+    agent.name = "test-agent"
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=MagicMock(resume=AsyncMock(side_effect=error)))
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    agent.session = MagicMock(return_value=ctx)
+    manager = MagicMock()
+    winner = InteractionResult(interaction_id="iid-1", status=InteractionStatus.COMPLETED)
+    manager.get_result = AsyncMock(side_effect=[None, winner])
+    manager._load_interaction = AsyncMock(return_value=_mock_interaction())
+    manager.is_valid_respondent = AsyncMock(return_value=True)
+    manager.receive_response = AsyncMock(return_value=None)
+    manager._get_redis = AsyncMock(return_value=MagicMock())
+    with patch("parrot.human.get_default_human_manager", return_value=manager), patch(
+        "parrot.human.suspended_store.SuspendedExecutionStore"
+    ) as store_cls:
+        store = MagicMock()
+        store.load = AsyncMock(return_value=_make_suspended())
+        store.delete = AsyncMock(return_value=None)
+        store_cls.return_value = store
+        return await view._handle_hitl_resume(
+            hitl_response={"turn_id": "iid-1", "value": "approved"},
+            agent=agent,
+            session_id="sess-1",
+            user_id="user-1",
+            request_session={"user_id": "user-1"},
+        )
+
+
+async def test_hitl_resume_public_error():
+    response = await _hitl(_public(409))
+    assert response.status == 409
+    assert json.loads(response.body)["code"] == "doc_conflict"
+
+
+async def test_hitl_resume_typed_branches_unchanged():
+    from parrot.core.exceptions import HumanInteractionInterrupt
+    from parrot.human.journal import HitlAuditUnavailable
+
+    response = await _hitl(HitlAuditUnavailable("audit down"))
+    assert response.status == 503
+    with pytest.raises(HumanInteractionInterrupt):
+        await _hitl(HumanInteractionInterrupt("again"))
+
+
+async def test_hitl_resume_private_error_unchanged():
+    response = await _hitl(ValueError("x"))
+    assert response.status == 500
+    assert json.loads(response.body) == {"status": "error", "message": "resume failed: x"}
+
+
+async def test_voice_rest_public_error_passthrough():
+    agent_voice = pytest.importorskip("parrot.handlers.agent_voice")
+    handler = _PublicFakeAgentTalk()
+    handler.logger = MagicMock()
+    response = handler._public_error_response(_public(409))
+    assert response.status == 409
+    result = await agent_voice.AgentVoiceTalk._augment_with_audio(MagicMock(), response)
+    assert result is response

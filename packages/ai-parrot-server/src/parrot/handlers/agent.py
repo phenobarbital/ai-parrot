@@ -1082,6 +1082,24 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """
         session_tool.register_dataframes(dm.get_active_dataframes(), alias_map=dm._get_alias_map())
 
+    def _public_error_response(self, exc: BaseException) -> Optional[web.Response]:
+        """Return ``self.json_response({"message", "code", "details"}, status=<found>.status)`` for the
+        public error ``_public_error`` finds in ``exc`` (same precedence and ``details`` fallback), and
+        log one WARNING without a traceback; None when there is none. Never raises. Never uses
+        ``self.error`` (navigator maps 409/422/503 to a raised 400)."""
+        try:
+            payload = _public_error(exc)
+            found = find_public_error(exc)
+            if payload is None or found is None:
+                return None
+            self.logger.warning("AgentTalk: public error %s (%s)", payload["code"], type(exc).__name__)
+            return self.json_response(
+                {"message": payload["error"], "code": payload["code"], "details": payload["details"]},
+                status=found.status,
+            )
+        except Exception:  # noqa: BLE001 - contract: never raises
+            return None
+
     async def _execute_agent_method(
         self,
         bot: AbstractBot,
@@ -1150,6 +1168,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 }
             )
         except Exception as exc:  # pylint: disable=broad-except
+            public = self._public_error_response(exc)
+            if public is not None:
+                return public
             self.logger.error(
                 f"Error calling method {method_name}: {exc}",
                 exc_info=True,
@@ -2162,6 +2183,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 status=503,
             )
         except Exception as exc:
+            public = self._public_error_response(exc)
+            if public is not None:
+                return public
             self.logger.exception(
                 "AgentTalk resume: agent.resume failed for session %s: %s",
                 suspended.session_id,
@@ -2846,6 +2870,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 delivery_id=delivery_id,
             )
             return web.json_response(paused.model_dump(), status=200)
+        except Exception as exc:
+            public = self._public_error_response(exc)
+            if public is None:
+                raise
+            return public
         finally:
             # Restore agent's original tool_manager
             if user_tool_manager is not None:
