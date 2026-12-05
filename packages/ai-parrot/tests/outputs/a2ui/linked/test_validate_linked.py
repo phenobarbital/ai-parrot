@@ -176,3 +176,15 @@ def test_derived_from_host_with_ref_rejected() -> None:
         issue["code"] == "DATA_SOURCE_INVALID" and "renderer-side transform ref" in issue["message"]
         for issue in exc_info.value.issues
     )
+
+
+def test_envelope_with_host_source_validates() -> None:
+    """The shared mixed slug/host/derived fixture is a valid TOOL-origin envelope (FEAT-972 AC5/AC15)."""
+    import json
+    from pathlib import Path
+
+    from parrot.outputs.a2ui import linked as linked_pkg
+
+    path = Path(linked_pkg.__file__).parent / "contract" / "fixtures" / "envelopes" / "linked_host_endpoint.json"
+    envelope = CreateSurface.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    validate_envelope(envelope, origin=ProducerOrigin.TOOL)

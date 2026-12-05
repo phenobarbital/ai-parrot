@@ -1,7 +1,11 @@
 // FEAT-610 (TASK-3844): LinkedLane per-source refresh behaviour.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HostEndpointRejected, SourceUnavailable } from './fetch';
+import type { CreateSurface } from '../a2ui-types';
 import { createLinkedLane, staticSourceKeys } from './index';
+import { getDataSources } from './types';
 import type { HostDataSource, LinkedDataSource, LinkedSources, Row } from './types';
 
 const { fetchSourceMock, fetchSourceDataMock, fetchHostSourceMock } = vi.hoisted(() => ({
@@ -666,5 +670,39 @@ describe('host sources (FEAT-972)', () => {
     missing.linkedLane.start();
     await vi.waitFor(() => expect(statuses(missing.updates, 'b')).toContain('unavailable'));
     expect(missing.updates.filter((u) => u.key === 'b').every((u) => u.rows === null)).toBe(true);
+  });
+});
+
+describe('shared fixture drives the lane (FEAT-972)', () => {
+  it('host + derived keys reach ready', async () => {
+    const path = resolve(
+      process.cwd(),
+      '../../ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json',
+    );
+    const surface = JSON.parse(readFileSync(path, 'utf8')) as CreateSurface;
+    const sources = getDataSources(surface) as LinkedSources;
+    fetchSourceMock.mockResolvedValue([{ day: 'd', program: 'p', visits: 1 }]);
+    fetchHostSourceMock.mockResolvedValue([
+      { region: 'EU', amount: 1 },
+      { region: 'EU', amount: 2 },
+      { region: 'US', amount: 5 },
+    ]);
+    const updates: Array<{ key: string; status: string; rows: Row[] | null }> = [];
+    const linkedLane = createLinkedLane(sources, {
+      baseUrl: '',
+      headers: () => ({}),
+      transformsBase: '',
+      hosts: { reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({}) } },
+      onUpdate: (u) => updates.push({ key: u.key, status: u.status, rows: u.rows }),
+    });
+    linkedLane.start();
+    await vi.waitFor(() => {
+      const ready = updates.filter((u) => u.status === 'ready').map((u) => u.key);
+      expect(ready).toEqual(expect.arrayContaining(['activity', 'sales', 'sales_top']));
+    });
+    expect(updates.find((u) => u.key === 'sales_top' && u.status === 'ready')?.rows).toEqual([
+      { region: 'EU', amount: 3 },
+    ]);
+    linkedLane.stop();
   });
 });
