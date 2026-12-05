@@ -93,7 +93,7 @@ a non-zero exit with no failing node, or a missing report.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:2ed605a7efedcaf68f5ee4ead5c16ba7bcd2525681c960088c99cad77fb69a6f evaluation_digest=sha256:3fe217a6813abf2d08818a136ad8d1ed8a5cf238003804d1626869222007200b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:263c74c3074e46e0ef8c4d5202e49f62e836da40cabb5369bdbb927260c2d177 evaluation_digest=sha256:8b487d1e61c700bf59a8c11723f87d74a1bbaebaa7df4627651baedc0c637fc1 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -133,7 +133,8 @@ In `run_chunk`'s `runner()`, the `isinstance(raw, BaseException)` branch becomes
   result at 4000 characters. A run with a failing node keeps `diagnostic == ""`, because its failure text already
   explains it.
 - `verdict.py`: in `build_verdict`, when a report sets `has_unclassified_failure` through one of the three exit-code /
-  status checks (`verdict.py:119-124`) and has no failed node, add exactly one note per report:
+  status checks (`verdict.py:119-124`) and records no failing test at all (no failed node, `failed + errors == 0`,
+  `unmapped == 0`), add exactly one note per report:
   `"{suite}: runner error, not a test failure -- {runner} exited {exit_code} (status {status}) with {passed} passed and no failing test"`,
   followed by `"; output:\n{diagnostic}"` when `report.diagnostic` is non-empty. Status precedence, failure
   classification and the `unmapped` note are unchanged.
@@ -387,7 +388,7 @@ async def _run_one(engine, worktree)  # :80
 - The whole-job cancel test must await the cancelled job task and expect `CancelledError` (`JobTable._run` does not
   catch it). Do not assert on the job's state, which stays `running` (Non-Goal).
 - The runner-error note must not duplicate the `unmapped` note. A report with unmapped testcases keeps its existing
-  note, and gets the runner-error note only when it also has a non-zero exit with no failed node.
+  note and never gets the runner-error note, because an unmapped testcase may be a failed test.
 - The FEAT-966 branch changes `engine.py`, in `AttemptTelemetryCollector.record()` and `_usage_attribution_for`.
   Neither region overlaps this spec's edit sites. Whichever feature merges second rebases trivially.
 
@@ -401,7 +402,7 @@ One feature worktree. Modules 1 and 3 both edit `engine.py`, so their tasks run 
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:2ed605a7efedcaf68f5ee4ead5c16ba7bcd2525681c960088c99cad77fb69a6f evaluation_digest=sha256:3fe217a6813abf2d08818a136ad8d1ed8a5cf238003804d1626869222007200b rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:263c74c3074e46e0ef8c4d5202e49f62e836da40cabb5369bdbb927260c2d177 evaluation_digest=sha256:8b487d1e61c700bf59a8c11723f87d74a1bbaebaa7df4627651baedc0c637fc1 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -457,10 +458,10 @@ Coverage:
       "path": "/tmp/claude-1000/s/607748713586/scratchpad/dev-clone/sdd/specs/sdd-coder-engine-fixes-6.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:3fe217a6813abf2d08818a136ad8d1ed8a5cf238003804d1626869222007200b",
+  "evaluation_digest": "sha256:8b487d1e61c700bf59a8c11723f87d74a1bbaebaa7df4627651baedc0c637fc1",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:2ed605a7efedcaf68f5ee4ead5c16ba7bcd2525681c960088c99cad77fb69a6f",
+  "input_digest": "sha256:263c74c3074e46e0ef8c4d5202e49f62e836da40cabb5369bdbb927260c2d177",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -497,3 +498,4 @@ Not applicable (ledger fix; the requirement is the two issue bodies).
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-05 | /sdd-fix (agent:sdd-fix:a74d0810) | Initial spec from `fixgroup:a7effc7b1ce3` |
+| 0.2 | 2026-12-05 | /sdd-fix (agent:sdd-fix:a74d0810) | Runner-error note only when no test failed (junit counts, unmapped) |
