@@ -1611,6 +1611,29 @@ class SddCoderEngine:
             schema=VERDICT_SCHEMA, status="unavailable", tier="task", runners=(), failures=(), notes=(note,)
         )
 
+    @staticmethod
+    def _gate_diagnostics(verdict: ValidationVerdict) -> str:
+        """Explain a non-passed task-tier verdict: notes, else runner summaries, else the failure count.
+
+        A verdict without failures used to read "0 failure(s)" whenever it also carried no notes
+        (issue:df61dfc19c1e); the per-runner status, exit code and passed count say what actually happened.
+
+        Args:
+            verdict: The non-passed verdict returned by `_task_tier_gate`.
+
+        Returns:
+            The ``TaskResult.diagnostics`` text.
+        """
+        prefix = f"task-tier validation {verdict.status}: "
+        if not verdict.failures and verdict.notes:
+            return prefix + "; ".join(verdict.notes)
+        if not verdict.failures and verdict.runners:
+            return prefix + "; ".join(
+                f"{runner.suite}: {runner.status}, exit {runner.exit_code}, {runner.passed} passed"
+                for runner in verdict.runners
+            )
+        return prefix + f"{len(verdict.failures)} failure(s)"
+
     async def record_native_observation(
         self,
         feature: str,
@@ -3323,11 +3346,7 @@ class SddCoderEngine:
                 worktree_path=path,
                 lint=lint_report,
                 validation=ValidationVerdictModel.from_kernel(verdict),
-                diagnostics=(
-                    f"task-tier validation {verdict.status}: " + "; ".join(verdict.notes)
-                    if not verdict.failures and verdict.notes
-                    else f"task-tier validation {verdict.status}: {len(verdict.failures)} failure(s)"
-                ),
+                diagnostics=self._gate_diagnostics(verdict),
             )
         async with self._acquire_merge_lock(lock_timeout_s):
             try:
