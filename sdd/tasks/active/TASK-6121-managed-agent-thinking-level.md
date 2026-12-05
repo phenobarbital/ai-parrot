@@ -2,11 +2,11 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: pending
+**Status**: in-progress
 **Priority**: high
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-6068
-**Assigned-to**: unassigned
+**Assigned-to**: agent:sdd-fix:3a96f6fb
 **Discovered-from**: `issue:53717a3f4761`
 
 ---
@@ -90,7 +90,9 @@ the live suites; re-running the probe (operator step).
 - `gemini4_io.GEMINI4_THINKING_LEVELS: Dict[str, Tuple[str, ...]]` — `gemini-4-neon` / `gemini-4-hydrogen`: `low|medium|high|xhigh`; `gemini-4-carbon`: `low|medium|high` (`gemini4_io.py:20`)
 - `gemini4_io.validate_gemini4_model(model, *, default: str) -> str` (`gemini4_io.py:134`)
 - `gemini4_io.managed_agent_type(agent: str) -> str` returns `"antigravity" | "deep-research" | "dynamic"` (`gemini4_io.py:100`)
-- `GeminiClient.__init__(..., thinking_level: Optional[Union[str, Any]] = None, ...)` stores `self.thinking_level` (`client.py:201,245`)
+- `GeminiClient(Gemini4RuntimeMixin, Gemini4AgentsMixin, GoogleGenAIClient).__init__(model=None, *, thinking_level=None, thinking_summaries=None, ...)` validates the level against its model with `gemini4_io.build_generation_config` and passes it to `GoogleGenAIClient.__init__`, which stores the raw value as `self.thinking_level` (`gemini4.py:74,91-122`; `client.py:201,245`)
+- `gemini4_io.build_generation_config(*, model, thinking_level=None, ...) -> Optional[Dict[str, Any]]` normalizes a level (`Enum.value`, lowercase) into `config["thinking_level"]` and raises `ValueError("Thinking level ... is not supported by <model>")` (`gemini4_io.py:143`)
+- `AttemptTelemetry.error_class: str` (`models/telemetry.py:56`); `test_google_antigravity_dispatcher.py` helpers `FakeGeminiEnvironments`, `_wire_local_dispatch`, `_run_local_dispatch`
 - `GoogleAntigravityDispatcher` builds `GeminiClient(model=model or None, thinking_level=kwargs.get("thinking_level"))` and calls `run_managed_agent(..., model=LLMFactory.parse_llm_string(profile.llm)[1] or None, ...)` (`google_antigravity.py:80,267,395`)
 
 ### Does NOT Exist
