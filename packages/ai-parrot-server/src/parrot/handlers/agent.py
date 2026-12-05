@@ -74,6 +74,7 @@ from parrot.auth.context import UserContext
 
 # FEAT-204: HumanInteractionInterrupt lives in core.exceptions (no parrot.human dependency)
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.exceptions import find_public_error
 from parrot.core.events.lifecycle import (
     AfterToolCallEvent,
     BeforeToolCallEvent,
@@ -177,6 +178,25 @@ def _stream_data_payload(message: Any) -> tuple[Any, Optional[str]]:
     except Exception:  # noqa: BLE001 - a bad data value must never break a streamed turn
         return None, "not_serializable"
     return payload, None
+
+
+def _public_error(exc: BaseException) -> Optional[dict[str, Any]]:
+    """Return ``{"error", "code", "details"}`` for the ``PublicAgentError`` that
+    ``parrot.exceptions.find_public_error`` finds in ``exc`` (precedence included); None when there
+    is none. ``details`` that ``json_encoder`` cannot serialize become ``{}`` and a warning is logged.
+    Never raises."""
+    found = find_public_error(exc)
+    if found is None:
+        return None
+    details: Any = found.details
+    try:
+        json_encoder(details)
+    except Exception:  # noqa: BLE001 - bad details must never break error delivery
+        logging.getLogger(__name__).warning(
+            "Public error %r has details that cannot be serialized; sending {}", found.code
+        )
+        details = {}
+    return {"error": found.message, "code": found.code, "details": details}
 
 
 _SSE_PUMP_STOP_TIMEOUT = 5.0
@@ -3710,14 +3730,25 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self._cancel_suggestions_task(ai_message)
         except Exception as e:
             self._cancel_suggestions_task(ai_message)
-            self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
+            public = _public_error(e)
+            if public is not None:
+                self.logger.warning(
+                    "Public error in stream for agent '%s': %s (%s)", agent_name, public["code"], type(e).__name__
+                )
+            else:
+                self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
             try:
                 if sse:
-                    await stream_resp.write(
-                        _sse_frame("error", {"error": "Internal streaming error", "turn_id": stream_turn_id})
+                    frame = (
+                        {**public, "turn_id": stream_turn_id}
+                        if public is not None
+                        else {"error": "Internal streaming error", "turn_id": stream_turn_id}
                     )
+                    await stream_resp.write(_sse_frame("error", frame))
                 else:
-                    error_payload = json_encoder({"error": "Internal streaming error"})
+                    error_payload = json_encoder(
+                        public if public is not None else {"error": "Internal streaming error"}
+                    )
                     await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
             except Exception:
                 self.logger.warning("Unable to deliver stream error for agent '%s'", agent_name, exc_info=True)
