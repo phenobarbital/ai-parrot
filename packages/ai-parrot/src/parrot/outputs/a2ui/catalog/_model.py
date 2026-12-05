@@ -66,6 +66,7 @@ def _python_type(prop: Mapping[str, Any], *, name: str) -> Any:
       * ``["array","object"]`` -> ``Union[list, dict]``  (KPICard ``series``)
       * ``["boolean","null"]`` -> ``Optional[bool]``     (KPICard ``higherIsBetter``)
       * ``enum``               -> ``Literal[...]``
+      * ``anyOf``              -> ``Union`` of its branches (KPICard ``trend``: enum | path binding)
       * ``object`` / ``array`` -> a nested model built by the same rules
 
     Args:
@@ -83,6 +84,12 @@ def _python_type(prop: Mapping[str, Any], *, name: str) -> Any:
             return Literal[tuple(enum)]  # type: ignore[valid-type]
         except TypeError:  # unhashable enum members (objects/arrays)
             return Any
+    any_of = prop.get("anyOf")
+    if isinstance(any_of, (list, tuple)) and any_of and "type" not in prop:
+        branches = tuple(_python_type(b, name=f"{name}{i}") for i, b in enumerate(any_of))
+        if any(b is Any for b in branches):
+            return Any
+        return branches[0] if len(branches) == 1 else Union[branches]  # type: ignore[valid-type]
     type_ = prop.get("type")
     if type_ is None:
         return Any

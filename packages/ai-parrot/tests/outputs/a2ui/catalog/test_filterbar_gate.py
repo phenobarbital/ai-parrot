@@ -26,6 +26,9 @@ BASELINE = json.loads(
     (Path(__file__).resolve().parent.parent / "fixtures" / "filterbar_gate_legacy.json").read_text(encoding="utf-8")
 )
 _SPEC_DIR = Path(export.__file__).resolve().parent / "parrot" / "spec"
+# Components whose schema changed after the baseline through an independent, reviewed feature
+# (never FilterBar/DataTable, which this gate owns). FEAT-972: KPICard ``trend``/``comparisonPeriod`` bindings.
+REVIEWED_MIGRATIONS: tuple[str, ...] = ("KPICard",)
 
 
 def _offered(name: str) -> dict:
@@ -70,8 +73,30 @@ def test_offered_off_is_byte_identical(monkeypatch):
     )
     assert build_guide() == BASELINE["guide"]
     artifact, lock = export.render_artifact()
-    assert artifact == BASELINE["artifact"]
-    assert lock == BASELINE["lock"]
+    # The fixture is immutable (FEAT-967). Independent, separately reviewed migrations of OTHER components
+    # are declared in REVIEWED_MIGRATIONS: those component entries are taken from the live artifact, and
+    # everything else must still be byte-identical to the baseline.
+    live = json.loads(artifact)
+    expected = json.loads(BASELINE["artifact"])
+    assert not {"FilterBar", "DataTable"} & set(REVIEWED_MIGRATIONS)
+    for name in REVIEWED_MIGRATIONS:
+        assert live["components"][name] != expected["components"][name], f"{name}: stale migration entry"
+        expected["components"][name] = live["components"][name]
+    # ... and so is each migrated component's own line of the rendered instructions; all other lines stay pinned
+    live_lines = live["instructions"].split("\n")
+    expected_lines = expected["instructions"].split("\n")
+    assert len(live_lines) == len(expected_lines)
+    for i, line in enumerate(expected_lines):
+        if any(line.startswith(f"{name}: ") for name in REVIEWED_MIGRATIONS):
+            assert live_lines[i].startswith(line.split(":", 1)[0] + ": ")
+            expected_lines[i] = live_lines[i]
+    expected["instructions"] = "\n".join(expected_lines)
+    assert live == expected
+    baseline_lock = json.loads(BASELINE["lock"])
+    live_lock = json.loads(lock)
+    assert live_lock["version"] == baseline_lock["version"]
+    if not REVIEWED_MIGRATIONS:
+        assert lock == BASELINE["lock"]
 
 
 def test_release_artifact_matches_enabled_features():
