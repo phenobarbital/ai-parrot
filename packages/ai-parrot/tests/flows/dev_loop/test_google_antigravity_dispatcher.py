@@ -200,9 +200,298 @@ async def test_remote_sync_applies_only_declared(
     assert (cwd / "sdd" / "tasks" / "active" / "TASK-1.md").read_text(encoding="utf-8") == "contract\n"
 
 
-def test_no_duplicate_usage_event(dispatcher: GoogleAntigravityDispatcher) -> None:
-    """The dispatcher delegates usage emission to GeminiClient's lifecycle."""
-    assert "_safe_emit_after_call" not in GoogleAntigravityDispatcher._dispatch_loop.__code__.co_names
+_DONE = {"files_changed": ["src/target.py"], "commit_shas": ["abc"], "summary": "done"}
+
+
+def _wire_local_dispatch(
+    dispatcher: GoogleAntigravityDispatcher, fake: FakeGeminiEnvironments
+) -> tuple[list, list[dict[str, object]]]:
+    """Point _dispatch_loop at a fake client and capture its attempt telemetry and published events."""
+    seen: list = []
+    events: list[dict[str, object]] = []
+    dispatcher._create_client = lambda profile, run_id=None: fake
+    dispatcher._resolve_model = lambda profile, client: "gemini-4-carbon"
+    dispatcher._initial_messages = lambda *args, **kwargs: []
+    dispatcher._emit_attempt_telemetry = seen.append
+    dispatcher._publish_event = AsyncMock(side_effect=lambda stream_key, **event: events.append(event))
+    return seen, events
+
+
+async def _run_local_dispatch(dispatcher: GoogleAntigravityDispatcher, tmp_path: Path) -> object:
+    brief = SimpleNamespace(task_file="sdd/tasks/active/TASK-1.md", research=SimpleNamespace(spec_path="x.md"))
+    return await dispatcher._dispatch_loop(
+        brief=brief,
+        profile=GoogleAntigravityDispatchProfile(),
+        output_model=DevelopmentOutput,
+        run_id="r",
+        node_id="n",
+        stream_key="s",
+        cwd=str(tmp_path),
+    )
+
+
+def _billed_error(error: BaseException, *, rounds: int = 4) -> BaseException:
+    """An error as the client raises it after billed rounds: the call's usage rides on ``error.usage``."""
+    from parrot.models.basic import CompletionUsage
+
+    error.usage = CompletionUsage(
+        prompt_tokens=1000, completion_tokens=500, estimated_cost=0.25, extra_usage={"rounds": rounds}
+    )
+    return error
+
+
+async def _call_final_output(kwargs: dict) -> None:
+    adapter = next(tool for tool in kwargs["tools"] if tool.name == "final_output")
+    await adapter.function(**_DONE)
+
+
+async def test_no_duplicate_usage_event(dispatcher: GoogleAntigravityDispatcher, tmp_path: Path) -> None:
+    """A completed attempt reports usage once, through attempt telemetry: GeminiClient's lifecycle owns the call
+    events, so the dispatcher emits no client call event and puts no usage in dispatch.completed."""
+    fake = FakeGeminiEnvironments({})
+
+    async def run_managed_agent(*args: object, **kwargs: object) -> object:
+        await _call_final_output(kwargs)
+        return fake.message
+
+    fake.run_managed_agent = run_managed_agent
+    seen, events = _wire_local_dispatch(dispatcher, fake)
+    dispatcher._safe_emit_before_call = MagicMock(side_effect=AssertionError("duplicate before-call event"))
+    dispatcher._safe_emit_after_call = AsyncMock(side_effect=AssertionError("duplicate after-call event"))
+
+    result = await _run_local_dispatch(dispatcher, tmp_path)
+
+    assert result.summary == "done"
+    assert len(seen) == 1 and seen[0].terminal == "completed"
+    dispatcher._safe_emit_before_call.assert_not_called()
+    dispatcher._safe_emit_after_call.assert_not_awaited()
+    completed = [event for event in events if event["kind"] == "dispatch.completed"]
+    assert len(completed) == 1 and "usage" not in completed[0]["payload"]
+
+
+async def test_tool_loop_limit_error_carries_priced_usage() -> None:
+    """A run that exhausts max_iterations raises with the tokens of every round, priced like a completed call."""
+    pytest.importorskip("parrot.clients.google")
+    from parrot.clients.google.gemini4 import GeminiClient
+    from parrot.exceptions import InvokeError
+    from parrot.tools.manager import ToolDefinition
+
+    looping = SimpleNamespace(
+        id="interaction-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-1", name="lookup", arguments={})],
+        usage=SimpleNamespace(input_tokens=2, output_tokens=3),
+    )
+    client = GeminiClient(api_key="test-key")
+    sdk = MagicMock()
+    sdk.aio.interactions.create = AsyncMock(return_value=looping)
+    client.get_client = AsyncMock(return_value=sdk)
+    client._compute_call_cost = MagicMock(return_value=0.5)
+
+    async def lookup() -> str:
+        return "again"
+
+    tool = ToolDefinition(name="lookup", description="Look up", input_schema={"type": "object"}, function=lookup)
+
+    with pytest.raises(InvokeError, match="exceeded 1 iterations") as caught:
+        await client.run_managed_agent("Loop", environment_id="env-1", tools=[tool], max_iterations=1)
+
+    usage = caught.value.usage
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.extra_usage["rounds"]) == (4, 6, 2)
+    assert usage.estimated_cost == 0.5
+
+
+async def test_failure_after_a_billed_round_carries_the_call_usage() -> None:
+    """An error from a later round leaves the tokens already billed on ``exc.usage``; another call's usage is kept."""
+    pytest.importorskip("parrot.clients.google")
+    from parrot.clients.google.gemini4 import GeminiClient
+    from parrot.clients.google.gemini4_runtime import Gemini4Call
+    from parrot.exceptions import InvokeError
+    from parrot.models.basic import CompletionUsage
+    from parrot.tools.manager import ToolDefinition
+
+    looping = SimpleNamespace(
+        id="interaction-1",
+        status="requires_action",
+        steps=[SimpleNamespace(type="function_call", id="call-1", name="lookup", arguments={})],
+        usage=SimpleNamespace(input_tokens=2, output_tokens=3),
+    )
+    client = GeminiClient(api_key="test-key")
+    sdk = MagicMock()
+    sdk.aio.interactions.create = AsyncMock(side_effect=[looping, ConnectionResetError("connection reset")])
+    client.get_client = AsyncMock(return_value=sdk)
+    client._compute_call_cost = MagicMock(return_value=0.5)
+
+    async def lookup() -> str:
+        return "again"
+
+    tool = ToolDefinition(name="lookup", description="Look up", input_schema={"type": "object"}, function=lookup)
+
+    with pytest.raises(Exception) as caught:
+        await client.run_managed_agent("Loop", environment_id="env-1", tools=[tool], max_iterations=5)
+
+    usage = caught.value.usage
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.estimated_cost) == (2, 3, 0.5)
+
+    nested = InvokeError("nested call failed")
+    nested.usage = CompletionUsage(prompt_tokens=9, completion_tokens=9)
+    call = Gemini4Call(model="gemini-4-carbon")
+    call.usage = CompletionUsage(prompt_tokens=2, completion_tokens=3)
+    client._attach_failure_usage(call, nested)
+    assert nested.usage.prompt_tokens == 9 and nested.usage.estimated_cost is None
+
+
+async def test_local_tools_keeps_final_output_when_the_agent_raises_after_it(
+    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
+) -> None:
+    """A validated final_output survives a later managed-agent error, and the attempt reports the billed usage."""
+    pytest.importorskip("parrot.clients.google")
+    from parrot.exceptions import InvokeError
+
+    fake = FakeGeminiEnvironments({})
+
+    async def run_managed_agent(*args: object, **kwargs: object) -> object:
+        await _call_final_output(kwargs)
+        raise _billed_error(InvokeError("Gemini managed-agent tool loop exceeded 3 iterations"))
+
+    fake.run_managed_agent = run_managed_agent
+    seen, _ = _wire_local_dispatch(dispatcher, fake)
+
+    result = await _run_local_dispatch(dispatcher, tmp_path)
+
+    assert result.summary == "done" and fake.deleted == ["env-1"]
+    assert (seen[0].terminal, seen[0].error_class, seen[0].turns) == ("salvaged", "InvokeError", 4)
+    assert (seen[0].provider_input_tokens, seen[0].provider_output_tokens) == (1000, 500)
+    assert (seen[0].total_cost_usd, seen[0].turns_with_unknown_usage) == (0.25, 0)
+
+
+async def test_local_tools_cancellation_after_final_output_still_fails(
+    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
+) -> None:
+    """Cancellation is never turned into a salvaged result."""
+    fake = FakeGeminiEnvironments({})
+
+    async def run_managed_agent(*args: object, **kwargs: object) -> object:
+        await _call_final_output(kwargs)
+        raise asyncio.CancelledError()
+
+    fake.run_managed_agent = run_managed_agent
+    seen, _ = _wire_local_dispatch(dispatcher, fake)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_local_dispatch(dispatcher, tmp_path)
+
+    assert (seen[0].terminal, seen[0].turns, fake.deleted) == ("failed", 0, ["env-1"])
+
+
+async def test_failed_attempt_reads_usage_from_the_error(
+    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
+) -> None:
+    """With no final_output, the attempt fails and still reports the tokens, cost and rounds the client billed."""
+    pytest.importorskip("parrot.clients.google")
+    from parrot.exceptions import InvokeError
+
+    fake = FakeGeminiEnvironments({})
+    fake.run_managed_agent = AsyncMock(side_effect=_billed_error(InvokeError("exceeded 6 iterations"), rounds=7))
+    seen, _ = _wire_local_dispatch(dispatcher, fake)
+
+    with pytest.raises(InvokeError):
+        await _run_local_dispatch(dispatcher, tmp_path)
+
+    assert (seen[0].terminal, seen[0].turns, seen[0].turns_with_unknown_usage) == ("failed", 7, 0)
+    assert (seen[0].provider_input_tokens, seen[0].total_cost_usd) == (1000, 0.25)
+
+
+async def test_local_tools_publishes_tool_events(dispatcher: GoogleAntigravityDispatcher, tmp_path: Path) -> None:
+    """Every adapter call is published as a tool_use / tool_result pair, failures included."""
+    fake = FakeGeminiEnvironments({})
+
+    async def run_tool(*, tool_name: str, tool_args: dict[str, object], cwd: str, profile: object) -> dict[str, object]:
+        if tool_name == "run_command":
+            raise RuntimeError("blocked")
+        return {"ok": True, "content": "x"}
+
+    async def run_managed_agent(*args: object, **kwargs: object) -> object:
+        tools = {tool.name: tool for tool in kwargs["tools"]}
+        await tools["read_file"].function(path="src/a.py")
+        with pytest.raises(RuntimeError):
+            await tools["run_command"].function(argv=["ls"])
+        await _call_final_output(kwargs)
+        return fake.message
+
+    fake.run_managed_agent = run_managed_agent
+    dispatcher._run_tool = run_tool
+    _, events = _wire_local_dispatch(dispatcher, fake)
+
+    await _run_local_dispatch(dispatcher, tmp_path)
+
+    tool_events = [
+        (event["kind"], event["payload"]["tool_call_id"], event["payload"]["tool_name"])
+        for event in events
+        if event["kind"] in {"dispatch.tool_use", "dispatch.tool_result"}
+    ]
+    assert tool_events == [
+        ("dispatch.tool_use", "antigravity-1", "read_file"),
+        ("dispatch.tool_result", "antigravity-1", "read_file"),
+        ("dispatch.tool_use", "antigravity-2", "run_command"),
+        ("dispatch.tool_result", "antigravity-2", "run_command"),
+        ("dispatch.tool_use", "antigravity-3", "final_output"),
+        ("dispatch.tool_result", "antigravity-3", "final_output"),
+    ]
+    results = [event["payload"]["result"] for event in events if event["kind"] == "dispatch.tool_result"]
+    assert results[1]["ok"] is False and "blocked" in results[1]["error"]
+    assert results[2] == {"ok": True}
+    assert all(event["run_id"] == "r" and event["node_id"] == "n" for event in events)
+
+
+def test_remote_sync_prompt_names_only_the_remote_layout(
+    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
+) -> None:
+    """remote_sync gets no local tool names and no local path; local_tools keeps the shared tool prompt."""
+    brief = DevelopmentOutput(files_changed=["src/a.py"], commit_shas=[], summary="brief")
+    remote = dispatcher._initial_messages(
+        GoogleAntigravityDispatchProfile(bridge_mode="remote_sync"), brief, DevelopmentOutput, cwd=str(tmp_path)
+    )
+    local = dispatcher._initial_messages(
+        GoogleAntigravityDispatchProfile(bridge_mode="local_tools"), brief, DevelopmentOutput, cwd=str(tmp_path)
+    )
+
+    remote_text = "\n".join(str(message["content"]) for message in remote)
+    assert [message["role"] for message in remote] == ["system", "user"]
+    assert "`project/`" in remote_text and "`scratch/`" in remote_text
+    assert "run_command" not in remote_text and str(tmp_path) not in remote_text
+    assert "call `final_output`" not in remote_text and "Calling `final_output`" not in remote_text
+    assert "call `final_output`" in "\n".join(str(message["content"]) for message in local)
+
+
+async def test_remote_manifest_skips_generated_cache_files(dispatcher: GoogleAntigravityDispatcher) -> None:
+    """Bytecode and tool caches the agent's own runs leave behind are neither downloaded nor keyed."""
+    fake = AsyncMock()
+    fake.download_environment_file = AsyncMock(return_value=b"x")
+    listing = [
+        {"path": "project/src/target.py", "type": "file"},
+        {"path": "project/src/__pycache__/target.cpython-312.pyc", "type": "file"},
+        {"path": "project/.pytest_cache/v/cache/nodeids", "type": "file"},
+        {"path": "project/stray.pyc", "type": "file"},
+        {"path": "scratch/.ruff_cache/0.9/abc", "type": "file"},
+    ]
+
+    manifest, _ = await dispatcher._remote_manifest(fake, "env-1", listing, GoogleAntigravityDispatchProfile())
+
+    assert sorted(manifest.entries) == ["src/target.py"]
+    assert [call.args[1] for call in fake.download_environment_file.await_args_list] == ["project/src/target.py"]
+
+
+async def test_remote_manifest_refuses_an_unrecognised_listing_shape(dispatcher: GoogleAntigravityDispatcher) -> None:
+    """A listing with no file under project/ is refused, quoting its paths, instead of reading as deletions."""
+    fake = AsyncMock()
+    listing = [{"path": "/workspace/project/src/target.py", "type": "file"}, {"path": "/workspace", "type": "dir"}]
+
+    with pytest.raises(RemoteFidelityError, match="incomplete_listing") as caught:
+        await dispatcher._remote_manifest(fake, "env-1", listing, GoogleAntigravityDispatchProfile())
+
+    assert "/workspace/project/src/target.py" in str(caught.value)
+    fake.download_environment_file.assert_not_awaited()
 
 
 def test_antigravity_cost_fields() -> None:

@@ -10,13 +10,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import logging
-from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Type
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 from pydantic import BaseModel
 
 from parrot.clients.factory import LLMFactory
+from parrot.flows.dev_loop._subagent_defs import (
+    CONVENTIONS_PREAMBLE,
+    load_project_conventions,
+    load_subagent_definition,
+)
 from parrot.flows.dev_loop.dispatchers._shared import DispatchExecutionError
 from parrot.flows.dev_loop.dispatchers.antigravity_remote import (
     PROJECT_ROOT,
@@ -36,6 +43,19 @@ from parrot.observability.context import usage_attribution
 
 _CLEANUP_TIMEOUT_S = 60
 _DIRECTORY_TYPES = frozenset({"directory", "dir", "folder"})
+#: Directories the remote agent's own test and lint runs create; their files are never synced back.
+_GENERATED_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+#: How many listed paths a log line or an error quotes, to record the listing's path shape.
+_LISTING_SAMPLE = 5
+
+
+@dataclass
+class _RecoveredOutput:
+    """The validated ``final_output`` of a run whose managed-agent call raised afterwards."""
+
+    content: str
+    usage: Any = None
+    error_class: str = ""
 
 
 class GoogleAntigravityDispatcher(LLMCodeDispatcher):
@@ -74,6 +94,56 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                 client._events_registry = registry
         return client
 
+    def _initial_messages(
+        self,
+        profile: GoogleAntigravityDispatchProfile,
+        brief: BaseModel,
+        output_model: Type[BaseModel],
+        *,
+        cwd: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Build the seat's messages: the shared local-tool prompt, or a remote-sandbox prompt for ``remote_sync``.
+
+        A ``remote_sync`` run has none of the loop's function tools (``final_output``, ``run_command``) and cannot see
+        the local checkout, so its prompt names only the remote project and scratch roots and asks for the JSON object
+        as the final message.
+
+        Args:
+            profile: The seat's dispatch profile.
+            brief: The task brief.
+            output_model: The structured result the run must produce.
+            cwd: The local checkout, used here only to load the project conventions.
+
+        Returns:
+            One system message and one user message.
+        """
+        if profile.bridge_mode != "remote_sync":
+            return super()._initial_messages(profile, brief, output_model, cwd=cwd)
+        body = load_subagent_definition(profile.subagent)
+        fields_block, required_block = self._output_field_blocks(output_model)
+        system = (
+            f"You are the `{profile.subagent}` dev-loop coding subagent, running as a Google Antigravity managed "
+            "agent in a remote sandbox.\n"
+            "How this run works:\n"
+            f"- The repository files for this task are under `{PROJECT_ROOT}/`, and every path in the brief is "
+            f"relative to it. An absolute path the brief names (a worktree or `repo_path`) is on another machine and "
+            "is not in your sandbox.\n"
+            f"- Put notes and temporary files under `{SCRATCH_ROOT}/`. Only the files the task declares as writable "
+            f"are copied back from `{PROJECT_ROOT}/`; changing any other file there, or deleting a file, fails the "
+            "attempt.\n"
+            "- There is no `final_output` tool and no git repository, so do not commit: the host commits the files "
+            "you change. Finish with a final message that is only the JSON object the user message describes.\n\n"
+            f"Subagent instructions:\n{body}\n\n"
+            f"{CONVENTIONS_PREAMBLE}\n{load_project_conventions(cwd or None)}"
+        )
+        user = (
+            f"Input brief:\n{brief.model_dump_json()}\n\n"
+            f"When the work is complete, reply with only a JSON object matching the `{output_model.__name__}` "
+            f"schema. Use these EXACT field names:\n{fields_block}\n\n"
+            f"Required fields: {required_block}."
+        )
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
     async def _dispatch_loop(
         self,
         *,
@@ -85,9 +155,14 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         stream_key: str,
         cwd: str,
     ) -> BaseModel:
-        """Run remote sync, validate its structured output, and emit terminal telemetry."""
+        """Run the seat's bridge, validate its structured output, and emit terminal telemetry.
+
+        The attempt's usage comes from the model response, or from a response received before a later step failed,
+        or from the failure itself: the client leaves a failed call's tokens on ``exc.usage``.
+        """
         message: Any = None
         billed: list[Any] = []  # a model response received before a later step failed
+        failure: Optional[BaseException] = None
         resolved_model = ""
         terminal = "completed"
         error_class = ""
@@ -110,15 +185,14 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                         profile=profile,
                         cwd=cwd,
                         output_model=output_model,
+                        stream_key=stream_key,
+                        run_id=run_id,
+                        node_id=node_id,
                     )
                 else:
                     task_file = Path(cwd, brief.task_file)
                     writable = parse_task_files(await asyncio.to_thread(task_file.read_text, encoding="utf-8"))
                     read_only = [brief.task_file, brief.research.spec_path]
-                    prompt += (
-                        "\n\nThe project is under project/, scratch work is under scratch/, and you must finish with "
-                        "the JSON object for the requested output model."
-                    )
                     message = await self._run_remote_sync(
                         client,
                         prompt=prompt,
@@ -144,21 +218,24 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             except BaseException as exc:  # cancellation and the wall-clock cap are failed attempts too
                 terminal = "failed"
                 error_class = type(exc).__name__
+                failure = exc
                 raise
             finally:
-                if message is None and billed:
-                    message = billed[-1]
-                cost, source, coverage = self._cost_fields(message)
-                usage = self._reported_usage(message)
+                if isinstance(message, _RecoveredOutput) and terminal == "completed":
+                    terminal, error_class = "salvaged", message.error_class
+                usage_source = message if message is not None else billed[-1] if billed else failure
+                cost, source, coverage = self._cost_fields(usage_source)
+                usage = self._reported_usage(usage_source)
+                turns = self._turns(usage_source)
                 self._emit_attempt_telemetry(
                     AttemptTelemetry(
                         resolved_model=resolved_model,
-                        turns=1 if message is not None else 0,
+                        turns=turns,
                         terminal=terminal,
                         error_class=error_class,
                         provider_input_tokens=getattr(usage, "prompt_tokens", None),
                         provider_output_tokens=getattr(usage, "completion_tokens", None),
-                        turns_with_unknown_usage=0 if usage is not None else 1,
+                        turns_with_unknown_usage=0 if usage is not None else max(turns, 1),
                         total_cost_usd=cost,
                         cost_source=source,
                         cost_coverage=coverage,
@@ -244,17 +321,29 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         cwd: str,
         output_model: Type[BaseModel],
         system_instruction: str = "",
+        stream_key: str = "",
+        run_id: str = "",
+        node_id: str = "",
     ) -> Any:
         """Run the managed agent in the foreground with cwd-confined local tool adapters.
 
         The API requires a remote environment (probe C1), so one is created here and deleted on every exit path.
-        Nothing is synced from it: the agent is told to work only through the local function tools.
+        Nothing is synced from it: the agent is told to work only through the local function tools. Each tool call
+        is published as a ``dispatch.tool_use`` / ``dispatch.tool_result`` pair when a ``stream_key`` is given.
+
+        A ``final_output`` the agent delivered is kept when the managed-agent call raises afterwards (for example when
+        it runs out of iterations): the result is returned with the failure's usage. Cancellation still propagates.
         """
         from parrot.clients.google.gemini4_io import EnvironmentConfig  # noqa: PLC0415 - provider import is lazy
         from parrot.clients.google.models import ManagedAgent  # noqa: PLC0415 - provider import is lazy
         from parrot.tools.manager import ToolDefinition
 
         final_output: Optional[BaseModel] = None
+        call_numbers = itertools.count(1)
+
+        async def publish(kind: str, payload: Dict[str, Any]) -> None:
+            if stream_key:
+                await self._publish_event(stream_key, kind=kind, run_id=run_id, node_id=node_id, payload=payload)
 
         def make_adapter(schema: Dict[str, Any]) -> Any:
             function = schema["function"]
@@ -262,15 +351,32 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
 
             async def adapter(**tool_args: Any) -> Any:
                 nonlocal final_output
-                if tool_name == "final_output":
-                    final_output = self._validate_final_tool(tool_args, output_model)
-                    return final_output.model_dump(mode="json")
-                return await self._run_tool(
-                    tool_name=tool_name,
-                    tool_args=tool_args,
-                    cwd=cwd,
-                    profile=profile,
+                call_id = f"antigravity-{next(call_numbers)}"
+                await publish(
+                    "dispatch.tool_use", {"tool_call_id": call_id, "tool_name": tool_name, "arguments": tool_args}
                 )
+                try:
+                    if tool_name == "final_output":
+                        final_output = self._validate_final_tool(tool_args, output_model)
+                        result: Any = final_output.model_dump(mode="json")
+                        published: Any = {"ok": True}
+                    else:
+                        result = published = await self._run_tool(
+                            tool_name=tool_name,
+                            tool_args=tool_args,
+                            cwd=cwd,
+                            profile=profile,
+                        )
+                except Exception as exc:
+                    await publish(
+                        "dispatch.tool_result",
+                        {"tool_call_id": call_id, "tool_name": tool_name, "result": {"ok": False, "error": str(exc)}},
+                    )
+                    raise
+                await publish(
+                    "dispatch.tool_result", {"tool_call_id": call_id, "tool_name": tool_name, "result": published}
+                )
+                return result
 
             return ToolDefinition(
                 name=tool_name,
@@ -297,6 +403,18 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                 max_iterations=profile.max_turns,
                 timeout=profile.timeout_seconds,
             )
+        except Exception as exc:
+            if final_output is None:
+                raise
+            self.logger.warning(
+                "Google Antigravity managed agent raised %s after final_output; keeping the validated output",
+                type(exc).__name__,
+            )
+            return _RecoveredOutput(
+                content=final_output.model_dump_json(),
+                usage=getattr(exc, "usage", None),
+                error_class=type(exc).__name__,
+            )
         finally:
             await self._delete_environment(client, environment_id)
         if final_output is not None:
@@ -314,27 +432,48 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
 
         The listing covers the whole environment: only files under ``PROJECT_ROOT`` (keyed relative to it) and
         ``SCRATCH_ROOT`` (keeping that prefix) enter the manifest, so nothing else can alias a project path.
-        The listed count and sizes are checked against the profile limits before any download.
+        Files the agent's own test and lint runs generate (``__pycache__``, ``.pytest_cache`` and similar) are
+        skipped, so they never count as undeclared changes. The listed count and sizes are checked against the
+        profile limits before any download. The first ignored paths are logged, recording the listing's path shape.
 
         Raises:
-            RemoteFidelityError: ``limit_exceeded`` when the listing is over the file or byte limit.
+            RemoteFidelityError: ``incomplete_listing`` when no listed file is under ``PROJECT_ROOT``, where the
+                baseline was uploaded (the listing is not in the expected shape); ``limit_exceeded`` when the
+                listing is over the file or byte limit.
         """
         selected: Dict[str, Tuple[str, Dict[str, Any]]] = {}
-        ignored = 0
+        ignored: List[str] = []
+        generated = 0
+        project_files = 0
         for item in listing:
             if str(item.get("type", "file")).lower() in _DIRECTORY_TYPES:
                 continue
             remote_path = str(item.get("path") or item.get("name") or "").lstrip("/")
             while remote_path.startswith("./"):
                 remote_path = remote_path[2:]
-            if remote_path.startswith(f"{PROJECT_ROOT}/"):
+            if remote_path.startswith((f"{PROJECT_ROOT}/", f"{SCRATCH_ROOT}/")) and self._is_generated(remote_path):
+                generated += 1
+            elif remote_path.startswith(f"{PROJECT_ROOT}/"):
                 selected[remote_path.removeprefix(f"{PROJECT_ROOT}/")] = (remote_path, item)
+                project_files += 1
             elif remote_path.startswith(f"{SCRATCH_ROOT}/"):
                 selected[remote_path] = (remote_path, item)
             else:
-                ignored += 1
+                ignored.append(remote_path)
+        if generated:
+            self.logger.info("Google Antigravity listing: skipped %d generated cache files", generated)
         if ignored:
-            self.logger.info("Google Antigravity listing: ignored %d files outside the project and scratch", ignored)
+            self.logger.info(
+                "Google Antigravity listing: ignored %d files outside the project and scratch, first: %s",
+                len(ignored),
+                ignored[:_LISTING_SAMPLE],
+            )
+        if not project_files:
+            raise RemoteFidelityError(
+                "incomplete_listing",
+                f"no listed file is under {PROJECT_ROOT}/, where the baseline was uploaded; "
+                f"{len(listing)} entries, first paths: {self._listing_sample(listing)}",
+            )
         if len(selected) > profile.max_remote_files:
             raise RemoteFidelityError(
                 "limit_exceeded", f"remote file count {len(selected)} exceeds {profile.max_remote_files}"
@@ -360,6 +499,33 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             )
             contents[path] = content
         return RemoteManifest(entries=entries), contents
+
+    @staticmethod
+    def _is_generated(remote_path: str) -> bool:
+        """Whether a listed file is a cache the agent's own test or lint run wrote (never synced back)."""
+        path = PurePosixPath(remote_path)
+        return path.suffix == ".pyc" or not _GENERATED_DIRS.isdisjoint(path.parts[:-1])
+
+    @staticmethod
+    def _listing_sample(listing: Sequence[Dict[str, Any]]) -> List[str]:
+        """The first listed paths as the listing gave them, to record its shape in an error."""
+        return [str(item.get("path") or item.get("name") or "")[:200] for item in listing[:_LISTING_SAMPLE]]
+
+    @staticmethod
+    def _turns(source: Any) -> int:
+        """Model rounds an attempt ran: the client's ``rounds`` count when the usage carries one.
+
+        Without it, a model response (or a failure that carries usage) counts as one round, and a failure before
+        any model call as none.
+        """
+        if source is None:
+            return 0
+        usage = getattr(source, "usage", None)
+        extra = getattr(usage, "extra_usage", None)
+        rounds = extra.get("rounds") if isinstance(extra, dict) else None
+        if isinstance(rounds, int) and not isinstance(rounds, bool) and rounds > 0:
+            return rounds
+        return 1 if usage is not None or not isinstance(source, BaseException) else 0
 
     @staticmethod
     def _listed_size(item: Dict[str, Any]) -> int:
