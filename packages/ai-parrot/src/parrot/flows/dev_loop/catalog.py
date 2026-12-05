@@ -285,7 +285,7 @@ BACKENDS: Tuple[BackendInfo, ...] = (
         models=("gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"),
         requires="GEMINI_API_KEY or GOOGLE_API_KEY",
         roles=("development",),
-        notes="antigravity-preview-09-2026 managed agent; remote sandbox sync. Development only — "
+        notes="antigravity-preview-09-2026 managed agent; local function tools or remote sync. Development only — "
         "barred from every reviewer role (see JudgeBackend).",
     ),
     BackendInfo(

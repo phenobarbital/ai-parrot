@@ -72,19 +72,20 @@ The hook answers verified on agy 1.4.12 and 1.5.3:
   an unattended worker. The launcher never sets it.
 - Interactive sessions use the managed allow-rules the installer merges into the agy settings, plus operator
   approval; the hook only denies or asks.
-- **Only `parrot sdd launch worker <FEAT-ID> --host google` is a supported unattended mode.** A hand-started
-  `agy --dangerously-skip-permissions` lets `force_ask` calls through.
+- **Two unattended entry points are supported:** `parrot sdd launch worker <FEAT-ID> --host google` and the
+  `google_coding` sdd-coder attempts below. A hand-started `agy --dangerously-skip-permissions` lets `force_ask`
+  calls through.
 - `--mode auto` is account-gated: on accounts without it, `agy` prints a notice and silently continues in the
   default mode. SDD never passes it by default.
 
 #### Guarded `google_coding` sdd-coder attempts
 
-- Use only `parrot sdd launch worker <FEAT-ID> --host google`; it starts `agy --dangerously-skip-permissions` with
-  `PARROT_SDD_AGY_UNATTENDED=1`.
-- Every attempt requires a current, runnable hook in its own checkout; install or repair it with
-  `parrot sdd install --host google` before launching.
-- The launcher refuses the community snap; use the official CLI described in [Antigravity coder seats](/wiki/sdd-tooling/dev_loop/antigravity-coder-seats.md).
-- Do not hand-start unattended `agy`: only the launcher applies the same hook preflight and unattended safeguards.
+- The `google_coding` dispatcher is a supported unattended entry point: it starts `agy` itself, in the attempt
+  checkout, with `PARROT_SDD_AGY_UNATTENDED=1`.
+- Every attempt requires a current, runnable hook in its own checkout; the dispatcher checks it before starting
+  `agy`. Install or repair it with `parrot sdd install --host google` and commit it on the feature branch.
+- The dispatcher refuses the community snap; use the official CLI described in [Antigravity coder seats](/wiki/sdd-tooling/dev_loop/antigravity-coder-seats.md).
+- Do not hand-start unattended `agy`: only these two entry points apply the hook preflight and safeguards.
 
 ### 5. Installation
 

@@ -80,3 +80,34 @@ def test_waits_until_job_leaves_running(script, monkeypatch) -> None:
 def test_native_agy_is_refused(script) -> None:
     """The unimplemented parity probe never reports success."""
     assert script.main(["--native-agy"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_provisioned_repo_is_accepted_by_the_toolkit(script, tmp_path, monkeypatch) -> None:
+    """The disposable repository and its config pass begin_execution and plan, offline."""
+    import uuid
+
+    import yaml
+
+    from parrot.flows.dev_loop.sdd_coder.toolkit import SddCoderToolkit
+
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-test-key")
+    repo = script.provision_repo(tmp_path / "google_antigravity" / "repo", with_agy_hook=False)
+    config = yaml.safe_load(script._write_toolkit_config(repo, "google_antigravity").read_text(encoding="utf-8"))
+    toolkit = SddCoderToolkit(**config["toolkits"]["sdd-coder"]["kwargs"], telemetry_dir=str(tmp_path / "telemetry"))
+    execution_id = str(uuid.uuid4())
+
+    begin = await toolkit.coder_begin_execution(script.FEATURE_ID, str(repo), execution_id)
+    assert begin.status == "ok", begin.error
+    plan = await toolkit.coder_plan(script.FEATURE_ID, str(repo), execution_id)
+    assert plan.status == "ok", plan.error
+    assert [item["task_id"] for item in plan.data["chunks"][0]["tasks"]] == [script.TASK_ID]
+    ended = await toolkit.coder_end_execution(execution_id)
+    assert ended.status == "ok", ended.error
+
+
+def test_report_without_any_cost_is_not_complete(script, tmp_path) -> None:
+    """An unknown cost is never labelled complete."""
+    json_path, _ = script.write_reports([{"backend": "google_coding", "cost_usd": None}], tmp_path)
+
+    assert json.loads(json_path.read_text(encoding="utf-8"))["coverage"] == script.UNKNOWN_LABEL

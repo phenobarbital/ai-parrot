@@ -59,7 +59,7 @@ toolkits:
       #   Precedence per attempt: the matching strong_models[].effort (only for complex/unknown
       #   tasks), then the seat's `effort`, then the backend default (env / ~/.codex/config.toml).
       #   Supported: codex (minimal..xhigh), zai, moonshot, google-compat (none|low|medium|high),
-      #   google_coding (low|medium|high|xhigh|max), google_antigravity (thinking level, validated per model),
+      #   google_coding (low|medium|high|xhigh|max), google_antigravity (thinking level; validated, but not yet sent: issue:53717a3f4761),
       #   native seats (low|medium|high|xhigh|max, passed by sdd-worker to the Agent tool; strong_models match
       #   them as backend `native`). nova, grok and claude-code ignore it with a WARNING; a value the backend
       #   does not accept is skipped with a WARNING.

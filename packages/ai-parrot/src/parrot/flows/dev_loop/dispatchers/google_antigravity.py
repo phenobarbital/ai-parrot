@@ -12,7 +12,7 @@ import asyncio
 import hashlib
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple, Type
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Type
 
 from pydantic import BaseModel
 
@@ -87,6 +87,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
     ) -> BaseModel:
         """Run remote sync, validate its structured output, and emit terminal telemetry."""
         message: Any = None
+        billed: list[Any] = []  # a model response received before a later step failed
         resolved_model = ""
         terminal = "completed"
         error_class = ""
@@ -112,7 +113,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                     )
                 else:
                     task_file = Path(cwd, brief.task_file)
-                    writable = parse_task_files(task_file.read_text(encoding="utf-8"))
+                    writable = parse_task_files(await asyncio.to_thread(task_file.read_text, encoding="utf-8"))
                     read_only = [brief.task_file, brief.research.spec_path]
                     prompt += (
                         "\n\nThe project is under project/, scratch work is under scratch/, and you must finish with "
@@ -126,6 +127,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                         cwd=cwd,
                         writable=writable,
                         read_only=read_only,
+                        on_message=billed.append,
                     )
                 result = self._validate_text_output(str(getattr(message, "content", message)), output_model)
                 await self._publish_event(
@@ -144,8 +146,10 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                 error_class = type(exc).__name__
                 raise
             finally:
+                if message is None and billed:
+                    message = billed[-1]
                 cost, source, coverage = self._cost_fields(message)
-                usage = getattr(message, "usage", None)
+                usage = self._reported_usage(message)
                 self._emit_attempt_telemetry(
                     AttemptTelemetry(
                         resolved_model=resolved_model,
@@ -171,12 +175,13 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         cwd: str,
         writable: Sequence[str],
         read_only: Sequence[str],
+        on_message: Optional[Callable[[Any], None]] = None,
     ) -> Any:
         """Upload a baseline, validate the complete remote diff, then apply approved files locally."""
         from parrot.clients.google.gemini4_io import EnvironmentConfig  # noqa: PLC0415 - provider import is lazy
         from parrot.clients.google.models import ManagedAgent  # noqa: PLC0415 - provider import is lazy
 
-        baseline = build_baseline(cwd, writable=writable, read_only=read_only)
+        baseline = await asyncio.to_thread(build_baseline, cwd, writable=writable, read_only=read_only)
         environment_id: Optional[str] = None
         try:
             environment_id = await self._create_environment(client, EnvironmentConfig())
@@ -190,6 +195,8 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                 system_instruction=system_instruction,
                 timeout=profile.timeout_seconds,
             )
+            if on_message is not None:
+                on_message(message)
             try:
                 listing = await client.list_environment_files(environment_id, strict=True)
             except RuntimeError as exc:
@@ -204,7 +211,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
                 max_files=profile.max_remote_files,
                 max_bytes=profile.max_remote_bytes,
             )
-            await self._write_remote_files(cwd, approved, contents)
+            await asyncio.to_thread(self._write_remote_files, cwd, approved, contents)
             return message
         finally:
             if environment_id is not None:
@@ -363,7 +370,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             return 0
 
     @staticmethod
-    async def _write_remote_files(cwd: str, approved: Sequence[str], contents: Dict[str, bytes]) -> None:
+    def _write_remote_files(cwd: str, approved: Sequence[str], contents: Dict[str, bytes]) -> None:
         """Apply pre-validated remote bytes only to non-symlinked paths beneath the checkout."""
         root = Path(cwd).resolve()
         for path in approved:
@@ -376,12 +383,25 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             if not destination.resolve().is_relative_to(root):
                 raise RemoteFidelityError("unsafe_path", f"local destination escapes checkout: {path}")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(destination.write_bytes, contents[path])
+            destination.write_bytes(contents[path])
 
     @staticmethod
-    def _cost_fields(message: Any) -> Tuple[Optional[float], str, str]:
-        """Return the Google token-price estimate and its explicitly partial coverage metadata."""
+    def _reported_usage(message: Any) -> Any:
+        """The message's usage, or ``None`` when the provider reported no tokens.
+
+        The client fills absent counters with ``0``, and a billed call cannot use no tokens at all.
+        """
         usage = getattr(message, "usage", None)
+        if usage is None:
+            return None
+        if not (getattr(usage, "prompt_tokens", None) or getattr(usage, "completion_tokens", None)):
+            return None
+        return usage
+
+    @classmethod
+    def _cost_fields(cls, message: Any) -> Tuple[Optional[float], str, str]:
+        """Return the Google token-price estimate and its explicitly partial coverage metadata."""
+        usage = cls._reported_usage(message)
         if usage is None:
             return None, "unavailable", "unknown"
         input_tokens = getattr(usage, "prompt_tokens", None)

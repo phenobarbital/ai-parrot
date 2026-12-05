@@ -351,3 +351,44 @@ async def test_cancelled_dispatch_reports_failed_and_sends_model(
     assert (seen[0].terminal, seen[0].error_class) == ("failed", "CancelledError")
     assert fake.run_managed_agent.await_args.kwargs["model"] == "gemini-4-neon"
     assert fake.deleted == ["env-1"]
+
+
+@pytest.mark.asyncio
+async def test_usage_survives_a_failure_after_the_model_was_billed(
+    dispatcher: GoogleAntigravityDispatcher, sync_inputs: tuple[Path, list[str], list[str]]
+) -> None:
+    """A fidelity rejection after the model call still reports the tokens and cost already billed."""
+    cwd, _, read_only = sync_inputs
+    fake = FakeGeminiEnvironments({})
+    fake.remote_updates[f"project/{read_only[0]}"] = b"changed\n"
+    fake.message = SimpleNamespace(
+        content="{}", usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=500, estimated_cost=0.25)
+    )
+    dispatcher._create_client = lambda profile, run_id=None: fake
+    dispatcher._resolve_model = lambda profile, client: "gemini-4-neon"
+    dispatcher._initial_messages = lambda *args, **kwargs: []
+    seen: list = []
+    dispatcher._emit_attempt_telemetry = seen.append
+    brief = SimpleNamespace(task_file=read_only[0], research=SimpleNamespace(spec_path=read_only[1]))
+
+    with pytest.raises(RemoteFidelityError):
+        await dispatcher._dispatch_loop(
+            brief=brief,
+            profile=GoogleAntigravityDispatchProfile(bridge_mode="remote_sync"),
+            output_model=DevelopmentOutput,
+            run_id="r",
+            node_id="n",
+            stream_key="s",
+            cwd=str(cwd),
+        )
+
+    assert (seen[0].provider_input_tokens, seen[0].provider_output_tokens) == (1000, 500)
+    assert (seen[0].total_cost_usd, seen[0].cost_source) == (0.25, "pricing_table_estimate")
+
+
+def test_all_zero_usage_is_unknown(dispatcher: GoogleAntigravityDispatcher) -> None:
+    """Counters the client filled with zeros are not reported as a $0.00 estimate."""
+    unreported = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, estimated_cost=0.0))
+
+    assert dispatcher._cost_fields(unreported) == (None, "unavailable", "unknown")
+    assert dispatcher._reported_usage(unreported) is None

@@ -41,6 +41,7 @@ PRICING_TABLE = (
 )
 ESTIMATE_LABEL = "estimate (model tokens only; excludes tool usage)"
 PARTIAL_LABEL = "partial — not the billed total"
+UNKNOWN_LABEL = "unknown — no cost reported"
 WAIT_SLICE_S = 300
 WAIT_SLICES = 8
 
@@ -159,13 +160,16 @@ def provision_repo(root: Path, *, with_agy_hook: bool) -> Path:
     """
     root = root.resolve()
     root.mkdir(parents=True, exist_ok=True)
+    ignored = "artifacts/\n.sdd-coder/\n__pycache__/\n.pytest_cache/\n"
     _run_checked(("git", "init", "-b", "dev"), cwd=root)
     _run_checked(("git", "config", "user.name", "antigravity-verifier"), cwd=root)
     _run_checked(("git", "config", "user.email", "antigravity-verifier@example.invalid"), cwd=root)
     (root / "README.md").write_text("Disposable FEAT-966 verification repository.\n", encoding="utf-8")
+    (root / ".gitignore").write_text(ignored, encoding="utf-8")
     _write_mini_feature(root)
     _run_checked(("git", "add", "-A"), cwd=root)
     _run_checked(("git", "commit", "-m", "test: seed live verification feature"), cwd=root)
+    _run_checked(("git", "checkout", "-b", f"feat-{FEATURE_ID}-{FEATURE_SLUG}"), cwd=root)
 
     if with_agy_hook:
         environment = os.environ.copy()
@@ -178,7 +182,18 @@ def provision_repo(root: Path, *, with_agy_hook: bool) -> Path:
         from parrot.flows.dev_loop.feature_launcher import _require_agy_hooks  # noqa: PLC0415
 
         _require_agy_hooks(root)
+        # Attempt worktrees only see committed files, so the hook must be part of the feature branch.
+        _run_checked(("git", "add", "-A"), cwd=root)
+        _run_checked(("git", "commit", "--allow-empty", "-m", "test: install managed AGY hook"), cwd=root)
     return root
+
+
+def _uninstall_agy_hook(repo: Path) -> None:
+    """Remove the hook install of a disposable repository, including its global agy rule ownership."""
+    try:
+        _run_checked(("parrot", "sdd", "uninstall", "--host", "google", "--path", str(repo)), cwd=repo)
+    except (OSError, RuntimeError):
+        logger.warning("could not uninstall the agy hook of %s; check ~/.gemini/antigravity-cli", repo, exc_info=True)
 
 
 def _write_toolkit_config(repo: Path, backend: str) -> Path:
@@ -191,10 +206,11 @@ def _write_toolkit_config(repo: Path, backend: str) -> Path:
   sdd-coder:
     class: parrot.flows.dev_loop.sdd_coder.toolkit.SddCoderToolkit
     kwargs:
+      worktree_base_path: {json.dumps(str(repo.resolve().parent))}
       roster:
         - {{label: {backend}, kind: mcp, backend: {backend}, model: {model}}}
 """
-    path = (repo / ".parrot" / "mcp-toolkits.yaml").resolve()
+    path = repo.resolve().parent / "mcp-toolkits.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(config, encoding="utf-8")
     return path
@@ -283,12 +299,29 @@ def _attempt_projections(repo: Path) -> list[Dict[str, Any]]:
     return rows
 
 
+def _seat_totals(repo: Path) -> Dict[str, Any]:
+    """Totals over every attempt of the repository's single seat, by the seat-summary aggregation rules."""
+    from parrot.flows.dev_loop.sdd_coder.summary import load_jobs, summarize_job_seats  # noqa: PLC0415
+
+    summaries = summarize_job_seats(load_jobs(str(repo)))
+    if len(summaries) != 1:
+        return {}
+    seat = summaries[0]
+    return {
+        "wall_clock_s": seat.duration_s,
+        "input_tokens": seat.input_tokens,
+        "output_tokens": seat.output_tokens,
+        "cost_usd": seat.cost_usd,
+        "cost_source": seat.cost_source,
+        "cost_coverage": seat.cost_coverage,
+    }
+
+
 async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
     """Run the worker lifecycle over a real MCP stdio server for one backend."""
     from mcp import ClientSession, StdioServerParameters  # noqa: PLC0415
     from mcp.client.stdio import stdio_client  # noqa: PLC0415
 
-    repo = repo.resolve()
     config_path = _write_toolkit_config(repo, backend)
     execution_id = str(uuid.uuid4())
     server_env = os.environ.copy()
@@ -298,7 +331,7 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
         args=["mcp-local", "sdd-coder", "--config", str(config_path)],
         env=server_env,
     )
-    merged = False
+    merges: list[bool] = []
     tests_passed = False
     task_ids = [TASK_ID]
     try:
@@ -334,8 +367,9 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
                             "execution_id": execution_id,
                         },
                     )
-                    merged = merged and merge.get("outcome") == "merged" if merged else merge.get("outcome") == "merged"
-                completed = subprocess.run(
+                    merges.append(merge.get("outcome") == "merged")
+                completed = await asyncio.to_thread(
+                    subprocess.run,
                     [sys.executable, "-m", "pytest", "-q", "tests/test_mini_feature.py"],
                     cwd=str(repo),
                     capture_output=True,
@@ -354,7 +388,7 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
         logger.exception("backend verification failed for %s", backend)
         outcome = "failed"
     else:
-        outcome = "merged" if merged and tests_passed else "failed"
+        outcome = "merged" if merges and all(merges) and tests_passed else "failed"
 
     attempts = _attempt_projections(repo)
     measurement = (
@@ -374,6 +408,8 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
             "outcome": outcome,
         }
     )
+    if attempts:
+        measurement.update(_seat_totals(repo))
     measurement.update({"backend": backend, "outcome": outcome, "tests_passed": tests_passed, "attempts": attempts})
     return measurement
 
@@ -391,11 +427,12 @@ def _pricing_sha256() -> Optional[str]:
 
 
 def _coverage_label(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """Return the explicit partial-total label when a report is incomplete."""
-    coverages = [row.get("cost_coverage") for row in rows]
-    if any(value == "partial" for value in coverages) or (
-        any(row.get("cost_usd") is not None for row in rows) and any(value in (None, "unknown") for value in coverages)
-    ):
+    """Return the label of an incomplete report; ``None`` only when every cost is known with one coverage."""
+    known = [row for row in rows if row.get("cost_usd") is not None]
+    if not known:
+        return UNKNOWN_LABEL
+    coverages = {row.get("cost_coverage") for row in rows}
+    if len(known) != len(rows) or len(coverages) != 1 or "partial" in coverages:
         return PARTIAL_LABEL
     return None
 
@@ -428,16 +465,23 @@ def write_reports(rows: Sequence[Mapping[str, Any]], out: Path) -> tuple[Path, P
         "- Excluded charge categories: tool usage",
         f"- Coverage: **{partial_label or 'complete'}**",
         "",
-        "| Backend | Outcome | Tests passed | Cost USD | Cost coverage |",
-        "|---|---|---:|---:|---|",
+        "| Backend | Outcome | Tests passed | Wall clock s | Input tokens | Output tokens | Cost USD | Cost source "
+        "| Cost coverage |",
+        "|---|---|---:|---:|---:|---:|---:|---|---|",
     ]
     for row in rows:
-        cost = row.get("cost_usd")
-        lines.append(
-            f"| {row.get('backend', 'unknown')} | {row.get('outcome', 'unknown')} | "
-            f"{row.get('tests_passed', 'unknown')} | {cost if cost is not None else 'unknown'} | "
-            f"{row.get('cost_coverage') or 'unknown'} |"
+        columns = (
+            "backend",
+            "outcome",
+            "tests_passed",
+            "wall_clock_s",
+            "input_tokens",
+            "output_tokens",
+            "cost_usd",
+            "cost_source",
+            "cost_coverage",
         )
+        lines.append("| " + " | ".join("unknown" if row.get(key) is None else str(row[key]) for key in columns) + " |")
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return json_path, markdown_path
 
@@ -471,13 +515,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     disposable = Path(tempfile.mkdtemp(prefix="antigravity-coder-"))
     rows: list[Dict[str, Any]] = []
     try:
-        try:
-            repo = provision_repo(disposable / "repo", with_agy_hook="google_coding" in backends or args.native_agy)
-        except Exception:
-            logger.exception("verification prerequisite setup failed")
-            return 2
         for backend in backends:
-            rows.append(asyncio.run(run_backend(repo, backend)))
+            # One repository per backend: a second seat must not find the first one's files or journals.
+            try:
+                repo = provision_repo(disposable / backend / "repo", with_agy_hook=backend == "google_coding")
+            except Exception:
+                logger.exception("verification prerequisite setup failed")
+                return 2
+            try:
+                rows.append(asyncio.run(run_backend(repo, backend)))
+            finally:
+                if backend == "google_coding":
+                    _uninstall_agy_hook(repo)
         write_reports(rows, output_dir)
         exit_code = 0 if all(row.get("outcome") == "merged" for row in rows) else 1
         sys.stdout.write(f"antigravity coder verification: {len(rows)} backend(s), exit={exit_code}\n")
