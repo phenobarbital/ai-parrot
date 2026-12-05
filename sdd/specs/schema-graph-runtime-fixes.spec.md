@@ -87,7 +87,7 @@ docs:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:3573b37ee772f5b452739a4188854828651ec651101e28911e28e284c6e2f399 evaluation_digest=sha256:15f248670347005abe6d770f61b7d41a370f523e7578a397aa11ca851d012772 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0a893cc0427042419ff057ce6c70f0a096c0e2454ac5ffdd76d04390668cc2d4 evaluation_digest=sha256:33384c2e7c41fd7e91f27b49c88d5f3c0a54a004719bc7a88ac2669e3d0c032d rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -232,11 +232,12 @@ Totals: 5 modules — reuse 5 · stdlib/platform 0 · dependency 0 · single cha
   (`graph_service.py:208`, `:258`), with `connection` the `ConnectionSpec` that method resolved through
   `self._connection(...)` (resolve it there when the method does not already hold it).
 - **R-L2 Publication.** `publish_graph(snapshot, *, expected_revision, legacy_origin=None)`:
-  - first publication (`current is None`): `origin = legacy_origin or snapshot.connection_id`. Raise
-    `GraphError("migration_required", …)` (message unchanged) when a page has `source_id = f"schema:{origin}"`;
-    raise `GraphError("invalid_config", "Another graph connection already owns this legacy origin.")` when a
-    `graph_connections` row already has `legacy_origin = origin` (checked before the insert, instead of an
-    `IntegrityError` from the `UNIQUE` constraint, `store.py:41`). Record `origin` as `legacy_origin`.
+  - first publication (`current is None`): `origin = legacy_origin or snapshot.connection_id`. First raise
+    `GraphError("invalid_config", "Another graph connection already owns this legacy origin.")` when a
+    `graph_connections` row already has `legacy_origin = origin` (instead of an `IntegrityError` from the
+    `UNIQUE` constraint, `store.py:41`; it runs first because an owned origin also has graph projection pages under
+    `schema:<origin>`). Then raise `GraphError("migration_required", …)` (message unchanged) when a page has
+    `source_id = f"schema:{origin}"`. Record `origin` as `legacy_origin`.
   - later publications: when `legacy_origin` is given and differs from the recorded value, raise
     `GraphError("invalid_config", "The legacy origin of a published connection cannot change.")` before writing;
     `None` keeps the recorded value (so connections migrated under another origin name keep working without a
@@ -297,7 +298,7 @@ Totals: 5 modules — reuse 5 · stdlib/platform 0 · dependency 0 · single cha
 | `test_bigquery_table_modifiers_are_denied` | M1 | `_bigquery_runtime`: `TABLESAMPLE SYSTEM (10 PERCENT)` and `FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01'` → `validate` code `unsupported_sql`, `transport.queries == []` |
 | `test_cte_in_another_scope_does_not_mask_a_real_table` | M1 | the item-2 query with `functions={"count"}` → `(valid, code) == (False, "unsupported_source")`, `sent == []` |
 | `test_bigquery_qualified_table_named_like_a_cte_is_catalog_qualified` | M1 | `WITH pub AS (SELECT a FROM ds.pub) SELECT a FROM ds.pub` → `validate` ok |
-| `test_adapter_denies_table_sample_and_time_travel` | M1 | adapter level (`_pg`, `_bq`, `_code`): both node kinds → `unsupported_sql` |
+| `test_adapter_denies_table_sample_and_time_travel` | M1 | adapter level (`_pg`, `_code`; both clauses parse in the PostgreSQL dialect): both node kinds → `unsupported_sql`, `raw.calls == []` |
 | `test_hidden_support_never_leaks` | M2 | existing; the use-only column has `project is False and use is True`, a projectable one `project is True` |
 | `test_published_facts_carry_no_caller_rights` | M2 | `store.read_graph(...)` columns have `project is None and use is None` after a describe/context call |
 | `test_describe_table_docstring_explains_column_rights` | M2 | the toolkit docstring names `project` and `use` |
@@ -579,7 +580,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:3573b37ee772f5b452739a4188854828651ec651101e28911e28e284c6e2f399 evaluation_digest=sha256:15f248670347005abe6d770f61b7d41a370f523e7578a397aa11ca851d012772 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0a893cc0427042419ff057ce6c70f0a096c0e2454ac5ffdd76d04390668cc2d4 evaluation_digest=sha256:33384c2e7c41fd7e91f27b49c88d5f3c0a54a004719bc7a88ac2669e3d0c032d rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -629,7 +630,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:15f248670347005abe6d770f61b7d41a370f523e7578a397aa11ca851d012772",
+  "evaluation_digest": "sha256:33384c2e7c41fd7e91f27b49c88d5f3c0a54a004719bc7a88ac2669e3d0c032d",
   "exit_code": 0,
   "findings": [
     {
@@ -701,7 +702,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:3573b37ee772f5b452739a4188854828651ec651101e28911e28e284c6e2f399",
+  "input_digest": "sha256:0a893cc0427042419ff057ce6c70f0a096c0e2454ac5ffdd76d04390668cc2d4",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
