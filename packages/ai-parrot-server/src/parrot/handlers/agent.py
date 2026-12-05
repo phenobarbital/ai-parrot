@@ -204,7 +204,11 @@ _SSE_PUMP_STOP_TIMEOUT = 5.0
 
 @contextlib.asynccontextmanager
 async def _sse_tool_events(
-    stream_resp: web.StreamResponse, turn_id: str, *, transport: asyncio.Transport | None = None
+    stream_resp: web.StreamResponse,
+    turn_id: str,
+    *,
+    transport: asyncio.Transport | None = None,
+    detach: asyncio.Event | None = None,
 ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
     """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
 
@@ -228,6 +232,10 @@ async def _sse_tool_events(
     When the body fails, its exception propagates even if the final flush fails; if the client cancels during
     that flush, the body's exception is logged here because it can no longer reach the caller.
     Every exit removes the three subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
+
+    When ``detach`` is set (FEAT-973: the client left), the writer task writes nothing more (no
+    ``tool_event``, no keep-alive) and ends at its next wake-up, ``_publish`` drops events instead of
+    queueing them, and ``flush`` writes nothing; the subscriptions stay until the context exits.
     """
     logger = logging.getLogger(__name__)
     registry = get_global_registry()
@@ -238,6 +246,8 @@ async def _sse_tool_events(
 
     def _publish(event: Any) -> None:
         nonlocal seq
+        if detach is not None and detach.is_set():
+            return
         seq += 1
         # The shared wire formatter replaces failed-tool exception text before
         # the event reaches any AgentTalk SSE response.
@@ -268,6 +278,11 @@ async def _sse_tool_events(
                 frame = _sse_frame("tool_event", data)
             except TimeoutError:
                 frame = b": keep-alive\n\n"
+            if detach is not None and detach.is_set():
+                # FEAT-973 M4: the client left — write nothing more (no tool_event, no keep-alive).
+                if queued:
+                    queue.task_done()
+                return
             try:
                 await stream_resp.write(frame)
             except asyncio.CancelledError:
@@ -3626,9 +3641,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
         avatar_speaker = await self._maybe_start_avatar_speaker(session_id)
         # FEAT-952: the SSE error frame and tool-event scope require a handler-owned turn ID.
         stream_turn_id = (client_message_id or str(uuid.uuid4())) if sse else client_message_id
+        # FEAT-973 M4: set when a chunk write fails with a connection error on an opted-in agent.
+        client_gone = False
+        detach = asyncio.Event() if sse else None
         try:
             async with (
-                _sse_tool_events(stream_resp, stream_turn_id, transport=getattr(self.request, "transport", None))
+                _sse_tool_events(
+                    stream_resp, stream_turn_id, transport=getattr(self.request, "transport", None), detach=detach
+                )
                 if sse
                 else contextlib.nullcontext()
             ) as flush_tool_events:
@@ -3650,20 +3670,42 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     if isinstance(chunk, AIMessage):
                         ai_message = chunk
                     else:
-                        if sse:
-                            await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
-                        else:
-                            await stream_resp.write(chunk.encode("utf-8"))
-                        await stream_resp.drain()
+                        if client_gone:
+                            continue
+                        try:
+                            if sse:
+                                await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
+                            else:
+                                await stream_resp.write(chunk.encode("utf-8"))
+                            await stream_resp.drain()
+                        except ConnectionError:
+                            if not getattr(bot, "finish_turn_on_disconnect", False):
+                                raise
+                            client_gone = True
+                            if detach is not None:
+                                detach.set()
+                            self.logger.info(
+                                "AgentTalk client left agent '%s' turn %s; finishing the turn without writing",
+                                agent_name,
+                                stream_turn_id,
+                            )
+                            continue
                         if avatar_speaker is not None:
                             avatar_speaker.feed(chunk)
                 if flush_tool_events is not None:
                     # FEAT-952: every tool_event precedes the message frame (AC11).
                     await flush_tool_events()
 
+            if client_gone:
+                # Nobody is left to receive the chips: cancel the deferred task and reap it.
+                self._cancel_suggestions_task(ai_message)
+                _suggestions_task = getattr(ai_message, "_suggestions_task", None)
+                if _suggestions_task is not None:
+                    await asyncio.gather(_suggestions_task, return_exceptions=True)
+
             response_time_ms = int((time.perf_counter() - start_time) * 1000)
 
-            if ai_message is not None:
+            if ai_message is not None and not client_gone:
                 envelope = {
                     "input": ai_message.input,
                     "output": ai_message.response or str(ai_message.output),
@@ -3746,11 +3788,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # per-sentence consumer + the avatar "connected" gate, which is
             # what previously wedged the request). Hand off and clear the local
             # ref so the finally-block below does not also close it.
-            if avatar_speaker is not None:
+            if avatar_speaker is not None and not client_gone:
                 self._detach_avatar_finish(avatar_speaker, agent_name, session_id)
                 avatar_speaker = None
 
-            if sse:
+            if sse and not client_gone:
                 await stream_resp.write(_sse_frame("done", {}))
                 await stream_resp.drain()
 
@@ -3767,7 +3809,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
             else:
                 self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
             try:
-                if sse:
+                if client_gone:
+                    pass
+                elif sse:
                     frame = (
                         {**public, "turn_id": stream_turn_id}
                         if public is not None
@@ -3784,10 +3828,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         finally:
             if avatar_speaker is not None:
                 await avatar_speaker.aclose()
-            try:
-                await stream_resp.write_eof()
-            except Exception:
-                self.logger.warning("Unable to finish stream response for agent '%s'", agent_name, exc_info=True)
+            if not client_gone:
+                try:
+                    await stream_resp.write_eof()
+                except Exception:
+                    self.logger.warning("Unable to finish stream response for agent '%s'", agent_name, exc_info=True)
         return stream_resp
 
     def _format_response(

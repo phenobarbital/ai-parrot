@@ -291,6 +291,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     enable_tools = ContextBoundAttribute("_shared_enable_tools")
     scoped_instances: bool = True
     """False keeps this agent a single shared instance on AgentTalk (requests are serialized)."""
+    finish_turn_on_disconnect: bool = False
+    """True keeps reading the agent's stream after the AgentTalk client disconnects, writing nothing more (FEAT-973)."""
     # Define system prompt template
     system_prompt_template = BASIC_SYSTEM_PROMPT
     # PBAC policy rules — class-level declaration (optional).

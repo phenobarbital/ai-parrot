@@ -18,6 +18,7 @@ from .test_agenttalk_sse_stream import (
     _Bot,
     _Recorder,
     _frames,
+    _GatedTool,
     _message,
     _post_handler,
     _stream,
@@ -290,3 +291,159 @@ async def test_voice_rest_public_error_passthrough():
     assert response.status == 409
     result = await agent_voice.AgentVoiceTalk._augment_with_audio(MagicMock(), response)
     assert result is response
+
+
+# ── M4: finish the turn when the client disconnects ───────────────────────
+
+
+class _GoneRecorder(_Recorder):
+    """Response whose writes fail with ConnectionResetError from the second chunk write onward."""
+
+    last: "_GoneRecorder | None" = None
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.attempts = 0  # every write/drain/write_eof attempt AFTER the failure
+        self.failed = False
+        self.chunk_writes = 0
+        _GoneRecorder.last = self
+
+    async def write(self, data: bytes) -> None:
+        if self.failed:
+            self.attempts += 1
+            raise ConnectionResetError("client gone")
+        if data.startswith(b"event: chunk\n"):
+            self.chunk_writes += 1
+            if self.chunk_writes == 2:
+                self.failed = True
+                raise ConnectionResetError("client gone")
+        await super().write(data)
+
+    async def drain(self) -> None:
+        if self.failed:
+            self.attempts += 1
+
+    async def write_eof(self) -> None:
+        if self.failed:
+            self.attempts += 1
+        await super().write_eof()
+
+
+class _CountingBot(_Bot):
+    """_Bot that records whether its stream was read to the end."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.finished = False
+
+    async def ask_stream(self, **kwargs):
+        async for item in super().ask_stream(**kwargs):
+            yield item
+        self.finished = True
+
+
+def _opted_in(bot):
+    bot.finish_turn_on_disconnect = True
+    return bot
+
+
+async def test_disconnect_default_abandons_turn(monkeypatch):
+    bot = _CountingBot(_message())
+    await _stream(monkeypatch, bot, response_factory=_GoneRecorder, sse=True)
+    assert bot.finished is False
+
+
+async def test_disconnect_opt_in_finishes_turn(monkeypatch):
+    bot = _opted_in(_CountingBot(_message()))
+    await _stream(monkeypatch, bot, response_factory=_GoneRecorder, sse=True)
+    assert bot.finished is True
+
+
+async def test_disconnect_opt_in_writes_nothing_more(monkeypatch):
+    bot = _opted_in(_CountingBot(_message()))
+    recorder = await _stream(monkeypatch, bot, response_factory=_GoneRecorder, sse=True)
+    assert recorder.attempts == 0
+    assert recorder.eof is False
+    events = [event for event, _ in _frames(recorder)]
+    assert not {"message", "done", "error"} & set(events)
+
+
+class _GoneToolBot:
+    """Two chunks (the second write fails), then a tool call, then an idle gap, then the final message."""
+
+    def __init__(self, gate: asyncio.Event) -> None:
+        self.gate = gate
+        self.finished = False
+        self.finish_turn_on_disconnect = True
+
+    async def ask_stream(self, **kwargs: Any):
+        yield "one"
+        yield "two"
+        tool = _GatedTool(name="gated")
+        tool.gate = self.gate
+        await tool.execute()
+        await asyncio.sleep(0.1)
+        yield _message()
+        self.finished = True
+
+
+async def test_disconnect_opt_in_tool_events_detached(monkeypatch):
+    monkeypatch.setattr(agent_module, "KEEPALIVE_SECONDS", 0.01)
+    gate = asyncio.Event()
+    gate.set()
+    bot = _GoneToolBot(gate)
+    recorder = await _stream(monkeypatch, bot, response_factory=_GoneRecorder, sse=True)
+    assert bot.finished is True
+    assert recorder.attempts == 0
+    assert b": keep-alive" not in recorder.body
+    assert not [event for event, _ in _frames(recorder) if event == "tool_event"]
+
+
+class _FailingAfterGoneBot:
+    finish_turn_on_disconnect = True
+
+    async def ask_stream(self, **kwargs: Any):
+        yield "one"
+        yield "two"
+        raise RuntimeError("agent died after the client left")
+
+
+async def test_disconnect_opt_in_agent_failure_is_logged(monkeypatch):
+    logger = MagicMock()
+    recorder = await _stream(
+        monkeypatch, _FailingAfterGoneBot(), response_factory=_GoneRecorder, logger=logger, sse=True
+    )
+    assert recorder.attempts == 0
+    logger.error.assert_called()
+    assert "error" not in [event for event, _ in _frames(recorder)]
+
+
+async def test_disconnect_opt_in_cancels_deferred_suggestions(monkeypatch):
+    bot = _opted_in(_CountingBot(_message(), suggestions=True))
+    recorder = await _stream(
+        monkeypatch, bot, response_factory=_GoneRecorder, sse=True, suggestions_trailer=True
+    )
+    assert bot.message._suggestions_task.done() is True
+    assert "suggestions" not in [event for event, _ in _frames(recorder)]
+
+
+class _BrokenRecorder(_Recorder):
+    """Second chunk write raises RuntimeError (not a connection error)."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.chunk_writes = 0
+
+    async def write(self, data: bytes) -> None:
+        if data.startswith(b"event: chunk\n"):
+            self.chunk_writes += 1
+            if self.chunk_writes == 2:
+                raise RuntimeError("not a disconnect")
+        await super().write(data)
+
+
+async def test_disconnect_non_connection_error_propagates(monkeypatch):
+    bot = _opted_in(_CountingBot(_message()))
+    recorder = await _stream(monkeypatch, bot, response_factory=_BrokenRecorder, sse=True, client_message_id="t1")
+    assert bot.finished is False
+    assert _frames(recorder)[-1] == ("error", {"error": "Internal streaming error", "turn_id": "t1"})
