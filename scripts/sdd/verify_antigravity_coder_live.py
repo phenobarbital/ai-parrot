@@ -326,6 +326,7 @@ async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
     execution_id = str(uuid.uuid4())
     server_env = os.environ.copy()
     server_env["PARROT_PROJECT"] = str(repo)
+    server_env["WORKTREE_BASE_PATH"] = str(config_path.parent)
     parameters = StdioServerParameters(
         command="parrot",
         args=["mcp-local", "sdd-coder", "--config", str(config_path)],

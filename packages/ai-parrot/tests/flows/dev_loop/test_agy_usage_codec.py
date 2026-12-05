@@ -101,3 +101,32 @@ def test_agy_codec_fixture_1_5_24() -> None:
     assert usage is not None
     assert (usage.input_tokens, usage.output_tokens) == (15294, 647)
     assert (usage.cache_read_tokens, usage.reasoning_output_tokens) == (10717, 423)
+
+
+def test_agy_codec_ignores_non_string_model_and_response_payload() -> None:
+    """A schema dict or response payload carrying ``model`` never overwrites ``resolved_model``."""
+    codec = AgyUsageCodec()
+    codec.observe({"event": "init", "init": {"model": "gemini-4-neon-medium"}})
+    codec.observe(
+        {
+            "event": "result",
+            "result": {
+                "schema": {
+                    "properties": {
+                        "model": {
+                            "description": "Model name/id used by this worker.",
+                            "title": "Model",
+                            "type": "string",
+                        }
+                    }
+                },
+                "response": {"model": "wrong-from-response", "usage": {"input_tokens": 1, "output_tokens": 1}},
+                "usage": {"input_tokens": 500, "output_tokens": 120},
+            },
+        }
+    )
+
+    assert codec.resolved_model == "gemini-4-neon-medium"
+    usage = codec.result()
+    assert usage is not None
+    assert (usage.input_tokens, usage.output_tokens) == (500, 120)

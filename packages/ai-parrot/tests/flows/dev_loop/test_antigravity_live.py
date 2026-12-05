@@ -853,6 +853,30 @@ def _seat(backend: str) -> dict[str, Any]:
     raise ValueError(f"unsupported live Antigravity backend: {backend}")
 
 
+def _pin_worktree_base(monkeypatch: pytest.MonkeyPatch, worktree_base: Path) -> None:
+    """Point ``parrot.conf.WORKTREE_BASE_PATH`` and env at ``worktree_base`` for disposable live tests."""
+    from parrot import conf
+
+    base = str(worktree_base)
+    monkeypatch.setattr(conf, "WORKTREE_BASE_PATH", base)
+    monkeypatch.setenv("WORKTREE_BASE_PATH", base)
+
+
+async def _uninstall_agy_hook(repo: Path) -> None:
+    """Remove the managed AGY host rules claimed by ``repo`` without masking test failures."""
+    parrot = [sys.executable, "-c", "import sys; from parrot.launcher import main_parrot; sys.exit(main_parrot())"]
+    try:
+        await asyncio.shield(
+            _run_process(
+                [*parrot, "sdd", "uninstall", "--host", "google", "--path", str(repo)],
+                cwd=repo,
+                timeout=SETUP_TIMEOUT_S,
+            )
+        )
+    except Exception:  # noqa: BLE001 - teardown must not mask the test result
+        pass
+
+
 async def _install_agy_hook(repo: Path) -> None:
     """Install, verify and commit the managed AGY hook into ``repo`` for attempt worktrees."""
     from parrot.flows.dev_loop.feature_launcher import _require_agy_hooks
@@ -899,22 +923,39 @@ def _assert_measurement_rows(rows: list[dict[str, Any]]) -> None:
 
 
 def _append_live_rows(tmp_path: Path, rows: list[dict[str, Any]]) -> None:
-    """Append projected attempt rows beside the configured live verdict report, when requested."""
+    """Atomically append projected attempt rows beside the configured live verdict report, when requested."""
     if not os.environ.get("PARROT_LIVE_ANTIGRAVITY_REPORT"):
         return
     path = _verdict_path(tmp_path).with_name("live-rows.json")
     existing: list[Any] = []
     if path.is_file():
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        assert isinstance(loaded, list), f"{path} must contain a JSON array"
-        existing = loaded
+        raw = path.read_text(encoding="utf-8")
+        if raw.strip():
+            loaded = json.loads(raw)
+            assert isinstance(loaded, list), f"{path} must contain a JSON array"
+            existing = loaded
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps([*existing, *rows], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = json.dumps([*existing, *rows], indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 @pytest.mark.parametrize("backend", ["google_antigravity", "google_coding"])
 @pytest.mark.asyncio
-async def test_sdd_coder_lifecycle_live(backend: str, tmp_path: Path) -> None:
+async def test_sdd_coder_lifecycle_live(
+    backend: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Run the full toolkit lifecycle for one real Antigravity seat and one real coding task."""
     from parrot.flows.dev_loop.sdd_coder.summary import load_jobs, summarize_job_seats
     from parrot.flows.dev_loop.sdd_coder.telemetry import build_attempt_row, measurement_projection
@@ -931,66 +972,94 @@ async def test_sdd_coder_lifecycle_live(backend: str, tmp_path: Path) -> None:
     ]
     worktree_base = tmp_path / "worktrees"
     worktree = _mini_feature(worktree_base, tasks)
-    if backend == "google_coding":
-        await _install_agy_hook(worktree)
-
-    toolkit = SddCoderToolkit(
-        roster=[seat],
-        worktree_base_path=str(worktree_base),
-        telemetry_dir=str(tmp_path / "telemetry"),
-    )
+    _pin_worktree_base(monkeypatch, worktree_base)
+    hook_installed = False
+    toolkit: Any = None
     execution_id = str(uuid.uuid4())
-    begin = await toolkit.coder_begin_execution("antigravity-live", str(worktree), execution_id)
-    assert begin.status == "ok", begin.error
+    begun = False
+    cleaned_up = False
+    ended_ok = False
+    try:
+        if backend == "google_coding":
+            await _install_agy_hook(worktree)
+            hook_installed = True
 
-    plan = await toolkit.coder_plan("antigravity-live", str(worktree), execution_id)
-    assert plan.status == "ok", plan.error
-    planned = plan.data["chunks"][0]["tasks"]
-    assert [(item["task_id"], item["backend"]) for item in planned] == [("TASK-9001", backend)]
-
-    run = await toolkit.coder_run_chunk("antigravity-live", str(worktree), ["TASK-9001"], execution_id)
-    assert run.status == "ok", run.error
-    job = await _wait_for_job(toolkit, run.data["job_id"])
-    assert job["state"] == "done", job
-    assert job["tasks"][0]["outcome"] == "merged", job["tasks"][0]
-    assert job["tasks"][0]["lint"] is not None
-
-    merged = await toolkit.coder_merge("antigravity-live", str(worktree), "TASK-9001", execution_id)
-    assert merged.status == "ok", merged.error
-    assert merged.data["outcome"] == "merged", merged.data
-    cleanup = await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
-    assert cleanup.status == "ok", cleanup.error
-    ended = await toolkit.coder_end_execution(execution_id)
-    assert ended.status == "ok", ended.error
-
-    assert (worktree / tasks[0]["module"]).is_file()
-    assert (worktree / tasks[0]["test"]).is_file()
-    jobs = load_jobs(str(worktree))
-    summaries = summarize_job_seats(jobs)
-    assert len(summaries) == 1
-    assert summaries[0].backend == backend
-    assert summaries[0].tasks_merged == 1
-    rows = [
-        measurement_projection(
-            build_attempt_row(
-                attempt,
-                feature_id=recorded_job.feature_id,
-                job_id=recorded_job.job_id,
-                task_id=task.task_id,
-                declared_files=attempt.declared_files,
-            )
+        toolkit = SddCoderToolkit(
+            roster=[seat],
+            worktree_base_path=str(worktree_base),
+            telemetry_dir=str(tmp_path / "telemetry"),
         )
-        for recorded_job in jobs
-        for task in recorded_job.tasks
-        for attempt in task.attempts
-    ]
-    _assert_measurement_rows(rows)
-    assert {row["backend"] for row in rows} == {backend}
-    _append_live_rows(tmp_path, rows)
+        begin = await toolkit.coder_begin_execution("antigravity-live", str(worktree), execution_id)
+        assert begin.status == "ok", begin.error
+        begun = True
+
+        plan = await toolkit.coder_plan("antigravity-live", str(worktree), execution_id)
+        assert plan.status == "ok", plan.error
+        planned = plan.data["chunks"][0]["tasks"]
+        assert [(item["task_id"], item["backend"]) for item in planned] == [("TASK-9001", backend)]
+
+        run = await toolkit.coder_run_chunk("antigravity-live", str(worktree), ["TASK-9001"], execution_id)
+        assert run.status == "ok", run.error
+        job = await _wait_for_job(toolkit, run.data["job_id"])
+        assert job["state"] == "done", job
+        assert job["tasks"][0]["outcome"] == "merged", job["tasks"][0]
+        assert job["tasks"][0]["lint"] is not None
+
+        merged = await toolkit.coder_merge("antigravity-live", str(worktree), "TASK-9001", execution_id)
+        assert merged.status == "ok", merged.error
+        assert merged.data["outcome"] == "merged", merged.data
+        cleanup = await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
+        assert cleanup.status == "ok", cleanup.error
+        cleaned_up = True
+        ended = await toolkit.coder_end_execution(execution_id)
+        assert ended.status == "ok", ended.error
+        ended_ok = True
+
+        assert (worktree / tasks[0]["module"]).is_file()
+        assert (worktree / tasks[0]["test"]).is_file()
+        jobs = load_jobs(str(worktree))
+        summaries = summarize_job_seats(jobs)
+        assert len(summaries) == 1
+        assert summaries[0].backend == backend
+        assert summaries[0].tasks_merged == 1
+        rows = [
+            measurement_projection(
+                build_attempt_row(
+                    attempt,
+                    feature_id=recorded_job.feature_id,
+                    job_id=recorded_job.job_id,
+                    task_id=task.task_id,
+                    declared_files=attempt.declared_files,
+                )
+            )
+            for recorded_job in jobs
+            for task in recorded_job.tasks
+            for attempt in task.attempts
+        ]
+        _assert_measurement_rows(rows)
+        assert {row["backend"] for row in rows} == {backend}
+        _append_live_rows(tmp_path, rows)
+    finally:
+        if toolkit is not None and begun:
+            if not cleaned_up:
+                try:
+                    await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
+                except Exception:  # noqa: BLE001 - teardown must not mask the test result
+                    pass
+            if not ended_ok:
+                try:
+                    await toolkit.coder_end_execution(execution_id)
+                except Exception:  # noqa: BLE001 - teardown must not mask the test result
+                    pass
+        if hook_installed:
+            await _uninstall_agy_hook(worktree)
 
 
 @pytest.mark.asyncio
-async def test_both_antigravity_seats_in_one_roster_live(tmp_path: Path) -> None:
+async def test_both_antigravity_seats_in_one_roster_live(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Run two real tasks through both Antigravity seats in one roster wave; both merge."""
     from parrot.flows.dev_loop.sdd_coder.summary import load_jobs, summarize_job_seats
     from parrot.flows.dev_loop.sdd_coder.telemetry import build_attempt_row, measurement_projection
@@ -1013,60 +1082,85 @@ async def test_both_antigravity_seats_in_one_roster_live(tmp_path: Path) -> None
     ]
     worktree_base = tmp_path / "worktrees"
     worktree = _mini_feature(worktree_base, tasks)
-    await _install_agy_hook(worktree)
-    toolkit = SddCoderToolkit(
-        roster=seats,
-        worktree_base_path=str(worktree_base),
-        telemetry_dir=str(tmp_path / "telemetry"),
-    )
+    _pin_worktree_base(monkeypatch, worktree_base)
+    hook_installed = False
+    toolkit: Any = None
     execution_id = str(uuid.uuid4())
-    begin = await toolkit.coder_begin_execution("antigravity-live", str(worktree), execution_id)
-    assert begin.status == "ok", begin.error
-
-    plan = await toolkit.coder_plan("antigravity-live", str(worktree), execution_id)
-    assert plan.status == "ok", plan.error
-    planned = plan.data["chunks"][0]["tasks"]
-    assert {item["task_id"] for item in planned} == {task["id"] for task in tasks}
-    assert {item["backend"] for item in planned} == {"google_antigravity", "google_coding"}
-
-    task_ids = [task["id"] for task in tasks]
-    run = await toolkit.coder_run_chunk("antigravity-live", str(worktree), task_ids, execution_id)
-    assert run.status == "ok", run.error
-    job = await _wait_for_job(toolkit, run.data["job_id"])
-    assert job["state"] == "done", job
-    assert {task["task_id"]: task["outcome"] for task in job["tasks"]} == {
-        "TASK-9001": "merged",
-        "TASK-9002": "merged",
-    }
-    assert all(task["lint"] is not None for task in job["tasks"])
-
-    for task_id in task_ids:
-        merged = await toolkit.coder_merge("antigravity-live", str(worktree), task_id, execution_id)
-        assert merged.status == "ok", merged.error
-        assert merged.data["outcome"] == "merged", merged.data
-    cleanup = await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
-    assert cleanup.status == "ok", cleanup.error
-    ended = await toolkit.coder_end_execution(execution_id)
-    assert ended.status == "ok", ended.error
-
-    jobs = load_jobs(str(worktree))
-    summaries = summarize_job_seats(jobs)
-    assert {summary.backend for summary in summaries} == {"google_antigravity", "google_coding"}
-    assert all(summary.tasks_merged == 1 for summary in summaries)
-    rows = [
-        measurement_projection(
-            build_attempt_row(
-                attempt,
-                feature_id=recorded_job.feature_id,
-                job_id=recorded_job.job_id,
-                task_id=task.task_id,
-                declared_files=attempt.declared_files,
-            )
+    begun = False
+    cleaned_up = False
+    ended_ok = False
+    try:
+        await _install_agy_hook(worktree)
+        hook_installed = True
+        toolkit = SddCoderToolkit(
+            roster=seats,
+            worktree_base_path=str(worktree_base),
+            telemetry_dir=str(tmp_path / "telemetry"),
         )
-        for recorded_job in jobs
-        for task in recorded_job.tasks
-        for attempt in task.attempts
-    ]
-    _assert_measurement_rows(rows)
-    assert {row["backend"] for row in rows} == {"google_antigravity", "google_coding"}
-    _append_live_rows(tmp_path, rows)
+        begin = await toolkit.coder_begin_execution("antigravity-live", str(worktree), execution_id)
+        assert begin.status == "ok", begin.error
+        begun = True
+
+        plan = await toolkit.coder_plan("antigravity-live", str(worktree), execution_id)
+        assert plan.status == "ok", plan.error
+        planned = plan.data["chunks"][0]["tasks"]
+        assert {item["task_id"] for item in planned} == {task["id"] for task in tasks}
+        assert {item["backend"] for item in planned} == {"google_antigravity", "google_coding"}
+
+        task_ids = [task["id"] for task in tasks]
+        run = await toolkit.coder_run_chunk("antigravity-live", str(worktree), task_ids, execution_id)
+        assert run.status == "ok", run.error
+        job = await _wait_for_job(toolkit, run.data["job_id"])
+        assert job["state"] == "done", job
+        assert {task["task_id"]: task["outcome"] for task in job["tasks"]} == {
+            "TASK-9001": "merged",
+            "TASK-9002": "merged",
+        }
+        assert all(task["lint"] is not None for task in job["tasks"])
+
+        for task_id in task_ids:
+            merged = await toolkit.coder_merge("antigravity-live", str(worktree), task_id, execution_id)
+            assert merged.status == "ok", merged.error
+            assert merged.data["outcome"] == "merged", merged.data
+        cleanup = await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
+        assert cleanup.status == "ok", cleanup.error
+        cleaned_up = True
+        ended = await toolkit.coder_end_execution(execution_id)
+        assert ended.status == "ok", ended.error
+        ended_ok = True
+
+        jobs = load_jobs(str(worktree))
+        summaries = summarize_job_seats(jobs)
+        assert {summary.backend for summary in summaries} == {"google_antigravity", "google_coding"}
+        assert all(summary.tasks_merged == 1 for summary in summaries)
+        rows = [
+            measurement_projection(
+                build_attempt_row(
+                    attempt,
+                    feature_id=recorded_job.feature_id,
+                    job_id=recorded_job.job_id,
+                    task_id=task.task_id,
+                    declared_files=attempt.declared_files,
+                )
+            )
+            for recorded_job in jobs
+            for task in recorded_job.tasks
+            for attempt in task.attempts
+        ]
+        _assert_measurement_rows(rows)
+        assert {row["backend"] for row in rows} == {"google_antigravity", "google_coding"}
+        _append_live_rows(tmp_path, rows)
+    finally:
+        if toolkit is not None and begun:
+            if not cleaned_up:
+                try:
+                    await toolkit.coder_cleanup("antigravity-live", str(worktree), execution_id)
+                except Exception:  # noqa: BLE001 - teardown must not mask the test result
+                    pass
+            if not ended_ok:
+                try:
+                    await toolkit.coder_end_execution(execution_id)
+                except Exception:  # noqa: BLE001 - teardown must not mask the test result
+                    pass
+        if hook_installed:
+            await _uninstall_agy_hook(worktree)

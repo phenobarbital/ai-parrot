@@ -27,7 +27,7 @@ class AgyUsageCodec:
     }
     _COST_KEYS = ("total_cost_usd", "cost_usd")
     _MODEL_KEYS = ("model", "resolved_model")
-    _OPAQUE_KEYS = frozenset({"step_update", "tool_call", "tool_result", "output", "content"})
+    _OPAQUE_KEYS = frozenset({"step_update", "tool_call", "tool_result", "output", "content", "response"})
 
     def __init__(self) -> None:
         self._usage: Optional[dict[str, Any]] = None
@@ -36,21 +36,23 @@ class AgyUsageCodec:
         self._turns: int = 0
 
     @classmethod
-    def _find_value(cls, value: Any, keys: tuple[str, ...]) -> Any:
+    def _find_value(cls, value: Any, keys: tuple[str, ...], *, string_only: bool = False) -> Any:
         """First matching value in a nested JSON value, skipping opaque payload subtrees."""
         if isinstance(value, dict):
             for key in keys:
                 if key in value and value[key] is not None:
-                    return value[key]
+                    candidate = value[key]
+                    if not string_only or (isinstance(candidate, str) and candidate.strip()):
+                        return candidate
             for key, nested in value.items():
                 if key in cls._OPAQUE_KEYS:
                     continue
-                found = cls._find_value(nested, keys)
+                found = cls._find_value(nested, keys, string_only=string_only)
                 if found is not None:
                     return found
         elif isinstance(value, list):
             for nested in value:
-                found = cls._find_value(nested, keys)
+                found = cls._find_value(nested, keys, string_only=string_only)
                 if found is not None:
                     return found
         return None
@@ -87,11 +89,11 @@ class AgyUsageCodec:
             if parsed_cost is not None:
                 self._source_cost_usd = parsed_cost
 
-        model = self._find_value(event, self._MODEL_KEYS)
+        model = self._find_value(event, self._MODEL_KEYS, string_only=True)
         if model is None and decoded_result is not None:
-            model = self._find_value(decoded_result, self._MODEL_KEYS)
-        if model is not None:
-            self._resolved_model = str(model)
+            model = self._find_value(decoded_result, self._MODEL_KEYS, string_only=True)
+        if isinstance(model, str) and model.strip():
+            self._resolved_model = model.strip()
 
         if event_type == "result":
             turns = self._find_value(event, ("num_turns", "turns"))

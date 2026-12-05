@@ -317,3 +317,38 @@ def test_probe_redact_listing_and_hash_edge_cases() -> None:
     content = b"contract bytes\n"
     upper_sha = hashlib.sha256(content).hexdigest().upper()
     assert module._listing_hash_algorithm({"digest": upper_sha}, content) == "sha256"
+
+
+def test_lifecycle_pin_worktree_base_unblocks_both_dispatchers(tmp_path: Path, monkeypatch) -> None:
+    """``_pin_worktree_base`` satisfies cwd containment for both Antigravity dispatchers."""
+    from parrot.flows.dev_loop.dispatchers.google_antigravity import GoogleAntigravityDispatcher
+
+    module = _load_live_module("agy_live_probe_pin_base")
+    worktree_base = tmp_path / "worktrees"
+    attempt_cwd = worktree_base / "feat-FEAT-9966-antigravity-live--pool" / "TASK-9001-a1"
+    attempt_cwd.mkdir(parents=True)
+
+    module._pin_worktree_base(monkeypatch, worktree_base)
+
+    api_dispatcher = GoogleAntigravityDispatcher(
+        max_concurrent=1, redis_url="redis://localhost:6379/0", stream_ttl_seconds=60
+    )
+    api_dispatcher._enforce_cwd_under_worktree_base(str(attempt_cwd))
+    _dispatcher()._enforce_cwd_under_worktree_base(str(attempt_cwd))
+    assert os.environ["WORKTREE_BASE_PATH"] == str(worktree_base)
+
+
+def test_lifecycle_append_live_rows_atomic(tmp_path: Path, monkeypatch) -> None:
+    """``_append_live_rows`` appends atomically next to PARROT_LIVE_ANTIGRAVITY_REPORT."""
+    module = _load_live_module("agy_live_probe_rows")
+    report = tmp_path / "out" / "probe-verdict.json"
+    monkeypatch.setenv("PARROT_LIVE_ANTIGRAVITY_REPORT", str(report))
+
+    module._append_live_rows(tmp_path, [{"backend": "google_antigravity"}])
+    module._append_live_rows(tmp_path, [{"backend": "google_coding"}])
+
+    rows_file = report.with_name("live-rows.json")
+    assert json.loads(rows_file.read_text(encoding="utf-8")) == [
+        {"backend": "google_antigravity"},
+        {"backend": "google_coding"},
+    ]
