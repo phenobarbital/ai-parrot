@@ -63,7 +63,34 @@ class Gemini4AgentsMixin:
             client_model if client_model is not None else self.model,
             default=self._default_model,
         )
+        if wire_config["type"] == "antigravity":
+            self._apply_antigravity_client_settings(wire_config, resolved_client_model)
         return resolved_agent, wire_config, resolved_client_model
+
+    def _apply_antigravity_client_settings(self, wire_config: Dict[str, Any], model: str) -> None:
+        """Carry the client's model and thinking level into an Antigravity ``agent_config``.
+
+        The run then uses the model the response reports, and a client ``thinking_level`` is sent instead of
+        being dropped. A ``thinking_level`` already in ``wire_config`` wins over the client's level. The
+        provider decides whether it honours the level; a rejection propagates unchanged.
+
+        Args:
+            wire_config: The Antigravity ``agent_config`` being built, updated in place.
+            model: The resolved Gemini 4 model of the run.
+
+        Raises:
+            ValueError: If the thinking level is not supported by ``model``. Raised before any API call.
+        """
+        if wire_config.get("model") is None:
+            wire_config["model"] = model
+        level = wire_config.get("thinking_level")
+        if level is None:
+            level = getattr(self, "thinking_level", None)
+        if level is None:
+            wire_config.pop("thinking_level", None)
+            return
+        generation_config = gemini4_io.build_generation_config(model=model, thinking_level=level) or {}
+        wire_config["thinking_level"] = generation_config["thinking_level"]
 
     @classmethod
     def _build_managed_environment(

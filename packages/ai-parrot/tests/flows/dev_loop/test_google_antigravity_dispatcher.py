@@ -402,6 +402,25 @@ async def test_failed_attempt_reads_usage_from_the_error(
     assert (seen[0].provider_input_tokens, seen[0].total_cost_usd) == (1000, 0.25)
 
 
+async def test_managed_agent_rejection_is_a_failed_attempt_with_its_message(
+    dispatcher: GoogleAntigravityDispatcher, tmp_path: Path
+) -> None:
+    """A provider rejection (e.g. of the forwarded thinking_level) fails the attempt once, its message intact."""
+    pytest.importorskip("parrot.clients.google")
+    from parrot.exceptions import InvokeError
+
+    rejection = "400 INVALID_ARGUMENT: Unknown name \"thinking_level\" at 'agent_config'"
+    fake = FakeGeminiEnvironments({})
+    fake.run_managed_agent = AsyncMock(side_effect=InvokeError(rejection))
+    seen, _ = _wire_local_dispatch(dispatcher, fake)
+
+    with pytest.raises(InvokeError, match="thinking_level"):
+        await _run_local_dispatch(dispatcher, tmp_path)
+
+    fake.run_managed_agent.assert_awaited_once()
+    assert (seen[0].terminal, seen[0].error_class) == ("failed", "InvokeError")
+
+
 async def test_local_tools_publishes_tool_events(dispatcher: GoogleAntigravityDispatcher, tmp_path: Path) -> None:
     """Every adapter call is published as a tool_use / tool_result pair, failures included."""
     fake = FakeGeminiEnvironments({})
