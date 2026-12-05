@@ -38,6 +38,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from parrot.core.events.lifecycle import LifecycleEvent, get_global_registry
+from parrot.core.events.lifecycle.events.invoke import INVOKE_CONTENT_EVENTS, INVOKE_CONTENT_FIELDS
 
 # ---------------------------------------------------------------------------
 # DDL — idempotent Postgres schema for the ledger
@@ -137,6 +138,10 @@ class LedgerEvent(BaseModel):
             A new ``LedgerEvent`` ready for persistence (seq is None).
         """
         d = evt.to_dict()
+        if isinstance(evt, INVOKE_CONTENT_EVENTS):
+            # FEAT-971: conversation content stays in-process; BeforeInvokeEvent.question is still stored (G3).
+            for key in INVOKE_CONTENT_FIELDS:
+                d.pop(key, None)
         trace_id: Optional[str] = None
         if evt.trace_context is not None:
             trace_id = evt.trace_context.trace_id
