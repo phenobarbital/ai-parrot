@@ -11,9 +11,33 @@ from ..datatypes import Invocation, RunReport, TestTarget
 from ..mirror import distribution_of, pytest_file_targets
 from ..policy import TIERS, ScopePolicy
 from ..report import parse_junit_report
+from .base import EXCERPT_MAX_LINES
 
 # pytest.ExitCode.NO_TESTS_COLLECTED
 PYTEST_NO_TESTS_EXIT: int = 5
+# Bounds of the runner output kept on a report that failed without a failing node (issue:df61dfc19c1e).
+RUNNER_OUTPUT_MAX_CHARS: int = 4000
+RUNNER_OUTPUT_STDOUT_LINES: int = 5
+
+
+def runner_output_excerpt(stdout: str, stderr: str) -> str:
+    """Return a bounded excerpt of a runner's output: the stderr tail, then the stdout tail.
+
+    pytest prints ``INTERNALERROR>`` traces and its final summary line on stdout, and plugin or interpreter errors
+    on stderr, so both are kept. Empty streams are skipped.
+
+    Args:
+        stdout: The runner's standard output.
+        stderr: The runner's standard error.
+
+    Returns:
+        At most ``EXCERPT_MAX_LINES`` stderr lines plus ``RUNNER_OUTPUT_STDOUT_LINES`` stdout lines, capped at
+        ``RUNNER_OUTPUT_MAX_CHARS`` characters; ``""`` when both streams are empty.
+    """
+    stderr_excerpt = "\n".join(stderr.rstrip().splitlines()[-EXCERPT_MAX_LINES:])
+    stdout_excerpt = "\n".join(stdout.rstrip().splitlines()[-RUNNER_OUTPUT_STDOUT_LINES:])
+    excerpt = "\n".join(part for part in (stderr_excerpt, stdout_excerpt) if part)
+    return excerpt[-RUNNER_OUTPUT_MAX_CHARS:]
 
 
 class PytestAdapter:
@@ -82,6 +106,7 @@ class PytestAdapter:
         marker expression). That run carries no signal either way, so it is reported as
         ``status="no_tests"`` instead of ``failed`` (issue:8c423c5612c2); a run that did execute
         tests keeps its normal status whatever the exit code.
+        A non-zero run without a failing node retains a bounded output excerpt in ``diagnostic``.
         """
         if report_path is None:
             status = "timed_out" if timed_out else "no_report"
@@ -97,6 +122,13 @@ class PytestAdapter:
             )
         if not timed_out and exit_code == PYTEST_NO_TESTS_EXIT and report.tests == 0:
             return replace(report, status="no_tests")
+        if (
+            not timed_out
+            and exit_code != 0
+            and not any(status in {"failed", "error"} for _node, status in report.nodes)
+        ):
+            # issue:df61dfc19c1e: a red exit with nothing failing is a runner problem; keep what it printed.
+            return replace(report, diagnostic=runner_output_excerpt(stdout, stderr))
         return report
 
     def validate_settings(self, settings: Mapping[str, str], *, worktree: Path) -> list[str]:

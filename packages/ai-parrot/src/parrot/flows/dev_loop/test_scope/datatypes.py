@@ -168,6 +168,8 @@ class RunReport:
     # Unmapped pytest testcases whose junit ``file`` points above the rootdir (``../...``): another
     # checkout's test files were collected (FEAT-912).
     unmapped_outside_rootdir: int = 0
+    # Bounded runner output kept when the run failed without a failing node (issue:df61dfc19c1e).
+    diagnostic: str = ""
 
     def __post_init__(self) -> None:
         """Freeze ``failure_text``."""
