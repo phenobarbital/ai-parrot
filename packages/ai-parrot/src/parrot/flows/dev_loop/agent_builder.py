@@ -274,9 +274,7 @@ def build_dispatcher(
         bridge = config_getter("DEV_LOOP_GOOGLE_ANTIGRAVITY_BRIDGE", None)
         if bridge:
             extra["bridge_mode"] = bridge
-        profile = GoogleAntigravityDispatchProfile(
-            llm=f"google_antigravity:{model}", max_turns=llm_max_turns, **extra
-        )
+        profile = GoogleAntigravityDispatchProfile(llm=f"google_antigravity:{model}", max_turns=llm_max_turns, **extra)
         dispatcher = GoogleAntigravityDispatcher(**common)
         return dispatcher, profile
 

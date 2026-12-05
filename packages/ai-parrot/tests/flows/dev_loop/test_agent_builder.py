@@ -16,7 +16,6 @@ from parrot.flows.dev_loop.agent_builder import (
 )
 from parrot.flows.dev_loop.models import DevAgentSpec, JudgeBackend, LLMCodeDispatchProfile
 
-
 def fake_getter(env: dict):
     def _get(key, fallback=None):
         return env.get(key, fallback)
@@ -25,6 +24,7 @@ def fake_getter(env: dict):
 
 
 class TestBuildDispatcher:
+
     @pytest.mark.parametrize(
         "backend",
         ["claude-code", "codex", "gemini", "nvidia", "grok", "zai", "moonshot", "google_antigravity"],
