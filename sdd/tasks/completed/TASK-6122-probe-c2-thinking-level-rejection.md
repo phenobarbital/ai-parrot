@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-966 — Antigravity Agent as an sdd-coder Seat & Live E2E Verification
 **Spec**: `sdd/specs/antigravity-agent-sdd-coder.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1h)
 **Depends-on**: TASK-6121
@@ -71,10 +71,10 @@ C1 and the agy probe; AC-18's wording.
 
 ## Acceptance Criteria
 
-- [ ] `_is_thinking_level_rejection` accepts a 400 naming `thinking_level`, and rejects a 400 about another field, a non-400 naming it, and an error without a code
-- [ ] On a rejection, C2 records `thinking_level_honoured: false` with `c2_detail.thinking_level_rejected` and still runs the roundtrip without a level
-- [ ] The operator C2 re-run records `c2_remote_sync: "supported"` and `thinking_level_honoured: false` in the committed verdict, and the sandbox is deleted
-- [ ] `ruff check` clean on the changed files
+- [x] `_is_thinking_level_rejection` accepts a 400 naming `thinking_level`, and rejects a 400 about another field, a non-400 naming it, and an error without a code
+- [x] On a rejection, C2 records `thinking_level_honoured: false` with `c2_detail.thinking_level_rejected` and still runs the roundtrip without a level
+- [x] The operator C2 re-run records `c2_remote_sync: "supported"` and `thinking_level_honoured: false` in the committed verdict, and the sandbox is deleted
+- [x] `ruff check` clean on the changed files
 
 ---
 
@@ -102,10 +102,26 @@ feature worktree.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
+**Completed by**: agent:sdd-fix:3a96f6fb (`/sdd-fix issue:8c3a1fde20ff`)
+**Date**: 2026-12-05
 **Notes**:
+
+Implemented in a baseline tree at the feature HEAD (`ad6454823b`), then fast-forwarded into the feature worktree.
+Probe commit `43bfa629f1`; verdict commit `6b96d16310`.
+
+- `_is_thinking_level_rejection(exc)`: a 400 whose message names `thinking_level` / `thinkinglevel`.
+- C2 runs the agent once with the level. On that rejection it records `c2_detail.thinking_level_rejected`, clears
+  `client.thinking_level` and runs the same prompt again on the same environment. The roundtrip checks then run.
+- Offline: `test_antigravity_review_guards.py` + `test_antigravity_live.py` 19 passed, 6 skipped (live gate);
+  `ruff check` and `black --check -l 120` clean.
+- Live C2 re-run on the host (2026-12-05T03:53Z, gemini-4-neon, 94 s): PASSED. The first call got
+  `BadRequestError: Error code: 400 - Unknown parameter 'thinking_level' at 'agent_config'.`; the retry completed the
+  roundtrip. The run's verdict was merged into a copy of the committed one and committed: `c2_remote_sync` stays
+  `supported`, `thinking_level_honoured` stays `false`, new `c2_detail.thinking_level_rejected`
+  (`{class: BadRequestError, code: 400}`) and `thinking_level_sent: true`; the sandbox was deleted. C1 and agy keys are
+  unchanged (not re-run in this pass; the earlier full re-run passed both).
+
+Consequence the owner accepted: an `effort` on a `google_antigravity` seat fails each dispatch with this 400 (the
+spec's loud fallback). The example roster sets none.
 
 **Deviations from spec**: none
