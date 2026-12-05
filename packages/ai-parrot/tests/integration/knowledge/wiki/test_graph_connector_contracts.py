@@ -319,3 +319,86 @@ async def test_bigquery_paginated_transport_and_cancel() -> None:
     assert result.job_id == client.job_id
     assert client.insert_calls == 2
     await adapter.close()
+
+
+@pytest_asyncio.fixture
+async def public_scratch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ConnectionSpec]]:
+    """Create a scratch database whose user type and serial live in public, on the default search_path."""
+    dsn = os.environ.get("GRAPH_DATABASE_TEST_PG_DSN")
+    required = bool(os.environ.get("GRAPH_DATABASE_REQUIRE_PG"))
+    if not dsn:
+        if required:
+            pytest.fail("GRAPH_DATABASE_REQUIRE_PG is set but GRAPH_DATABASE_TEST_PG_DSN is missing.")
+        pytest.skip("GRAPH_DATABASE_TEST_PG_DSN is required for the public-schema PostgreSQL contract target")
+    name = f"graph_sp_{uuid.uuid4().hex[:12]}"
+    admin = await asyncpg.connect(dsn)
+    try:
+        await admin.execute(f'CREATE DATABASE "{name}"')
+    except asyncpg.InsufficientPrivilegeError:
+        await admin.close()
+        if required:
+            pytest.fail("GRAPH_DATABASE_REQUIRE_PG is set but the DSN cannot create a scratch database.")
+        pytest.skip("The PostgreSQL contract DSN cannot create a scratch database")
+    scratch_dsn = urlunsplit(urlsplit(dsn)._replace(path=f"/{name}"))
+    scratch = None
+    try:
+        scratch = await asyncpg.connect(scratch_dsn)
+        await scratch.execute("CREATE TYPE public.mood AS ENUM ('ok', 'bad')")
+        await scratch.execute(
+            "CREATE TABLE public.items (id serial PRIMARY KEY, mood public.mood NOT NULL DEFAULT 'ok')"
+        )
+        monkeypatch.setenv("GRAPH_TEST_QUERY_DSN", scratch_dsn)
+        connection = ConnectionSpec(
+            connection_id="graph-test-pg-public",
+            driver="pg",
+            database=name,
+            schemas=("public",),
+            credentials_env="GRAPH_TEST_QUERY_DSN",
+            generation=1,
+        )
+        yield scratch, connection
+    finally:
+        if scratch is not None:
+            await scratch.close()
+        await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        await admin.close()
+
+
+_CATALOG_TEXT = (
+    "SELECT format_type(a.atttypid, a.atttypmod), pg_get_expr(d.adbin, d.adrelid) "
+    "FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
+    "WHERE a.attrelid = 'public.items'::regclass AND a.attname = $1"
+)
+
+
+@pytest.mark.asyncio
+async def test_postgres_search_path_pin_qualifies_public_types_and_defaults(
+    public_scratch: tuple[Any, ConnectionSpec],
+) -> None:
+    """Scans render public types and sequences schema-qualified, and execution after the scan sees no drift."""
+    scratch, connection = public_scratch
+    # Control: the default search_path renders both unqualified, so a missing pin would be visible.
+    mood_type, _mood_default = await scratch.fetchrow(_CATALOG_TEXT, "mood")
+    _id_type, id_default = await scratch.fetchrow(_CATALOG_TEXT, "id")
+    assert mood_type == "mood" and "public." not in id_default
+
+    adapter = PgGraphAdapter(connection, _limits())
+    try:
+        scan = await adapter.scan()
+        items = next(table for table in scan.tables if table.ref.table == "items")
+        columns = {column.ref.path[0]: column for column in items.columns}
+        assert columns["mood"].data_type == "public.mood"
+        assert "public.items_id_seq" in (columns["id"].default or "")
+        # Execution re-reads the catalog; any difference from the scanned text raises GraphError("schema_changed").
+        result = await adapter.execute(
+            QueryRequest(
+                connection_id=connection.connection_id,
+                sql="SELECT id FROM public.items",
+                revision=1,
+                generation=1,
+            ),
+            _snapshot(connection, scan.tables, scan.relations),
+        )
+        assert result.columns == ("id",)
+    finally:
+        await adapter.close()
