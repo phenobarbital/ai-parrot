@@ -1,0 +1,474 @@
+"""FEAT-966 Tier 2: drive a real `parrot mcp-local sdd-coder` server over stdio against Antigravity seats.
+
+Usage: python scripts/sdd/verify_antigravity_coder_live.py --backend both [--native-agy] [--out artifacts/logs] [--keep]
+Exit: 0 every requested backend merged; 1 otherwise; 2 missing prerequisite.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Mapping, Optional, Sequence
+
+logger = logging.getLogger("verify_antigravity_coder_live")
+
+FEATURE_ID = "FEAT-966"
+FEATURE_SLUG = "antigravity-coder-live"
+TASK_ID = "TASK-9661"
+AGY_MODEL_DEFAULT = "gemini-4-neon-medium"
+ANTIGRAVITY_MODEL_DEFAULT = "gemini-4-neon"
+PRICING_TABLE = (
+    Path(__file__).resolve().parents[2]
+    / "packages"
+    / "ai-parrot"
+    / "src"
+    / "parrot"
+    / "observability"
+    / "cost"
+    / "pricing"
+    / "google.json"
+)
+ESTIMATE_LABEL = "estimate (model tokens only; excludes tool usage)"
+PARTIAL_LABEL = "partial — not the billed total"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser for the Tier 2 verification."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--backend", choices=("google_antigravity", "google_coding", "both"), default="both")
+    parser.add_argument("--native-agy", action="store_true", help="also run an agy-hosted worker parity probe")
+    parser.add_argument("--out", type=Path, default=Path("artifacts/logs"))
+    parser.add_argument("--keep", action="store_true", help="keep the disposable repository")
+    return parser
+
+
+def _run_checked(command: Sequence[str], *, cwd: Path, env: Optional[Mapping[str, str]] = None) -> None:
+    """Run a setup command without leaking its output into the MCP stream."""
+    completed = subprocess.run(
+        list(command),
+        cwd=str(cwd),
+        env=dict(env) if env is not None else None,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode:
+        detail = (completed.stderr or completed.stdout).strip()[-2000:]
+        raise RuntimeError(f"command failed ({completed.returncode}): {' '.join(command)}: {detail}")
+
+
+def _write_mini_feature(root: Path) -> None:
+    """Write the disposable feature's spec, index and one executable task."""
+    (root / "sdd" / "specs").mkdir(parents=True, exist_ok=True)
+    (root / "sdd" / "tasks" / "active").mkdir(parents=True, exist_ok=True)
+    (root / "sdd" / "tasks" / "index").mkdir(parents=True, exist_ok=True)
+    (root / "sdd" / "specs" / f"{FEATURE_SLUG}.spec.md").write_text(
+        f"# {FEATURE_ID}: Antigravity live verification\n\nA disposable Tier 2 verification feature.\n",
+        encoding="utf-8",
+    )
+    task_path = root / "sdd" / "tasks" / "active" / f"{TASK_ID}-mini-feature.md"
+    task_path.write_text(
+        f"""# {TASK_ID}: Add a tiny greeting function
+
+**Feature**: {FEATURE_ID} — {FEATURE_SLUG}
+**Status**: pending
+**Depends-on**: none
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `mini_feature.py` | CREATE | greeting function |
+| `tests/test_mini_feature.py` | CREATE | focused passing test |
+
+## Acceptance Criteria
+
+- [ ] `greet(name)` returns `Hello, {{name}}!`.
+- [ ] The focused pytest command passes.
+
+## Complexity Contract
+
+```json
+{{
+  "schema_version": 1,
+  "targets": [
+    {{"path": "mini_feature.py", "action": "CREATE"}},
+    {{"path": "tests/test_mini_feature.py", "action": "CREATE"}}
+  ],
+  "contract_symbols": []
+}}
+```
+
+## Validation Commands
+
+- `python -m pytest -q tests/test_mini_feature.py`
+""",
+        encoding="utf-8",
+    )
+    index = {
+        "feature": FEATURE_SLUG,
+        "feature_id": FEATURE_ID,
+        "spec": f"sdd/specs/{FEATURE_SLUG}.spec.md",
+        "type": "feature",
+        "base_branch": "dev",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": None,
+        "tasks": [
+            {
+                "id": TASK_ID,
+                "feature_id": FEATURE_ID,
+                "feature": FEATURE_SLUG,
+                "status": "pending",
+                "depends_on": [],
+                "file": f"sdd/tasks/active/{TASK_ID}-mini-feature.md",
+            }
+        ],
+    }
+    (root / "sdd" / "tasks" / "index" / f"{FEATURE_SLUG}.json").write_text(
+        json.dumps(index, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def provision_repo(root: Path, *, with_agy_hook: bool) -> Path:
+    """Create a git-initialised mini feature and optionally install the AGY hook.
+
+    Args:
+        root: Disposable repository path.
+        with_agy_hook: Whether the official portable AGY hook must be installed and verified.
+
+    Returns:
+        The absolute disposable repository path.
+
+    Raises:
+        RuntimeError: If git setup, installer execution or hook verification fails.
+    """
+    root = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    _run_checked(("git", "init", "-b", "dev"), cwd=root)
+    _run_checked(("git", "config", "user.name", "antigravity-verifier"), cwd=root)
+    _run_checked(("git", "config", "user.email", "antigravity-verifier@example.invalid"), cwd=root)
+    (root / "README.md").write_text("Disposable FEAT-966 verification repository.\n", encoding="utf-8")
+    _write_mini_feature(root)
+    _run_checked(("git", "add", "-A"), cwd=root)
+    _run_checked(("git", "commit", "-m", "test: seed live verification feature"), cwd=root)
+
+    if with_agy_hook:
+        environment = os.environ.copy()
+        environment["PARROT_PROJECT"] = str(root)
+        _run_checked(
+            ("parrot", "sdd", "install", "--host", "google", "--portable", "--path", str(root)),
+            cwd=root,
+            env=environment,
+        )
+        from parrot.flows.dev_loop.feature_launcher import _require_agy_hooks  # noqa: PLC0415
+
+        _require_agy_hooks(root)
+    return root
+
+
+def _write_toolkit_config(repo: Path, backend: str) -> Path:
+    """Write a config containing only the requested MCP seat."""
+    model = os.environ.get(
+        "PARROT_LIVE_ANTIGRAVITY_API_MODEL" if backend == "google_antigravity" else "PARROT_LIVE_AGY_MODEL",
+        ANTIGRAVITY_MODEL_DEFAULT if backend == "google_antigravity" else AGY_MODEL_DEFAULT,
+    )
+    config = f"""toolkits:
+  sdd-coder:
+    class: parrot.flows.dev_loop.sdd_coder.toolkit.SddCoderToolkit
+    kwargs:
+      roster:
+        - {{label: {backend}, kind: mcp, backend: {backend}, model: {model}}}
+"""
+    path = (repo / ".parrot" / "mcp-toolkits.yaml").resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(config, encoding="utf-8")
+    return path
+
+
+async def _call_tool(session: Any, name: str, arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    """Call one MCP tool and decode its structured CoderResult payload."""
+    result = await session.call_tool(name, dict(arguments))
+    if getattr(result, "isError", False):
+        raise RuntimeError(f"{name} returned an MCP error")
+    structured = getattr(result, "structuredContent", None)
+    if isinstance(structured, dict) and structured:
+        payload: Any = structured
+    else:
+        payload = None
+        for item in getattr(result, "content", ()):
+            text = getattr(item, "text", None)
+            if text:
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                break
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{name} returned no structured payload")
+    if payload.get("status") == "error":
+        error = payload.get("error") or {}
+        raise RuntimeError(f"{name} failed: {error.get('code', 'unknown')}")
+    return payload.get("data", payload)
+
+
+def _attempt_projections(repo: Path) -> list[Dict[str, Any]]:
+    """Read attempt journals and map them to the report vocabulary."""
+    from parrot.flows.dev_loop.sdd_coder.telemetry import AttemptUsageRow, measurement_projection  # noqa: PLC0415
+
+    rows: list[Dict[str, Any]] = []
+    for journal in sorted((repo / ".sdd-coder" / "jobs").glob("*.json")):
+        try:
+            job = json.loads(journal.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            logger.warning("could not read job journal %s", journal)
+            continue
+        for task in job.get("tasks", []):
+            for attempt in task.get("attempts", []):
+                usage = attempt.get("usage") or {}
+                attempt_uid = attempt.get("attempt_uid") or f"{journal.stem}-{task.get('task_id', TASK_ID)}"
+                row = AttemptUsageRow(
+                    ts=attempt.get("started_at", ""),
+                    attempt_uid=attempt_uid,
+                    job_id=job.get("job_id", journal.stem),
+                    feature_id=FEATURE_ID,
+                    task_id=task.get("task_id", TASK_ID),
+                    attempt=attempt.get("attempt", 1),
+                    seat_label=attempt.get("seat_label", ""),
+                    backend=attempt.get("backend", ""),
+                    configured_model=attempt.get("model", ""),
+                    resolved_model=attempt.get("resolved_model", attempt.get("model", "")),
+                    duration_s=attempt.get("duration_s", 0.0),
+                    turns=attempt.get("turns", 0),
+                    terminal=attempt.get("terminal", "completed"),
+                    error_class=attempt.get("error_class", ""),
+                    declared_files=attempt.get("declared_files"),
+                    declared_files_known=attempt.get("declared_files_known", False),
+                    provider_input_tokens=usage.get("input_tokens"),
+                    provider_output_tokens=usage.get("output_tokens"),
+                    execution_id=attempt.get("execution_id", ""),
+                    total_cost_usd=usage.get("total_cost_usd"),
+                    cost_source=usage.get("cost_source")
+                    or ("provider" if usage.get("total_cost_usd") is not None else "unavailable"),
+                    cost_coverage=usage.get("cost_coverage") or "unknown",
+                )
+                rows.append(measurement_projection(row))
+    return rows
+
+
+async def run_backend(repo: Path, backend: str) -> Dict[str, Any]:
+    """Run the worker lifecycle over a real MCP stdio server for one backend."""
+    from mcp import ClientSession, StdioServerParameters  # noqa: PLC0415
+    from mcp.client.stdio import stdio_client  # noqa: PLC0415
+
+    repo = repo.resolve()
+    config_path = _write_toolkit_config(repo, backend)
+    execution_id = str(uuid.uuid4())
+    server_env = os.environ.copy()
+    server_env["PARROT_PROJECT"] = str(repo)
+    parameters = StdioServerParameters(
+        command="parrot",
+        args=["mcp-local", "sdd-coder", "--config", str(config_path)],
+        env=server_env,
+    )
+    merged = False
+    tests_passed = False
+    task_ids = [TASK_ID]
+    try:
+        async with stdio_client(parameters) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                await _call_tool(
+                    session,
+                    "coder_begin_execution",
+                    {"feature": FEATURE_ID, "worktree": str(repo), "execution_id": execution_id},
+                )
+                plan = await _call_tool(
+                    session, "coder_plan", {"feature": FEATURE_ID, "worktree": str(repo), "execution_id": execution_id}
+                )
+                task_ids = list(plan.get("pending") or task_ids)
+                run = await _call_tool(
+                    session,
+                    "coder_run_chunk",
+                    {"feature": FEATURE_ID, "worktree": str(repo), "task_ids": task_ids, "execution_id": execution_id},
+                )
+                job_id = run.get("job_id")
+                if not job_id:
+                    raise RuntimeError("coder_run_chunk returned no job_id")
+                await _call_tool(session, "coder_wait", {"job_id": job_id, "timeout_seconds": 300})
+                for task_id in task_ids:
+                    merge = await _call_tool(
+                        session,
+                        "coder_merge",
+                        {
+                            "feature": FEATURE_ID,
+                            "worktree": str(repo),
+                            "task_id": task_id,
+                            "execution_id": execution_id,
+                        },
+                    )
+                    merged = merged and merge.get("outcome") == "merged" if merged else merge.get("outcome") == "merged"
+                completed = subprocess.run(
+                    [sys.executable, "-m", "pytest", "-q", "tests/test_mini_feature.py"],
+                    cwd=str(repo),
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
+                )
+                tests_passed = completed.returncode == 0
+                await _call_tool(
+                    session,
+                    "coder_cleanup",
+                    {"feature": FEATURE_ID, "worktree": str(repo), "execution_id": execution_id},
+                )
+                await _call_tool(session, "coder_end_execution", {"execution_id": execution_id})
+    except Exception:
+        logger.exception("backend verification failed for %s", backend)
+        outcome = "failed"
+    else:
+        outcome = "merged" if merged and tests_passed else "failed"
+
+    attempts = _attempt_projections(repo)
+    measurement = (
+        dict(attempts[-1])
+        if attempts
+        else {
+            "wall_clock_s": None,
+            "input_tokens": None,
+            "output_tokens": None,
+            "cost_usd": None,
+            "cost_source": "unavailable",
+            "cost_coverage": "unknown",
+            "backend": backend,
+            "configured_model": None,
+            "resolved_model": None,
+            "turns": None,
+            "outcome": outcome,
+        }
+    )
+    measurement.update({"backend": backend, "outcome": outcome, "tests_passed": tests_passed, "attempts": attempts})
+    return measurement
+
+
+def _pricing_sha256() -> Optional[str]:
+    """Return the checked-in Google pricing table hash, when available."""
+    try:
+        digest = hashlib.sha256()
+        with PRICING_TABLE.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _coverage_label(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Return the explicit partial-total label when a report is incomplete."""
+    coverages = [row.get("cost_coverage") for row in rows]
+    if any(value == "partial" for value in coverages) or (
+        any(row.get("cost_usd") is not None for row in rows) and any(value in (None, "unknown") for value in coverages)
+    ):
+        return PARTIAL_LABEL
+    return None
+
+
+def write_reports(rows: Sequence[Mapping[str, Any]], out: Path) -> tuple[Path, Path]:
+    """Write JSON and Markdown reports with explicit estimate/coverage labels."""
+    out = out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    json_path = out / f"antigravity-coder-{timestamp}.json"
+    markdown_path = out / f"antigravity-coder-{timestamp}.md"
+    pricing_sha = _pricing_sha256()
+    partial_label = _coverage_label(rows)
+    payload = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "pricing_table_estimate": {
+            "label": ESTIMATE_LABEL,
+            "pricing_table_sha256": pricing_sha,
+            "excluded_charge_categories": ["tool usage"],
+        },
+        "coverage": partial_label or "complete",
+        "rows": [dict(row) for row in rows],
+    }
+    json_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lines = [
+        "# Antigravity coder live verification",
+        "",
+        f"- Pricing label: **{ESTIMATE_LABEL}**",
+        f"- Pricing table SHA-256: `{pricing_sha or 'unknown'}`",
+        "- Excluded charge categories: tool usage",
+        f"- Coverage: **{partial_label or 'complete'}**",
+        "",
+        "| Backend | Outcome | Tests passed | Cost USD | Cost coverage |",
+        "|---|---|---:|---:|---|",
+    ]
+    for row in rows:
+        cost = row.get("cost_usd")
+        lines.append(
+            f"| {row.get('backend', 'unknown')} | {row.get('outcome', 'unknown')} | "
+            f"{row.get('tests_passed', 'unknown')} | {cost if cost is not None else 'unknown'} | "
+            f"{row.get('cost_coverage') or 'unknown'} |"
+        )
+    markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return json_path, markdown_path
+
+
+def _missing_prerequisite(backends: Sequence[str], *, native_agy: bool) -> Optional[str]:
+    """Return one missing prerequisite, if any, before starting a server."""
+    if "google_antigravity" in backends and not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        return "GEMINI_API_KEY or GOOGLE_API_KEY is required for google_antigravity"
+    if "google_coding" in backends or native_agy:
+        agy = shutil.which("agy")
+        if not agy:
+            return "the official agy CLI is required for google_coding"
+        if "snap" in Path(agy).parts:
+            return "the snap agy CLI is unsupported; install the official agy build"
+    return None
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Exit 0 when every requested backend merged; 1 otherwise; 2 on a missing prerequisite."""
+    args = build_parser().parse_args(argv)
+    backends = ("google_antigravity", "google_coding") if args.backend == "both" else (args.backend,)
+    missing = _missing_prerequisite(backends, native_agy=args.native_agy)
+    if missing:
+        logger.error("missing prerequisite: %s", missing)
+        return 2
+
+    output_dir = args.out.resolve()
+    disposable = Path(tempfile.mkdtemp(prefix="antigravity-coder-"))
+    rows: list[Dict[str, Any]] = []
+    try:
+        try:
+            repo = provision_repo(disposable / "repo", with_agy_hook="google_coding" in backends or args.native_agy)
+        except Exception:
+            logger.exception("verification prerequisite setup failed")
+            return 2
+        for backend in backends:
+            rows.append(asyncio.run(run_backend(repo, backend)))
+        write_reports(rows, output_dir)
+        exit_code = 0 if all(row.get("outcome") == "merged" for row in rows) else 1
+        sys.stdout.write(f"antigravity coder verification: {len(rows)} backend(s), exit={exit_code}\n")
+        return exit_code
+    except Exception:
+        logger.exception("verification setup failed")
+        return 1
+    finally:
+        if not args.keep:
+            shutil.rmtree(disposable, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
