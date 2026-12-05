@@ -206,6 +206,37 @@ def test_measure_first_shot_filters_by_candidate_phase_and_hashes_the_prompt_set
     assert module.prompt_set_hash(phase1) != module.prompt_set_hash(everything)
 
 
+def test_measure_first_shot_counts_a_truncated_response_as_a_failed_prompt(monkeypatch):
+    """A provider truncation (max_tokens) is a failed prompt in the report, never an aborted run."""
+    import asyncio
+
+    from parrot.exceptions import TruncatedResponseError
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset({"cross-filter"}))
+    module = _measure_first_shot()
+    stub = module._StubClient()
+    truncate = module.INTENTS["kpi_aggregate"]["phrasings"][0]
+    real_ask = stub.ask
+
+    async def ask(prompt, **kwargs):
+        if truncate in prompt:
+            raise TruncatedResponseError("truncated by the provider (finish_reason='max_tokens')")
+        return await real_ask(prompt, **kwargs)
+
+    stub.ask = ask
+    try:
+        report = asyncio.run(module.run(stub, frozenset({"cross-filter"})))
+    finally:
+        clear_model_cache()
+    kpi = report["intents"]["kpi_aggregate"]
+    assert kpi["prompts"] == 5 and kpi["truncated"] == 1 and kpi["degraded"] == 1
+    assert kpi["within3"] == 4  # the other four phrasings still ran
+    assert report["overall"]["truncated"] == 1
+    assert report["prompts"] == sum(r["prompts"] for r in report["intents"].values())
+
+
 def test_candidate_commit_uses_the_repo_root_and_flags_a_dirty_tree(tmp_path, monkeypatch):
     import subprocess
 
