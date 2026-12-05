@@ -102,11 +102,14 @@ def test_binding_values_never_checked():
 
 def test_groupby_truncated_to_levels(monkeypatch):
     c = _comp(id="t", component="DataTable", columns=[{"name": "a"}], groupBy=["a", "b", "c"])
+    out, warns = _strip([c])  # the real gate (TASK-6150): 3 levels kept
+    assert out[0].model_extra["groupBy"] == ["a", "b", "c"] and warns == []
+    five = _comp(id="t", component="DataTable", columns=[{"name": "a"}], groupBy=["a", "b", "c", "d", "e"])
+    out, warns = _strip([five])
+    assert out[0].model_extra["groupBy"] == ["a", "b", "c", "d"] and warns[0]["action"] == "truncated"
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # closed gate: 2 levels
     out, warns = _strip([c])
     assert out[0].model_extra["groupBy"] == ["a", "b"] and warns[0]["action"] == "truncated"
-    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"nested-grouping"}))
-    out, warns = _strip([c])
-    assert out[0].model_extra["groupBy"] == ["a", "b", "c"] and warns == []
 
 
 def test_chart_nested_caps_and_drill_stripped_when_off():

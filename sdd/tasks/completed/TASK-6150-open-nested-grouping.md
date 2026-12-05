@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
 **Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6149
@@ -111,3 +111,5 @@ ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "n
 Close with `parrot sdd task close TASK-6150 a2ui-catalog-carlos-fidelity verified`.
 
 ## Completion Note
+
+Done. Readiness gate: navigator-svelte PR #2479 (FEAT-1081) merged into svelte dev, merge commit ec82a7801 (from the operator's part-2 brief). ENABLED_FEATURES is now {cross-filter, filterbar-v2, nested-grouping} (add-only); ratio-subtotals and grouped-interactions remain closed. Unlike the task text expected, export --check DID drift (the exported DataTable groupBy maxItems follows the gate), so the artifact/lock were regenerated with export --write. Flipped pins: test_interactions (gate equality in two tests; real gate offers maxItems 4, via monkeypatch.undo), test_conformance_props (3 levels kept, 5 truncated to 4, closed gate truncates to 2), test_guide (default guide prints nested_grouped_table_3, within budget). Whole a2ui catalog dir + parity: 471 passed, 3 xfailed (includes test_filterbar_gate). Mutation (remove nested-grouping): 7 tests red; restored.

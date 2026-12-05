@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
 **Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -143,3 +143,5 @@ def test_fixture_only_example_never_printed(monkeypatch):
 Mutation-check every new assertion. Close with `parrot sdd task close TASK-6143 a2ui-catalog-carlos-fidelity verified`.
 
 ## Completion Note
+
+Done. Anchors unchanged after #2288 (guide.py:144, base.py:56, test_export_artifact.py:49). `guide: False` filter added; version 1.5.0; artifact/lock regenerated with `export --write` (note: a *relative* PATH failed with a read-only-FS error in this sandbox; an absolute path works). test_guide + test_export_artifact: 58 passed. Mutation (dropped the `guide` condition) turned the fixture-only test red; restored.

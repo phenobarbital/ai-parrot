@@ -34,7 +34,9 @@ MAP_INSTRUCTIONS = (
     "(source id), `columns` (name/type/title/format), optional `tooltipTemplate` "
     "(str.format_map template over feature properties), `labelField` (marker label "
     "property key), `dataShape` ('geojson'/'rows'), `totalCount`/`capped` (true "
-    "count vs. truncation), `geodesic` (path type) and `markerColor`. Optional "
+    "count vs. truncation), `geodesic` (path type) and `markerColor`. "
+    "Bubbles: `sizeField` (numeric column: radius ~ sqrt(value)) and `colorField` (categorical column: one "
+    "colour per value, legend drawn by the renderer). Optional "
     "`viewport` (bbox/center/zoom), `query` (echoed spatial filter: point/radius/"
     "unit), `baseLayer`, `title`, `description`. Bind features with "
     '`data: {"path": "/pointer"}` (per-layer geo features); `datasets` is '
@@ -61,6 +63,12 @@ def _layer_summary_text(layer: dict[str, Any]) -> str:
     marker_color = layer.get("markerColor")
     if marker_color:
         parts.append(f"color={marker_color}")
+    size_field = layer.get("sizeField")
+    if size_field:
+        parts.append(f"size={size_field}")
+    color_field = layer.get("colorField")
+    if color_field:
+        parts.append(f"colour={color_field}")
     if "totalCount" in layer:
         parts.append(f"total={layer['totalCount']}")
     if layer.get("capped"):

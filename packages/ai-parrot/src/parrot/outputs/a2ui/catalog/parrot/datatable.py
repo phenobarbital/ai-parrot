@@ -72,8 +72,16 @@ DATATABLE_SCHEMA["properties"].update(
                 "additionalProperties": False,
                 "properties": {
                     "field": {"type": "string"},
-                    "aggregate": {"enum": ["sum", "count", "avg", "min", "max"]},
+                    "aggregate": {"enum": ["sum", "count", "avg", "min", "max", "ratio"]},
                     "label": {"type": "string"},
+                    "numerator": {
+                        "type": "string",
+                        "description": "ratio only: column or measure field summed above the line.",
+                    },
+                    "denominator": {
+                        "type": "string",
+                        "description": "ratio only: column or measure field summed below the line.",
+                    },
                 },
             },
             "description": "One subtotal column per measure (grouped variant).",
@@ -122,6 +130,20 @@ DATATABLE_SCHEMA["properties"].update(
                         "additionalProperties": False,
                         "properties": {"kind": {"const": "heat"}},
                     },
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "kind": {"const": "indicator"},
+                            "up": {"enum": ["good", "warn", "bad", "neutral"]},
+                            "down": {"enum": ["good", "warn", "bad", "neutral"]},
+                        },
+                        "description": (
+                            "▲ for a positive value, ▼ for a negative one; tone up=good, down=bad by default; "
+                            "leaf rows only."
+                        ),
+                    },
                 ]
             },
         },
@@ -139,9 +161,17 @@ DATATABLE_INSTRUCTIONS = (
     "or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes "
     "{goodAt, warnAt, direction})."
     "⟦cross-filter| `interactions` takes `rowClick` only; it is emitted by the flat grid "
-    "and by `variant` formatted; grouped and pivot emit nothing, nor does a server-paged or capped table "
+    "and by `variant` formatted; ⟧"
+    "⟦cross-filter+!grouped-interactions|grouped and pivot emit nothing, nor does a server-paged or capped table "
     "(`truncated` or `totalRows` present).⟧"
+    "⟦cross-filter+grouped-interactions|and by `variant` grouped (`/$event/row` holds only the group columns down to "
+    "the clicked level on a group row, the whole row on a leaf row, so `/$event/row/region` works on both); "
+    "pivot emits nothing, nor does a server-paged or capped table (`truncated` or `totalRows` present).⟧"
+    "⟦grouped-interactions| A `formats` column may be {kind: 'indicator', up?, down?} (tone good|warn|bad|neutral; "
+    "defaults up=good, down=bad): ▲ on a positive leaf value, ▼ on a negative one, blank on group and total rows.⟧"
     "⟦filterbar-v2| A column may set `dateFormat` (an M/D/YYYY-style recipe) for how its dates display and are searched.⟧"
+    "⟦ratio-subtotals| A grouped measure may be {field, aggregate: 'ratio', numerator, denominator}: rows show "
+    "their own `field`; subtotals and the total are Σnumerator / Σdenominator (margin %, % worked).⟧"
     " Display-only."
 )
 

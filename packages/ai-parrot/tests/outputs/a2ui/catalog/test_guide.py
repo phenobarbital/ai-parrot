@@ -29,6 +29,11 @@ def test_guide_budget_in_every_phase(phase1):
     assert len(build_guide(frozenset())) <= GUIDE_MAX_CHARS
 
 
+def test_default_guide_prints_three_level_example_within_budget():
+    g = build_guide()
+    assert "nested_grouped_table_3" in g and len(g) <= GUIDE_MAX_CHARS
+
+
 def test_closed_gate_has_no_interaction_section(monkeypatch):
     monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state (production opens filterbar-v2)
     g = build_guide()
@@ -65,7 +70,7 @@ def test_all_flags_name_all_seven_and_four_levels(enable_all_features):
 def test_phase1_has_no_deferred_examples(phase1):
     g = build_guide()
     for name, example in EXAMPLES.items():
-        assert (name in g) == (example["requires"] <= {"cross-filter"}), name
+        assert (name in g) == (example["requires"] <= {"cross-filter"} and example.get("guide", True)), name
 
 
 def test_enabled_argument_overrides_global(monkeypatch):
@@ -117,10 +122,10 @@ def test_deferred_examples_fail_while_gate_closed():
 def test_prose_names_each_prop_per_component():
     _prose_names_each_prop_per_component(
         {
-            "KPICard": ["sub", "tone", "thresholds", "tag", "target"],
+            "KPICard": ["sub", "tone", "thresholds", "tag", "target", "notation", "signDisplay"],
             "InfoCard": ["variant", "eyebrow", "asOf", "asOfLabel"],
             "DataTable": ["variant", "groupBy", "measures", "pivot", "formats", "title"],
-            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit"],
+            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit", "valueFormat", "notation", "signDisplay", "pointLabels", "seriesStyles", "colorBy"],
         }
     )
 
@@ -323,3 +328,11 @@ def test_filterbar_golden_matches_feat_1078():
 def test_filterbar_example_fails_while_gate_closed(filterbar_v2_disabled):
     with pytest.raises(Exception):
         _validate("filterbar_derived")
+
+
+def test_fixture_only_example_never_printed(monkeypatch, enable_all_features):
+    monkeypatch.setitem(EXAMPLES, "zz_fixture", {**EXAMPLES["nested_grouped_table"], "guide": False})
+    all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
+    for features in (frozenset(), all_gates):
+        assert "zz_fixture" not in build_guide(features)
+    _validate("zz_fixture")  # still validated like any other example

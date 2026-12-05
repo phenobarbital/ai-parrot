@@ -46,7 +46,7 @@ def test_artifact_validates_and_carries_the_version():
     schema = load_spec("catalog_definition")
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls(schema, registry=schema_registry()).validate(document)
-    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.4.0"
+    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.5.0"
 
 
 def test_lock_is_consistent_with_the_artifact():
@@ -373,3 +373,26 @@ def test_revendor_accepts_the_svelte_wrapper_and_the_bare_golden(tmp_path: Path)
         mod.revendor("svelte", tmp_path)
     assert exc_info.value.code == 1
     assert _snapshot(tmp_path) == before
+
+
+def test_artifact_carries_the_1_5_0_vocabulary():
+    components = json.loads(ARTIFACT.read_text(encoding="utf-8"))["components"]
+
+    def prop(schema, name):
+        return schema["properties"][name]
+
+    def enum_of(schema):
+        return schema["enum"] if "enum" in schema else next(b["enum"] for b in schema["anyOf"] if "enum" in b)
+
+    assert enum_of(prop(components["KPICard"], "notation")) == ["full", "compact"]
+    assert enum_of(prop(components["KPICard"], "signDisplay")) == ["auto", "always"]
+    chart = components["Chart"]
+    assert enum_of(prop(chart, "valueFormat")) == ["number", "currency", "percent"]
+    assert {"notation", "signDisplay", "pointLabels", "seriesStyles", "colorBy"} <= set(chart["properties"])
+    assert "banner" in prop(components["InfoCard"], "variant")["enum"]
+    layer = components["Map"]["$defs"]["MapLayer"]["properties"]
+    assert {"sizeField", "colorField"} <= set(layer)
+    # The gates `ratio-subtotals` and `grouped-interactions` are closed: the artifact carries the OFFERED schema,
+    # so neither the ratio measure nor the indicator format is in it yet (they reach the full contract only).
+    table = json.dumps(components["DataTable"])
+    assert '"ratio"' not in table and '"numerator"' not in table and '"indicator"' not in table

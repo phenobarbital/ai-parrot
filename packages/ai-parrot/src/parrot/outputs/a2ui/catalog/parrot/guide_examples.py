@@ -86,6 +86,12 @@ _TERRITORY_ROWS = [
     {"region": "West", "state": "CA", "revenue": 1500, "attainment": 0.88},
 ]
 
+_RATIO_ROWS = [
+    {"region": "South", "division": "Retail", "revenue": 1000, "ebitda": 100, "margin": 0.10},
+    {"region": "South", "division": "Online", "revenue": 200, "ebitda": 80, "margin": 0.40},
+    {"region": "West", "division": "Retail", "revenue": 500, "ebitda": 100, "margin": 0.20},
+]
+
 _VISITS = [
     {
         "region": "North",
@@ -353,6 +359,228 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
                 },
             ],
             {"data": {"visits": _VISITS}},
+        ),
+    },
+    # FEAT-977 D3 - ratio subtotal (fixture-only; deferred: ratio-subtotals). South: 180/1200 = 0.15, not mean 0.25.
+    "ratio_subtotals": {
+        "requires": frozenset({"ratio-subtotals"}),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "DataTable",
+                    "variant": "grouped",
+                    "style": "ledger",
+                    "title": "Margin by region",
+                    "columns": [
+                        {"name": "region", "type": "string", "title": "Region"},
+                        {"name": "division", "type": "string", "title": "Division"},
+                        {"name": "revenue", "type": "number", "title": "Revenue", "format": "currency"},
+                        {"name": "ebitda", "type": "number", "title": "EBITDA", "format": "currency"},
+                        {"name": "margin", "type": "number", "title": "Margin", "format": "percent"},
+                    ],
+                    "groupBy": ["region"],
+                    "measures": [
+                        {"field": "revenue", "aggregate": "sum", "label": "Revenue"},
+                        {"field": "ebitda", "aggregate": "sum", "label": "EBITDA"},
+                        {
+                            "field": "margin",
+                            "aggregate": "ratio",
+                            "numerator": "ebitda",
+                            "denominator": "revenue",
+                            "label": "Margin %",
+                        },
+                    ],
+                    "data": {"path": "/margin"},
+                }
+            ],
+            {"margin": _RATIO_ROWS},
+        ),
+    },
+    # FEAT-977 D4 - compact notation and signed variance (fixture-only; ungated).
+    "compact_notation": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["revenue", "variance", "trend"]},
+                {
+                    "id": "revenue",
+                    "component": "KPICard",
+                    "label": "Revenue",
+                    "value": 5458085,
+                    "format": "currency",
+                    "notation": "compact",
+                },
+                {
+                    "id": "variance",
+                    "component": "KPICard",
+                    "label": "Variance",
+                    "value": 110619,
+                    "format": "currency",
+                    "notation": "compact",
+                    "signDisplay": "always",
+                },
+                {
+                    "id": "trend",
+                    "component": "Chart",
+                    "type": "line",
+                    "x": "month",
+                    "y": ["revenue"],
+                    "valueFormat": "currency",
+                    "notation": "compact",
+                    "data": {"path": "/trend"},
+                },
+            ],
+            {
+                "trend": [
+                    {"month": "2026-01", "revenue": 1200000},
+                    {"month": "2026-02", "revenue": 1500000},
+                    {"month": "2026-03", "revenue": 1800000},
+                ]
+            },
+        ),
+    },
+    # FEAT-977 D5 - boxed point labels, dashed budget line, per-category colour (fixture-only; ungated).
+    "chart_styling": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["trend", "by_region"]},
+                {
+                    "id": "trend",
+                    "component": "Chart",
+                    "type": "line",
+                    "x": "month",
+                    "y": ["actual", "budget"],
+                    "pointLabels": True,
+                    "seriesStyles": {"budget": {"line": "dashed"}},
+                    "data": {"path": "/trend"},
+                },
+                {
+                    "id": "by_region",
+                    "component": "Chart",
+                    "type": "horizontalBar",
+                    "x": "region",
+                    "y": ["revenue"],
+                    "colorBy": "category",
+                    "data": {"path": "/regions"},
+                },
+            ],
+            {
+                "trend": [
+                    {"month": "2026-01", "actual": 100, "budget": 110},
+                    {"month": "2026-02", "actual": 130, "budget": 120},
+                ],
+                "regions": [{"region": "South", "revenue": 2000}, {"region": "West", "revenue": 1500}],
+            },
+        ),
+    },
+    # FEAT-977 D6 - full-width section banner followed by a KPI (fixture-only; ungated).
+    "section_banner": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["banner", "revenue"]},
+                {
+                    "id": "banner",
+                    "component": "InfoCard",
+                    "variant": "banner",
+                    "title": "Actuals as of October 2026",
+                },
+                {"id": "revenue", "component": "KPICard", "label": "Revenue", "value": {"path": "/revenue"}, "format": "currency"},
+            ],
+            {"revenue": 5458085},
+        ),
+    },
+    # FEAT-977 D7 - bubbles sized by headcount and coloured by region (fixture-only; ungated).
+    "map_bubbles": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "Map",
+                    "title": "Headcount by state",
+                    "layers": [
+                        {
+                            "layer": "states",
+                            "dataShape": "rows",
+                            "labelField": "state",
+                            "sizeField": "headcount",
+                            "colorField": "region",
+                            "columns": [
+                                {"name": "state", "type": "string", "title": "State"},
+                                {"name": "region", "type": "string", "title": "Region"},
+                                {"name": "headcount", "type": "integer", "title": "Headcount"},
+                            ],
+                            "data": {"path": "/states"},
+                        }
+                    ],
+                }
+            ],
+            {
+                "states": [
+                    {"state": "TX", "region": "South", "headcount": 420},
+                    {"state": "FL", "region": "South", "headcount": 310},
+                    {"state": "CA", "region": "West", "headcount": 505},
+                ]
+            },
+        ),
+    },
+    # FEAT-977 D8 - grouped ledger with a ▲▼ indicator column and a row click that filters a chart
+    # (fixture-only; deferred: grouped-interactions).
+    "grouped_indicator_click": {
+        "requires": frozenset({"cross-filter", "grouped-interactions"}),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["by_region", "ledger"]},
+                {
+                    "id": "by_region",
+                    "component": "Chart",
+                    "type": "bar",
+                    "x": "region",
+                    "y": ["revenue"],
+                    "data": {"path": "/ledger"},
+                },
+                {
+                    "id": "ledger",
+                    "component": "DataTable",
+                    "variant": "grouped",
+                    "style": "ledger",
+                    "title": "Variance by region",
+                    "columns": [
+                        {"name": "region", "type": "string", "title": "Region"},
+                        {"name": "type", "type": "string", "title": "Type"},
+                        {"name": "revenue", "type": "number", "title": "Revenue", "format": "currency"},
+                        {"name": "variance", "type": "number", "title": "Variance", "format": "currency"},
+                    ],
+                    "groupBy": ["region", "type"],
+                    "measures": [{"field": "revenue", "aggregate": "sum", "label": "Revenue"}],
+                    "formats": {"variance": {"kind": "indicator", "up": "good", "down": "bad"}},
+                    "interactions": {
+                        "rowClick": {
+                            "functionCall": {
+                                "call": "setFilter",
+                                "args": {"column": "region", "values": [{"path": "/$event/row/region"}]},
+                            }
+                        }
+                    },
+                    "data": {"path": "/ledger"},
+                },
+            ],
+            {
+                "ledger": [
+                    {"region": "South", "type": "Retail", "revenue": 1200, "variance": 110},
+                    {"region": "South", "type": "Online", "revenue": 800, "variance": -40},
+                    {"region": "West", "type": "Retail", "revenue": 1500, "variance": 75},
+                ]
+            },
         ),
     },
 }

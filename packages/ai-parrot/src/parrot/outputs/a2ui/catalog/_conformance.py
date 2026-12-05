@@ -302,6 +302,88 @@ def _check_column_date_format(comp: dict[str, Any], findings: list[_Finding]) ->
             )
 
 
+def _ratio_problem(measure: dict[str, Any], names: set[str], variant: Any) -> str | None:
+    """Return why ``measure`` cannot be rendered, or ``None`` when it is fine (FEAT-977 D3)."""
+    is_ratio = measure.get("aggregate") == "ratio"
+    if not is_ratio:
+        if "numerator" in measure or "denominator" in measure:
+            return "numerator/denominator are only valid on a ratio measure"
+        return None
+    if _ix.RATIO_SUBTOTALS not in _ix.ENABLED_FEATURES:
+        return "the ratio aggregate is not offered yet"
+    if variant != "grouped":
+        return "a ratio measure needs variant 'grouped'"
+    for key in ("numerator", "denominator"):
+        value = measure.get(key)
+        if not isinstance(value, str) or value not in names:
+            return f"{key} {value!r} names neither a column nor another measure's field"
+    return None
+
+
+def _check_measures(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Drop ratio measures the gate, the variant or a dangling name makes unrenderable (FEAT-977 D3)."""
+    measures = comp.get("measures")
+    if not isinstance(measures, list):
+        return
+    columns = comp.get("columns") if isinstance(comp.get("columns"), list) else []
+    names = {c["name"] for c in columns if isinstance(c, dict) and isinstance(c.get("name"), str)}
+    names |= {m["field"] for m in measures if isinstance(m, dict) and isinstance(m.get("field"), str)}
+    for index in range(len(measures) - 1, -1, -1):
+        measure = measures[index]
+        problem = _ratio_problem(measure, names, comp.get("variant")) if isinstance(measure, dict) else None
+        if problem is None:
+            continue
+        measures.pop(index)
+        findings.append(
+            _finding(
+                INVALID_PROP_VALUE,
+                f"DataTable (id={comp.get('id')!r}) measures[{index}] ({measure.get('field')!r}) dropped: {problem}.",
+                comp,
+                f"measures.{index}",
+                "dropped",
+            )
+        )
+
+
+def _map_field_problem(key: str, value: Any, types: dict[str, Any]) -> str | None:
+    """Return why a layer's ``sizeField``/``colorField`` cannot be drawn, or ``None`` (FEAT-977 D7)."""
+    if _is_binding(value):
+        return None
+    if not isinstance(value, str) or value not in types:
+        return f"{key} {value!r} is not one of the layer's columns"
+    if key == "sizeField" and types[value] not in ("integer", "number"):
+        return f"sizeField {value!r} must be a numeric column (integer or number), not {types[value]!r}"
+    return None
+
+
+def _check_map_layers(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Drop a layer's sizeField/colorField that names no column, or a non-numeric sizeField (FEAT-977 D7)."""
+    layers = comp.get("layers")
+    if not isinstance(layers, list):
+        return
+    for index, layer in enumerate(layers):
+        if not isinstance(layer, dict):
+            continue
+        columns = layer.get("columns") if isinstance(layer.get("columns"), list) else []
+        types = {c["name"]: c.get("type") for c in columns if isinstance(c, dict) and isinstance(c.get("name"), str)}
+        for key in ("sizeField", "colorField"):
+            if key not in layer:
+                continue
+            problem = _map_field_problem(key, layer[key], types)
+            if problem is None:
+                continue
+            layer.pop(key)
+            findings.append(
+                _finding(
+                    INVALID_PROP_VALUE,
+                    f"Map (id={comp.get('id')!r}) layers[{index}].{key} dropped: {problem}.",
+                    comp,
+                    f"layers.{index}.{key}",
+                    "dropped",
+                )
+            )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -368,7 +450,22 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
             )
         elif key == "formats" and isinstance(value, dict):
             for column, fmt in list(value.items()):
-                if isinstance(fmt, dict) and fmt.get("kind") == "threshold":
+                if (
+                    isinstance(fmt, dict)
+                    and fmt.get("kind") == "indicator"
+                    and _ix.GROUPED_INTERACTIONS not in _ix.ENABLED_FEATURES
+                ):
+                    value.pop(column)
+                    findings.append(
+                        _finding(
+                            INVALID_PROP_VALUE,
+                            f"{name}.formats[{column!r}]: the 'indicator' format is not offered yet.",
+                            comp,
+                            f"formats.{column}",
+                            "dropped",
+                        )
+                    )
+                elif isinstance(fmt, dict) and fmt.get("kind") == "threshold":
                     problem = _thresholds_problem(fmt.get("thresholds"))
                     if problem:
                         value.pop(column)
@@ -385,6 +482,7 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_filter_items(comp, schema, findings)
     elif name == "DataTable":
         _check_column_date_format(comp, findings)
+        _check_measures(comp, findings)
     _check_caps(name, comp, findings)
 
 
@@ -448,6 +546,9 @@ def _analyze(
         _check_text_extensions(comp, findings)
     if resolved == DEFAULT_CATALOG_ID and name in STRIP_COMPONENTS:
         _check_props(comp, name, resolved, findings)
+    if resolved == DEFAULT_CATALOG_ID and name == "Map":
+        # Map is not in STRIP_COMPONENTS (D18: its INSTRUCTIONS are not in step), so its layer fields are checked here.
+        _check_map_layers(comp, findings)
     return comp, findings
 
 
@@ -502,7 +603,8 @@ def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
             return f"a chart with variant {comp.get('variant')!r} emits no clicks"
     elif name == "DataTable" and event == "rowClick":
         variant = comp.get("variant")
-        if variant in ("grouped", "pivot"):
+        grouped_ok = variant == "grouped" and _ix.GROUPED_INTERACTIONS in _ix.ENABLED_FEATURES
+        if variant in ("grouped", "pivot") and not grouped_ok:
             return f"a {variant!r} table emits no rowClick in this version"
         if comp.get("truncated") or comp.get("totalRows") is not None:
             return "a server-paged or capped table (`truncated`/`totalRows`) emits no rowClick"

@@ -27,8 +27,11 @@ INFOCARD_SCHEMA: dict[str, Any] = {
         "footer": {"type": "string"},
         "variant": {
             "type": "string",
-            "enum": ["default", "hero"],
-            "description": "`hero` = page header block rendered without a card frame; use one per page, first.",
+            "enum": ["default", "hero", "banner"],
+            "description": (
+                "`hero` = page header block rendered without a card frame; use one per page, first. "
+                "`banner` = a full-width section title strip; any number per page; `asOf`/`asOfLabel` apply."
+            ),
         },
         "eyebrow": {
             "type": "string",
@@ -53,7 +56,9 @@ INFOCARD_INSTRUCTIONS = (
     "`subtitle`, `body`, `image`, `badge`, `footer`. "
     "Page header: `variant`='hero' renders a frameless header block (exactly one hero per page, first); "
     "add `eyebrow` (short uppercase line above the title, <= 48 chars), `asOf` (ISO-8601 'data as of' "
-    "stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). Display-only."
+    "stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). "
+    "`variant`='banner' is a full-width section title strip (any number per page, e.g. "
+    "'Actuals as of October 2026'). Display-only."
 )
 
 

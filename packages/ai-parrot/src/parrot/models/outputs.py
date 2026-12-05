@@ -361,6 +361,14 @@ class ChartCenterText(BaseModel):
     caption: Optional[str] = Field(default=None, max_length=32, description="Small caption under the value.")
 
 
+class ChartSeriesStyle(BaseModel):
+    """Per-series line style of a Chart (FEAT-977 D5)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    line: Literal["solid", "dashed", "dotted"] = Field(default="solid", description="Line dash of the series.")
+
+
 class StructuredChartConfig(BaseModel):
     """Library-agnostic chart configuration mirroring the frontend AppChartConfig.
 
@@ -541,6 +549,29 @@ class StructuredChartConfig(BaseModel):
         ),
     )
     limit: Optional[int] = Field(default=None, ge=1, description="Top-N for the `ranked` variant.")
+    value_format: Optional[Literal["number", "currency", "percent"]] = Field(
+        default=None,
+        alias="valueFormat",
+        description="Meaning of the y values for axis, tooltip and labels; percent values are ratios (0.05 = 5%).",
+    )
+    notation: Optional[Literal["full", "compact"]] = Field(
+        default=None,
+        description="Default full. compact: >= 1M -> 2 decimals + M, >= 1K -> 1 decimal + K; percent never compacted.",
+    )
+    sign_display: Optional[Literal["auto", "always"]] = Field(
+        default=None,
+        alias="signDisplay",
+        description="Default auto. always: positive values carry '+', for variance charts.",
+    )
+    point_labels: Optional[Union[bool, Literal["last"]]] = Field(
+        default=None, alias="pointLabels", description="Value label on every point (true) or only the last ('last')."
+    )
+    series_styles: Optional[dict[str, ChartSeriesStyle]] = Field(
+        default=None, alias="seriesStyles", description="Per y column style, e.g. {'budget': {'line': 'dashed'}}."
+    )
+    color_by: Optional[Literal["series", "category"]] = Field(
+        default=None, alias="colorBy", description="Default series. category: one palette colour per x category."
+    )
 
     @field_validator("data", mode="before")
     @classmethod
@@ -802,6 +833,14 @@ class MapLayer(BaseModel):
             "Optional marker/pin color for this layer (CSS color name or hex). "
             "Derived from the user's request; None = frontend default."
         ),
+    )
+    size_field: Optional[str] = Field(
+        default=None, alias="sizeField", description="Numeric column sizing each marker (radius ~ sqrt(value))."
+    )
+    color_field: Optional[str] = Field(
+        default=None,
+        alias="colorField",
+        description="Categorical column colouring each marker; the renderer adds a legend.",
     )
 
 

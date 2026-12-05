@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
 **Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6150
@@ -83,3 +83,5 @@ already documents FEAT-950; this task adds the 1.5.0 vocabulary.
 Close with `parrot sdd task close TASK-6152 a2ui-catalog-carlos-fidelity verified`.
 
 ## Completion Note
+
+Done. Added 'Catalog 1.5.0 (FEAT-977, Carlos fidelity)' to wiki/outputs/a2ui-system-a-and-interactions.md (frontmatter kept): nested-grouping open (merge ec82a7801), ratio measures + closed ratio-subtotals, notation/signDisplay + fixed compact rule + Chart valueFormat, pointLabels/seriesStyles/colorBy, InfoCard banner, Map sizeField/colorField, indicator + grouped rowClick behind closed grouped-interactions with the /$event/row contract, fixture-only examples and the guide-budget reason; one snippet each, copied from EXAMPLES. Gate table updated (nested-grouping open; ratio-subtotals and grouped-interactions closed) and the page's gate paragraph now lists the three-flag set at 1.5.0. techwiki check: 'Docs: required — ok'. test_guide + test_filterbar_gate pass. No code changed.
